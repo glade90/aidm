@@ -239,7 +239,12 @@ def test_original_synthetic_3v3_remains_untouched_and_no_b1_ids_enabled():
 
 def test_preloaded_catalogue_does_not_enable_unreviewed_b1_selector_ids():
     _, pair, _ = prepared_pair()
-    service = CombatSessionService(prototype_encounter=pair[0][2])
+    # Deterministic fixture: real random initiative/attacks may legitimately
+    # pause with NEEDS_RULING, which is unrelated to selector eligibility.
+    service = CombatSessionService(
+        roll_source_factory=lambda: FixedRollSource(WIN_FACES),
+        prototype_encounter=pair[0][2],
+    )
     app = create_chat_app(
         settings=load_config(environ={"AIDM_MODE": "test"},
                              dotenv_path="/nonexistent/sql.env"),
