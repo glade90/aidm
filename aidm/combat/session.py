@@ -28,7 +28,7 @@ from aidm.combat.engine import (
 )
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
-from aidm.combat.state import Controller
+from aidm.combat.state import Controller, EncounterDefinition
 from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_result, safe_failure,
 )
@@ -148,9 +148,15 @@ class CombatSessionService:
         roll_source_factory: Callable[[], RollSource] = SystemRandomSource,
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
+        prototype_encounter: EncounterDefinition | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
+        # DES-001.7.9: trusted, already-resolved immutable encounter snapshot.
+        # No SQL, selector ID, or B1 runtime activation is accepted here.
+        if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
+            raise ValueError("Invalid preloaded combat encounter")
+        self._prototype_encounter = prototype_encounter
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -198,7 +204,7 @@ class CombatSessionService:
     def _fresh_encounter(self, session_id: str) -> _ActiveEncounter:
         """Construct a new real engine and independent roll source; no reuse."""
         fixture = canonical_three_vs_three()
-        definition = fixture.encounter
+        definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
         dice = canonical_dice_kit(definition)
         encounter_id = f"enc-{uuid4().hex}"
         definition = replace(definition, encounter_id=encounter_id)
@@ -232,7 +238,9 @@ class CombatSessionService:
                 self._advance(current)
                 return self._result(
                     request, current, body,
-                    message="Combat begins: Alho, Evro and Sho face three visible orcs.",
+                    message=("TEST_ONLY: preloaded, source-pinned combat encounter begins."
+                             if self._prototype_encounter is not None
+                             else "Combat begins: Alho, Evro and Sho face three visible orcs."),
                 )
 
     def _reset(self, request: InternalRequest) -> InternalResult:
@@ -260,8 +268,10 @@ class CombatSessionService:
                     self._advance(fresh)
                     return self._result(
                         request, fresh, body,
-                        message="Combat reset. A fresh 3 vs 3 encounter begins: "
-                                "Alho, Evro and Sho face three visible orcs.",
+                        message=("TEST_ONLY: preloaded source-pinned encounter reset."
+                                 if self._prototype_encounter is not None
+                                 else "Combat reset. A fresh 3 vs 3 encounter begins: "
+                                      "Alho, Evro and Sho face three visible orcs."),
                     )
 
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
