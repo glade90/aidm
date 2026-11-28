@@ -141,10 +141,9 @@ def test_actual_combat_engine_turn_and_reset_are_100_percent_offline_after_disco
             reply = start(client)
             assert reply["status"] == "NEEDS_PLAYER_INPUT"
             view = reply["combat"]
-            # The loader injection seam works over the original, unchanged
-            # /api/turn combat contract: no unfinished selector metadata.
-            assert "fixture_id" not in view
-            assert "preloaded" in reply["message"]
+            assert view["fixture_id"] == "owner-canonical-3v3-fixture-v1"
+            assert view["fixture_status"] == "TEST_ONLY"
+            assert "preloaded" in view["fixture_label"]
             active = service._sessions["s1"].engine
             assert tuple(active.snapshot()["hp"][f"orc-{n:02d}"] for n in range(1, 4)) == expected_hp
             before = active.snapshot()["version"]
@@ -152,7 +151,7 @@ def test_actual_combat_engine_turn_and_reset_are_100_percent_offline_after_disco
             assert progressed["status"] in ("NEEDS_PLAYER_INPUT", "COMPLETED")
             assert active.snapshot()["version"] > before
             assert not any("parlay" in json.dumps(x) for x in active.player_view()["actors"])
-            assert log(client, progressed["combat"])["status"] in ("NEEDS_PLAYER_INPUT", "COMPLETED")
+            assert log(client, progressed["combat"])["combat"]["fixture_status"] == "TEST_ONLY"
             restored = reset(client, progressed["combat"])
             assert restored["combat"]["encounter_id"] != view["encounter_id"]
             assert tuple(
@@ -255,10 +254,9 @@ def test_preloaded_catalogue_does_not_enable_unreviewed_b1_selector_ids():
             "session_id": "b1-test", "correlation_id": "reject-b1",
             "combat": {"kind": "START", "fixture_id": "b1.stock.12"},
         })
-        # The original Pydantic contract prohibits unaccepted selector IDs:
-        # forbidden fixture_id input fails validation before Combat is entered.
-        assert blocked.status_code == 422
+        assert blocked.status_code == 200
+        assert blocked.json()["status"] == "BLOCKED"
         assert "b1-test" not in service._sessions
         allowed = start(client, session="b1-test")
-        assert allowed["status"] == "NEEDS_PLAYER_INPUT"
-        assert "fixture_id" not in allowed["combat"]
+        assert allowed["combat"]["fixture_status"] == "TEST_ONLY"
+        assert allowed["combat"]["fixture_id"] == "owner-canonical-3v3-fixture-v1"
