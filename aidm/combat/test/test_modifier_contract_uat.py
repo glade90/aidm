@@ -156,23 +156,33 @@ def test_uat_06_round_expiry_and_invented_round_index_fact_get_one_repair():
     assert "Do NOT set expires_round to round_index for ROUND" in runtime.calls[0]["instructions"]
 
 
-def test_one_correction_only_and_never_silently_coerce_or_accept_invalid_json():
+def test_ten_failed_responses_exhaust_budget_without_silent_coercion():
+    from aidm.combat.modifiers import ModifierRetriesExhausted
     c=request_context()
     bad=proposal(effect(c,scope="ACTION",effect_id="wrong"))
-    mock=SequencedModel(bad,bad)
+    mock=SequencedModel(*([bad]*10))
     agent=ModelModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
-    with pytest.raises(ModifierError,match="lifecycle"):
-        agent.interpret(c)
-    assert len(mock.calls)==2
+    warnings=[]
+    with pytest.raises(ModifierRetriesExhausted) as err:
+        agent.interpret(c,on_failed_attempt=lambda ctx,n,total,code:
+                        warnings.append((n,total,code)))
+    assert err.value.attempts==10
+    assert len(mock.calls)==10
+    assert [w[0] for w in warnings]==list(range(1,11))
+    assert all(w[1]==10 and w[2]=="INVALID_MODIFIER_CONTRACT" for w in warnings)
     assert not mock.replies
 
 
-def test_explicit_needs_ruling_is_a_valid_terminal_decision_no_repair():
+def test_repeated_needs_ruling_exhausts_and_requires_human_investigation():
+    from aidm.combat.modifiers import ModifierRetriesExhausted
     c=request_context()
-    runtime,decision=interpret(c,proposal(
-        status="NEEDS_RULING",reason="Source prerequisite not established."))
-    assert decision.status=="NEEDS_RULING" and not decision.effects
-    assert len(runtime.calls)==1
+    reply=proposal(status="NEEDS_RULING",
+                   reason="Source prerequisite not established.")
+    mock=SequencedModel(*([reply]*10))
+    agent=ModelModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
+    with pytest.raises(ModifierRetriesExhausted):
+        agent.interpret(c)
+    assert len(mock.calls)==10
 
 
 def test_absolute_score_and_attack_band_cannot_be_persistently_scoped():
