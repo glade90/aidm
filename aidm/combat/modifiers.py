@@ -150,10 +150,16 @@ class ModifierError(ValueError):
 class ModifierRetriesExhausted(ModifierError):
     """All ten attempts failed. Trusted orchestrator must PAUSE combat."""
 
-    def __init__(self, *, event_id: str, attempts: int) -> None:
+    def __init__(self, *, event_id: str, attempts: int,
+                 last_failure_reason: str) -> None:
         self.event_id = event_id
         self.attempts = attempts
-        super().__init__("Modifier interpretation exhausted; combat must pause")
+        # Only developer-controlled validator codes or generic transport
+        # categories; never untrusted model body, API response or secrets.
+        self.last_failure_reason = last_failure_reason
+        super().__init__(
+            "Modifier interpretation exhausted; combat must pause: "
+            + last_failure_reason)
 
 
 _MAX_MODIFIER_ATTEMPTS = 10
@@ -539,4 +545,5 @@ class ModelModifierAgent(Braider):
                 on_failed_attempt(
                     context,attempt,_MAX_MODIFIER_ATTEMPTS,failure_code)
         raise ModifierRetriesExhausted(
-            event_id=context.event_id,attempts=_MAX_MODIFIER_ATTEMPTS)
+            event_id=context.event_id,attempts=_MAX_MODIFIER_ATTEMPTS,
+            last_failure_reason=last_failure_reason or "model unavailable")
