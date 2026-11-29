@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 import re
 
+from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
@@ -149,6 +150,7 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -157,6 +159,9 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        if condition_runtime_factory is not None and not callable(condition_runtime_factory):
+            raise ValueError("Condition runtime factory must be server-controlled")
+        self._condition_runtime_factory = condition_runtime_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -215,10 +220,12 @@ class CombatSessionService:
             SurpriseKind.NONE, encounter_id, "ENCOUNTER_AGENT",
             "approved-synthetic-surprise-none", profile.profile_id,
         )
+        runtime = (self._condition_runtime_factory(definition,self._policy)
+                   if self._condition_runtime_factory is not None else None)
         engine = CombatEngine(
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
-            profile=profile, session_id=session_id,
+            profile=profile, session_id=session_id, condition_runtime=runtime,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())
 
@@ -259,6 +266,9 @@ class CombatSessionService:
                     or body["encounter_id"] != current.encounter_id):
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock:
+                if current.engine.condition_runtime is not None:
+                    # A campaign clock/ledger cannot be discarded by browser RESET.
+                    return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 try:
                     fresh = self._fresh_encounter(request.session_id)
                 except Exception:
@@ -278,6 +288,9 @@ class CombatSessionService:
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
         pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
+        if engine.status() is CombatStatus.NEEDS_RULING:
+            return self._result(request,current,body,error_code=ErrorCode.UNSUPPORTED_RULE,
+                                status=ResultStatus.NEEDS_RULING,read_only=True)
         if engine.outcome is not None:
             return self._result(
                 request, current, body, message="This encounter has already ended.",
@@ -368,6 +381,7 @@ class CombatSessionService:
         command = CombatCommand(
             action_id, engine.session_id, pending.actor_id,
             pending.version, pending.token, action, target,
+            original_player_text=player_text, correlation_id=request.correlation_id,
         )
         try:
             engine.submit(command)
@@ -588,10 +602,14 @@ class CombatSessionService:
             for a in engine.player_view()["actors"]
             if a["side_id"] == engine.definition.party.side.side_id
         ]
+        if engine.condition_runtime is not None:
+            for a in party:
+                a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = None
-        if pending is not None and pending.actor_id in humans and not engine.outcome:
+        if (pending is not None and pending.actor_id in humans and not engine.outcome
+                and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
             next_prompt = {
@@ -676,7 +694,8 @@ class CombatSessionService:
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED",
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
-                    "SIMULTANEOUS_EXCHANGE_COMMITTED",
+                    "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
+                    "CONDITION_EXPIRED_PUBLIC",
                 )
             ]
             if notable:
@@ -716,7 +735,8 @@ class CombatSessionService:
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
                                            "MELEE_RESOLVED", "ACTION_HELD",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
-                                           "ENCOUNTER_TERMINAL",
+                                           "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
+                                           "CONDITION_EXPIRED_PUBLIC",
                                        ))
                 else:
                     narratable = ()

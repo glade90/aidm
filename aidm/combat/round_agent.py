@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
+from .condition_runtime import ConditionIntent
 from .live_policy import OpenAIResponsesPolicy
 from .narration_contract import parse_narration_response
 
@@ -27,6 +28,10 @@ _INSTRUCTIONS = (
     "Use NEEDS_CLARIFICATION for genuine ambiguity, UNSUPPORTED_RULE for "
     "unsupported movement, spell, equipment and monster mechanics. "
     "Never assume an unspoken HOLD, invent a target, rule, dice outcome or HP. "
+    "For task=CONDITION_PROPOSAL return exactly one JSON object with actor_id, "
+    "condition_code, operation and source_rule_ref matching the independently "
+    "verified candidate in trusted context; never invent a condition, duration, "
+    "target, or authority. You only propose the already verified transition. "
     "For task=NARRATE return EXACTLY one JSON object with a single key narration "
     "holding short player-safe prose based ONLY on supplied verified_public_events. "
     "Do not add any other JSON keys, fences, metadata or invented facts. "
@@ -138,6 +143,19 @@ class CombatRoundAgent(Braider):
         if kind in ("HOLD", "NEEDS_CLARIFICATION", "UNSUPPORTED_RULE") and target is None:
             return kind, None
         return "NEEDS_CLARIFICATION", None
+
+    def propose_condition(self, *, candidate: ConditionIntent,
+                          original_player_text: str, trace_id: str) -> ConditionIntent:
+        raw = self._call({"task":"CONDITION_PROPOSAL", "original_player_text":original_player_text},
+                         trusted_context={"verified_candidate": {
+                             "actor_id":candidate.actor_id,"condition_code":candidate.condition_code,
+                             "operation":candidate.operation,"source_rule_ref":candidate.source_rule_ref}},
+                         trace_id=trace_id)
+        obj = json.loads(raw)
+        if (type(obj) is not dict or set(obj) != {"actor_id","condition_code","operation","source_rule_ref"}
+                or any(type(v) is not str for v in obj.values())):
+            raise ValueError("Invalid condition proposal")
+        return ConditionIntent(**obj)
 
     def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
         if not isinstance(verified_events, tuple) or not verified_events:
