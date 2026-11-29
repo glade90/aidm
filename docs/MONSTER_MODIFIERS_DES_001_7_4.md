@@ -122,3 +122,60 @@ be generalised under a separate controlled story.
 The PR stays **Draft, unmerged, In Progress / COSTA** until source-matched
 developer regression and ALEK/BON gates are satisfied. Do not treat
 scripted-model responses as genuine LLM Functional UAT.
+
+
+## BON live UAT failure and corrected LLM modifier contract — 29 Nov 2026
+
+BON used a genuine configured OpenAI Responses model on the earlier feature SHA
+\`0ff6018a9334824b04b24b37e3a0222652e73942\` and recorded **1 PASS,
+5 FAIL, 2 BLOCKED**. The 2 blocked cases have BON-authored source/actor
+identity mismatches (Goblin/synthetic narrative with an Orc actor identity).
+The real-model failures, source IDs and observations remain recorded in
+Airtable and on bonnie branch
+\`Database/migrations/uat_three_table/14_Record_DES_001_7_4_UAT.sql\`.
+Their previous results must not be overwritten by developer fake-model tests.
+
+The new \`AIDM-DES-001.7.4-LLM-v2\` prompt includes the complete response
+schema, distinct event and lifetime semantics, the permissible source IDs,
+exact true-fact keys and short generic (species-free) examples. The live
+model must return a JSON object with exactly \`status\`, \`reason\`, \`effects\`.
+Each effect has \`operation\`, \`amount\`, \`source_id\`,
+\`source_excerpt\`, \`fact_keys\`, \`exclusive_group\`, \`scope\`,
+\`effect_id\` and \`expires_round\`. Exact contracts:
+
+- For \`MELEE_TO_HIT\` and \`MELEE_DAMAGE\`, amount is the signed additional
+  arithmetic increment, not an aggregate including deterministic Strength.
+  For \`MORALE_SCORE\`, amount is the absolute new value, e.g. a rule
+  changing morale **8 to 6** requires amount **6**, NOT delta -2.
+  \`ATTACK_BAND\` is also absolute, pre-Encounter-approved HD only.
+- \`fact_keys\` contains only exact keys that were explicitly supplied
+  \`true\` in \`facts\`. If the scene prose establishes a condition but the
+  named facts dictionary is empty, emit \`fact_keys: []\`. The model must
+  NEVER fabricate \`event_kind\`, \`actor_id\`, \`round_index\`,
+  \`scene_narrative\` or other context field names as true fact tokens.
+- For \`scope: ACTION\`, \`effect_id: ""\` and
+  \`expires_round: null\` are required. For \`ROUND\`, \`ONCE\` and
+  \`COMBAT\` the effect ID is stable and \`expires_round: null\`.
+  Only \`UNTIL_ROUND\` uses an absolute inclusive integer
+  \`expires_round\`. \`MORALE_SCORE\` and \`ATTACK_BAND\` are ACTION-only.
+- Baseline STR +3 hit / +3 damage is already in the engine; a *distinct*
+  sourced banner +1 hit must still be emitted as \`MELEE_TO_HIT: +1\`.
+  This applies to character and monster narrative modifiers alike.
+- \`source_id\` is an exact authorized source ID; \`source_excerpt\`
+  is a literal 12–500-character substring of its narrative/rules source.
+  If the source, actor identity, prerequisite or duration is uncertain,
+  emit \`NEEDS_RULING\` with an empty effects array; never invent.
+
+When a model returns a structurally invalid result, a bounded **single
+correction** is allowed: replay the unchanged trusted context with the raw
+invalid proposal and validation error as untrusted data. On a second invalid
+proposal, reject before any CombatEngine dice or HP/state operation.
+The model is never automatically granted new authoritative facts or
+permission to continue after a successful state-changing action.
+
+Developer tests simulate the exact field mistakes observed in UAT and
+verify schema instructions, single correction and fail-closed behaviour.
+This proves contract integration, NOT genuine LLM semantic performance.
+BON must correct U02/U05 mock actor/source identities and rerun the live
+provider test matrix on the new exact feature SHA. PR #35 stays draft,
+story UAT Testing / BON, no merge/functional acceptance implied.
