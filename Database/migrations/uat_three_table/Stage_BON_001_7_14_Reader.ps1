@@ -2,10 +2,10 @@
 # No database grants, no secrets, no source approval. New isolated RX directory.
 param(
     [string]$Repo = 'C:\Development\aidm-bon-001714',
-    [string]$Runtime = 'C:\ProgramData\AIDM\Reader0714\Runtime'
+    [string]$Runtime = 'C:\ProgramData\AIDM\Reader0714\Runtime-61a6972'
 )
 $ErrorActionPreference = 'Stop'
-$sha = '54b83c6cad75b1fccdc5516f3a3f5cf633ebb779'
+$sha = '61a697259bd6d5c0e6b701b23782e40985a1a76b'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Elevated owner PowerShell required' }
