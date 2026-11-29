@@ -35,8 +35,8 @@ from aidm.internal_messages import (
 )
 
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
-# The only accepted first-increment selector fixture is the existing owner-approved
-# original 3-v-3 synthetic test, NOT a B1 module encounter.
+# The default remains the original owner-approved synthetic 3v3.
+# Additional fixtures require explicit trusted bootstrap; B1 stays blocked.
 APPROVED_TEST_FIXTURE_ID = "owner-canonical-3v3-fixture-v1"
 _TURN_LIMIT = 128
 # Questions are read-only even when the browser is awaiting a combat ACTION.
@@ -50,7 +50,10 @@ _NUMBERED_TARGET = re.compile(r"(?:(.+?)[ -]?)?([0-9]+)\Z")
 
 def _target_key(text: str) -> tuple[str, str] | None:
     """Stable target suffix, never a position in the shrinking alive roster."""
-    match = _NUMBERED_TARGET.fullmatch(text.strip().casefold())
+    text = text.strip().casefold()
+    if text.isascii() and text.isdecimal():
+        return "", text.lstrip("0")
+    match = _NUMBERED_TARGET.fullmatch(text)
     if match is None:
         return None
     return ((match.group(1) or "").strip(" -"), match.group(2).lstrip("0"))
@@ -111,7 +114,12 @@ def _exact_human_combat_choice(
     matches = _matching_targets(text, known, visible_labels)
     if len(matches) == 1 and matches[0] in allowed_targets:
         return "ATTACK_MELEE", matches[0]
-    if matches or _target_key(text) is not None:
+    key = _target_key(text)
+    prefixes = {k[0] for t in known
+                for alias in (t, (visible_labels or {}).get(t, ""))
+                if (k := _target_key(alias)) is not None}
+    if matches or (key is not None and
+                   (not key[0] or key[0] in prefixes or " " not in key[0])):
         return "NEEDS_CLARIFICATION", None
     return None
 
@@ -144,7 +152,8 @@ class ScriptedIntentPolicy:
             return "ATTACK_MELEE", targeted[0]
         if len(targeted) == 0 and len(allowed_targets) == 1:
             key = _target_key(allowed_targets[0])
-            if key and key[0] and re.search(rf"\b{re.escape(key[0])}\b", text):
+            if (key and key[0] and re.search(rf"\b{re.escape(key[0])}\b", text)
+                    and not re.search(rf"\b{re.escape(key[0])}[ -]?[0-9]+\b", text)):
                 return "ATTACK_MELEE", allowed_targets[0]
         return "NEEDS_CLARIFICATION", None
 
@@ -288,7 +297,7 @@ class CombatSessionService:
             return safe_failure(request, ErrorCode.INVALID_INPUT, status=ResultStatus.BLOCKED)
         fixture_id = body.get("fixture_id") or APPROVED_TEST_FIXTURE_ID
         # Validate BEFORE touching the session map, dice or current battle.
-        if not self._eligible(fixture_id):
+        if not isinstance(fixture_id, str) or not self._eligible(fixture_id):
             return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)
@@ -323,7 +332,7 @@ class CombatSessionService:
         body = request.payload["combat"]
         fixture_id = body.get("fixture_id")
         # Never allow an arbitrary B1 source ID to reset the running fixture.
-        if fixture_id is not None and not self._eligible(fixture_id):
+        if fixture_id is not None and (not isinstance(fixture_id, str) or not self._eligible(fixture_id)):
             return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)

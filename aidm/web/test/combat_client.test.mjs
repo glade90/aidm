@@ -525,3 +525,23 @@ test("Selector leaves running fight unchanged until explicit approved reset conf
   assert.equal(fakeClient.combatState.encounter_id, "enc-after");
   assert.equal(dom.controls["transcript"].children.length, 1);
 });
+
+
+test("server-rendered second fixture is selectable while disabled options remain blocked", async () => {
+  const dom = makeDom({withSelector: true});
+  const selected = [];
+  const fakeClient = {
+    combatState: null,
+    async startCombat(fixtureId) {
+      selected.push(fixtureId);
+      return {status: "BLOCKED", message: "Test response", combat: null};
+    },
+  };
+  mountChat({documentRef: dom, client: fakeClient});
+  dom.controls["battle-fixture"].value = "ORC-T001-A";
+  await dom.controls["combat-start"].listeners.click();
+  assert.deepEqual(selected, ["ORC-T001-A"]);
+  dom.controls["battle-fixture"].value = "b1.upper.wandering.01";
+  await dom.controls["combat-start"].listeners.click();
+  assert.deepEqual(selected, ["ORC-T001-A"]);
+});
