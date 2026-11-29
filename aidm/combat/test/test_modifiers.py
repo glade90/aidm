@@ -248,16 +248,23 @@ def test_existing_responses_transport_is_reused_without_second_model_client():
     assert "INJECTED_TEST_SECRET" not in repr(d)
 
 
-@pytest.mark.parametrize("source_excerpt,op,wrong", [
-    ("has -1 to its Hit roll in daylight","MELEE_TO_HIT",+5),
-    ("has +1 damage on successful weapon hits","MELEE_DAMAGE",+2),
-    ("has -1 to its Hit roll in daylight","MELEE_DAMAGE",-1),
-    ("has +1 damage on successful weapon hits","MELEE_TO_HIT",+1),
-    ("adds +2 weapon damage, NOT an additional ordinary leader +1","MELEE_DAMAGE",2),
-])
-def test_deterministic_numeric_anchor_rejects_invented_or_ambiguous_model_arithmetic(
-        source_excerpt,op,wrong):
-    scene=ctx()
-    with pytest.raises(ModifierError):
-        interpreted(scene,response(effect(scene.bundles[0].source_id,
-            source_excerpt,op,wrong,["FULL_DAYLIGHT"],group="numeric-consistency")))
+def test_model_interprets_meaning_without_python_parsing_rule_words():
+    # Deliberately odd prose: no keyword/number regex must determine which
+    # modifiers exist. The LLM is responsible for interpretation; the engine
+    # still enforces valid operation, actor, source and bounded amount.
+    narrative="When the pale chimes sound, a fighter strikes more accurately."
+    c=ctx(actor="novel-actor",source="test.novel.source",
+          guidance=narrative,status="Approved",test_only=False,
+          facts=())
+    d,_=interpreted(c,response(effect(
+        "test.novel.source",
+        "a fighter strikes more accurately",
+        "MELEE_TO_HIT",1,[],group="narrative-hit")))
+    assert d.total("MELEE_TO_HIT")==1
+    assert d.effects[0].source_excerpt in narrative
+    # The data-validated bound still prevents an absurdly large amount.
+    with pytest.raises(ModifierError,match="source/condition"):
+        interpreted(c,response(effect(
+            "test.novel.source",
+            "a fighter strikes more accurately",
+            "MELEE_TO_HIT",99,[],group="narrative-hit")))
