@@ -19,11 +19,15 @@ from typing import Any, Mapping
 
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
+from .conditions import ConditionStateService
+from .morale import (
+    MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
+)
 from .rules_reference import (
     FLAIL_RULE, ModifierContribution, PrototypeReferenceProvider,
     ReferenceProvider, RuleProfile, UnsupportedRule,
 )
-from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition
+from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
 
 
 class CombatError(ValueError):
@@ -79,6 +83,7 @@ class DiceKit:
     initiative: Mapping[str, Die]
     attack: Mapping[str, Die]
     damage: Mapping[str, Die]
+    morale: tuple[Die, Die] | None = None
 
     def __post_init__(self) -> None:
         for field in ("initiative", "attack", "damage"):
@@ -89,6 +94,10 @@ class DiceKit:
             ):
                 raise CombatError("Dice kit requires explicit selected Die objects")
             object.__setattr__(self, field, MappingProxyType(dict(selected)))
+        if self.morale is not None and (
+                type(self.morale) is not tuple or len(self.morale) != 2
+                or any(not isinstance(d, Die) or d.sides != 6 for d in self.morale)):
+            raise CombatError("Morale requires exactly two explicitly selected d6")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +151,9 @@ class CombatEngine:
     def __init__(self, definition: EncounterDefinition | FixtureDefinition, *,
                  surprise: SurpriseResult, roller: DiceRoller, dice: DiceKit,
                  profile: RuleProfile, session_id: str,
-                 provider: ReferenceProvider | None = None) -> None:
+                 provider: ReferenceProvider | None = None,
+                 morale_subjects: tuple[MoraleSubject, ...] = (),
+                 condition_state: ConditionStateService | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -191,13 +202,50 @@ class CombatEngine:
         self._round_started = False
         self._simultaneous = False
         self._simultaneous_effects: list[dict[str, Any]] = []
-        self._morale_triggers: set[tuple[str, str]] = set()
         self._lock = RLock()
+        self._initial_hp = dict(self._hp)
+        self._condition_state = condition_state
+        self._morale: MoraleProcessor | None = None
+        if profile.morale_enabled:
+            if dice.morale is None or type(morale_subjects) is not tuple:
+                raise CombatError("Enabled morale needs selected 2d6 and typed subject fixtures")
+            if condition_state is not None and not isinstance(condition_state, ConditionStateService):
+                raise CombatError("Morale condition source must be the trusted ConditionStateService")
+            if any(a.hp_current <= 0 or a.status_tags for a in definition.members):
+                raise CombatError("Initial morale baseline requires active, unconditioned actors")
+            groups = []
+            for force in definition.opposing_forces:
+                for group in force.groups:
+                    if group.morale_rating is None or group.monster_definition_ref is None:
+                        raise CombatError("Monster group is missing source-backed morale score")
+                    groups.append(MoraleSubject(
+                        group.group_id,
+                        (MoraleSubjectType.SINGLE_MONSTER if len(group.member_actor_ids) == 1
+                         else MoraleSubjectType.MONSTER_GROUP),
+                        group.member_actor_ids, group.morale_rating,
+                        group.monster_definition_ref,
+                    ))
+            if any(a.origin is Origin.NPC and
+                   not any(s.kind is MoraleSubjectType.RETAINER and
+                           a.encounter_actor_id in s.actor_ids for s in morale_subjects)
+                   for a in definition.party.members):
+                raise CombatError("Retainer requires explicitly sourced morale fixture")
+            facts = tuple(MoraleActor(a.encounter_actor_id, a.origin.value,
+                                     a.hp_current, a.hp_current) for a in definition.members)
+            try:
+                self._morale = MoraleProcessor(
+                    tuple(groups) + morale_subjects, facts,
+                    roller=roller, dice=dice.morale,
+                )
+            except MoraleError as exc:
+                raise CombatError(str(exc)) from None
         self._append(Phase.PRE_INITIATIVE, "SURPRISE_INPUT_ACCEPTED", None, None,
                      {"kind": surprise.kind.value, "source_event_id": surprise.source_event_id,
                       "resolved_by": surprise.resolved_by, "surprising_side_id": surprise.surprising_side_id,
                       "rules_profile_ref": profile.profile_id,
                       "house_rule_overlays": list(profile.house_rule_overlays)})
+        if self._morale is not None:
+            self._record_morale_events(self._morale.journal(), initial=True)
 
     @property
     def version(self) -> int:
@@ -233,7 +281,9 @@ class CombatEngine:
                     "pending_actor": self._pending.actor_id if self._pending else None,
                     "status": self.status().value,
                     "rules_profile_ref": self.profile.profile_id,
-                    "house_rule_overlays": list(self.profile.house_rule_overlays)}
+                    "house_rule_overlays": list(self.profile.house_rule_overlays),
+                    "morale_escaped_actor_ids": (
+                        sorted(self._morale.escaped_actor_ids) if self._morale else [])}
 
     def status(self) -> CombatStatus:
         if self._outcome is not None:
@@ -329,12 +379,16 @@ class CombatEngine:
 
     def _check_outcome(self) -> None:
         party_alive = any(self._hp[a.encounter_actor_id] > 0 for a in self.definition.party.members)
-        foes_alive = any(self._hp[a.encounter_actor_id] > 0 for s in self.definition.sides[1:]
-                         for a in s.members)
+        fled = self._morale.escaped_actor_ids if self._morale else frozenset()
+        foes_alive = any(self._hp[a.encounter_actor_id] > 0 and a.encounter_actor_id not in fled
+                         for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
             self._append(Phase.DM_END, "ENCOUNTER_TERMINAL", None, None,
-                         {"outcome": self._outcome, "rule_id": "FIXTURE_END_ALL_INCAPACITATED"},
+                         {"outcome": self._outcome, "rule_id": (
+                             "MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"
+                             if not foes_alive and any(a in fled for a in self._hp)
+                             else "FIXTURE_END_ALL_INCAPACITATED")},
                          f"Combat ends: {self._outcome}")
 
     def _next_round(self) -> None:
@@ -403,9 +457,8 @@ class CombatEngine:
                      before=before_version)
         self._simultaneous = False
         self._simultaneous_effects = []
-        for actor_id in self._actors:
-            if start_hp[actor_id] > 0 and after_hp[actor_id] == 0:
-                self._morale_after_death(actor_id)
+        if totals:
+            self._observe_morale(f"combat{len(self._events)}")
         # The caller checks the terminal outcome exactly once after this batch.
 
     def next_decision(self) -> Decision | None:
@@ -442,13 +495,15 @@ class CombatEngine:
                 while self._queue_index < len(self._queue):
                     actor_id = self._queue[self._queue_index]
                     self._queue_index += 1
-                    if self._hp[actor_id] <= 0:
+                    fled = self._morale.escaped_actor_ids if self._morale else frozenset()
+                    if self._hp[actor_id] <= 0 or actor_id in fled:
                         self._append(Phase.MELEE, "INCAPACITATED_SKIP", self._actors[actor_id].side_id,
-                                     actor_id, {"reason": "HP_ZERO"})
+                                     actor_id, {"reason": "MORALE_ESCAPED" if actor_id in fled else "HP_ZERO"})
                         continue
                     actor = self._actors[actor_id]
                     eligible = tuple(target.encounter_actor_id for target in self.definition.members
                                      if target.side_id != actor.side_id and self._hp[target.encounter_actor_id] > 0
+                                     and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
                                      and self.definition.battleground.melee(actor_id, target.encounter_actor_id) is True)
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
@@ -463,28 +518,85 @@ class CombatEngine:
                     return self._pending
                 # Side just finished; next loop enters the next side (or round).
 
-    def _morale_after_death(self, newly_dead: str) -> None:
-        # Two independent possible triggers per monster group. This first slice
-        # never invents a 2d6 morale result; due+enabled blocks progression.
-        for force in self.definition.opposing_forces:
-            for group in force.groups:
-                n_unavailable = sum(self._hp[a] <= 0 for a in group.member_actor_ids)
-                triggers = []
-                if newly_dead:
-                    triggers.append("FIRST_DEATH_EITHER_SIDE")
-                if 2 * n_unavailable >= len(group.member_actor_ids):
-                    triggers.append("HALF_UNAVAILABLE")
-                for trigger in triggers:
-                    key = group.group_id, trigger
-                    if key in self._morale_triggers:
-                        continue
-                    self._morale_triggers.add(key)
-                    status = "BLOCKED_UNIMPLEMENTED" if self.profile.morale_enabled else "SCENARIO_RULE_DISABLED"
-                    self._append(Phase.MORALE, "MORALE_TRIGGER", force.side.side_id, None,
-                                 {"group_id": group.group_id, "trigger_id": trigger,
-                                  "status": status, "no_roll_performed": True})
-                    if self.profile.morale_enabled:
-                        self._blocked_reason = "Due group morale resolution not implemented"
+    def _morale_facts(self) -> tuple[MoraleActor, ...]:
+        """Read current HP + verified condition ledger, without invented deaths."""
+        facts = []
+        for actor in self.definition.members:
+            statuses: tuple[str, ...] = ()
+            if self._condition_state is not None:
+                active = self._condition_state.get_active(actor.encounter_actor_id).active
+                # Other conditions are NOT synonymous with being unable to act.
+                statuses = tuple(c.code for c in active
+                                 if c.code in ("ASLEEP", "CONTROLLED", "DEAD"))
+            facts.append(MoraleActor(
+                actor.encounter_actor_id, actor.origin.value,
+                self._initial_hp[actor.encounter_actor_id],
+                self._hp[actor.encounter_actor_id],
+                statuses, "DEAD" in statuses,
+            ))
+        return tuple(facts)
+
+    def _record_morale_events(self, events: tuple, *, initial: bool = False) -> None:
+        if self._morale is None:
+            return
+        for event in events:
+            subject = next(s for s in self._morale._subjects
+                           if s.subject_id == event.subject_id)
+            # A non-publicly-visible creature must not leak to the browser.
+            visible = all(self._actors[actor_id].side_id == self._party
+                          or self._actors[actor_id].publicly_visible
+                          for actor_id in subject.actor_ids)
+            msg = None
+            if visible and event.kind in ("ESCAPED", "MORALE_NO_FIGHT"):
+                names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
+                msg = f"{names} withdraws from combat (mocked escape; no pursuit)"
+            self._append(Phase.MORALE, event.kind,
+                         self._actors[subject.actor_ids[0]].side_id,
+                         subject.actor_ids[0] if len(subject.actor_ids) == 1 else None,
+                         {"morale_event_id": event.seq,
+                          "source_event_id": event.source_event_id,
+                          "subject_id": subject.subject_id,
+                          "trigger_id": event.trigger_id,
+                          **event.details},
+                         msg)
+
+    def _observe_morale(self, source_event_id: str) -> None:
+        if self._morale is None:
+            return
+        try:
+            events = self._morale.observe(source_event_id, self._morale_facts())
+            self._record_morale_events(events)
+        except (MoraleError, FixedRollsExhausted, FixedRollOutOfRange, InvalidRollSource):
+            # Damage/verified state is already committed; never invent a morale
+            # result when selected dice/authoritative status are unavailable.
+            self._blocked_reason = "Due morale resolution requires a valid source"
+            self._append(Phase.MORALE, "MORALE_SOURCE_UNAVAILABLE", None, None,
+                         {"status": "BLOCKED", "no_fabricated_morale_result": True})
+
+    def reconcile_verified_morale_conditions(self, source_event_id: str) -> tuple:
+        """Trusted internal integration with DES-006 condition ledger only.
+
+        An arbitrary player-requested status map cannot cause a morale roll;
+        the source event must exist in the authoritative ConditionStateService.
+        """
+        with self._lock:
+            if self._morale is None or not isinstance(self._condition_state, ConditionStateService):
+                raise CombatError("A trusted verified condition ledger is required")
+            ledger = self._condition_state.snapshot()
+            if source_event_id not in ledger.source_event_ids:
+                raise CombatError("No matching verified condition-source event")
+            self._observe_morale(source_event_id)
+            return self._morale.journal()
+
+    def inspect_retainer_danger_order(self, source_event_id: str, subject_id: str) -> dict[str, Any]:
+        """Explicitly mocked first trigger; never rolls or consumes an allowance."""
+        with self._lock:
+            if self._morale is None:
+                raise CombatError("Morale disabled")
+            event = self._morale.inspect_retainer_order(source_event_id, subject_id)
+            # This advisory check is NOT a player ACTION, movement or dice roll.
+            return {"kind": event.kind, "source_event_id": event.source_event_id,
+                    "subject_id": event.subject_id, **deepcopy(event.details)}
 
     def submit(self, command: CombatCommand) -> dict[str, Any]:
         with self._lock:
@@ -529,8 +641,10 @@ class CombatEngine:
             if command.target_id not in pending.allowed_targets:
                 raise CombatError("Invalid, unavailable or non-engaged target")
             target = self._actors[command.target_id]
-            if self._hp[actor.encounter_actor_id] <= 0 or self._hp[target.encounter_actor_id] <= 0:
-                raise CombatError("Attacker or target is incapacitated")
+            escaped = self._morale.escaped_actor_ids if self._morale else frozenset()
+            if (self._hp[actor.encounter_actor_id] <= 0 or self._hp[target.encounter_actor_id] <= 0
+                    or actor.encounter_actor_id in escaped or target.encounter_actor_id in escaped):
+                raise CombatError("Attacker or target is incapacitated or withdrawn")
             # Full legality of numeric lookups is verified BEFORE any dice are
             # consumed. Fixed queue failures also leave state and ledger alone.
             if not actor.equipped_items:
@@ -613,9 +727,10 @@ class CombatEngine:
                         "outcome": None, "pending_simultaneous_resolution": True}
             self._append(Phase.MELEE, "MELEE_RESOLVED", actor.side_id,
                          actor.encounter_actor_id, details, msg, before=before)
-            if hp_before > 0 and hp_after == 0:
-                self._morale_after_death(target.encounter_actor_id)
-            self._check_outcome()
+            if hp_before != hp_after:
+                self._observe_morale(f"combat{len(self._events)}")
+            if not self._blocked_reason:
+                self._check_outcome()
             return {"kind": "ATTACK_MELEE", "hit": hit, "damage": damage,
                     "target_id": target.encounter_actor_id, "version": self._version,
                     "outcome": self._outcome}
@@ -638,6 +753,8 @@ class CombatEngine:
                     obj["hp_max"] = actor.hp_max
                 else:
                     obj["defeated"] = self._hp[actor.encounter_actor_id] == 0
+                    obj["withdrawn"] = bool(
+                        self._morale and actor.encounter_actor_id in self._morale.escaped_actor_ids)
                 shown.append(obj)
             return {"encounter_id": self.definition.encounter_id,
                     "session_id": self.session_id, "version": self._version,
@@ -677,4 +794,6 @@ def canonical_dice_kit(definition: EncounterDefinition) -> DiceKit:
     attack = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-attack-d20", 20, "gold") for a in definition.members}
     damage = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-damage-d{profile.weapon(a.equipped_items[0].item_ref, approved).sides}",
                                         profile.weapon(a.equipped_items[0].item_ref, approved).sides, "red") for a in definition.members}
-    return DiceKit(initiative, attack, damage)
+    return DiceKit(initiative, attack, damage,
+                   morale=(Die("fixture-morale-A-d6", 6, "white"),
+                           Die("fixture-morale-B-d6", 6, "black")))
