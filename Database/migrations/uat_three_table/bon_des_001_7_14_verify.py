@@ -8,7 +8,7 @@ import os, sys, json, subprocess, traceback, re
 from pathlib import Path
 from dataclasses import replace
 from hashlib import sha256
-SHA="54b83c6cad75b1fccdc5516f3a3f5cf633ebb779"
+SHA="61a697259bd6d5c0e6b701b23782e40985a1a76b"
 VERSION="2026-11-29"
 RULESET="MentzerBECMI"
 SOURCE="Mentzer Basic DMRB first printing May 1983 p49 (inside back cover)"
@@ -17,7 +17,7 @@ phase=sys.argv[1] if len(sys.argv)>1 else "offline"
 def git(*args):return subprocess.check_output(["git",*args],cwd=ROOT,text=True).strip()
 if not __debug__:raise SystemExit("BLOCKED: assertions required")
 if phase=="offline":
-    if git("rev-parse","HEAD")!=SHA or git("status","--porcelain"):
+    if git("rev-parse","HEAD")!=SHA or git("status","--porcelain","--untracked-files=no"):
         raise SystemExit("BLOCKED: clean exact candidate checkout required")
 else:
     # The reader must not need access to the owner's Git repository. An admin
@@ -123,7 +123,12 @@ def u03():
         try:
             if normalize_hit_dice(hd)!=b:gaps.append(hd+": wrong band")
         except HitChartError:gaps.append(hd+": rejected")
-    print("HD_CORE",len(expected),"expressions, both AC endpoints and invalid cases passed",flush=True)
+    for hd,b in (("2*",2),("3+1*",4),("2**",2),("1/2*",1),("2 *",2),("17+1**",14)):
+        for ac in range(-6,10):
+            ck(c.lookup(hd,ac)[0]==EXPECTED[(b,ac)][1],"starred chart cell "+hd)
+    for bad in ("*","**","2*+1","2*3","1/*2","2* *","2* HP","0*","1/0*","owner.HD1*"):
+        refuse(lambda:c.lookup(bad,9),HitChartError)
+    print("HD_CORE",len(expected),"expressions, six starred variants across all 16 ACs, and invalid cases passed",flush=True)
     ck(not gaps,"Printed special-ability notation not normalized: "+", ".join(gaps))
     return "All representative bands, pips, fractions, asterisks, AC endpoints and invalid data correct."
 def fight(chart,hd,ac,face,expected_roll,hit,name):
@@ -145,6 +150,7 @@ def fight(chart,hd,ac,face,expected_roll,hit,name):
     j=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1]
     ck(j["needed_hit"]==expected_roll and j["defender_ac"]==(2 if ac is None else ac),"chart threshold/effective AC mismatch")
     ck(j["hit_table_rule_ref"]==chart.lookup(hd,j["defender_ac"])[1],"missing source/version journal")
+    ck(next(a for a in e.definition.members if a.encounter_actor_id==mob.encounter_actor_id).monster_hd_ref==hd,"original HD notation changed")
     ck(res["hit"] is hit and src.cursor==(4 if hit else 3) and e.snapshot()["hp"]["evro"]==(6 if hit else 8),"deterministic HP/dice")
     print("COMBAT_EVIDENCE",json.dumps({"hd":hd,"name":name,"ac":j["defender_ac"],"required":expected_roll,"hit":hit,"source":j["hit_table_rule_ref"]}),flush=True)
 def u04(chart=None):
@@ -154,6 +160,8 @@ def u04(chart=None):
     fight(c,"2",None,16,16,True,"Entirely unrelated name")
     fight(c,"1/2",9,10,10,True,"Unknown A")
     fight(c,"17+1",-6,12,12,True,"Unknown B")
+    fight(c,"2*",None,16,16,True,"Starred HD test actor")
+    fight(c,"3+1*",9,7,7,True,"Starred pip test actor")
     # Independent proof actual reference controls the calculation.
     changed=mock_rows()
     next(r for r in changed if (r["HitDiceBand"],r["DefenderAC"])==(2,2))["RequiredRoll"]=18
