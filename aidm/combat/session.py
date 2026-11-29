@@ -288,6 +288,12 @@ class CombatSessionService:
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
+        if engine.status() is CombatStatus.NEEDS_RULING:
+            # A manually paused encounter must never make an eleventh LLM
+            # request just because a client repeats the same ACTION.
+            return self._result(
+                request,current,body,status=ResultStatus.NEEDS_RULING,
+                error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,read_only=True)
         pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
         if engine.outcome is not None:
             return self._result(

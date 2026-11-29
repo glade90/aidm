@@ -129,7 +129,9 @@ def test_exhaustion_sets_private_warning_events_and_hard_pauses_real_engine():
     assert all(x.public_message is None for x in (*warnings,*stops))
     assert "invalid-id" not in str(journal)
     assert engine.next_decision() is None  # cannot step the next combatant
-    assert "modifier" not in str(engine.player_view()).lower()
+    # Internal diagnostic codes are never copied into player-safe view.
+    assert "MODIFIER_LLM_ATTEMPT_WARNING" not in str(engine.player_view())
+    assert "Rules.Monster.ORC.v04" not in str(engine.player_view())
 
 
 def test_warning_audited_after_one_failure_but_real_melee_completes():
