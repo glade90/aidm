@@ -216,7 +216,10 @@ def live(phase):
     if phase=="preapproval":
         ck(info["status"]==[("SourceChecked",0)],"expected inactive source; do not alter approval")
         count=len(opens)
-        refuse(lambda:load_monster_hit_chart(reader,record_date=VERSION),CatalogueError)
+        try:load_monster_hit_chart(reader,record_date=VERSION)
+        except CatalogueError as exc:
+            ck(str(exc)=="Approved monster hit chart missing or incomplete","loader failed for another reason: "+str(exc))
+        else:raise AssertionError("Inactive source accepted")
         ck(len(opens)==count+1,"unexpected reader calls")
         return "Live all 224 source values match, identity and object permissions correct, inactive source refused. Owner approval required."
     ck(info["status"]==[("Approved",1)],"source not approved/active")
