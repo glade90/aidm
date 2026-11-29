@@ -244,7 +244,9 @@ class RuleBundle:
                 or len(self.general_description) > 12000
                 or type(self.special_encounter_features) is not str
                 or len(self.special_encounter_features) > 12000
-                or not self.narrative.strip()):
+                or (self.species is not None and (type(self.species) is not str or not self.species.strip()))
+                or self.source_field not in ("combat_guidance", "SpecialAttacksFeatures")
+                or (not self.narrative.strip() and self.source_field != "SpecialAttacksFeatures")):
             raise ModifierError("Incomplete pinned combat guidance")
         if self.source_status == "Approved":
             if self.test_only:
@@ -311,7 +313,7 @@ class ModifierContext:
         if (type(self.actor_roles) is not tuple or
                 len({name for name, _ in self.actor_roles}) != len(self.actor_roles)
                 or any(not isinstance(n, str) or not _ID.fullmatch(n)
-                       or not isinstance(role, str) or not _ID.fullmatch(role)
+                       or not isinstance(role, str) or not role.strip() or len(role) > 160
                        for n, role in self.actor_roles)):
             raise ModifierError("Missing or duplicate actor roles")
         if (type(self.bundles) is not tuple or not self.bundles or

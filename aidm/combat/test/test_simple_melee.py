@@ -1,0 +1,77 @@
+"""Focused offline contract tests. Not evidence of genuine reasoning."""
+from dataclasses import replace
+import json
+import pytest
+from braider import FakeModelRuntime, ModelTarget
+from aidm.combat.fixtures import canonical_three_vs_three
+from aidm.combat.modifiers import ModelModifierAgent, ModifierContext, RuleBundle, ModifierError, ModifierRetriesExhausted, validate_modifier_decision
+from aidm.combat.simple_melee import MELEE_SCHEMA, MELEE_PROMPT, melee_input, parse_melee
+from aidm.combat.live_policy import OpenAIResponsesPolicy
+
+
+def context():
+    d=canonical_three_vs_three().encounter
+    actor=d.opposing_forces[0].side.members[0]
+    target=d.party.members[0]
+    b=RuleBundle(actor.source_ref,"test-v1","Fictional combat rule only.",
+        (actor.encounter_actor_id,),general_description="DO NOT SEND GENERAL",
+        special_encounter_features="DO NOT SEND ENCOUNTER",species="Fictional species",
+        source_field="SpecialAttacksFeatures")
+    return ModifierContext("event1","MELEE_ATTACK",actor.encounter_actor_id,
+        target.encounter_actor_id,actor.group_id,d.encounter_id,0,"test-profile",
+        (), (b,),((actor.encounter_actor_id,"leader"),),scene_narrative="Verified scene",
+        attacker=actor,target=target)
+
+
+def reply(ctx, duration="ACTION"):
+    def item(n,reason):
+        return {"amount":n,"source_id":ctx.bundles[0].source_id,"reason":reason,"duration":duration}
+    return {"status":"OK","reason":"Independent effects","hit_modifiers":[item(-1,"Light")],
+            "damage_modifiers":[item(1,"Role")]}
+
+
+def test_api_strict_schema_and_separated_sources():
+    c=context()
+    captured=[]
+    def transport(body,key,timeout):
+        captured.append(json.loads(body))
+        return {"status":"completed","output":[{"type":"message","content":[
+            {"type":"output_text","text":json.dumps(reply(c))}]}]}
+    policy=OpenAIResponsesPolicy(api_key="fake",model="fixture",transport=transport)
+    result=ModelModifierAgent.from_live_policy(policy,max_attempts=1).interpret(c)
+    body=captured[0]
+    assert body["instructions"]==MELEE_PROMPT
+    assert body["text"]["format"]=={"type":"json_schema","name":"melee_modifiers",
+                                    "strict":True,"schema":MELEE_SCHEMA}
+    data=json.loads(body["input"])
+    assert data["attacker"]["role"]=="leader" and data["attacker"]["species"]=="Fictional species"
+    assert "DO NOT SEND" not in body["input"]
+    assert data["authoritative_rules"][0]["rules"]=="Fictional combat rule only."
+    assert result.total("MELEE_TO_HIT")==-1 and result.total("MELEE_DAMAGE")==1
+    assert validate_modifier_decision(result)==result
+
+
+@pytest.mark.parametrize("mutation",["extra","missing","boolean","foreign","duplicate","persistent","baseline","ruling"])
+def test_python_rejects_invalid_proposals(mutation):
+    c=context(); raw=reply(c); item=raw["hit_modifiers"][0]
+    if mutation=="extra": item["effect_id"]="forged"
+    elif mutation=="missing": del item["reason"]
+    elif mutation=="boolean": item["amount"]=True
+    elif mutation=="foreign": item["source_id"]="unknown"
+    elif mutation=="duplicate": raw["hit_modifiers"].append(dict(item))
+    elif mutation=="persistent": item["duration"]="ROUND"
+    elif mutation=="baseline": c=replace(c,baseline_modifiers=(("MELEE_TO_HIT",1,item["source_id"]),))
+    elif mutation=="ruling": raw["status"]="NEEDS_RULING"
+    with pytest.raises(ModifierError): parse_melee(json.dumps(raw),c)
+
+
+@pytest.mark.parametrize("limit",[1,3,10,12])
+def test_bounded_failures_warn_every_time(limit):
+    c=context()
+    runtime=FakeModelRuntime(json.dumps(reply(c,"COMBAT")))
+    agent=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","fixture"),max_attempts=limit)
+    warnings=[]
+    with pytest.raises(ModifierRetriesExhausted) as exc:
+        agent.interpret(c,on_failed_attempt=lambda *args:warnings.append(args))
+    assert exc.value.attempts==limit and len(runtime.calls)==len(warnings)==limit
+    assert [w[1] for w in warnings]==list(range(1,limit+1))

@@ -75,14 +75,15 @@ def test_mock_precombat_encounter_passes_unmodified_full_narratives_to_model():
     assert context.bundles[0].general_description.startswith(ORC_NARRATIVE)
     assert context.bundles[0].special_encounter_features.startswith("These creatures")
     assert context.bundles[0].combat_guidance==ORC_GUIDANCE
-    assert "ordinary member" in context.bundles[0].general_description
+    assert "ordinary member" not in context.bundles[0].general_description
+    assert dict(context.actor_roles)["orc-01"]=="an ordinary member of a small group"
     model=FakeModelRuntime('{"status":"NO_MODIFIER","reason":"No roll here.","effects":[]}')
     interpreter=LegacyFixtureModifierAgent(runtime=model,
                                    model_target=ModelTarget("fake","scripted"))
     interpreter.interpret(context)
     task=json.loads(model.calls[0]["approved_context"][ContextItem.TASK_CONTEXT])
-    assert task["combat_rule_bundles"][0]["general_description"]==(
-        ORC_NARRATIVE+"\nCurrent combatant role: an ordinary member of a small group")
+    assert task["combat_rule_bundles"][0]["general_description"]==ORC_NARRATIVE
+    assert task["actor_roles"]["orc-01"]=="an ordinary member of a small group"
     assert task["combat_rule_bundles"][0]["special_encounter_features"].startswith(
         "These creatures")
     assert task["scene_narrative"]==context.scene_narrative
