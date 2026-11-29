@@ -22,6 +22,7 @@ from aidm.combat.mock_modifier_handoff import (
     MockEncounterActorNarrative, MockEncounterNarrativeHandoff,
 )
 from aidm.combat.modifiers import ModelModifierAgent, ModifierError
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
 
 
@@ -112,13 +113,14 @@ def test_actual_legal_melee_uses_narrative_model_no_named_sunlight_predicate():
     e=CombatEngine(d,surprise=SurpriseResult(
         SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","mock-source",p.profile_id),
         roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,
-        session_id="narrative-melee",modifier_policy=agent,
-        modifier_context_factory=handoff)
+        session_id="narrative-melee",modifier_required=True)
+    resolver=CombatAgentModifierResolver(agent,context_factory=handoff)
     pending=e.next_decision()
     assert pending.actor_id=="orc-01"
-    response=e.submit(CombatCommand("narrative-melee-1",e.session_id,
-                                    pending.actor_id,pending.version,pending.token,
-                                    "ATTACK_MELEE","alho"))
+    command=CombatCommand("narrative-melee-1",e.session_id,
+                          pending.actor_id,pending.version,pending.token,
+                          "ATTACK_MELEE","alho")
+    response=e.submit(replace(command,modifier_decision=resolver.for_attack(command,e)))
     assert response["kind"]=="ATTACK_MELEE"
     details=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1]
     assert details["modifier_interpretation"]["special_hit"]==-1
