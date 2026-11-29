@@ -510,7 +510,7 @@ def test_two_rounds_can_resolve_supported_actions_with_independent_side_turns():
     assert e.version==9 and src.cursor==14
     assert len(events(e,"SIDE_INITIATIVE"))==2
     assert len(events(e,"ENCOUNTER_TERMINAL"))==1
-    assert len(events(e,"MORALE_TRIGGER"))==2 # first death and half unavailable only
+    assert not events(e,"MORALE_CHECK") and not events(e,"MORALE_TRIGGER") # optional rule disabled
     assert e.player_view()["outcome"]=="PARTY_VICTORY"
     assert all(x["status"] in ("SCENARIO_RULE_DISABLED","STATIONARY_SCENARIO","READY_MELEE")
                for x in (entry.details for entry in events(e,"PHASE_CHECKPOINT")))
