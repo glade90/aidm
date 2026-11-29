@@ -165,7 +165,8 @@ def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt(lim
     monkeypatch.setenv("AIDM_MODIFIER_MAX_ATTEMPTS", str(limit))
     rule="An enchanted crest grants +1 to its bearer's melee Hit roll."
     bad=proposal(effect(request_context(),scope="ACTION",effect_id="bad"))
-    policy,runtime=_model(*([bad]*limit))
+    runtime=SequencedModel(*([bad]*limit))
+    policy=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","scripted"))
     sources=[]
     def dice_factory():
         dice=FixedRollSource(WIN_FACES)
