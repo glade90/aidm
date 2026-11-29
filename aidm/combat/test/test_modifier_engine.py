@@ -224,3 +224,97 @@ def test_morale_disabled_existing_engine_has_no_modifier_model_call():
         dice=canonical_dice_kit(d),profile=p,session_id="unchanged-3v3")
     assert e.next_decision() is not None
     assert all(x.kind!="MELEE_RESOLVED" for x in e.journal())
+
+
+class QueueRuntime:
+    def __init__(self,*responses):
+        self.responses=list(responses)
+        self.calls=[]
+    def invoke(self, *, model_target, instructions, input_text, approved_context):
+        self.calls.append((input_text,dict(approved_context)))
+        assert self.responses, "unexpected extra model query"
+        return self.responses.pop(0)
+
+
+def test_daylight_toggle_between_two_orc_attacks_reinterprets_each_action():
+    sid="Rules.Monster.ORC.v04"
+    daylight={"enabled":True}
+    texts=(
+        json_model(contribution("MELEE_TO_HIT",-1,sid,
+                   "has -1 to its Hit roll in daylight",
+                   ["FULL_DAYLIGHT"],"light")),
+        json_model(status="NO_MODIFIER",reason="After nightfall no full daylight."),
+    )
+    fake=QueueRuntime(*texts)
+    agent=ModelModifierAgent(runtime=fake,
+                            model_target=ModelTarget("fake-provider","synthetic"))
+    d=canonical_three_vs_three().encounter
+    target=replace(d.party.side.members[0],armor_class_source=9)
+    d=replace(d,party=replace(d.party,side=replace(
+        d.party.side,members=(target,*d.party.side.members[1:]))))
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                  fixture_loadout_confirmed=True)
+    source=FixedRollSource([1,6,10,10,3])
+    bundle=RuleBundle(sid,"2026-11-21",ORC_RULE,
+                      ("orc-01","orc-02"),"SourceChecked",True)
+    def facts(command,e):
+        return ModifierContext(
+            command.command_id,"MELEE_ATTACK",command.actor_id,
+            command.target_id,"orc-group-01",d.encounter_id,e.version,
+            e.profile.profile_id,(("FULL_DAYLIGHT",daylight["enabled"]),),
+            (bundle,),((command.actor_id,"ordinary"),))
+    e=CombatEngine(
+        d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
+                                  "ENCOUNTER_AGENT","source",p.profile_id),
+        roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,
+        session_id="two-actions",modifier_policy=agent,
+        modifier_context_factory=facts)
+    assert attack(e,id="orc-day-1")["hit"] is False
+    daylight["enabled"]=False  # verified new Encounter light snapshot
+    assert attack(e,id="orc-night-2")["hit"] is True
+    details=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+    assert len(details)==2
+    assert details[0]["modifier_interpretation"]["special_hit"]==-1
+    assert details[1]["modifier_interpretation"]["special_hit"]==0
+    assert details[1]["modifier_interpretation"]["fact_snapshot"]["FULL_DAYLIGHT"] is False
+    model_facts=[
+        json.loads(call[1][ContextItem.TASK_CONTEXT])["facts"]["FULL_DAYLIGHT"]
+        for call in fake.calls]
+    assert model_facts==[True,False]
+    assert source.cursor==5 and fake.responses==[]
+
+
+def test_approved_party_side_guidance_is_applied_only_to_actual_party_actor():
+    sid="Approved.Party.Cleric.Banner"
+    source=FixedRollSource([6,1,13,4])
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                  fixture_loadout_confirmed=True)
+    d=canonical_three_vs_three().encounter
+    agent=ModelModifierAgent(
+        runtime=FakeModelRuntime(json_model(
+            contribution("MELEE_TO_HIT",1,sid,
+                         "gains +1 to the Hit roll",
+                         ["BLESSED_STANDARD_CARRIED"],"banner"))),
+        model_target=ModelTarget("fake-provider","synthetic"))
+    def facts(command,engine):
+        return ModifierContext(
+            command.command_id,"MELEE_ATTACK",command.actor_id,command.target_id,
+            "party-3v3",d.encounter_id,engine.version,engine.profile.profile_id,
+            (("BLESSED_STANDARD_CARRIED",True),),
+            (RuleBundle(sid,"2026-11-29",CLERIC_RULE,
+                        ("alho",),source_status="Approved"),),
+            (("alho","character"),))
+    e=CombatEngine(
+        d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
+                                  "ENCOUNTER_AGENT","source",p.profile_id),
+        roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,
+        session_id="party-source",modifier_policy=agent,
+        modifier_context_factory=facts)
+    result=attack(e,target="orc-01",id="player-rule-1")
+    assert result["hit"] is True
+    j=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1]
+    assert j["hit_roll"]["face"]==13
+    assert j["modified_hit"]==14 and j["needed_hit"]==14
+    assert j["modifier_interpretation"]["actor_id"]=="alho"
+    assert j["modifier_interpretation"]["special_hit"]==1
+    assert source.cursor==4
