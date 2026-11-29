@@ -205,27 +205,31 @@ def test_no_source_rule_no_status_and_normal_settlement_then_same_clock_handoff(
         assert runtime.bridge.reconcile_clock() == ()
 
 
-def test_hr004_first_round_terminal_counts_once_and_settles():
+@pytest.mark.parametrize("tied",[False,True])
+def test_hr004_first_round_terminal_counts_once_and_settles(tied):
     # Explicit weak-opponent synthetic fixture. One successful blow per foe.
     from aidm.combat.fixtures import canonical_three_vs_three
     fixture = canonical_three_vs_three().encounter
     force = fixture.opposing_forces[0]
     weak = tuple(replace(a,hp_current=1,hp_max=1) for a in force.side.members)
     definition = replace(fixture,opposing_forces=(replace(force,side=replace(force.side,members=weak)),))
-    faces = (6,2,20,1,20,1,20,1)
+    faces = (6,6,20,1,20,1,20,1,1,1,1) if tied else (6,2,20,1,20,1,20,1)
     app,service,runtimes,clock,_,dice,_,_ = make_app(faces=faces,prototype=definition)
+    target = "orc-02" if tied else "orc-01"
     with TestClient(app) as client:
         first = start(client)["combat"]
-        v1 = act(client,first,"Orc 1",action_id="terminal-first-hit")["combat"]
+        v1 = act(client,first,target,action_id="terminal-first-hit")["combat"]
         done = act(client,v1,"Orc 3",action_id="terminal-first-finish")
         assert done["status"] == "COMPLETED", done
         assert clock.read_clock().elapsed_game_seconds == 600
         assert [r.delta_seconds for r in clock.snapshot().receipts] == [10,590]
         assert clock.snapshot().encounters[0].round_ids == (1,)
         runtime = runtimes[0]
-        assert runtime.conditions.get_active("orc-01").instances[0].status is ConditionStatus.EXPIRED
+        assert runtime.conditions.get_active(target).instances[0].status is ConditionStatus.EXPIRED
         engine = service._sessions["s1"].engine
         events = engine.journal()
+        if tied:
+            assert next(e.seq for e in events if e.kind=="SIMULTANEOUS_EXCHANGE_COMMITTED") < next(e.seq for e in events if e.kind=="TERMINAL_ROUND_ACCOUNTED")
         accounted = [e for e in events if e.kind=="TERMINAL_ROUND_ACCOUNTED"]
         assert len(accounted)==1 and accounted[0].details["house_rule_ref"]=="HR-004-v1.0"
         assert not [e for e in events if e.kind=="ROUND_COMPLETED"]
@@ -234,7 +238,10 @@ def test_hr004_first_round_terminal_counts_once_and_settles():
         log(client,done["combat"])
         assert clock.snapshot()==before
         assert runtime.after_clock_event(accounted[0]) == (None,None)
+        terminal = next(e for e in events if e.kind=="ENCOUNTER_TERMINAL")
+        assert runtime.after_clock_event(terminal) == (None,None)
         assert clock.snapshot()==before
+        assert dice.cursor == len(faces)
 
 
 def test_tied_initiative_effect_only_after_batch_commit():
