@@ -175,3 +175,17 @@ def test_no_implicit_new_model_modifier_when_source_is_silent():
     decision=propose(c)
     assert decision.status=="NO_MODIFIER"
     assert ModifierLedger().prepare(decision).effects==()
+
+
+def test_fabricated_typed_object_is_rejected_without_model_parser():
+    from aidm.combat.modifiers import (
+        ModifierContribution, ModifierDecision, validate_modifier_decision,
+    )
+    c=context()
+    forged=ModifierContribution(
+        "MELEE_DAMAGE",5,c.bundles[0].source_id,
+        "This quotation was never in the trusted narrative",
+        (),"slot")
+    with pytest.raises(ModifierError):
+        validate_modifier_decision(ModifierDecision(
+            c,"APPLY","A fabricated but structurally typed decision.",(forged,)))
