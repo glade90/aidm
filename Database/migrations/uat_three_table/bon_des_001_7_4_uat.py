@@ -127,10 +127,11 @@ def u02():
     return "Same ordinary Goblin across three rounds daylight/torchlight/daylight: miss, hit for2, miss; -1/0/-1."
 def u03():
     # Mocked verified source event is the contract, not automatic death production.
-    e,s,state,auth=make([6,1,19,4,3,4],foe_hp=1,morale=True,ledger=True)
-    ordinary=custom("alho","BON.party.normal","No special combat modifier; ordinary baseline rules.",True)
-    normal=resolver([ordinary],DARK)
+    e,s,state,auth=make([6,1,19,4,18,1,3,4],foe_hp=8,morale=True,ledger=True)
+    normal=resolver([custom(actor,"BON.party.normal."+actor,"No special combat modifier; ordinary baseline rules.",True) for actor in ("alho","evro")],DARK)
     attack(e,normal,"orc-01","alho")
+    ck(e.snapshot()["hp"]["orc-01"]==4,"leader initial eight HP not retained")
+    attack(e,normal,"orc-01","evro")
     ck(e.snapshot()["hp"]["orc-01"]==0 and not any(x.kind=="MORALE_CHECK" for x in e.journal()),"premature death check")
     refused(lambda:e.reconcile_verified_morale_conditions("fake-death"),CombatError)
     eid="bon-verified-leader"
@@ -153,7 +154,7 @@ def u03():
     ck(len(updates)==1 and updates[0]["new_score"]==6 and not updates[0]["check_created"],"score update")
     ck(len(j)==1 and j[0]["morale_score"]==6 and j[0]["raw_total"]==7 and not j[0]["passed"],"wrong normal check")
     e.reconcile_verified_morale_conditions(eid)
-    ck(s.cursor==6 and len([x for x in e.journal() if x.kind=="MORALE_CHECK"])==1,"replay extra roll")
+    ck(s.cursor==8 and len([x for x in e.journal() if x.kind=="MORALE_CHECK"])==1,"replay extra roll")
     print("MORALE_EVIDENCE",json.dumps({"updates":updates,"checks":j}),flush=True)
     return "Live LLM leader death ML8 to6; fixed 7 fails normal first check only; replay safe."
 def u04():
@@ -210,7 +211,11 @@ def u07():
     n=custom("orc-01","BON.ambiguous","The creature receives +2 melee damage only while the obsidian seal is intact. If whether the seal is intact is unknown, a ruling is required before attacking.")
     r=resolver([n],"The seal's condition is unknown; the combatant is about to attack.")
     d=e.next_decision();before=e.snapshot();c=cmd(e,d,"alho")
+    count=len(receipts)
     refused(lambda:r.for_attack(c,e),ModifierError)
+    ck(len(receipts)==count+1 and receipts[-1]["status"]=="completed","no complete live ambiguity response")
+    raw="\n".join(receipts[-1]["text"])
+    ck(json.loads(raw)["status"]=="NEEDS_RULING","model did not explicitly defer ambiguous rule")
     ck(s.cursor==2 and e.snapshot()==before,"ambiguous ruling mutated state")
     # Intentional invalid typed proposal, not a purported model response.
     context=MockEncounterNarrativeHandoff((n,),scene_provider=lambda e:"Seal intact.")(c,e)
@@ -262,7 +267,7 @@ for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
     n=f"{i:02d}";begin=len(receipts)
     try:
         observed=test()
-        ck(len(receipts)>begin,"no live provider receipt")
+        ck(len(receipts)>begin and all(x.get("id") and x.get("model") and x.get("status")=="completed" for x in receipts[begin:]),"missing or incomplete live provider receipt")
         results[n]={"result":"Pass","observed":observed}
     except AssertionError as exc:
         traceback.print_exc();results[n]={"result":"Fail","observed":str(exc)}
