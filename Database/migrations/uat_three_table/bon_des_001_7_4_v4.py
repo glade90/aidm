@@ -191,7 +191,21 @@ def offline():
         ck(len(rt.calls)==len(warnings)==limit and [x.details["attempt"] for x in warnings]==list(range(1,limit+1)),"warning count")
         ck(dice.cursor==2 and e.next_decision() is None and all(before[k]==after[k] for k in ("hp","version","round_index","pending_actor")),"state changed during retry")
         safe(e,[sid]);emit("PAUSE",{"attempts":limit,"warnings":[x.details for x in warnings],"status":e.status().value,"dice":dice.cursor})
-    # Existing source-matched deterministic morale/regression tests are reused separately.
+    # First failure recovery through the same v4 engine boundary, no provider call.
+    e,dice=setup(orc,"ordinary",(1,6,18,3));c=command(e,"alho");before=e.snapshot()
+    class Queue:
+        def __init__(self):self.calls=[]
+        def invoke(self,**kw):
+            self.calls.append(kw)
+            return "{}" if len(self.calls)==1 else json.dumps(valid)
+    q=Queue()
+    rr=CombatAgentModifierResolver(ModelModifierAgent(runtime=q,model_target=ModelTarget("fake","bon"),max_attempts=2),context_factory=h)
+    decision=rr.for_attack(c,e)
+    ck(e.snapshot()==before and dice.cursor==2 and len(q.calls)==2,"retry recovery changed state")
+    ck(len([x for x in e.journal() if x.kind=="MODIFIER_LLM_ATTEMPT_WARNING"])==1,"first warning not retained")
+    result=e.submit(replace(c,modifier_decision=decision))
+    ck(result["hit"] and result["damage"]==3 and dice.cursor==4,"retry recovery failed")
+    safe(e,[sid])
     return "11 invalid proposals rejected; empty OK accepted; 1/3/10/12 warnings and hard pause with unchanged state."
 cfg=None
 calls=[]
@@ -248,6 +262,18 @@ def goblin_preflight():
     ck(ctx.bundles[0].combat_guidance==gob.special_attacks_features,"Goblin source mismatch")
     return "Actual catalogue pinned; coherent Goblin actor and explicit dice kit."
 run("goblin-preflight",goblin_preflight)
+def regression():
+    # Unchanged non-melee and HTTP regression, not genuine provider evidence.
+    tests=["aidm/combat/test/test_modifier_leadership.py",
+           "aidm/combat/test/test_morale.py",
+           "aidm/combat/test/test_combat_session.py::test_two_real_rounds_roll_math_human_handoff_and_terminal_in_browser_api",
+           "aidm/combat/test/test_simple_melee.py::test_api_strict_schema_and_separated_sources"]
+    proc=subprocess.run([sys.executable,"-m","pytest","-q",*tests],capture_output=True,text=True)
+    (out/"regression.txt").write_text(proc.stdout+"\n"+proc.stderr,encoding="utf-8")
+    print(proc.stdout,flush=True)
+    ck(proc.returncode==0,"targeted unchanged regression failed")
+    return proc.stdout.strip()
+run("unchanged-morale-and-browser-regression",regression)
 if args.live and all(x["result"]=="Pass" for x in results.values()):
     cfg=load_config(required_secrets=("OPENAI_API_KEY",))
     ck(cfg.live_llm and cfg.llm_model and cfg.get_secret("OPENAI_API_KEY"),"configure live model and credentials")
