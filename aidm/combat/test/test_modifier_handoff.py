@@ -128,6 +128,10 @@ def test_actual_legal_melee_uses_narrative_model_no_named_sunlight_predicate():
     task=json.loads(runtime.calls[0]["approved_context"][ContextItem.TASK_CONTEXT])
     assert task["scene_narrative"].startswith("It is an outdoor fight")
     assert "FULL_DAYLIGHT" not in task["facts"]
+    assert {x["operation"] for x in task["already_applied_deterministic_modifiers"]} == {
+        "MELEE_TO_HIT","MELEE_DAMAGE"}
+    assert all(x["amount"] == 0 for x in
+               task["already_applied_deterministic_modifiers"])
 
 
 def test_mock_handoff_supports_any_unknown_creature_and_player_without_new_rules():
