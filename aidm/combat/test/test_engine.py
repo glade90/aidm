@@ -755,3 +755,43 @@ def test_tied_initiative_defers_morale_until_single_aggregate_hp_commit():
     assert len(events(e,"MORALE_CHECK"))==1
     assert len(events(e,"ESCAPED"))==1
     assert e.outcome=="PARTY_VICTORY" and src.cursor==8
+
+
+def test_combat_retainer_danger_remains_mocked_but_quarter_hp_second_check_runs():
+    from aidm.combat.morale import MoraleSubject, MoraleSubjectType
+    d=scene()
+    players=tuple(
+        replace(a,origin=Origin.NPC,source_ref="owner.retainer.evro")
+        if a.encounter_actor_id=="evro" else a
+        for a in d.party.side.members
+    )
+    d=replace(d,party=replace(d.party,side=replace(d.party.side,members=players)))
+    retainer=MoraleSubject("retainer-evro",MoraleSubjectType.RETAINER,
+                          ("evro",),8,"owner.employer.cha.morale.sourced")
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                  fixture_loadout_confirmed=True,morale_enabled=True)
+    surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT",
+                            "verified-surprise",p.profile_id)
+    source=FixedRollSource([2,6,19,6,6,6])
+    e=CombatEngine(d,surprise=surprise,roller=DiceRoller(source),
+                   dice=canonical_dice_kit(d),profile=p,session_id="retainer-demo",
+                   morale_subjects=(retainer,))
+    advisory=e.inspect_retainer_danger_order("danger-order-001","retainer-evro")
+    assert advisory["predicate_source"]=="MOCKED_FALSE"
+    assert advisory["first_check_consumed"] is False
+    assert source.cursor==0
+    dec=e.next_decision()
+    assert dec.actor_id=="orc-01"  # monster side wins initiative
+    e.submit(CombatCommand("orc-hits-retainer",e.session_id,dec.actor_id,
+                           dec.version,dec.token,"ATTACK_MELEE","evro"))
+    assert e.snapshot()["hp"]["evro"]==2
+    c=events(e,"MORALE_CHECK")
+    assert len(c)==1 and c[0].details["subject_type"]=="RETAINER"
+    assert c[0].details["trigger_id"]=="QUARTER_HP"
+    assert c[0].details["check_number"]==2 and not c[0].details["passed"]
+    assert len(events(e,"RETAINER_DANGER_PREDICATE"))==1
+    assert e.snapshot()["morale_escaped_actor_ids"]==["evro"]
+    assert source.cursor==6
+    following=e.next_decision()
+    assert following.actor_id=="orc-02"
+    assert "evro" not in following.allowed_targets
