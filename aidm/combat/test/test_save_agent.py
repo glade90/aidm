@@ -149,3 +149,16 @@ def test_no_save_requires_approved_source_and_no_request():
     with pytest.raises(SaveError,match="approved source"):
         resolve(agent.create_save_resolver(engine))
     assert source.cursor==0
+
+def test_injected_policy_exception_is_redacted_and_not_retried():
+    engine,source=make_engine([12])
+    class Broken:
+        def propose_saving_throw(self,context):
+            raise RuntimeError("private diagnostic")
+    resolver=CombatSaveResolver(engine,Broken())
+    with pytest.raises(SaveError,match="interpretation unavailable") as exc:
+        resolve(resolver)
+    assert "private diagnostic" not in str(exc.value)
+    with pytest.raises(SaveError,match="investigation"):
+        resolve(resolver)
+    assert source.cursor==0

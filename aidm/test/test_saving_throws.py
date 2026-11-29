@@ -29,7 +29,7 @@ def test_normal_man_conflicting_spell_value_is_not_guessed():
         lookup_save("NM",C.RODS_STAVES_SPELLS)
 
 
-@pytest.mark.parametrize("ref", [None,"","HD2","F0","F13","C5","MU6","D4","E4","H4","T5","F1 or F2"])
+@pytest.mark.parametrize("ref", [None,"","HD2","F0","F13","C5","MU6","D4","E4","H4","T5","F1 or F2","F-1","F1-1","F+1","F01","F.1.1","HD1","OWNER.SAVEF-1"])
 def test_unsupported_profiles(ref):
     with pytest.raises(SaveError):
         lookup_save(ref,C.DEATH_RAY_POISON)

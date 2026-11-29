@@ -71,17 +71,22 @@ def normalize_save_profile(ref: str) -> SaveProfile:
     _label(ref, "save profile")
     # Existing catalogue F1/T1/NM; owner.SaveF1 and human.fighter.1 fixture
     # notation. Never derive save level from hit dice.
-    compact = re.sub(r"[ ._-]", "", ref.strip().upper())
-    if compact.startswith("OWNERSAVE"):
-        compact = compact[len("OWNERSAVE"):]
-    if compact.startswith("HUMAN"):
-        compact = compact[len("HUMAN"):]
-    if compact in ("NM", "NORMALMAN"):
+    value = ref.strip().upper()
+    if value.startswith("OWNER.SAVE"):
+        value = value[len("OWNER.SAVE"):]
+    if value.startswith("HUMAN."):
+        value = value[len("HUMAN."):]
+    if value in ("NM", "NORMAL MAN", "NORMAL_MAN", "NORMAL.MAN", "NORMALMAN"):
         return SaveProfile("NORMAL_MAN", 0, ref)
-    match = re.fullmatch(r"([A-Z]+)([1-9][0-9]?)", compact)
-    if match is None or match[1] not in _CLASSES:
+    # Only explicit aliases and a positive level. Never strip a sign or a
+    # monster HD modifier: F-1/F1-1 must not silently become F1/F11.
+    match = re.fullmatch(r"([A-Z]+(?:[-_ .][A-Z]+)?)[ .]?([1-9][0-9]?)", value)
+    if match is None:
         raise SaveError("Unsupported or missing save profile")
-    return SaveProfile(_CLASSES[match[1]], int(match[2]), ref)
+    name = re.sub(r"[-_ .]", "", match[1])
+    if name not in _CLASSES:
+        raise SaveError("Unsupported or missing save profile")
+    return SaveProfile(_CLASSES[name], int(match[2]), ref)
 
 
 @dataclass(frozen=True, slots=True)

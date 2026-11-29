@@ -212,7 +212,12 @@ class CombatSaveResolver:
                     raise SaveError("Saving throw needs investigation")
                 return self._results[key]
             self._attempts[key] = context
-            decision = self._policy.propose_saving_throw(context)
+            try:
+                decision = self._policy.propose_saving_throw(context)
+            except SaveError:
+                raise
+            except Exception:
+                raise SaveError("Saving throw interpretation unavailable") from None
             if (not isinstance(decision, SaveDecision) or decision.context != context
                     or decision.status not in ("SAVE", "NO_SAVE", "NEEDS_RULING")
                     or decision.status == "NEEDS_RULING"):
