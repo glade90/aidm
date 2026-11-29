@@ -30,7 +30,7 @@ class FakeLogger:
 
 # Round 1: party 6-2, Alho holds, Evro d20=12/d8=5 kills orc-01,
 # two orcs miss with d20=1. Round 2: party 6-2,
-# Alho d20=17/flail d6=4 kills orc-02,
+# Alho d20=17/flail d8=4 kills orc-02,
 # Evro d20=12/d8=3 kills orc-03. Exactly two actual rounds.
 WIN_FACES = (6, 2, 12, 5, 1, 1, 6, 2, 17, 4, 12, 3)
 

@@ -39,10 +39,10 @@ def equipment(item,label):
 
 
 def setup():
-    # Explicit mock alternative to unresolved flail damage; not owner approval.
-    party={"review_ref":"mock.party.review","house_rule_overlays":[],"actors":{}}
+    # Owner-approved HR-002 flail; the remaining review receipts are MOCKS.
+    party={"review_ref":"mock.party.review","house_rule_overlays":["HR-WEAPON-FLAIL-001"],"actors":{}}
     for ident,weapon,ac,sides,extra in (
-        ("alho",equipment("shortsword","Short sword"),3,6,[]),
+        ("alho",equipment("flail","Flail"),3,8,[]),
         ("evro",equipment("longsword","Longsword"),2,8,[equipment("ordinary-shield","Shield")]),
         ("sho-rembo",equipment("handaxe","Handaxe"),1,6,[equipment("plus-one-shield","+1 shield")])):
         party["actors"][ident]={"equipment":[weapon,equipment("plate","Plate mail"),*extra],
@@ -107,7 +107,7 @@ def test_party_review_fails_closed(fault):
     reader,config=setup()
     a=config["party"]["actors"]["alho"]
     if fault=="ac": a["expected_ac"]=6
-    elif fault=="damage": a["weapon_damage_sides"]=8
+    elif fault=="damage": a["weapon_damage_sides"]=6
     elif fault=="no_receipt": config["party"]["review_ref"]=None
     elif fault=="missing_armour": a["equipment"].pop()
     else: a["guidance"]=""

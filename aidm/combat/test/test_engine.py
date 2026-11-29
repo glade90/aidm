@@ -303,7 +303,7 @@ def test_flail_owner_house_rule_only_when_explicit_overlay(with_overlay):
         assert result["damage"]==4 and result["hit"]
         detail=events(engine,"MELEE_RESOLVED")[0].details
         assert detail["weapon_rule_ref"]==FLAIL_RULE
-        assert detail["weapon_rule_version"]=="1.0"
+        assert detail["weapon_rule_version"]=="1.1"
         assert detail["damage_roll"]["face"]==4
         assert engine.snapshot()["hp"]["orc-01"]==2
         assert src.cursor==4
@@ -317,7 +317,7 @@ def test_flail_owner_house_rule_only_when_explicit_overlay(with_overlay):
 def test_unapproved_flail_no_extra_special_reach_or_armor_piercing():
     p=PrototypeReferenceProvider()
     w=p.weapon("flail",RuleProfile(house_rule_overlays=(FLAIL_RULE,)))
-    assert w.sides==6 and w.rule_id==FLAIL_RULE and w.origin=="OWNER_APPROVED_HOUSE_RULE"
+    assert w.sides==8 and w.rule_id==FLAIL_RULE and w.origin=="OWNER_APPROVED_HOUSE_RULE"
     assert not hasattr(w,"reach") and not hasattr(w,"knockdown")
 
 
@@ -796,3 +796,16 @@ def test_combat_retainer_danger_remains_mocked_but_quarter_hp_second_check_runs(
     following=e.next_decision()
     assert following.actor_id=="orc-02"
     assert "evro" not in following.allowed_targets
+
+
+@pytest.mark.parametrize("face",[7,8])
+def test_hr002_flail_accepts_upper_d8_faces_in_real_combat(face):
+    engine,src=make_engine([6,2,16,face])
+    _,result=act(engine,"ATTACK_MELEE","orc-01")
+    assert result["hit"] and result["damage"]==face
+    detail=events(engine,"MELEE_RESOLVED")[0].details
+    assert detail["weapon_rule_ref"]==FLAIL_RULE
+    assert detail["weapon_rule_version"]=="1.1"
+    assert detail["damage_roll"]["face"]==face
+    assert engine.snapshot()["hp"]["orc-01"]==0
+    assert src.cursor==4
