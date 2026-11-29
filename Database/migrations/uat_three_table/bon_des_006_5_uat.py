@@ -135,8 +135,9 @@ def safe(reply):
     s=json.dumps(reply)
     for secret in ("BON.synthetic.verified-rule","BON.synthetic.profile","private_original_player_text","private_source_rule_ref","expiry_at_game_seconds"):
         ck(secret not in s,"private field leaked "+secret)
-FACES=(6,2,20,1,1,20,1,1,1,6,2,1,1,1,1,6,2)
-PLANS={(1,"alho"):("ASLEEP",10),(1,"orc-01"):("POISONED",20)}
+# R1: Orc1 asleep, skipped; Orc2 hits Evro, Orc3 misses. R2: all 3 awake.
+FACES=(6,2,20,1,1,20,1,1,6,2,1,1,1,1,6,2)
+PLANS={(1,"alho"):("ASLEEP",10),(1,"orc-02"):("POISONED",20)}
 def integrated(agent=None):
     app,svc,rts,c,a,dice,rules,offline=app_setup(FACES,PLANS,agent=agent)
     with TestClient(app) as client:
@@ -148,7 +149,10 @@ def integrated(agent=None):
         ck("Orc 1 gains ASLEEP status" in r["message"],"missing safe monster narration");safe(r)
         r2=action(client,r["combat"],"HOLD","bon-r1")
         ck(r2["combat"]["current_round"]==2 and c.read_clock().elapsed_game_seconds==10,"round-one clock")
+        audit(svc,c,rt)
         ck(not active(rt.conditions,"orc-01") and active(rt.conditions,"evro")=={"POISONED"},"wrong independent PC/monster transition")
+        ck(engine.snapshot()["hp"]["evro"]==7 and dice.cursor==10,"unexpected PC HP or round-one dice cursor")
+        ck({(f.source_actor_id,f.actor_id,f.condition_code) for f in rules.verified}=={("alho","orc-01","ASLEEP"),("orc-02","evro","POISONED")},"wrong verified actor identity")
         ck(any(x["actor_id"]=="evro" and x["conditions"]==["POISONED"] for x in r2["combat"]["party_status"]),"PC status not in browser contract")
         ck("ASLEEP status is removed" in r2["message"],"missing safe expiry");safe(r2)
         before=(c.snapshot(),rt.conditions.snapshot(),dice.cursor)
@@ -156,7 +160,7 @@ def integrated(agent=None):
         ck(before==(c.snapshot(),rt.conditions.snapshot(),dice.cursor),"log mutated state")
         r3=action(client,r2["combat"],"HOLD","bon-r2a")
         r4=action(client,r3["combat"],"HOLD","bon-r2b");safe(r4)
-        ck(c.read_clock().elapsed_game_seconds==20 and not active(rt.conditions,"evro"),"second deadline")
+        ck(c.read_clock().elapsed_game_seconds==20 and not active(rt.conditions,"evro") and dice.cursor==len(FACES),"second deadline or unexpected dice count")
         engine,j=journal(svc)
         changes=[x for x in j if x.kind=="CONDITION_TRANSITION_COMMITTED"]
         expires=[x for x in j if x.kind=="CONDITION_EXPIRY_COMMITTED"]
@@ -320,7 +324,7 @@ def u09():
     ev("live_summary",configured_model=model,requests=len(calls),condition_proposals=len(cond))
     return result+" Two completed genuine provider condition proposals; exact candidate matches; all application/expiry authority remained Python."
 mode="live" if "--live" in sys.argv else "offline"
-tests=[("09",u09)] if mode=="live" else [(f"{i:02d}",fn) for i,fn in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1)]
+tests=[("09",u09)] if mode=="live" else ([("01",u01),("02",u02)] if "--retest" in sys.argv else [(f"{i:02d}",fn) for i,fn in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1)])
 print("SOURCE",SHA,"CLEAN",mode,flush=True)
 results={}
 for n,fn in tests:
