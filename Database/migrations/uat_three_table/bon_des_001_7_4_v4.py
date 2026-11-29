@@ -274,6 +274,60 @@ def regression():
     ck(proc.returncode==0,"targeted unchanged regression failed")
     return proc.stdout.strip()
 run("unchanged-morale-and-browser-regression",regression)
+def http_privacy():
+    from fastapi.testclient import TestClient
+    from aidm.combat.session import CombatSessionService
+    from aidm.web.app import create_chat_app
+    from braider import ContextItem
+    class Logger:
+        def start(self,*a,**k):pass
+        def info(self,*a,**k):pass
+        def error(self,*a,**k):pass
+        def close(self,*a,**k):pass
+    class Scripted:
+        def __init__(self):self.calls=[]
+        def invoke(self,*,model_target,instructions,input_text,approved_context):
+            d=json.loads(approved_context[ContextItem.TASK_CONTEXT])
+            a=d["attacker"]["actor_id"];self.calls.append(a)
+            is_monster=d["attacker"]["species"] is not None
+            sid=d["authoritative_rules"][0]["source_id"]
+            return json.dumps({"status":"OK","reason":"BON_PRIVATE_DIAGNOSTIC","hit_modifiers":[
+                {"amount":-1 if is_monster else 1,"source_id":sid,"reason":"BON_PRIVATE_DIAGNOSTIC","duration":"ACTION"}],"damage_modifiers":[]})
+    rt=Scripted()
+    d=fixture_for(orc,"ordinary")
+    # For this HTTP regression preserve the owner-authored canonical dice IDs.
+    h=CatalogueMeleeHandoff(snapshots={a.encounter_actor_id:orc for a in d.opposing_forces[0].side.members},
+        roles={a.encounter_actor_id:"ordinary" for a in d.opposing_forces[0].side.members},
+        scene_provider=lambda e:"Direct full daylight.",facts_provider=lambda e:(("FULL_DAYLIGHT",True),))
+    def ctx(c,e):
+        return h(c,e) if c.actor_id in ("orc-01","orc-02","orc-03") else player_context(c,e)
+    svc=CombatSessionService(roll_source_factory=lambda:FixedRollSource([6,2,13,1,12,1,1,1,1,1,1,1,1,1]),
+        prototype_encounter=d,modifier_policy=ModelModifierAgent(runtime=rt,model_target=ModelTarget("fake","bon"),max_attempts=1),
+        modifier_context_factory=ctx)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"},dotenv_path="/unavailable/env"),logger=Logger(),combat_session_handler=svc)
+    def send(c,p):
+        resp=c.post("/api/turn",json=p);ck(resp.status_code==200,"HTTP failure")
+        data=resp.json();dump=json.dumps(data)
+        for private in (monster_source_id(orc),"BON.synthetic.standard","BON_PRIVATE_DIAGNOSTIC","modifier_interpretation","authoritative_rules"):
+            ck(private not in dump,"private HTTP leak")
+        return data
+    def act(c,v,text,aid):
+        a=v["next_decision"]
+        return send(c,{"message":text,"session_id":"bon","correlation_id":"corr-"+aid,"combat":{"kind":"ACTION","encounter_id":v["encounter_id"],"actor_id":a["actor_id"],"decision_token":a["decision_token"],"expected_encounter_version":v["state_version"],"client_action_id":aid,"log_since_sequence":v["log_next_cursor"]}})
+    with TestClient(app) as c:
+        first=send(c,{"session_id":"bon","correlation_id":"start","combat":{"kind":"START"}})
+        r=act(c,first["combat"],"attack orc 1","bon-a")
+        ck(r["status"]=="NEEDS_PLAYER_INPUT","first action did not resolve")
+        r=act(c,r["combat"],"HOLD","bon-b")
+        e=svc._sessions["bon"].engine
+        j=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+        ck(any(x.actor_id=="alho" and x.details["modifier_interpretation"]["special_hit"]==1 for x in j),"party path absent")
+        ck(any(x.actor_id.startswith("orc-") and x.details["modifier_interpretation"]["special_hit"]==-1 for x in j),"creature path absent")
+        ck(all(x.details["modifier_interpretation"]["contract"]=="melee-v4" for x in j),"wrong HTTP contract")
+        send(c,{"session_id":"bon","combat":{"kind":"VIEW_LOG","encounter_id":r["combat"]["encounter_id"],"log_since_sequence":0}})
+        emit("HTTP_PRIVACY",{"scripted":True,"calls":rt.calls,"public_response":r,"committed":[x.details for x in j]})
+    return "Actual HTTP session and player-safe log; real catalogue, scripted v4 proposals for both sides; private reasons and rules suppressed."
+run("v4-http-privacy",http_privacy)
 if args.live and all(x["result"]=="Pass" for x in results.values()):
     cfg=load_config(required_secrets=("OPENAI_API_KEY",))
     ck(cfg.live_llm and cfg.llm_model and cfg.get_secret("OPENAI_API_KEY"),"configure live model and credentials")
