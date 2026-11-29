@@ -529,7 +529,7 @@ def test_unavailable_dice_produces_no_fake_HP_or_success():
 def test_malformed_damage_die_descriptor_prevented_before_attack_roll():
     d=scene();kit=canonical_dice_kit(d)
     from aidm.combat.dice import Die
-    badkit=DiceKit(kit.initiative,kit.attack,{**kit.damage,"alho":Die("incorrect-die",8,"blue")})
+    badkit=DiceKit(kit.initiative,kit.attack,{**kit.damage,"alho":Die("incorrect-die",6,"blue")})
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True)
     src=FixedRollSource([6,2,18,4])
     e=CombatEngine(d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","ev-1",p.profile_id),
