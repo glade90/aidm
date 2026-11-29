@@ -75,3 +75,42 @@ def test_bounded_failures_warn_every_time(limit):
         agent.interpret(c,on_failed_attempt=lambda *args:warnings.append(args))
     assert exc.value.attempts==limit and len(runtime.calls)==len(warnings)==limit
     assert [w[1] for w in warnings]==list(range(1,limit+1))
+
+
+def test_new_melee_contract_commits_through_engine_and_preserves_pending_during_retry():
+    from aidm.combat.dice import DiceRoller, FixedRollSource
+    from aidm.combat.engine import CombatEngine, CombatCommand, SurpriseResult, SurpriseKind, canonical_dice_kit
+    from aidm.combat.modifier_agent import CombatAgentModifierResolver
+    from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
+    from aidm.combat.test.test_modifier_contract_uat import SequencedModel
+    c=context()
+    d=canonical_three_vs_three().encounter
+    target=replace(d.party.side.members[0],armor_class_source=9)
+    d=replace(d,party=replace(d.party,side=replace(d.party.side,members=(target,*d.party.side.members[1:]))))
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True)
+    dice=FixedRollSource((1,6,18,3))
+    engine=CombatEngine(d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
+        "ENCOUNTER_AGENT","test-source",p.profile_id),roller=DiceRoller(dice),
+        dice=canonical_dice_kit(d),profile=p,session_id="simple-melee-test",modifier_required=True)
+    pending=engine.next_decision()
+    command=CombatCommand("simple-hit",engine.session_id,pending.actor_id,pending.version,
+                          pending.token,"ATTACK_MELEE",target.encounter_actor_id)
+    runtime=SequencedModel("{}",json.dumps(reply(c)))
+    agent=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","fixture"),max_attempts=2)
+    def trusted(command,engine):
+        return replace(c,event_id=command.command_id,encounter_id=engine.definition.encounter_id,
+            state_version=engine.version,rules_profile_ref=engine.profile.profile_id,
+            attacker=None,target=None)
+    resolver=CombatAgentModifierResolver(agent,context_factory=trusted)
+    before=engine.snapshot()
+    decision=resolver.for_attack(command,engine)
+    assert engine.snapshot()==before and dice.cursor==2
+    assert len(runtime.calls)==2
+    assert len([e for e in engine.journal() if e.kind=="MODIFIER_LLM_ATTEMPT_WARNING"])==1
+    result=engine.submit(replace(command,modifier_decision=decision))
+    assert result["hit"] and result["damage"]==4 and dice.cursor==4
+    j=next(e.details for e in engine.journal() if e.kind=="MELEE_RESOLVED")
+    assert j["modified_hit"]==17
+    assert j["modifier_interpretation"]["contract"]=="melee-v4"
+    assert j["modifier_interpretation"]["special_hit"]==-1
+    assert j["modifier_interpretation"]["special_damage"]==1

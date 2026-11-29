@@ -167,8 +167,10 @@ def main():
         try:
             passed.append(run_case(snap,case,config,dest))
         except Exception as exc:
-            dest.write_text(json.dumps({"scenario":case[0],"status":"BLOCKED",
-                 "error_category":type(exc).__name__},indent=2),encoding="utf-8")
+            # Never overwrite any evidence already captured by the transport.
+            if not dest.exists():
+                dest.write_text(json.dumps({"scenario":case[0],"status":"BLOCKED",
+                    "error_category":type(exc).__name__},indent=2),encoding="utf-8")
             print(case[0]+": BLOCKED (fixture/setup)")
             passed.append(False)
         manifest["first_pass_count"]=sum(passed)
