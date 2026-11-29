@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .state import Combatant, Origin
+from .hit_chart import HitChartError, MonsterHitChart, synthetic_hit_chart
 
 FLAIL_RULE = "HR-WEAPON-FLAIL-001"
 BASE_RULES = "mentzer-basic-1983"
@@ -72,12 +73,9 @@ class ReferenceProvider(Protocol):
 class PrototypeReferenceProvider:
     """One isolated replacement seam for approved source-labelled literals.
 
-    This limited 1st-level/1-HD target relation is calibrated to the 1983
-    Mentzer Basic low-level hit chart (player sheet/printed p.36):
-    level-1 CHARACTER against AC9 needs 11, while up-to-1HD MONSTER needs 10;
-    each lower descending AC adds one to the required hit roll.
-    Other levels, bonuses, negative AC, special protections, other profiles
-    and saves are deliberately unsupported rather than extrapolated.
+    Monster attacks use a complete immutable chart selected at bootstrap.
+    The default is expressly TEST_ONLY for the synthetic harness, not live SQL.
+    Existing character, equipment and modifier rules are unchanged.
     """
 
     _weapons = {
@@ -86,7 +84,10 @@ class PrototypeReferenceProvider:
         "shortsword": WeaponRule("shortsword", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
     }
     _supported_classes = frozenset(("human.fighter.1", "halfling.1"))
-    _supported_hd = frozenset(("owner.HD1", "1"))  # exact pinned HD1, same existing band
+    def __init__(self, hit_chart: MonsterHitChart | None = None):
+        if hit_chart is not None and not isinstance(hit_chart, MonsterHitChart):
+            raise UnsupportedRule("Invalid monster attack reference")
+        self.hit_chart = hit_chart if hit_chart is not None else synthetic_hit_chart()
 
     def weapon(self, weapon_id: str, profile: RuleProfile) -> WeaponRule:
         if weapon_id == "flail":
@@ -134,18 +135,18 @@ class PrototypeReferenceProvider:
         return ac, tuple(entries)
 
     def supports_monster_hit_dice(self, hit_dice: str | None) -> bool:
-        """Current prototype capability; encounter data supplies the HD."""
-        return hit_dice in self._supported_hd
+        """Actual selected chart capability; encounter data supplies the HD."""
+        return self.hit_chart.supports(hit_dice)
 
     def attack_target(self, actor: Combatant, defender_ac: int) -> tuple[int, str]:
-        if type(defender_ac) is not int or not 0 <= defender_ac <= 9:
-            raise UnsupportedRule("This source-verified first slice supports defender AC 0..9 only")
         if actor.origin is Origin.CREATURE:
-            if not self.supports_monster_hit_dice(actor.monster_hd_ref):
-                raise UnsupportedRule("Unsupported monster hit-dice attack band")
-            rule_id = "BASIC83-MONSTER-HD1-ATTACK"
-            base_at_ac9 = 10
-        elif actor.class_level_ref in self._supported_classes:
+            try:
+                return self.hit_chart.lookup(actor.monster_hd_ref, defender_ac)
+            except HitChartError as exc:
+                raise UnsupportedRule(str(exc)) from None
+        if type(defender_ac) is not int or not 0 <= defender_ac <= 9:
+            raise UnsupportedRule("This source-verified character slice supports defender AC 0..9 only")
+        if actor.class_level_ref in self._supported_classes:
             rule_id = "BASIC83-CHARACTER-LEVEL1-ATTACK"
             base_at_ac9 = 11
         else:

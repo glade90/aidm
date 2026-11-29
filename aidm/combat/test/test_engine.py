@@ -277,9 +277,10 @@ def test_hit_table_distinguishes_source_class_level_vs_monster_hd():
     for a in (scene().party.members[0],scene().party.members[1],scene().party.members[2]):
         assert p.attack_target(a,6)==(14,"BASIC83-CHARACTER-LEVEL1-ATTACK")
     orc=scene().opposing_forces[0].side.members[0]
-    assert p.attack_target(orc,2)==(17,"BASIC83-MONSTER-HD1-ATTACK")
+    assert p.attack_target(orc,2)==(17,"BASIC83-MONSTER-HIT:2026-11-29:TEST_ONLY:B01")
     with pytest.raises(UnsupportedRule):p.attack_target(replace(orc,monster_hd_ref="owner.HD5"),1)
-    with pytest.raises(UnsupportedRule):p.attack_target(orc,-1)
+    assert p.attack_target(orc,-1)[0] == 20
+    with pytest.raises(UnsupportedRule):p.attack_target(scene().party.members[0],-1)
 
 
 def test_on_miss_damage_die_not_consumed_and_hp_unchanged():
