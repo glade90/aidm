@@ -16,9 +16,9 @@ from aidm.combat.modifiers import ModelModifierAgent, ModifierError, ModifierCon
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.mock_modifier_handoff import MockEncounterNarrativeHandoff, MockEncounterActorNarrative
 from aidm.combat.modifier_lifecycle import ModifierLedger
-from aidm.combat.engine import CombatEngine, CombatCommand, CombatError, SurpriseKind, SurpriseResult, canonical_dice_kit
+from aidm.combat.engine import DiceKit, CombatEngine, CombatCommand, CombatError, SurpriseKind, SurpriseResult, canonical_dice_kit
 from aidm.combat.fixtures import canonical_three_vs_three
-from aidm.combat.dice import DiceRoller, FixedRollSource
+from aidm.combat.dice import Die, DiceRoller, FixedRollSource
 from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
 from aidm.combat.conditions import (ConditionEventAuthority, ConditionStateService, EncounterActorIndex,
     ConditionDefinition, DEFAULT_CONDITIONS, ApplyCondition, ConditionCommand)
@@ -99,8 +99,18 @@ def make(faces,*,hd="owner.HD1",foe_hp=None,morale=False,ledger=False,modifier=T
     auth=ConditionEventAuthority() if ledger else None
     state=ConditionStateService(EncounterActorIndex(d.members),auth,clock_id="bon-mod",
         definitions=DEFAULT_CONDITIONS+(ConditionDefinition("DEAD"),)) if ledger else None
+    # The canonical factory intentionally rejects noncanonical encounter IDs.
+    # BON authors an explicit kit for the renamed test roster instead.
+    if species:
+        sides={"flail":6,"longsword":8,"handaxe":6,"shortsword":6}
+        kit=DiceKit(
+            {x.side_id:Die("bon-"+x.side_id+"-initiative",6,"white") for x in d.sides},
+            {a.encounter_actor_id:Die("bon-"+a.encounter_actor_id+"-attack",20,"gold") for a in d.members},
+            {a.encounter_actor_id:Die("bon-"+a.encounter_actor_id+"-damage",sides[a.equipped_items[0].item_ref],"red") for a in d.members},
+            morale=(Die("bon-morale-a",6,"white"),Die("bon-morale-b",6,"black")))
+    else:kit=canonical_dice_kit(d)
     e=CombatEngine(d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","bon-scene",p.profile_id),
-        roller=DiceRoller(src),dice=canonical_dice_kit(d),profile=p,session_id="bon-mod",
+        roller=DiceRoller(src),dice=kit,profile=p,session_id="bon-mod",
         modifier_required=modifier,condition_state=state)
     return e,src,state,auth
 def cmd(e,d,target=None):
@@ -381,9 +391,13 @@ def configured_pause(limit):
         if previous is None:os.environ.pop("AIDM_MODIFIER_MAX_ATTEMPTS",None)
         else:os.environ["AIDM_MODIFIER_MAX_ATTEMPTS"]=previous
 
+selected=set(os.environ.get("BON_UAT_CASES","01,02,03,04,05,06,07,08").split(","))
+ck(bool(selected) and selected.issubset({f"{i:02d}" for i in range(1,9)}),"invalid case selection")
 results={}
 for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
-    n=f"{i:02d}";begin=len(receipts)
+    n=f"{i:02d}"
+    if n not in selected:continue
+    begin=len(receipts)
     try:
         observed=test()
         ck(len(receipts)>begin and all(x.get("id") and x.get("model") and x.get("status")=="completed" for x in receipts[begin:]),"missing or incomplete live provider receipt")
@@ -398,6 +412,7 @@ for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
     print("BON-UAT-"+n,json.dumps(results[n]),flush=True)
 retry_results={}
 for name,fn in (("first_failure_recovery",retry_recovery),("limit_10",lambda:configured_pause(10)),("limit_3",lambda:configured_pause(3)),("limit_12",lambda:configured_pause(12))):
+    if os.environ.get("BON_UAT_CASES"):continue
     try:
         evidence=fn()
         retry_results[name]={"result":"Pass" if evidence.get("message_matches_config",True) else "Fail","evidence":evidence}
