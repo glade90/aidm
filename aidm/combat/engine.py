@@ -613,7 +613,7 @@ class CombatEngine:
                          {"status": "BLOCKED", "no_fabricated_morale_result": True})
 
     def _reconcile_sourced_group_morale(self, source_event_id: str) -> None:
-        """Observe verified leader death, update group ML; NEVER add a roll.
+        """Interpret any verified group death using source narrative, without a new roll.
 
         The score update is performed BEFORE the existing normal morale
         observe(), so the same verified first-death event (if normally due)
@@ -627,9 +627,16 @@ class CombatEngine:
                 key = (group.group_id, source_event_id)
                 if key in self._morale_leadership_events:
                     continue
-                # Compose one trusted internal context; model/player cannot
-                # create a DEAD status in the ConditionState ledger.
-                actor_id = group.member_actor_ids[0]
+                # A verified death is only an occasion to reconsider
+                # source-defined morale; the LLM decides if ANY score change
+                # exists. The engine has no concept of leader/chieftain/etc.
+                dead_members = tuple(aid for aid in group.member_actor_ids
+                    if self._hp[aid] == 0 and any(
+                        c.code == "DEAD" for c in
+                        self._condition_state.get_active(aid).active))
+                if not dead_members:
+                    continue
+                actor_id = dead_members[0]
                 event_id = ("morale." + source_event_id + "." + group.group_id)[:127]
                 internal = CombatCommand(
                     event_id,self.session_id,actor_id,self._version,
@@ -644,25 +651,9 @@ class CombatEngine:
                             or context.target_id is not None
                             or context.encounter_id != self.definition.encounter_id
                             or context.state_version != self._version
+                            or context.round_index != self._round
                             or context.rules_profile_ref != self.profile.profile_id):
                         raise ModifierError("Unverified group modifier context")
-                    leaders = tuple(
-                        a for a, role in context.actor_roles
-                        if role in ("leader","ordinary_leader")
-                        and a in group.member_actor_ids)
-                    if not leaders:
-                        # No leader present: no contingent leadership rule
-                        # may be fabricated or evaluated.
-                        continue
-                    actually_dead = any(
-                        self._hp[leader] == 0 and
-                        any(c.code == "DEAD" for c in
-                            self._condition_state.get_active(leader).active)
-                        for leader in leaders)
-                    if not actually_dead:
-                        continue
-                    if ("VERIFIED_LEADER_DEAD",True) not in context.facts:
-                        raise ModifierError("Missing leadership event attestation")
                     decision = self._modifier_policy.interpret(context)
                     if (not isinstance(decision,ModifierDecision)
                             or decision.context != context
