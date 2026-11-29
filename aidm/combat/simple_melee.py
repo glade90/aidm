@@ -113,8 +113,14 @@ def parse_melee(raw: str, ctx: ModifierContext) -> ModifierDecision:
         raise ModifierError("Invalid melee JSON") from None
     if type(obj) is not dict or set(obj)!=set(MELEE_SCHEMA["required"]):
         raise ModifierError("Invalid melee contract fields")
-    if obj["status"] not in ("OK","NEEDS_RULING") or not _reason(obj["reason"]):
-        raise ModifierError("Invalid melee status or reason")
+    status, summary = obj["status"], obj["reason"]
+    if status not in ("OK","NEEDS_RULING"):
+        raise ModifierError("Invalid melee status")
+    # The schema requires a string, not redundant explanatory prose for OK.
+    if type(summary) is not str or len(summary)>500:
+        raise ModifierError("Invalid melee summary reason")
+    if status=="NEEDS_RULING" and not _reason(summary):
+        raise ModifierError("NEEDS_RULING requires a nonempty explanation")
     sources={b.source_id for b in ctx.bundles}
     seen=set()
     effects=[]

@@ -114,3 +114,43 @@ def test_new_melee_contract_commits_through_engine_and_preserves_pending_during_
     assert j["modifier_interpretation"]["contract"]=="melee-v4"
     assert j["modifier_interpretation"]["special_hit"]==-1
     assert j["modifier_interpretation"]["special_damage"]==1
+
+
+@pytest.mark.parametrize("hit,damage",[(0,0),(-1,0),(0,1),(-1,1),(-1,2)])
+def test_schema_valid_empty_ok_summary_is_not_a_retry(hit,damage):
+    # Observed shape of all five first Responses API replies on PEQUOD.
+    # This is a replay of the response shape, not a new genuine provider call.
+    c=context()
+    raw={"status":"OK","reason":"","hit_modifiers":[],"damage_modifiers":[]}
+    for field,n in (("hit_modifiers",hit),("damage_modifiers",damage)):
+        if n:
+            raw[field].append({"amount":n,"source_id":c.bundles[0].source_id,
+                               "reason":"Source-grounded explanation","duration":"ACTION"})
+    runtime=FakeModelRuntime(json.dumps(raw))
+    agent=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","fixture"),max_attempts=1)
+    warnings=[]
+    d=agent.interpret(c,on_failed_attempt=lambda *args:warnings.append(args))
+    assert d.total("MELEE_TO_HIT")==hit and d.total("MELEE_DAMAGE")==damage
+    assert d.reason=="" and validate_modifier_decision(d)==d
+    assert len(runtime.calls)==1 and not warnings
+
+
+@pytest.mark.parametrize("reason",["","   ",None,3])
+def test_unresolved_reason_remains_mandatory(reason):
+    c=context()
+    raw={"status":"NEEDS_RULING","reason":reason,"hit_modifiers":[],"damage_modifiers":[]}
+    with pytest.raises(ModifierError):
+        parse_melee(json.dumps(raw),c)
+
+
+def test_modifier_reason_remains_mandatory():
+    c=context(); raw=reply(c); raw["reason"]=""; raw["hit_modifiers"][0]["reason"]=""
+    with pytest.raises(ModifierError):
+        parse_melee(json.dumps(raw),c)
+
+
+@pytest.mark.parametrize("reason",[None,3,"x"*501])
+def test_invalid_ok_reason_still_rejected(reason):
+    c=context(); raw=reply(c); raw["reason"]=reason
+    with pytest.raises(ModifierError):
+        parse_melee(json.dumps(raw),c)
