@@ -104,7 +104,7 @@ def test_timed_and_combat_long_modifiers_for_player_are_actor_scoped_and_cancell
     ledger=ModifierLedger()
     c=context(actor="party-actor-01")
     timed=spec("MELEE_TO_HIT",1,"UNTIL_ROUND","moon-charm",3,
-               "grants +1 on melee hit rolls until the third round","charm")
+               "wards its bearer with +1 on melee hit rolls until the third round","charm")
     persistent=spec("MELEE_DAMAGE",3,"COMBAT","enchanted-belt",None,
                     "grants +3 on melee damage throughout the battle","belt")
     new=ledger.prepare(propose(c,timed,persistent))
@@ -140,9 +140,9 @@ def test_conflicting_persistent_identity_or_exclusive_stacking_is_refused():
 
 @pytest.mark.parametrize("bad",[
     spec("MELEE_TO_HIT",1,"UNTIL_ROUND","charm",0,
-         "grants +1 on melee hit rolls until the third round"),
+         "wards its bearer with +1 on melee hit rolls until the third round"),
     spec("MELEE_TO_HIT",1,"UNTIL_ROUND","charm",35,
-         "grants +1 on melee hit rolls until the third round"),
+         "wards its bearer with +1 on melee hit rolls until the third round"),
     spec("MELEE_DAMAGE",2,"ONCE",""),
     spec("MELEE_DAMAGE",2,"ACTION","illegal-id"),
     spec("MELEE_DAMAGE",2,"COMBAT","belt",4),
