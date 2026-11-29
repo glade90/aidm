@@ -164,8 +164,25 @@ def integrated(agent=None):
         ck({x.details["source_event_id"] for x in changes}=={f.event_id for f in rules.verified},"verified event mismatch")
         audit(svc,c,rt)
     return "Actual HTTP combat: Orc ASLEEP from verified Alho hit, Evro POISONED from verified enemy hit; 10/20s expiry, safe browser status, exact 2 transition and 2 expiry receipts; no invented HP or time."
-def u01():return integrated()
-def u02():return integrated()
+shared_integration=None
+def u01():
+    global shared_integration
+    try:
+        observed=integrated()
+        shared_integration=("Pass",observed,list(evidence))
+        return observed
+    except Exception as exc:
+        shared_integration=("Fail" if isinstance(exc,AssertionError) else "Blocked",str(exc),list(evidence))
+        raise
+def u02():
+    # Both cases share the same already executed HTTP battle, not another run.
+    ck(shared_integration is not None,"shared integrated case unavailable")
+    status,observed,proof=shared_integration
+    evidence.extend(proof)
+    if status=="Fail":raise AssertionError("Shared U01/U02 battle: "+observed)
+    if status=="Blocked":raise RuntimeError("Shared U01/U02 battle: "+observed)
+    return observed
+
 def u03():
     b,s,c,a,facts=direct()
     x=fact("valid","alho","POISONED",source="orc-01");facts.events[x.event_id]=x;p=proposal(x)
