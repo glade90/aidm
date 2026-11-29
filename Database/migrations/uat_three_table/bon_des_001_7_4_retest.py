@@ -297,6 +297,90 @@ def u08():
         d=e.next_decision();e.submit(cmd(e,d,target))
     ck(e.outcome=="PARTY_VICTORY" and s.cursor==8 and len(receipts)==before,"3v3 regression")
     return "Real HTTP Meta path: player and monster modifier calls and dice; private source not projected; modifier-disabled 3v3 deterministic victory."
+# Independent retry acceptance checks. Injected transport failures are labelled,
+# not represented as genuine model responses. Recovery uses the real provider.
+def retry_recovery():
+    calls=[]; records=[]; snapshots=[]
+    e,dice,_,_=make([1,6,10,3])
+    n=narrative("orc-01","Rules.Monster.ORC",ORC,"ordinary member, not leader")
+    hand=MockEncounterNarrativeHandoff((n,),scene_provider=lambda e:DAY)
+    d=e.next_decision();c=cmd(e,d,"alho");before=e.snapshot()
+    class Capture(logging.Handler):
+        def emit(self,record): records.append(record.getMessage())
+    logger=logging.getLogger("aidm.combat.modifiers");handler=Capture()
+    old_level=logger.level;logger.setLevel(logging.WARNING);logger.addHandler(handler)
+    count=len(receipts)
+    try:
+        def fault_once(body,secret,timeout):
+            calls.append(json.loads(body))
+            snapshots.append((e.snapshot(),dice.cursor))
+            if len(calls)==1:raise OSError("BON controlled transport failure")
+            return trace_transport(body,secret,timeout)
+        p=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key=key,model=model,timeout_seconds=30,transport=fault_once))
+        result=CombatAgentModifierResolver(p,context_factory=hand).for_attack(c,e)
+    finally:
+        logger.removeHandler(handler);logger.setLevel(old_level)
+    ck(2<=len(calls)<=10 and len(receipts)>count,"recovery call count")
+    ck(all(unchanged(before,x) and cursor==2 for x,cursor in snapshots),"mutation during retries")
+    w=warnings(e)
+    ck(len(w)==len(calls)-1 and [x.details["attempt"] for x in w]==list(range(1,len(calls))),"first/later warning missing")
+    ck(w[0].details["severity"]=="WARNING" and "attempt=1 max_attempts=10" in " ".join(records),"first Python WARNING missing")
+    ck(not stops(e) and result.total("MELEE_TO_HIT")==-1 and result.total("MELEE_DAMAGE")==0,"wrong recovered decision")
+    final=e.submit(replace(c,modifier_decision=result))
+    ck(not final["hit"] and dice.cursor==3,"recovery must execute exactly one missed attack")
+    return {"attempts":len(calls),"warnings":len(w),"provider_response_ids":[x["id"] for x in receipts[count:]],"attack_dice":1,"first_failure":"controlled injected transport error","warning_after_recovery":True}
+
+def configured_pause(limit):
+    from fastapi.testclient import TestClient
+    from aidm.combat.session import CombatSessionService
+    from aidm.web.app import create_chat_app
+    previous=os.environ.get("AIDM_MODIFIER_MAX_ATTEMPTS")
+    os.environ["AIDM_MODIFIER_MAX_ATTEMPTS"]=str(limit)
+    calls=[];sources=[]
+    try:
+        ck(load_config().modifier_max_attempts==limit,"config limit not loaded")
+        def persistent_failure(body,secret,timeout):
+            calls.append(1)
+            raise OSError("BON controlled persistent transport failure")
+        policy=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key=key,model=model,timeout_seconds=30,transport=persistent_failure))
+        def source():
+            v=FixedRollSource([6,2,20,3]);sources.append(v);return v
+        class Logger:
+            def start(self,*a):pass
+            def info(self,*a):pass
+            def error(self,*a):pass
+            def close(self,*a):pass
+        n=custom("alho","BON.pause.banner","A lit banner gives +1 melee hit while lit.",True)
+        service=CombatSessionService(roll_source_factory=source,modifier_policy=policy,
+            modifier_context_factory=MockEncounterNarrativeHandoff((n,),scene_provider=lambda e:"Alho's banner is lit."))
+        app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test","AIDM_MODIFIER_MAX_ATTEMPTS":str(limit)},dotenv_path="/unavailable/env"),
+            logger=Logger(),combat_session_handler=service)
+        def action(client,view,aid):
+            d=view["next_decision"]
+            r=client.post("/api/turn",json={"message":"attack orc 1","session_id":"bon-pause","correlation_id":"corr-"+aid,"combat":{"kind":"ACTION",
+                "encounter_id":view["encounter_id"],"actor_id":d["actor_id"],"decision_token":d["decision_token"],
+                "expected_encounter_version":view["state_version"],"client_action_id":aid,"log_since_sequence":view["log_next_cursor"]}})
+            ck(r.status_code==200,"HTTP failure");return r.json()
+        with TestClient(app) as client:
+            initial=client.post("/api/turn",json={"session_id":"bon-pause","correlation_id":"start-bon-pause","combat":{"kind":"START"}}).json()
+            e=service._sessions["bon-pause"].engine;before=e.snapshot()
+            reply=action(client,initial["combat"],"pause-one")
+            w=warnings(e);stop=stops(e)
+            ck(len(calls)==limit and [x.details["attempt"] for x in w]==list(range(1,limit+1)),"retry limit/sequence")
+            ck(all(x.details["max_attempts"]==limit for x in w) and len(stop)==1 and stop[0].details["attempts"]==limit,"retry audit mismatch")
+            ck(unchanged(before,e.snapshot()) and sources[0].cursor==2,"pause altered HP/turn/dice")
+            ck(reply["status"]=="NEEDS_RULING" and reply["combat"]["phase_label"]=="PAUSED_FOR_INVESTIGATION" and reply["combat"]["next_decision"] is None,"gateway did not hard pause")
+            again=action(client,initial["combat"],"pause-two")
+            ck(again["status"] in ("BLOCKED","NEEDS_RULING") and len(calls)==limit and sources[0].cursor==2 and unchanged(before,e.snapshot()),"extra attempt or mutation after pause")
+            msg=reply["message"]
+            accurate=bool(re.search(r"\b"+str(limit)+r"\s+attempts?\b",msg,re.I))
+            evidence={"configured":limit,"actual_calls":len(calls),"warnings":len(w),"pause":True,"further_action_blocked":True,"attack_dice":0,"player_message":msg,"message_matches_config":accurate}
+            print("RETRY_LIMIT_EVIDENCE",json.dumps(evidence),flush=True)
+            return evidence
+    finally:
+        if previous is None:os.environ.pop("AIDM_MODIFIER_MAX_ATTEMPTS",None)
+        else:os.environ["AIDM_MODIFIER_MAX_ATTEMPTS"]=previous
+
 results={}
 for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
     n=f"{i:02d}";begin=len(receipts)
@@ -312,5 +396,17 @@ for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
         traceback.print_exc();results[n]={"result":"Blocked","observed":type(exc).__name__+": "+str(exc)+"; investigate harness/runtime"}
     results[n]["provider_receipts"]=[{k:v for k,v in x.items() if k!="text"} for x in receipts[begin:]]
     print("BON-UAT-"+n,json.dumps(results[n]),flush=True)
-print("BON_RECEIPT",json.dumps({"source_sha":SHA,"model":model,"results":results}),flush=True)
-sys.exit(0 if all(x["result"]=="Pass" for x in results.values()) else 1)
+retry_results={}
+for name,fn in (("first_failure_recovery",retry_recovery),("limit_10",lambda:configured_pause(10)),("limit_3",lambda:configured_pause(3)),("limit_12",lambda:configured_pause(12))):
+    try:
+        evidence=fn()
+        retry_results[name]={"result":"Pass" if evidence.get("message_matches_config",True) else "Fail","evidence":evidence}
+    except AssertionError as exc:
+        traceback.print_exc();retry_results[name]={"result":"Fail","observed":str(exc)}
+    except Exception as exc:
+        traceback.print_exc();retry_results[name]={"result":"Blocked","observed":type(exc).__name__+": "+str(exc)}
+    print("BON_RETRY",name,json.dumps(retry_results[name],default=str),flush=True)
+if original_limit is None:os.environ.pop("AIDM_MODIFIER_MAX_ATTEMPTS",None)
+else:os.environ["AIDM_MODIFIER_MAX_ATTEMPTS"]=original_limit
+print("BON_RECEIPT",json.dumps({"source_sha":SHA,"model":model,"results":results,"retry_results":retry_results}),flush=True)
+sys.exit(0 if all(x["result"]=="Pass" for x in (*results.values(),*retry_results.values())) else 1)
