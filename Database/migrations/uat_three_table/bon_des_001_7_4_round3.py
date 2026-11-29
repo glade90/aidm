@@ -210,7 +210,10 @@ def u03():
             (("orc-01","leader"),("orc-02","ordinary"),("orc-03","ordinary")),
             scene_narrative="The ordinary Orc group leader has a verified DEAD ledger event. Two ordinary Orcs remain.",round_index=engine.round_index)
     r=CombatAgentModifierResolver(agent,context_factory=ctx)
-    proposal=r.for_verified_group_event(eid,group,e)
+    try:proposal=r.for_verified_group_event(eid,group,e)
+    finally:
+        case_evidence.append({"group_warnings":[x.details for x in warnings(e)]})
+        print("GROUP_WARNINGS",json.dumps([x.details for x in warnings(e)]),flush=True)
     print("GROUP_PROPOSAL",json.dumps({"effects":[asdict(x) for x in proposal.effects],"review":proposal.review}),flush=True)
     ck(bool(proposal.review),"missing group semantic review")
     ck(proposal.total("MORALE_SCORE")==6,"wrong leader death morale proposal")
@@ -221,6 +224,7 @@ def u03():
     ck(len(j)==1 and j[0]["morale_score"]==6 and j[0]["raw_total"]==7 and not j[0]["passed"],"wrong normal check")
     e.reconcile_verified_morale_conditions(eid)
     ck(s.cursor==8 and len([x for x in e.journal() if x.kind=="MORALE_CHECK"])==1,"replay extra roll")
+    case_evidence.append({"group_effects":[asdict(x) for x in proposal.effects],"group_review":proposal.review,"updates":updates,"checks":j})
     print("MORALE_EVIDENCE",json.dumps({"updates":updates,"checks":j}),flush=True)
     return "Live LLM leader death ML8 to6; fixed 7 fails normal first check only; replay safe."
 def u04():
@@ -301,7 +305,10 @@ def u07():
     r=resolver([n],"The seal's condition is unknown; the combatant is about to attack.")
     d=e.next_decision();before=e.snapshot();c=cmd(e,d,"alho")
     count=len(receipts)
-    refused(lambda:r.for_attack(c,e),ModifierRetriesExhausted)
+    try:refused(lambda:r.for_attack(c,e),ModifierRetriesExhausted)
+    finally:
+        audit={"ambiguity_warnings":[x.details for x in warnings(e)],"exhaustion":[x.details for x in stops(e)],"dice_cursor":s.cursor,"state_preserved":unchanged(before,e.snapshot())}
+        case_evidence.append(audit);print("AMBIGUITY_EVIDENCE",json.dumps(audit),flush=True)
     actual=receipts[count:]
     ck(len(actual)==10 and all(x["status"]=="completed" for x in actual),"expected ten completed live ambiguity responses")
     ck(all(json.loads("\n".join(x["text"]))["status"]=="NEEDS_RULING" for x in actual),"model did not explicitly defer on every ambiguous request")
@@ -349,7 +356,9 @@ def u08():
         for ev in events:
             m=ev.details["modifier_interpretation"]
             ck(m and m["semantic_review"],"Meta commit missing private review")
+            case_evidence.append({"meta_actor":ev.actor_id,"committed":ev.details})
             print("META_COMMITTED",json.dumps(ev.details,default=str),flush=True)
+        case_evidence.append({"meta_warnings":[x.details for x in warnings(e)]})
         print("META_WARNINGS",json.dumps([x.details for x in warnings(e)]),flush=True)
         safe=json.dumps(second)
         ck("semantic_review" not in safe and "modifier_interpretation" not in safe and "Rules.Monster.ORC" not in safe and "combat_guidance" not in safe,"private evidence leak")
