@@ -45,7 +45,8 @@ class ResponsesBraiderRuntime:
 
     def __init__(self, policy: OpenAIResponsesPolicy, *,
                  max_output_tokens: int = 250, max_text_chars: int = 2000,
-                 response_schema: dict[str, Any] | None = None) -> None:
+                 response_schema: dict[str, Any] | None = None,
+                 response_schema_name: str = "melee_modifiers") -> None:
         if not isinstance(policy, OpenAIResponsesPolicy):
             raise ValueError("Approved existing live-model adapter required")
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 1200
@@ -55,6 +56,7 @@ class ResponsesBraiderRuntime:
         self._max_output_tokens = max_output_tokens
         self._max_text_chars = max_text_chars
         self._response_schema = response_schema
+        self._response_schema_name = response_schema_name
 
     def invoke(self, *, model_target: ModelTarget, instructions: str,
                input_text: str, approved_context: Mapping[ContextItem, str]) -> str:
@@ -76,7 +78,9 @@ class ResponsesBraiderRuntime:
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
                 max_output_tokens=self._max_output_tokens,max_text_chars=self._max_text_chars,
-                response_schema=self._response_schema)
+                response_schema=self._response_schema,
+                **({"response_schema_name": self._response_schema_name}
+                   if self._response_schema_name != "melee_modifiers" else {}))
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:
             # Preserve the exact original intent/narration transport path.
             return self._policy._invoke(instructions=instructions,input_text=request)
@@ -118,6 +122,18 @@ class CombatRoundAgent(Braider):
         """Explicit live opt-in only; the existing policy owns credentials."""
         return cls(runtime=ResponsesBraiderRuntime(policy),
                    model_target=ModelTarget("openai", policy.model))
+
+    def create_save_resolver(self, engine):
+        """Compose one dedicated save interpreter per trusted encounter."""
+        from .save_agent import CombatSaveResolver, SavingThrowAgent, SAVE_SCHEMA
+        runtime = self._runtime
+        if isinstance(runtime, ResponsesBraiderRuntime):
+            runtime = ResponsesBraiderRuntime(runtime._policy, max_output_tokens=1000,
+                max_text_chars=10000, response_schema=SAVE_SCHEMA,
+                response_schema_name="saving_throw_decision")
+        agent = SavingThrowAgent(runtime=runtime,
+                                  model_target=self._model_targets[self.model_choice])
+        return CombatSaveResolver(engine, agent)
 
     def _call(self, task: dict[str, Any], *, trusted_context: dict[str, Any] | None = None,
               trace_id: str | None = None) -> str:

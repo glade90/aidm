@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
+from aidm.saving_throws import SavingThrowTool
 from .modifiers import ModifierContext, ModifierDecision, ModifierError, validate_modifier_decision
 from .modifier_lifecycle import ModifierLedger, ModifierPlan
 from .condition_runtime import CombatConditionRuntime
@@ -188,6 +189,7 @@ class CombatEngine:
         self.surprise = surprise
         self.roller = roller
         self.dice = dice
+        self.saving_throws = SavingThrowTool(roller, lambda actor_id: dice.attack[actor_id])
         self.profile = profile
         self.session_id = session_id
         self.provider = provider if provider is not None else PrototypeReferenceProvider()

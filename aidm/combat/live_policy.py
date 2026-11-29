@@ -62,7 +62,8 @@ class OpenAIResponsesPolicy:
 
     def _invoke(self, *, instructions: str, input_text: str,
                 max_output_tokens: int = 250, max_text_chars: int = 2000,
-                response_schema: dict[str, Any] | None = None) -> str:
+                response_schema: dict[str, Any] | None = None,
+                response_schema_name: str = "melee_modifiers") -> str:
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 1200
                 or type(max_text_chars) is not int or not 1 <= max_text_chars <= 12000):
             raise ValueError("Invalid bounded response budget")
@@ -74,7 +75,7 @@ class OpenAIResponsesPolicy:
             "store": False,
         }
         if response_schema is not None:
-            body["text"] = {"format":{"type":"json_schema","name":"melee_modifiers",
+            body["text"] = {"format":{"type":"json_schema","name":response_schema_name,
                                        "strict":True,"schema":response_schema}}
         payload = json.dumps(body,separators=(",",":")).encode("utf-8")
         response = self._transport(payload, self._api_key, self.timeout_seconds)
