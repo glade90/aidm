@@ -72,7 +72,7 @@ def normalize_save_profile(ref: str) -> SaveProfile:
     # Existing catalogue F1/T1/NM; owner.SaveF1 and human.fighter.1 fixture
     # notation. Never derive save level from hit dice.
     compact = re.sub(r"[ ._-]", "", ref.strip().upper())
-    if compact.startswith("OWNER SAVE".replace(" ", "")):
+    if compact.startswith("OWNERSAVE"):
         compact = compact[len("OWNERSAVE"):]
     if compact.startswith("HUMAN"):
         compact = compact[len("HUMAN"):]
@@ -163,7 +163,8 @@ class SaveContext:
     base_rules: str = SAVE_BASE_RULES
 
     def __post_init__(self):
-        for name in ("scope_id", "request_id", "correlation_id", "rules_profile_ref"):
+        _label(self.scope_id, "scope_id", 320)
+        for name in ("request_id", "correlation_id", "rules_profile_ref"):
             _label(getattr(self, name), name)
         _label(self.event, "event", 2000)
         if self.base_rules != SAVE_BASE_RULES:
