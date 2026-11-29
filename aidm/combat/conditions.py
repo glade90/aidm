@@ -358,9 +358,6 @@ class ConditionStateService:
             keys.add(key)
         if request.applied_at_game_seconds is not None:
             _seconds(request.applied_at_game_seconds, "applied at")
-            if request.applied_at_game_seconds != self._latest_seconds:
-                raise ConditionError(ConditionErrorCode.INVALID_DEADLINE,
-                                     "Application time must match verified clock projection")
         if request.expiry_at_game_seconds is not None:
             _seconds(request.expiry_at_game_seconds, "expiry")
             if (request.applied_at_game_seconds is None or
@@ -372,6 +369,14 @@ class ConditionStateService:
             raise ConditionError(ConditionErrorCode.UNKNOWN_CONDITION, "Condition not registered")
 
         def change(old: ActorConditionSnapshot):
+            # Enforce current clock only for a NEW application. An identical
+            # action replay must return the original immutable receipt even
+            # after the authoritative GameClock has moved forward. _mutate
+            # first validates authority and the exact action fingerprint.
+            if (request.applied_at_game_seconds is not None and
+                    request.applied_at_game_seconds != self._latest_seconds):
+                raise ConditionError(ConditionErrorCode.INVALID_DEADLINE,
+                                     "Application time must match verified clock projection")
             if any(inst.instance_id == request.instance_id for row in self._rows.values()
                    for inst in row.instances):
                 raise ConditionError(ConditionErrorCode.DUPLICATE_EVENT, "Instance ID already exists")

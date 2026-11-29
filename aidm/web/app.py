@@ -24,6 +24,8 @@ from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
 from aidm.combat import CombatAgent
 from aidm.combat.session import CombatSessionService, IntentPolicy
+from aidm.combat.condition_runtime import CombatConditionRuntime
+from aidm.combat.state import EncounterDefinition
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat import live_policy as _combat_live_policy_module
 from aidm.combat.round_agent import CombatRoundAgent
@@ -47,6 +49,7 @@ def create_chat_app(
     dm_handler: Callable[[InternalRequest], InternalResult] | None = None,
     combat_session_handler: Callable[[InternalRequest], InternalResult] | None = None,
     intent_policy: IntentPolicy | None = None,
+    condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -90,7 +93,8 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
-        service = CombatSessionService(intent_policy=intent_policy)
+        service = CombatSessionService(intent_policy=intent_policy,
+                                       condition_runtime_factory=condition_runtime_factory)
         combat_session_handler = service.handle
 
     if dm_handler is None:

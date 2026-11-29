@@ -22,6 +22,7 @@ from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
 from .conditions import ConditionStateService
 from .modifiers import ModifierContext, ModifierDecision, ModifierError, validate_modifier_decision
 from .modifier_lifecycle import ModifierLedger, ModifierPlan
+from .condition_runtime import CombatConditionRuntime
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
 )
@@ -125,6 +126,8 @@ class CombatCommand:
     kind: str
     target_id: str | None = None
     modifier_decision: ModifierDecision | None = None
+    original_player_text: str = ""
+    correlation_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +160,8 @@ class CombatEngine:
                  provider: ReferenceProvider | None = None,
                  morale_subjects: tuple[MoraleSubject, ...] = (),
                  condition_state: ConditionStateService | None = None,
-                 modifier_required: bool = False) -> None:
+                 modifier_required: bool = False,
+                 condition_runtime: CombatConditionRuntime | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -209,6 +213,13 @@ class CombatEngine:
         self._simultaneous_effects: list[dict[str, Any]] = []
         self._lock = RLock()
         self._initial_hp = dict(self._hp)
+        if condition_runtime is not None:
+            if (not isinstance(condition_runtime, CombatConditionRuntime)
+                    or condition_runtime.encounter_id != definition.encounter_id
+                    or (condition_state is not None and condition_state is not condition_runtime.conditions)):
+                raise CombatError("Invalid condition runtime composition")
+            condition_state = condition_runtime.conditions
+        self.condition_runtime = condition_runtime
         self._condition_state = condition_state
         # The specialist Combat Agent supplies a typed proposal BEFORE submit;
         # this deterministic engine never calls an LLM or parses narratives.
@@ -378,10 +389,10 @@ class CombatEngine:
                         sorted(self._morale.escaped_actor_ids) if self._morale else [])}
 
     def status(self) -> CombatStatus:
-        if self._outcome is not None:
-            return CombatStatus.TERMINAL
         if self._blocked_reason is not None:
             return CombatStatus.NEEDS_RULING
+        if self._outcome is not None:
+            return CombatStatus.TERMINAL
         if self._pending is not None:
             return self._pending.status
         # An initial caller must drive next_decision(); no automatic writes.
@@ -478,6 +489,16 @@ class CombatEngine:
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
+            if self.condition_runtime is not None and self._round_started:
+                # HR-004: count the genuinely started terminal round for time
+                # only. Do not invent completed phases or outstanding actions.
+                self._append(Phase.DM_END, "TERMINAL_ROUND_ACCOUNTED", None, None,
+                             {"house_rule_ref": "HR-004-v1.0",
+                              "outcome": self._outcome, "time_only": True,
+                              "player_visible": False})
+                self._after_clock_event(self._events[-1])
+                if self._blocked_reason:
+                    return
             self._append(Phase.DM_END, "ENCOUNTER_TERMINAL", None, None,
                          {"outcome": self._outcome, "rule_id": (
                              "MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"
@@ -487,10 +508,55 @@ class CombatEngine:
                                  for a in force.side.members)
                              else "FIXTURE_END_ALL_INCAPACITATED")},
                          f"Combat ends: {self._outcome}")
+            self._after_clock_event(self._events[-1])
+
+    def _condition_failure(self, event: CombatEvent) -> None:
+        self._blocked_reason = "Verified condition/clock integration needs investigation"
+        self._append(Phase.DM_END, "CONDITION_INTEGRATION_BLOCKED", None, None,
+                     {"source_event_seq": event.seq, "player_visible": False})
+
+    def _after_committed_melee(self, event: CombatEvent) -> None:
+        if self.condition_runtime is None:
+            return
+        try:
+            result = self.condition_runtime.after_committed_hit(event)
+            if result is not None:
+                self._append(Phase.MELEE, "CONDITION_TRANSITION_COMMITTED", None,
+                             result.receipt.actor_id,
+                             {"receipt": asdict(result.receipt),
+                              "source_event_id": result.source_event_id,
+                              "correlation_id": result.correlation_id,
+                              "private_original_player_text": result.private_original_player_text,
+                              "private_source_rule_ref": result.private_source_rule_ref},
+                             result.player_safe_message)
+        except Exception:
+            # The attack is already committed. Never claim rollback or continue
+            # past an uncertain condition result; inspect the private ledger.
+            self._condition_failure(event)
+
+    def _after_clock_event(self, event: CombatEvent) -> None:
+        if self.condition_runtime is None:
+            return
+        try:
+            receipt, expiry = self.condition_runtime.after_clock_event(event)
+            if receipt is not None:
+                self._append(Phase.DM_END, "GAMECLOCK_ADVANCED", None, None,
+                             {"receipt": asdict(receipt), "player_visible": False})
+            if expiry is not None:
+                for entry in expiry.receipts:
+                    self._append(Phase.DM_END, "CONDITION_EXPIRY_COMMITTED", None,
+                                 entry.actor_id, {"receipt": asdict(entry), "player_visible": False})
+                for message in expiry.player_safe_messages:
+                    self._append(Phase.DM_END, "CONDITION_EXPIRED_PUBLIC", None, None, {}, message)
+        except Exception:
+            self._condition_failure(event)
 
     def _next_round(self) -> None:
         self._append(Phase.DM_END, "ROUND_COMPLETED", None, None,
                      {"status": "NO_UNVERIFIED_SPECIAL_OUTCOME"}, f"Round {self._round} ends")
+        self._after_clock_event(self._events[-1])
+        if self._blocked_reason:
+            return
         if self._opening:
             self._append(Phase.PRE_INITIATIVE, "SURPRISE_OPENING_ROUND_COMPLETED",
                          self.surprise.surprising_side_id, None, {"consumed_once": True})
@@ -527,6 +593,7 @@ class CombatEngine:
         before_version = self._version
         self._version += 1
         self._hp = after_hp
+        committed_attacks = []
         for effect in effects:
             actor_id = effect["actor_id"]
             actor = self._actors[actor_id]
@@ -538,6 +605,7 @@ class CombatEngine:
                                resolution="ONE_SIMULTANEOUS_HP_COMMIT")
                 self._append(Phase.MELEE, "MELEE_RESOLVED", actor.side_id, actor_id,
                              details, effect["public_message"], before=before_version)
+                committed_attacks.append(self._events[-1])
             else:
                 self._append(Phase.MELEE, "ACTION_HELD", actor.side_id, actor_id,
                              {"command_id": effect["command_id"], "status": "NO_ATTACK",
@@ -554,6 +622,10 @@ class CombatEngine:
                      before=before_version)
         self._simultaneous = False
         self._simultaneous_effects = []
+        for event in committed_attacks:
+            self._after_committed_melee(event)
+            if self._blocked_reason:
+                return
         if totals:
             self._observe_morale(f"combat{len(self._events)}")
         # The caller checks the terminal outcome exactly once after this batch.
@@ -588,6 +660,8 @@ class CombatEngine:
                         if self._outcome:
                             return None
                         self._next_round()
+                        if self._blocked_reason:
+                            return None
                         continue
                 while self._queue_index < len(self._queue):
                     actor_id = self._queue[self._queue_index]
@@ -974,6 +1048,9 @@ class CombatEngine:
                 "rules_profile_ref": self.profile.profile_id,
                 "house_rule_overlays": list(self.profile.house_rule_overlays),
             }
+            if self.condition_runtime is not None:
+                details["private_original_player_text"] = command.original_player_text
+                details["private_correlation_id"] = command.correlation_id or command.command_id
             msg = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name}"
             if hit:
                 msg += f" for {damage} damage"
@@ -1004,7 +1081,8 @@ class CombatEngine:
                         "outcome": None, "pending_simultaneous_resolution": True}
             self._append(Phase.MELEE, "MELEE_RESOLVED", actor.side_id,
                          actor.encounter_actor_id, details, msg, before=before)
-            if hp_before != hp_after:
+            self._after_committed_melee(self._events[-1])
+            if hp_before != hp_after and not self._blocked_reason:
                 self._observe_morale(f"combat{len(self._events)}")
             if not self._blocked_reason:
                 self._check_outcome()
@@ -1032,6 +1110,8 @@ class CombatEngine:
                     obj["defeated"] = self._hp[actor.encounter_actor_id] == 0
                     if self._morale is not None:
                         obj["withdrawn"] = actor.encounter_actor_id in self._morale.escaped_actor_ids
+                if self.condition_runtime is not None:
+                    obj["conditions"] = list(self.condition_runtime.player_safe_codes(actor.encounter_actor_id))
                 shown.append(obj)
             return {"encounter_id": self.definition.encounter_id,
                     "session_id": self.session_id, "version": self._version,

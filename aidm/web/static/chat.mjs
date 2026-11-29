@@ -82,7 +82,9 @@ export function mountChat({
       partyStatus.textContent = view.party_status.map((actor) => {
         const down = actor.hp_current === 0 ? " (down)" : "";
         const marker = actor.hp_current === 0 ? "💀 " : "";
-        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}`;
+        const status = Array.isArray(actor.conditions) && actor.conditions.length
+          ? ` [${actor.conditions.join(", ")}]` : "";
+        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}${status}`;
       }).join(" · ");
     }
     if (logButton) logButton.disabled = pending;

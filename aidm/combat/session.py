@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 import re
 
+from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
 from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
@@ -153,6 +154,7 @@ class CombatSessionService:
         prototype_encounter: EncounterDefinition | None = None,
         modifier_policy: ModifierPolicy | None = None,
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
+        condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -167,6 +169,9 @@ class CombatSessionService:
             CombatAgentModifierResolver(modifier_policy,
                                         context_factory=modifier_context_factory)
             if modifier_policy is not None else None)
+        if condition_runtime_factory is not None and not callable(condition_runtime_factory):
+            raise ValueError("Condition runtime factory must be server-controlled")
+        self._condition_runtime_factory = condition_runtime_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -225,10 +230,12 @@ class CombatSessionService:
             SurpriseKind.NONE, encounter_id, "ENCOUNTER_AGENT",
             "approved-synthetic-surprise-none", profile.profile_id,
         )
+        runtime = (self._condition_runtime_factory(definition,self._policy)
+                   if self._condition_runtime_factory is not None else None)
         engine = CombatEngine(
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
-            profile=profile, session_id=session_id,
+            profile=profile, session_id=session_id, condition_runtime=runtime,
             modifier_required=self._modifier_resolver is not None,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())
@@ -270,6 +277,9 @@ class CombatSessionService:
                     or body["encounter_id"] != current.encounter_id):
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock:
+                if current.engine.condition_runtime is not None:
+                    # A campaign clock/ledger cannot be discarded by browser RESET.
+                    return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 try:
                     fresh = self._fresh_encounter(request.session_id)
                 except Exception:
@@ -293,8 +303,13 @@ class CombatSessionService:
             # request just because a client repeats the same ACTION.
             return self._result(
                 request,current,body,status=ResultStatus.NEEDS_RULING,
-                error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,read_only=True)
+                error_code=(ErrorCode.UNSUPPORTED_RULE
+                             if engine._blocked_reason == "Verified condition/clock integration needs investigation"
+                             else ErrorCode.DEPENDENCY_UNAVAILABLE),read_only=True)
         pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
+        if engine.status() is CombatStatus.NEEDS_RULING:
+            return self._result(request,current,body,error_code=ErrorCode.UNSUPPORTED_RULE,
+                                status=ResultStatus.NEEDS_RULING,read_only=True)
         if engine.outcome is not None:
             return self._result(
                 request, current, body, message="This encounter has already ended.",
@@ -385,6 +400,7 @@ class CombatSessionService:
         command = CombatCommand(
             action_id, engine.session_id, pending.actor_id,
             pending.version, pending.token, action, target,
+            original_player_text=player_text, correlation_id=request.correlation_id,
         )
         try:
             if command.kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
@@ -616,6 +632,9 @@ class CombatSessionService:
             for a in engine.player_view()["actors"]
             if a["side_id"] == engine.definition.party.side.side_id
         ]
+        if engine.condition_runtime is not None:
+            for a in party:
+                a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = None
@@ -635,8 +654,8 @@ class CombatSessionService:
             }
         if status is None:
             status = (
-                ResultStatus.COMPLETED if engine.outcome
-                else ResultStatus.NEEDS_RULING if engine.status() is CombatStatus.NEEDS_RULING
+                ResultStatus.NEEDS_RULING if engine.status() is CombatStatus.NEEDS_RULING
+                else ResultStatus.COMPLETED if engine.outcome
                 else ResultStatus.NEEDS_PLAYER_INPUT if next_prompt
                 else ResultStatus.NEEDS_RULING
             )
@@ -693,7 +712,10 @@ class CombatSessionService:
         elif error_code is ErrorCode.STATE_VERSION_CONFLICT:
             summary = "That combat decision is no longer current; inspect the combat log."
         elif error_code is ErrorCode.UNSUPPORTED_RULE and status is ResultStatus.NEEDS_RULING:
-            summary = "That action needs a rules ruling; I cannot resolve it as written."
+            if engine.condition_runtime is not None and engine._blocked_reason == "Verified condition/clock integration needs investigation":
+                summary = "Combat paused for condition or timekeeping investigation. Committed combat results remain in the log."
+            else:
+                summary = "That action needs a rules ruling; I cannot resolve it as written."
         elif status is ResultStatus.BLOCKED:
             summary = message or "That action is blocked."
         elif read_only:
@@ -714,7 +736,8 @@ class CombatSessionService:
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED",
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
-                    "SIMULTANEOUS_EXCHANGE_COMMITTED",
+                    "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
+                    "CONDITION_EXPIRED_PUBLIC",
                 )
             ]
             if notable:
@@ -754,7 +777,8 @@ class CombatSessionService:
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
                                            "MELEE_RESOLVED", "ACTION_HELD",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
-                                           "ENCOUNTER_TERMINAL",
+                                           "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
+                                           "CONDITION_EXPIRED_PUBLIC",
                                        ))
                 else:
                     narratable = ()
