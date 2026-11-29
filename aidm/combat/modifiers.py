@@ -399,7 +399,10 @@ class ModelModifierAgent(Braider):
 
     @classmethod
     def from_live_policy(cls, policy: OpenAIResponsesPolicy) -> "ModelModifierAgent":
-        return cls(runtime=ResponsesBraiderRuntime(policy),
+        # Typed multi-field modifier proposals need more output space than
+        # short intent/narration; only this specialist opts into the budget.
+        return cls(runtime=ResponsesBraiderRuntime(
+            policy,max_output_tokens=700,max_text_chars=6000),
                    model_target=ModelTarget("openai",policy.model))
 
     def interpret(self, context: ModifierContext) -> ModifierDecision:

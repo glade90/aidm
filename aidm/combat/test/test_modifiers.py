@@ -242,6 +242,7 @@ def test_existing_responses_transport_is_reused_without_second_model_client():
     assert d.total("MELEE_TO_HIT")==-1
     assert len(sent)==1 and sent[0][0]["store"] is False
     assert sent[0][0]["model"]=="gpt-4.1-mini"
+    assert sent[0][0]["max_output_tokens"]==700
     task=json.loads(sent[0][0]["input"])
     assert "EVALUATE_MODIFIERS" in task["task"]["task"]
     assert context.bundles[0].combat_guidance in task["trusted_context"]

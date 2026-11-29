@@ -38,10 +38,16 @@ _INSTRUCTIONS = (
 class ResponsesBraiderRuntime:
     """Reuse DES-025.2's single opted-in Responses transport; no second client."""
 
-    def __init__(self, policy: OpenAIResponsesPolicy) -> None:
+    def __init__(self, policy: OpenAIResponsesPolicy, *,
+                 max_output_tokens: int = 250, max_text_chars: int = 2000) -> None:
         if not isinstance(policy, OpenAIResponsesPolicy):
             raise ValueError("Approved existing live-model adapter required")
+        if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 1200
+                or type(max_text_chars) is not int or not 1 <= max_text_chars <= 12000):
+            raise ValueError("Invalid bounded model response budget")
         self._policy = policy
+        self._max_output_tokens = max_output_tokens
+        self._max_text_chars = max_text_chars
 
     def invoke(self, *, model_target: ModelTarget, instructions: str,
                input_text: str, approved_context: Mapping[ContextItem, str]) -> str:
@@ -51,12 +57,17 @@ class ResponsesBraiderRuntime:
             raise ValueError("Specialist context must be explicitly authorised")
         # This is the EXISTING authenticated/no-store transport; its response
         # contains untrusted model text. Braider owns allowed-context checks.
+        request = json.dumps({
+            "task":json.loads(input_text),
+            "trusted_context":approved_context[ContextItem.TASK_CONTEXT]
+        },separators=(",",":"))
+        if self._max_output_tokens == 250 and self._max_text_chars == 2000:
+            # Preserve the exact original intent/narration transport path.
+            return self._policy._invoke(instructions=instructions,input_text=request)
         return self._policy._invoke(
-            instructions=instructions,
-            input_text=json.dumps({"task": json.loads(input_text),
-                                   "trusted_context": approved_context[ContextItem.TASK_CONTEXT]},
-                                  separators=(",", ":")),
-        )
+            instructions=instructions,input_text=request,
+            max_output_tokens=self._max_output_tokens,
+            max_text_chars=self._max_text_chars)
 
 
 class CombatRoundAgent(Braider):
