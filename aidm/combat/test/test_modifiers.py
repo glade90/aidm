@@ -218,7 +218,7 @@ def test_missing_model_returns_safe_non_commit_error():
     runtime=FakeModelRuntime(fail=True)
     agent=ModelModifierAgent(runtime=runtime,
                             model_target=ModelTarget("fake-provider","synthetic"))
-    with pytest.raises(ModifierError,match="model unavailable"):
+    with pytest.raises(ModifierError,match="exhausted"):
         agent.interpret(ctx())
 
 
