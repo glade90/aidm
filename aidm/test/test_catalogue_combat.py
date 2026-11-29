@@ -262,3 +262,35 @@ def test_preloaded_catalogue_does_not_enable_unreviewed_b1_selector_ids():
         allowed = start(client, session="b1-test")
         assert allowed["status"] == "NEEDS_PLAYER_INPUT"
         assert "fixture_id" not in allowed["combat"]
+
+
+def test_source_guidance_needs_specific_capability_approval_but_remains_offline():
+    """Nonempty monster guidance can never silently ride ordinary-melee support."""
+    query, pair,template=prepared_pair()
+    _,handoff,_=pair[0]
+    reviewed=replace(handoff.sources[0],
+        special_attacks_features=(
+            "A fighting Orc, including a chieftain, has -1 to its Hit roll in "
+            "daylight; this changes neither AC nor damage."
+        ))
+    prepared=replace(handoff,sources=(reviewed,))
+    kwargs=dict(authored_template=template,
+                mechanics_supported=lambda source: True)
+    with pytest.raises(NotPlayable,match="Unimplemented monster special"):
+        prepare_prototype_encounter(prepared,**kwargs)
+    with pytest.raises(NotPlayable,match="not approved"):
+        prepare_prototype_encounter(
+            prepared,modifiers_supported=lambda source: False,**kwargs)
+    accepted=[]
+    def explicit_source_capability(source):
+        accepted.append((source.identity,source.special_attacks_features))
+        return source.identity==("MentzerBECMI","ORC","2026-11-21") and (
+            "has -1 to its Hit roll in daylight" in source.special_attacks_features)
+    e=prepare_prototype_encounter(
+        prepared,modifiers_supported=explicit_source_capability,**kwargs)
+    assert len(accepted)==1
+    assert e.opposing_forces[0].groups[0].morale_rating==8
+    assert e.opposing_forces[0].side.members[0].hp_current==6
+    assert e.opposing_forces[0].side.members[0].armor_class_source==6
+    assert "daylight" not in repr(e)  # guidance remains in restricted source bundle
+    query.disconnected=True  # never re-query during a combat turn

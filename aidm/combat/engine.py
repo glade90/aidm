@@ -15,11 +15,13 @@ from pathlib import Path
 import re
 from threading import RLock
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
+from .modifiers import ModifierContext, ModifierDecision, ModifierError, validate_modifier_decision
+from .modifier_lifecycle import ModifierLedger, ModifierPlan
 from .condition_runtime import CombatConditionRuntime
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
@@ -123,6 +125,7 @@ class CombatCommand:
     decision_token: str
     kind: str
     target_id: str | None = None
+    modifier_decision: ModifierDecision | None = None
     original_player_text: str = ""
     correlation_id: str | None = None
 
@@ -157,6 +160,7 @@ class CombatEngine:
                  provider: ReferenceProvider | None = None,
                  morale_subjects: tuple[MoraleSubject, ...] = (),
                  condition_state: ConditionStateService | None = None,
+                 modifier_required: bool = False,
                  condition_runtime: CombatConditionRuntime | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
@@ -202,6 +206,7 @@ class CombatEngine:
         self._processed_ids: set[str] = set()
         self._outcome: str | None = None
         self._blocked_reason: str | None = None
+        self._modifier_pause_attempts: int | None = None
         self._opening = surprise.kind is SurpriseKind.SURPRISING_SIDE
         self._round_started = False
         self._simultaneous = False
@@ -216,9 +221,16 @@ class CombatEngine:
             condition_state = condition_runtime.conditions
         self.condition_runtime = condition_runtime
         self._condition_state = condition_state
+        # The specialist Combat Agent supplies a typed proposal BEFORE submit;
+        # this deterministic engine never calls an LLM or parses narratives.
+        if type(modifier_required) is not bool:
+            raise CombatError("Invalid modifier capability flag")
+        self._modifier_required = modifier_required
+        self._modifier_ledger = ModifierLedger()
         self._morale: MoraleProcessor | None = None
         self._morale_recorded_events: set[int] = set()
         self._morale_condition_ids: set[str] = set()
+        self._morale_leadership_events: set[tuple[str, str]] = set()
         if profile.morale_enabled:
             if dice.morale is None or type(morale_subjects) is not tuple:
                 raise CombatError("Enabled morale needs selected 2d6 and typed subject fixtures")
@@ -285,6 +297,83 @@ class CombatEngine:
         with self._lock:
             return tuple(deepcopy(self._events))
 
+    def record_modifier_attempt_warning(
+            self, context: ModifierContext, attempt: int,
+            max_attempts: int, error_code: str) -> None:
+        """Private, source-redacted WARNING for every failed LLM request.
+
+        Audit only: no dice consumption, HP/status changes, queue advances,
+        effect-ledger commits or state-version increments.
+        """
+        with self._lock:
+            if (not self._modifier_required
+                    or not isinstance(context,ModifierContext)
+                    or context.encounter_id != self.definition.encounter_id
+                    or context.state_version != self._version
+                    or context.round_index != self._round
+                    or context.actor_id not in self._actors
+                    or type(attempt) is not int
+                    or type(max_attempts) is not int
+                    or not 1 <= attempt <= max_attempts
+                    or error_code not in ("INVALID_MODIFIER_CONTRACT",
+                                          "INCOMPLETE_MODIFIER_REVIEW",
+                                          "MODEL_UNAVAILABLE",
+                                          "MODEL_RUNTIME_FAILURE",
+                                          "MODEL_NEEDS_RULING")):
+                raise CombatError("Invalid modifier warning context")
+            self._append((Phase.MORALE if context.event_kind == "MORALE_RECHECK"
+                          else Phase.MELEE),"MODIFIER_LLM_ATTEMPT_WARNING",
+                         self._actors[context.actor_id].side_id,
+                         context.actor_id,{
+                             "severity":"WARNING",
+                             "event_id":context.event_id,
+                             "attempt":attempt,
+                             "max_attempts":max_attempts,
+                             "error_code":error_code,
+                             "dice_consumed":False,
+                             "state_mutated":False,
+                             "player_visible":False,
+                         })
+
+    def pause_modifier_interpretation(
+            self, context: ModifierContext, attempts: int) -> None:
+        """Hard-stop after the configured limit, proven by the final warning."""
+        with self._lock:
+            if (not self._modifier_required
+                    or not isinstance(context,ModifierContext)
+                    or context.encounter_id != self.definition.encounter_id
+                    or context.state_version != self._version
+                    or context.round_index != self._round
+                    or context.actor_id not in self._actors
+                    or type(attempts) is not int or attempts < 1):
+                raise CombatError("Invalid modifier pause context")
+            if self._blocked_reason is not None:
+                return
+            last = self._events[-1] if self._events else None
+            if (last is None or last.kind != "MODIFIER_LLM_ATTEMPT_WARNING"
+                    or last.actor_id != context.actor_id
+                    or last.state_version_after != self._version
+                    or last.details.get("event_id") != context.event_id
+                    or last.details.get("attempt") != attempts
+                    or last.details.get("max_attempts") != attempts):
+                raise CombatError("Modifier retry limit not exhausted")
+            self._modifier_pause_attempts = attempts
+            self._blocked_reason = (
+                f"Modifier LLM retries exhausted after {attempts} attempts; "
+                "manual investigation required")
+            self._append((Phase.MORALE if context.event_kind == "MORALE_RECHECK"
+                          else Phase.MELEE),"MODIFIER_LLM_RETRIES_EXHAUSTED",
+                         self._actors[context.actor_id].side_id,
+                         context.actor_id,{
+                             "severity":"ERROR",
+                             "event_id":context.event_id,
+                             "attempts":attempts,
+                             "status":"PAUSED_FOR_INVESTIGATION",
+                             "dice_consumed":False,
+                             "state_mutated":False,
+                             "player_visible":False,
+                         })
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {"encounter_id": self.definition.encounter_id, "session_id": self.session_id,
@@ -293,6 +382,7 @@ class CombatEngine:
                     "simultaneous_exchange_pending": self._simultaneous,
                     "pending_actor": self._pending.actor_id if self._pending else None,
                     "status": self.status().value,
+                    "modifier_pause_attempts": self._modifier_pause_attempts,
                     "rules_profile_ref": self.profile.profile_id,
                     "house_rule_overlays": list(self.profile.house_rule_overlays),
                     "morale_escaped_actor_ids": (
@@ -670,7 +760,94 @@ class CombatEngine:
             self._append(Phase.MORALE, "MORALE_SOURCE_UNAVAILABLE", None, None,
                          {"status": "BLOCKED", "no_fabricated_morale_result": True})
 
-    def reconcile_verified_morale_conditions(self, source_event_id: str) -> tuple:
+    def _reconcile_sourced_group_morale(
+            self, source_event_id: str,
+            group_decisions: Mapping[str, ModifierDecision] | None) -> None:
+        """Interpret any verified group death using source narrative, without a new roll.
+
+        The score update is performed BEFORE the existing normal morale
+        observe(), so the same verified first-death event (if normally due)
+        uses the new score without an additional unscheduled check.
+        """
+        if (self._morale is None or self._condition_state is None):
+            return
+        for force in self.definition.opposing_forces:
+            for group in force.groups:
+                key = (group.group_id, source_event_id)
+                if key in self._morale_leadership_events:
+                    continue
+                # A verified death is only an occasion to reconsider
+                # source-defined morale; the LLM decides if ANY score change
+                # exists. The engine has no concept of leader/chieftain/etc.
+                dead_members = tuple(aid for aid in group.member_actor_ids
+                    if self._hp[aid] == 0 and any(
+                        c.code == "DEAD" for c in
+                        self._condition_state.get_active(aid).active))
+                if not dead_members:
+                    continue
+                actor_id = dead_members[0]
+                event_id = ("morale." + source_event_id + "." + group.group_id)[:127]
+                internal = CombatCommand(
+                    event_id,self.session_id,actor_id,self._version,
+                    "INTERNAL_VERIFIED_LEDGER","MORALE_RECHECK",None)
+                try:
+                    # Group rules were interpreted upstream by the specialist
+                    # Combat Agent. Missing narrative response is a ruling
+                    # when this encounter requires sourced modifiers.
+                    decision = (group_decisions or {}).get(group.group_id)
+                    if decision is None:
+                        if self._modifier_required:
+                            raise ModifierError("Missing Combat Agent group modifier decision")
+                        continue
+                    context = decision.context
+                    if (not isinstance(context,ModifierContext)
+                            or context.event_id != event_id
+                            or context.event_kind != "MORALE_RECHECK"
+                            or context.actor_id != actor_id
+                            or context.group_id != group.group_id
+                            or context.target_id is not None
+                            or context.encounter_id != self.definition.encounter_id
+                            or context.state_version != self._version
+                            or context.round_index != self._round
+                            or context.rules_profile_ref != self.profile.profile_id):
+                        raise ModifierError("Unverified group modifier context")
+                    if (not isinstance(decision,ModifierDecision)
+                            or decision.context != context
+                            or decision.status == "NEEDS_RULING"):
+                        raise ModifierError("Leadership interpretation requires ruling")
+                    validate_modifier_decision(decision)
+                    if decision.review:
+                        self._append(Phase.MORALE,"MODIFIER_SEMANTIC_REVIEW",
+                                     None,actor_id,{"source_event_id":event_id,
+                                      "review":decision.review,"player_visible":False})
+                    if decision.status == "APPLY":
+                        effects = decision.effects
+                        if (len(effects) != 1
+                                or effects[0].operation != "MORALE_SCORE"):
+                            raise ModifierError("One source-certified score replacement required")
+                        old=self._morale.current_score(group.group_id)
+                        if old != effects[0].amount:
+                            evt=self._morale.set_verified_score(
+                                group.group_id,effects[0].amount,
+                                source_event_id,effects[0].source_id)
+                            self._record_morale_events((evt,))
+                    self._morale_leadership_events.add(key)
+                except (ModifierError, MoraleError, ValueError, TypeError):
+                    self._blocked_reason = "Verified leadership modifier requires a ruling"
+                    self._append(Phase.MORALE,"MORALE_MODIFIER_SOURCE_UNAVAILABLE",
+                                 None,None,{"source_event_id":source_event_id,
+                                           "group_id":group.group_id,"status":"BLOCKED"})
+                    return
+                except Exception:
+                    self._blocked_reason = "Leadership model unavailable"
+                    self._append(Phase.MORALE,"MORALE_MODIFIER_SOURCE_UNAVAILABLE",
+                                 None,None,{"source_event_id":source_event_id,
+                                           "group_id":group.group_id,"status":"BLOCKED"})
+                    return
+
+    def reconcile_verified_morale_conditions(
+            self, source_event_id: str,
+            *, group_decisions: Mapping[str, ModifierDecision] | None = None) -> tuple:
         """Trusted internal integration with DES-006 condition ledger only.
 
         An arbitrary player-requested status map cannot cause a morale roll;
@@ -683,6 +860,9 @@ class CombatEngine:
             if source_event_id not in ledger.source_event_ids:
                 raise CombatError("No matching verified condition-source event")
             if source_event_id in self._morale_condition_ids:
+                return self._morale.journal()
+            self._reconcile_sourced_group_morale(source_event_id,group_decisions)
+            if self._blocked_reason:
                 return self._morale.journal()
             self._observe_morale(source_event_id)
             self._morale_condition_ids.add(source_event_id)
@@ -768,11 +948,55 @@ class CombatEngine:
             damage_die = self.dice.damage[actor.encounter_actor_id]
             if damage_die.sides != weapon.sides:
                 raise CombatError("Selected damage die does not match source-approved weapon")
+            # The specialist Combat Agent has already interpreted the source
+            # narrative and handed us a typed, provenance-bound decision.
+            # There is NO model policy, prompt, or species logic in this engine.
+            modifier_decision = command.modifier_decision
+            modifier_plan: ModifierPlan | None = None
+            if self._modifier_required:
+                if not isinstance(modifier_decision, ModifierDecision):
+                    raise CombatError("Combat Agent modifier decision required")
+                try:
+                    context=modifier_decision.context
+                    if (not isinstance(context, ModifierContext)
+                            or context.event_kind != "MELEE_ATTACK"
+                            or context.event_id != command.command_id
+                            or context.actor_id != actor.encounter_actor_id
+                            or context.target_id != target.encounter_actor_id
+                            or context.encounter_id != self.definition.encounter_id
+                            or context.state_version != self._version
+                            or context.round_index != self._round
+                            or context.rules_profile_ref != self.profile.profile_id
+                            or modifier_decision.status == "NEEDS_RULING"):
+                        raise ModifierError("Missing or stale trusted modifier")
+                    expected_baseline=(
+                        ("MELEE_TO_HIT",hit_bonus.amount,hit_bonus.source_id),
+                        ("MELEE_DAMAGE",damage_bonus.amount,damage_bonus.source_id))
+                    if context.baseline_modifiers != expected_baseline:
+                        raise ModifierError("Baseline modifiers changed or were omitted")
+                    if modifier_decision.contract == "melee-v4" and (
+                            context.attacker != actor or context.target != target):
+                        raise ModifierError("Actor or target snapshot changed")
+                    validate_modifier_decision(modifier_decision)
+                    for contribution in modifier_decision.effects:
+                        if contribution.operation == "ATTACK_BAND":
+                            if (actor.origin is not Origin.CREATURE or
+                                    actor.monster_hd_ref not in (
+                                        f"owner.HD{contribution.amount}",
+                                        str(contribution.amount))):
+                                raise ModifierError("Attack row contradicts verified roster")
+                    modifier_plan = self._modifier_ledger.prepare(modifier_decision)
+                except (ModifierError, TypeError, ValueError):
+                    raise CombatError("Modifier source or context unavailable") from None
+            elif modifier_decision is not None:
+                raise CombatError("Unrequested modifier payload for baseline encounter")
+            special_hit = modifier_plan.total("MELEE_TO_HIT") if modifier_plan else 0
+            special_damage = modifier_plan.total("MELEE_DAMAGE") if modifier_plan else 0
             # For fixed queue the d20 is consumed first, and the damage die is
             # requested ONLY after an actual hit, never on miss.
             raw_hit = self.roller.roll(d20, roll_id=f"{self.session_id}:r{self._round}:hit:{command.command_id}",
                                        correlation_id=command.command_id)
-            modified = raw_hit.face + hit_bonus.amount
+            modified = raw_hit.face + hit_bonus.amount + special_hit
             hit = modified >= required
             raw_damage: RawDieResult | None = None
             damage = 0
@@ -780,10 +1004,15 @@ class CombatEngine:
                 # If this source is exhausted, no HP, version or event changes.
                 raw_damage = self.roller.roll(damage_die, roll_id=f"{self.session_id}:r{self._round}:damage:{command.command_id}",
                                               correlation_id=command.command_id)
-                damage = max(0, raw_damage.face + damage_bonus.amount)
+                damage = max(0, raw_damage.face + damage_bonus.amount + special_damage)
             before = self._version
             hp_before = self._hp[target.encounter_actor_id]
             hp_after = max(0, hp_before - damage)
+            if modifier_plan is not None:
+                # A one-use damage modifier is not consumed on a miss.
+                self._modifier_ledger.commit(
+                    modifier_plan, rolled_operations=(
+                        ("MELEE_TO_HIT", "MELEE_DAMAGE") if hit else ("MELEE_TO_HIT",)))
             if not self._simultaneous:
                 self._hp[target.encounter_actor_id] = hp_after
             self._version += 1
@@ -800,6 +1029,22 @@ class CombatEngine:
                 "damage_roll": self._raw(raw_damage) if raw_damage else None,
                 "damage_modifier": asdict(damage_bonus) if hit else None,
                 "damage": damage, "hp_before": hp_before, "hp_after": hp_after,
+                "modifier_interpretation": (
+                    {"source_event_id": command.command_id,
+                     "status": modifier_decision.status,
+                     "reason": modifier_decision.reason,
+                     "contract": modifier_decision.contract,
+                     "semantic_review": modifier_decision.review,
+                     "source_versions": {b.source_id:b.source_version for b in modifier_decision.context.bundles},
+                     "rules_profile_ref": modifier_decision.context.rules_profile_ref,
+                     "state_version": modifier_decision.context.state_version,
+                     "fact_snapshot": dict(modifier_decision.context.facts),
+                     "roll_type": "MELEE_ATTACK",
+                     "actor_id": actor.encounter_actor_id,
+                     "target_id": target.encounter_actor_id,
+                     "contributions": [asdict(m) for m in modifier_plan.effects],
+                     "special_hit": special_hit, "special_damage": special_damage}
+                    if modifier_decision is not None else None),
                 "rules_profile_ref": self.profile.profile_id,
                 "house_rule_overlays": list(self.profile.house_rule_overlays),
             }

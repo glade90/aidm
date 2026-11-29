@@ -35,6 +35,7 @@ def prepare_prototype_encounter(
     *,
     authored_template: EncounterDefinition,
     mechanics_supported: Callable[[CombatMonsterProfile], bool],
+    modifiers_supported: Callable[[CombatMonsterProfile], bool] | None = None,
 ) -> EncounterDefinition:
     """Instantiate ONLY a trusted complete roster into a previously authored scene.
 
@@ -95,7 +96,18 @@ def prepare_prototype_encounter(
         # treat poison, paralysis, leader bonuses or daylight penalties as
         # vanilla melee. Such sources require the separate rules build.
         if profile.special_attacks_features.strip():
-            _fail("Unimplemented monster special feature")
+            # Nonempty natural-language rules are NOT permission to quietly
+            # run baseline melee. An independently approved capability must
+            # explicitly attest this exact pinned Combat-guidance source.
+            # No SQL/callouts/LLM are invoked by this loader.
+            if modifiers_supported is None:
+                _fail("Unimplemented monster special feature")
+            try:
+                approved_modifier_support = modifiers_supported(profile)
+            except Exception:
+                _fail("Monster modifiers capability approval unavailable")
+            if approved_modifier_support is not True:
+                _fail("Monster source modifiers not approved for combat")
         try:
             supported = mechanics_supported(profile)
         except Exception:
