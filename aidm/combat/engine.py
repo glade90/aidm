@@ -299,10 +299,10 @@ class CombatEngine:
                         sorted(self._morale.escaped_actor_ids) if self._morale else [])}
 
     def status(self) -> CombatStatus:
-        if self._outcome is not None:
-            return CombatStatus.TERMINAL
         if self._blocked_reason is not None:
             return CombatStatus.NEEDS_RULING
+        if self._outcome is not None:
+            return CombatStatus.TERMINAL
         if self._pending is not None:
             return self._pending.status
         # An initial caller must drive next_decision(); no automatic writes.

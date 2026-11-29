@@ -82,6 +82,8 @@ class CombatConditionRuntime:
         if (event.kind != "MELEE_RESOLVED" or event.details.get("hit") is not True
                 or event.actor_id is None):
             return None
+        # Catch up authoritative external receipts before validating application time.
+        self.bridge.reconcile_clock()
         fact = self._rules.effect_for_hit(event,self.clock.read_clock())
         if fact is None:
             self._handled.add(event.seq)
@@ -124,7 +126,8 @@ class CombatConditionRuntime:
             recorded = next((e for e in self.clock.snapshot().encounters
                              if e.encounter_id == self.encounter_id),None)
             if recorded is None:
-                return None,None
+                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
+                                  "Terminal battle lacks a verified completed round")
             evidence = self._clock_authority.closed_normal_combat(
                 self.clock.clock_id,eid,self.encounter_id)
             receipt = self.clock.settle_combat(ClockCombatSettled(env,self.encounter_id,evidence))

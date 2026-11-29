@@ -623,8 +623,8 @@ class CombatSessionService:
             }
         if status is None:
             status = (
-                ResultStatus.COMPLETED if engine.outcome
-                else ResultStatus.NEEDS_RULING if engine.status() is CombatStatus.NEEDS_RULING
+                ResultStatus.NEEDS_RULING if engine.status() is CombatStatus.NEEDS_RULING
+                else ResultStatus.COMPLETED if engine.outcome
                 else ResultStatus.NEEDS_PLAYER_INPUT if next_prompt
                 else ResultStatus.NEEDS_RULING
             )
@@ -673,7 +673,10 @@ class CombatSessionService:
         elif error_code is ErrorCode.STATE_VERSION_CONFLICT:
             summary = "That combat decision is no longer current; inspect the combat log."
         elif error_code is ErrorCode.UNSUPPORTED_RULE and status is ResultStatus.NEEDS_RULING:
-            summary = "That action needs a rules ruling; I cannot resolve it as written."
+            if engine.condition_runtime is not None and engine._blocked_reason == "Verified condition/clock integration needs investigation":
+                summary = "Combat paused for condition or timekeeping investigation. Committed combat results remain in the log."
+            else:
+                summary = "That action needs a rules ruling; I cannot resolve it as written."
         elif status is ResultStatus.BLOCKED:
             summary = message or "That action is blocked."
         elif read_only:
