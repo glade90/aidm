@@ -722,7 +722,7 @@ def test_verified_asleep_condition_ledger_triggers_half_group_with_no_fake_death
     assert e.snapshot()==before and source.cursor==4
     request=ApplyCondition(
         ConditionCommand("sleep-action","verified-sleep","orc-02",0,"sleep-correlation",
-                         authority.verified("verified-sleep","orc-02","APPLY","mentzer.basic")),
+                         authority.verified("verified-sleep","orc-02","APPLY","sleep.source.rule")),
         "sleep-instance","ASLEEP",None,"mentzer.basic","sleep.source.rule",
         applied_at_game_seconds=0,expiry_at_game_seconds=None)
     ledger.apply(request)

@@ -206,6 +206,8 @@ class CombatEngine:
         self._initial_hp = dict(self._hp)
         self._condition_state = condition_state
         self._morale: MoraleProcessor | None = None
+        self._morale_recorded_events: set[int] = set()
+        self._morale_condition_ids: set[str] = set()
         if profile.morale_enabled:
             if dice.morale is None or type(morale_subjects) is not tuple:
                 raise CombatError("Enabled morale needs selected 2d6 and typed subject fixtures")
@@ -378,8 +380,10 @@ class CombatEngine:
                 "queue_position": roll.queue_position, "correlation_id": roll.correlation_id}
 
     def _check_outcome(self) -> None:
-        party_alive = any(self._hp[a.encounter_actor_id] > 0 for a in self.definition.party.members)
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
+        party_alive = any(self._hp[a.encounter_actor_id] > 0
+                          and a.encounter_actor_id not in fled
+                          for a in self.definition.party.members)
         foes_alive = any(self._hp[a.encounter_actor_id] > 0 and a.encounter_actor_id not in fled
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
@@ -387,7 +391,10 @@ class CombatEngine:
             self._append(Phase.DM_END, "ENCOUNTER_TERMINAL", None, None,
                          {"outcome": self._outcome, "rule_id": (
                              "MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"
-                             if not foes_alive and any(a in fled for a in self._hp)
+                             if not foes_alive and any(
+                                 a.encounter_actor_id in fled
+                                 for force in self.definition.opposing_forces
+                                 for a in force.side.members)
                              else "FIXTURE_END_ALL_INCAPACITATED")},
                          f"Combat ends: {self._outcome}")
 
@@ -496,9 +503,19 @@ class CombatEngine:
                     actor_id = self._queue[self._queue_index]
                     self._queue_index += 1
                     fled = self._morale.escaped_actor_ids if self._morale else frozenset()
-                    if self._hp[actor_id] <= 0 or actor_id in fled:
-                        self._append(Phase.MELEE, "INCAPACITATED_SKIP", self._actors[actor_id].side_id,
-                                     actor_id, {"reason": "MORALE_ESCAPED" if actor_id in fled else "HP_ZERO"})
+                    verified_incap = ()
+                    if self._condition_state is not None:
+                        verified_incap = tuple(c.code for c in
+                            self._condition_state.get_active(actor_id).active
+                            if c.code in ("ASLEEP","CONTROLLED","DEAD"))
+                    if self._hp[actor_id] <= 0 or actor_id in fled or verified_incap:
+                        reason = ("MORALE_ESCAPED" if actor_id in fled else
+                                  "HP_ZERO" if self._hp[actor_id] <= 0 else
+                                  "VERIFIED_CONDITION_UNABLE_TO_ACT")
+                        self._append(Phase.MELEE, "INCAPACITATED_SKIP",
+                                     self._actors[actor_id].side_id, actor_id,
+                                     {"reason": reason,
+                                      "verified_conditions": list(verified_incap)})
                         continue
                     actor = self._actors[actor_id]
                     eligible = tuple(target.encounter_actor_id for target in self.definition.members
@@ -540,6 +557,9 @@ class CombatEngine:
         if self._morale is None:
             return
         for event in events:
+            if event.seq in self._morale_recorded_events:
+                continue
+            self._morale_recorded_events.add(event.seq)
             subject = next(s for s in self._morale._subjects
                            if s.subject_id == event.subject_id)
             # A non-publicly-visible creature must not leak to the browser.
@@ -567,6 +587,9 @@ class CombatEngine:
             events = self._morale.observe(source_event_id, self._morale_facts())
             self._record_morale_events(events)
         except (MoraleError, FixedRollsExhausted, FixedRollOutOfRange, InvalidRollSource):
+            # A first check may already have passed before a second check
+            # ran out of dice: preserve those verified results exactly once.
+            self._record_morale_events(self._morale.journal())
             # Damage/verified state is already committed; never invent a morale
             # result when selected dice/authoritative status are unavailable.
             self._blocked_reason = "Due morale resolution requires a valid source"
@@ -585,7 +608,15 @@ class CombatEngine:
             ledger = self._condition_state.snapshot()
             if source_event_id not in ledger.source_event_ids:
                 raise CombatError("No matching verified condition-source event")
+            if source_event_id in self._morale_condition_ids:
+                return self._morale.journal()
             self._observe_morale(source_event_id)
+            self._morale_condition_ids.add(source_event_id)
+            # A verified condition can invalidate an already-offered action.
+            # Future decisions must be based on freshly resolved actor status.
+            self._pending = None
+            if not self._blocked_reason:
+                self._check_outcome()
             return self._morale.journal()
 
     def inspect_retainer_danger_order(self, source_event_id: str, subject_id: str) -> dict[str, Any]:
@@ -594,6 +625,7 @@ class CombatEngine:
             if self._morale is None:
                 raise CombatError("Morale disabled")
             event = self._morale.inspect_retainer_order(source_event_id, subject_id)
+            self._record_morale_events((event,))
             # This advisory check is NOT a player ACTION, movement or dice roll.
             return {"kind": event.kind, "source_event_id": event.source_event_id,
                     "subject_id": event.subject_id, **deepcopy(event.details)}
@@ -753,8 +785,8 @@ class CombatEngine:
                     obj["hp_max"] = actor.hp_max
                 else:
                     obj["defeated"] = self._hp[actor.encounter_actor_id] == 0
-                    obj["withdrawn"] = bool(
-                        self._morale and actor.encounter_actor_id in self._morale.escaped_actor_ids)
+                    if self._morale is not None:
+                        obj["withdrawn"] = actor.encounter_actor_id in self._morale.escaped_actor_ids
                 shown.append(obj)
             return {"encounter_id": self.definition.encounter_id,
                     "session_id": self.session_id, "version": self._version,
