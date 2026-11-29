@@ -21,7 +21,7 @@ from aidm.catalogue import (
     NotPlayable, TestScenarioDefinition, build_test_handoff,
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
-from aidm.combat.rules_reference import RuleProfile
+from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile
 from aidm.combat.state import EncounterDefinition
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -184,12 +184,6 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
         blockers.append("EXPLICIT_REVIEW_REQUIRED")
     elif not _valid_review(candidate, review):
         return B1Readiness(candidate.source_id, candidate.fixture_id, ("INVALID_REVIEW",))
-    # Current attack provider implements HD 1 only. This is a capability
-    # restriction, not a source rule or an inferred attack band.
-    if candidate.hit_dice != "1":
-        blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
-    if candidate.source_id == "S12":
-        blockers.append("GNOLL_DAMAGE_MODIFIER_UNIMPLEMENTED")
     try:
         scenario = scenarios.resolve(candidate.scenario_code, include_unready_test_only=True)
     except CatalogueError:
@@ -205,6 +199,17 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             source = catalogue.resolve("MentzerBECMI", candidate.species, record_date=next(iter(dates)))
             if not source.reference_complete:
                 blockers.append("SPECIES_RULES_INCOMPLETE")
+            # Capability comes from the actual pinned creature profile and
+            # the current rules provider, never an encounter or species ID.
+            if not PrototypeReferenceProvider().supports_monster_hit_dice(source.hit_dice_text):
+                blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
+            # This first-slice provider has no source weapon-damage modifier
+            # executor. Detect a signed bonus from the supplied damage data,
+            # not from a particular creature. Unresolved differences from
+            # printed source data are still rejected by _source_matches.
+            if any(re.search(r"\bweapon\s*[+-]\s*\d+", text, re.IGNORECASE)
+                   for text in (source.damage_pattern or "", candidate.damage)):
+                blockers.append("WEAPON_DAMAGE_MODIFIER_UNIMPLEMENTED")
             if source.special_attacks_features.strip():
                 blockers.append("SPECIAL_ATTACK_FEATURE_UNIMPLEMENTED")
             if (source.movement_turn_feet != candidate.movement_turn_feet

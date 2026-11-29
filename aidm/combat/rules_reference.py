@@ -133,11 +133,15 @@ class PrototypeReferenceProvider:
         ac = sum(x.amount for x in entries)
         return ac, tuple(entries)
 
+    def supports_monster_hit_dice(self, hit_dice: str | None) -> bool:
+        """Current prototype capability; encounter data supplies the HD."""
+        return hit_dice in self._supported_hd
+
     def attack_target(self, actor: Combatant, defender_ac: int) -> tuple[int, str]:
         if type(defender_ac) is not int or not 0 <= defender_ac <= 9:
             raise UnsupportedRule("This source-verified first slice supports defender AC 0..9 only")
         if actor.origin is Origin.CREATURE:
-            if actor.monster_hd_ref not in self._supported_hd:
+            if not self.supports_monster_hit_dice(actor.monster_hd_ref):
                 raise UnsupportedRule("Unsupported monster hit-dice attack band")
             rule_id = "BASIC83-MONSTER-HD1-ATTACK"
             base_at_ac9 = 10

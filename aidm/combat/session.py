@@ -322,7 +322,7 @@ class CombatSessionService:
                              if fixture_id in self._battle_fixtures
                              else "TEST_ONLY: preloaded, source-pinned combat encounter begins."
                              if self._prototype_encounter is not None
-                             else "Combat begins: Alho, Evro and Sho face three visible orcs."),
+                             else "Combat begins."),
                 )
 
     def _reset(self, request: InternalRequest) -> InternalResult:
@@ -358,8 +358,7 @@ class CombatSessionService:
                                  if fresh.fixture_id in self._battle_fixtures
                                  else "TEST_ONLY: preloaded source-pinned encounter reset."
                                  if self._prototype_encounter is not None
-                                 else "Combat reset. A fresh 3 vs 3 encounter begins: "
-                                      "Alho, Evro and Sho face three visible orcs."),
+                                 else "Combat reset. A fresh encounter begins."),
                     )
 
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
@@ -570,10 +569,16 @@ class CombatSessionService:
                     def public_side_name(side):
                         if side.side_id == engine.definition.party.side.side_id:
                             return "Party"
-                        if all(actor.publicly_visible
-                               and actor.display_name.startswith("Orc ")
-                               for actor in side.members):
-                            return "Orcs"
+                        # Derive a display-only group label from the public
+                        # numbered names, never a species constant or hidden
+                        # side metadata. Fall back for mixed/unknown rosters.
+                        if all(actor.publicly_visible for actor in side.members):
+                            names = [re.fullmatch(r"(.+?)\s+[0-9]+", actor.display_name)
+                                     for actor in side.members]
+                            if all(names):
+                                stems = {match.group(1) for match in names if match is not None}
+                                if len(stems) == 1:
+                                    return next(iter(stems)) + "s"
                         return "Opponents"
 
                     left_name, right_name = public_side_name(left), public_side_name(right)

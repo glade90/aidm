@@ -121,8 +121,8 @@ def test_even_mock_review_cannot_bypass_unsupported_hd(candidate):
                                     {candidate.source_id: review(candidate)})
                   if r.source_id == candidate.source_id)
     assert result.fixture is None and "HIT_DICE_BAND_UNIMPLEMENTED" in result.blockers
-    if candidate.source_id == "S12":
-        assert "GNOLL_DAMAGE_MODIFIER_UNIMPLEMENTED" in result.blockers
+    if "weapon +1" in candidate.damage:
+        assert "WEAPON_DAMAGE_MODIFIER_UNIMPLEMENTED" in result.blockers
 
 
 BANDIT = next(c for c in CANDIDATES if c.source_id == "S20")
@@ -136,6 +136,7 @@ BANDIT = next(c for c in CANDIDATES if c.source_id == "S20")
     ("count", "TEST_COUNT_SELECTION_UNAPPROVED"),
     ("cases", "NORMALIZED_CASE_SET_MISMATCH"),
     ("special", "SPECIAL_ATTACK_FEATURE_UNIMPLEMENTED"),
+    ("weapon_bonus", "WEAPON_DAMAGE_MODIFIER_UNIMPLEMENTED"),
     ("movement", "SOURCE_MOVEMENT_OVERRIDE_UNRESOLVED"),
     ("approval", "APPROVED_SPECIES_VERSION_UNAVAILABLE"),
     ("source_ac", "SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED"),
@@ -153,6 +154,7 @@ def test_bandit_gate_rejects_inconsistent_mock_data(fault, expected):
     elif fault == "count": count["test_selection"] = 1
     elif fault == "cases": cases[0]["TestCaseCode"] = "WRONG"
     elif fault == "special": source["SpecialAttacksFeatures"] = "Mock unresolved special"
+    elif fault == "weapon_bonus": source["DamagePattern"] = "1d6 or by weapon +1"
     elif fault == "movement": source["MovementTurnFeet"] = 120
     elif fault == "approval": source.update(Active=0, SourceStatus="SourceChecked")
     elif fault == "source_ac": source["ArmorClass"] = 5
