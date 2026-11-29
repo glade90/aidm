@@ -22,7 +22,8 @@ from uuid import uuid4
 import re
 
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
-from aidm.combat.modifiers import ModifierContext, ModifierPolicy
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
@@ -162,8 +163,10 @@ class CombatSessionService:
         self._prototype_encounter = prototype_encounter
         if (modifier_policy is None) != (modifier_context_factory is None):
             raise ValueError("Trusted modifier policy and rules-context factory must be configured together")
-        self._modifier_policy = modifier_policy
-        self._modifier_context_factory = modifier_context_factory
+        self._modifier_resolver = (
+            CombatAgentModifierResolver(modifier_policy,
+                                        context_factory=modifier_context_factory)
+            if modifier_policy is not None else None)
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -226,8 +229,7 @@ class CombatSessionService:
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
-            modifier_policy=self._modifier_policy,
-            modifier_context_factory=self._modifier_context_factory,
+            modifier_required=self._modifier_resolver is not None,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())
 
@@ -379,8 +381,11 @@ class CombatSessionService:
             pending.version, pending.token, action, target,
         )
         try:
+            if command.kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
+                command=replace(command,modifier_decision=(
+                    self._modifier_resolver.for_attack(command,engine)))
             engine.submit(command)
-        except CombatError:
+        except (CombatError, ModifierError):
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
         except Exception:
@@ -421,12 +426,15 @@ class CombatSessionService:
                 target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
             kind = "ATTACK_MELEE" if target is not None else "HOLD"
             try:
-                engine.submit(CombatCommand(
+                command=CombatCommand(
                     f"auto-{active.encounter_id}-{number}-{uuid4().hex[:12]}",
                     engine.session_id, decision.actor_id, decision.version,
-                    decision.token, kind, target,
-                ))
-            except CombatError:
+                    decision.token, kind, target)
+                if kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
+                    command=replace(command,modifier_decision=(
+                        self._modifier_resolver.for_attack(command,engine)))
+                engine.submit(command)
+            except (CombatError,ModifierError):
                 # Do not silently substitute a HOLD after a failed ATTACK;
                 # pending survives, and public status indicates required ruling.
                 return
