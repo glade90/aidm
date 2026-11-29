@@ -418,31 +418,74 @@ def test_enabled_but_unimplemented_phase_blocks_truthfully(flag):
     assert any(x.details.get("status")=="BLOCKED_UNIMPLEMENTED" for x in events(e,"PHASE_CHECKPOINT"))
 
 
-def test_due_group_morale_halts_without_fake_check_and_single_group_trigger():
-    # 1 HP monster, so a single legal flail hit triggers first death.
-    d=scene();foe=d.opposing_forces[0]
+def test_group_hp_zero_without_verified_death_does_not_fabricate_first_check():
+    # HP=0 means incapacitated. It is NOT a verified DEAD state event.
+    d=scene(); foe=d.opposing_forces[0]
     m=replace(foe.side.members[0],hp_current=1)
-    new_side=replace(foe.side,members=(m,*foe.side.members[1:]))
-    d=replace(d,opposing_forces=(replace(foe,side=new_side),))
+    d=replace(d,opposing_forces=(replace(foe,side=replace(
+        foe.side,members=(m,*foe.side.members[1:]))),))
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,morale_enabled=True)
     e,s=make_engine([6,3,18,4],definition=d,profile=p)
-    dec,result=act(e,"ATTACK_MELEE","orc-01")
+    _,result=act(e,"ATTACK_MELEE","orc-01")
     assert result["damage"]==4 and e.snapshot()["hp"]["orc-01"]==0
-    assert e.status() is CombatStatus.NEEDS_RULING and e.next_decision() is None
-    morale=events(e,"MORALE_TRIGGER")
-    assert len(morale)==1
-    assert morale[0].details=={"group_id":"orc-group-01","trigger_id":"FIRST_DEATH_EITHER_SIDE",
-                               "status":"BLOCKED_UNIMPLEMENTED","no_roll_performed":True}
-    assert not events(e,"ENCOUNTER_TERMINAL")
-    assert len(events(e,"MELEE_RESOLVED"))==1
+    assert e.status() is CombatStatus.READY and e.next_decision() is not None
+    assert not events(e,"MORALE_CHECK") and not events(e,"WITHDRAWAL_INTENT")
+    assert s.cursor==4 and len(events(e,"MELEE_RESOLVED"))==1
 
 
-def test_morale_disabled_records_source_rule_config_not_false_check():
-    e,_=make_engine([6,3,18,6])
+def test_morale_disabled_records_no_fake_check_and_does_not_consume_2d6():
+    e,s=make_engine([6,3,18,6])
     act(e,"ATTACK_MELEE","orc-01")
-    assert len(events(e,"MORALE_TRIGGER"))==1
-    assert events(e,"MORALE_TRIGGER")[0].details["status"]=="SCENARIO_RULE_DISABLED"
-    assert e.status() is CombatStatus.READY
+    assert not events(e,"MORALE_CHECK")
+    assert not events(e,"MORALE_TRIGGER")
+    assert e.status() is CombatStatus.READY and s.cursor==4
+
+
+def test_group_half_original_roster_escapes_immediately_without_geometry():
+    d=scene(); foe=d.opposing_forces[0]
+    a=replace(foe.side.members[0],hp_current=1)
+    b=replace(foe.side.members[1],hp_current=1)
+    d=replace(d,opposing_forces=(replace(foe,side=replace(
+        foe.side,members=(a,b,*foe.side.members[2:]))),))
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,morale_enabled=True)
+    engine,src=make_engine([6,3,18,4,12,1,6,6],definition=d,profile=p)
+    act(engine,"ATTACK_MELEE","orc-01") # first incapacitation, NOT death
+    assert not events(engine,"MORALE_CHECK")
+    act(engine,"ATTACK_MELEE","orc-02") # second of original three cannot act
+    check=events(engine,"MORALE_CHECK")
+    assert len(check)==1 and check[0].details["trigger_id"]=="HALF_GROUP_UNAVAILABLE"
+    assert check[0].details["raw_total"]==12
+    assert check[0].details["morale_score"]==8 and not check[0].details["passed"]
+    assert len(events(engine,"WITHDRAWAL_INTENT"))==1
+    escape=events(engine,"ESCAPED")
+    assert len(escape)==1 and escape[0].details["no_geometry_or_pursuit"]
+    assert engine.outcome=="PARTY_VICTORY"
+    assert engine.snapshot()["hp"]["orc-03"]==3
+    foe_view=next(a for a in engine.player_view()["actors"] if a["actor_id"]=="orc-03")
+    assert foe_view["withdrawn"] and not foe_view["defeated"]
+    assert events(engine,"ENCOUNTER_TERMINAL")[-1].details["rule_id"]=="MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"
+    assert src.cursor==8
+
+
+def test_exactly_one_morale_check_on_replay_duplicate_melee_command():
+    d=scene(); foe=d.opposing_forces[0]
+    a=replace(foe.side.members[0],hp_current=1)
+    b=replace(foe.side.members[1],hp_current=1)
+    d=replace(d,opposing_forces=(replace(foe,side=replace(
+        foe.side,members=(a,b,*foe.side.members[2:]))),))
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,morale_enabled=True)
+    e,src=make_engine([6,3,18,4,12,1,2,2],definition=d,profile=p)
+    act(e,"ATTACK_MELEE","orc-01")
+    dec=e.next_decision()
+    original=CombatCommand("round-two","test-session",dec.actor_id,dec.version,dec.token,
+                           "ATTACK_MELEE","orc-02")
+    e.submit(original)
+    assert len(events(e,"MORALE_CHECK"))==1
+    old_cursor=src.cursor
+    with pytest.raises(CombatError):
+        e.submit(original)
+    assert src.cursor==old_cursor and len(events(e,"MORALE_CHECK"))==1
+
 
 
 def test_two_rounds_can_resolve_supported_actions_with_independent_side_turns():
