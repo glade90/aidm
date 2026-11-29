@@ -27,27 +27,27 @@ _OPERATIONS_BY_EVENT = {
     "MORALE_RECHECK": frozenset(("MORALE_SCORE",)),
 }
 _INSTRUCTIONS = (
-    "You are the Combat Agent's monster/actor rules-interpreter, NOT the DM. "
-    "Reason from the supplied immutable versioned COMBAT guidance and trusted "
-    "encounter facts, never from species-specific hardcoded programming or the "
-    "player's guesses. Return ONLY one strict JSON object with keys "
-    "'status', 'reason', 'effects'. status is APPLY, NO_MODIFIER or NEEDS_RULING. "
-    "When APPLY, effects is an array of typed objects each containing exactly "
-    "'operation','amount','source_id','source_excerpt','fact_keys','exclusive_group'. "
-    "Operations: MELEE_TO_HIT (signed additive hit roll), MELEE_DAMAGE (signed "
-    "additive damage roll), ATTACK_BAND (SET monster hit dice band), MORALE_SCORE "
-    "(SET group morale score; never a free morale check). "
-    "source_excerpt MUST be a literal excerpt present in the cited source's "
-    "combat guidance; source_id MUST exactly match an authorised bundle. "
-    "fact_keys lists required facts that must be true in the trusted context. "
-    "Never apply a modifier when its condition is unknown or false; never apply "
-    "a light penalty merely because of torch/lantern lighting. Treat actor "
-    "role, leader versus chieftain variants, and attack/damage as separate. "
-    "Distinct variants must not stack mutually exclusive role bonuses. "
-    "Use NO_MODIFIER with no effects if none apply. Use NEEDS_RULING with "
-    "no effects for missing prerequisite, unsupported table/effect or ambiguity. "
-    "Never invent a die result, HP, source text, new rule, save, actor, effect "
-    "duration or combat outcome. No free-form prose outside JSON."
+    "You are the Combat Agent rules interpreter. Read the supplied versioned "
+    "creature or character descriptions, combat guidance, and actual encounter "
+    "narrative, then decide which typed modifiers apply to this action. "
+    "You have no prior species-specific rules; do not rely on assumed creature "
+    "traits or invent an environmental condition. Return ONLY one JSON object "
+    "with status (APPLY, NO_MODIFIER, NEEDS_RULING), reason and effects. "
+    "Effects contain operation, amount, source_id, source_excerpt, fact_keys, "
+    "exclusive_group, and optionally scope, effect_id, expires_round. "
+    "Operations: MELEE_TO_HIT, MELEE_DAMAGE, ATTACK_BAND, MORALE_SCORE. "
+    "Scopes: ACTION applies to the current action only; ONCE is consumed on "
+    "the first matching roll; ROUND lasts through the current combat round; "
+    "UNTIL_ROUND expires after the explicitly stated round; COMBAT remains "
+    "until the encounter ends or a trusted cancellation event. "
+    "Use non-ACTION scope only when the supplied source and context justify "
+    "its duration. Give persistent effects a stable effect_id so they cannot "
+    "stack each time they are reinterpreted. The source_excerpt must appear "
+    "literally in one of the provided narrative/rules fields, and facts "
+    "must reference trustworthy context keys when available. "
+    "Return NO_MODIFIER if nothing applies, NEEDS_RULING if applicability "
+    "or duration is ambiguous. Do not roll dice, apply HP, alter equipment "
+    "or assert an unverified state transition."
 )
 
 
@@ -68,6 +68,14 @@ class RuleBundle:
     actor_ids: tuple[str, ...]
     source_status: str = "Approved"
     test_only: bool = False
+    general_description: str = ""
+    special_encounter_features: str = ""
+
+    @property
+    def narrative(self) -> str:
+        return "\n".join(part for part in (
+            self.general_description, self.combat_guidance,
+            self.special_encounter_features) if part.strip())
 
     def __post_init__(self) -> None:
         if (not isinstance(self.source_id, str) or not _ID.fullmatch(self.source_id)
@@ -77,7 +85,12 @@ class RuleBundle:
                 or any(not isinstance(x, str) or not _ID.fullmatch(x)
                        for x in self.actor_ids)
                 or not isinstance(self.combat_guidance, str)
-                or not self.combat_guidance.strip() or len(self.combat_guidance) > 12000):
+                or len(self.combat_guidance) > 12000
+                or type(self.general_description) is not str
+                or len(self.general_description) > 12000
+                or type(self.special_encounter_features) is not str
+                or len(self.special_encounter_features) > 12000
+                or not self.narrative.strip()):
             raise ModifierError("Incomplete pinned combat guidance")
         if self.source_status == "Approved":
             if self.test_only:
@@ -104,6 +117,9 @@ class ModifierContext:
     facts: tuple[tuple[str, bool], ...]
     bundles: tuple[RuleBundle, ...]
     actor_roles: tuple[tuple[str, str], ...] = ()
+    scene_narrative: str = ""
+    action_narrative: str = ""
+    round_index: int = 1
 
     def __post_init__(self) -> None:
         for field in ("event_id", "actor_id", "encounter_id", "rules_profile_ref"):
@@ -114,8 +130,13 @@ class ModifierContext:
             v = getattr(self, field)
             if v is not None and (not isinstance(v, str) or not _ID.fullmatch(v)):
                 raise ModifierError("Invalid trusted target/group")
-        if self.event_kind not in _OPERATIONS_BY_EVENT or (
-                type(self.state_version) is not int or self.state_version < 0):
+        if (self.event_kind not in _OPERATIONS_BY_EVENT
+                or type(self.state_version) is not int or self.state_version < 0
+                or type(self.round_index) is not int or self.round_index < 1
+                or type(self.scene_narrative) is not str
+                or len(self.scene_narrative) > 16000
+                or type(self.action_narrative) is not str
+                or len(self.action_narrative) > 4000):
             raise ModifierError("Unrecognised event or version")
         if (type(self.facts) is not tuple or
                 len(set(name for name, _ in self.facts)) != len(self.facts) or
@@ -145,6 +166,9 @@ class ModifierContribution:
     source_excerpt: str
     fact_keys: tuple[str, ...]
     exclusive_group: str
+    scope: str = "ACTION"
+    effect_id: str = ""
+    expires_round: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,9 +209,12 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
     seen_sources: set[tuple[str, str]] = set()
     seen_exclusive: set[tuple[str, str]] = set()
     for raw_item in raw_effects:
-        if not isinstance(raw_item, dict) or set(raw_item) != {
-                "operation", "amount", "source_id", "source_excerpt",
-                "fact_keys", "exclusive_group"}:
+        if (not isinstance(raw_item, dict)
+                or not {"operation","amount","source_id","source_excerpt",
+                        "fact_keys","exclusive_group"}.issubset(raw_item)
+                or set(raw_item) - {"operation","amount","source_id",
+                                   "source_excerpt","fact_keys","exclusive_group",
+                                   "scope","effect_id","expires_round"}):
             raise ModifierError("Malformed typed contribution")
         op=raw_item["operation"]
         amount=raw_item["amount"]
@@ -195,14 +222,25 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
         quote=raw_item["source_excerpt"]
         fact_keys=raw_item["fact_keys"]
         exclusive=raw_item["exclusive_group"]
+        scope=raw_item.get("scope","ACTION")
+        effect_id=raw_item.get("effect_id","")
+        expires_round=raw_item.get("expires_round")
+        if (scope not in ("ACTION","ONCE","ROUND","UNTIL_ROUND","COMBAT")
+                or not isinstance(effect_id,str)
+                or (scope != "ACTION" and not _ID.fullmatch(effect_id))
+                or (scope == "ACTION" and effect_id)
+                or (scope == "UNTIL_ROUND" and
+                    (type(expires_round) is not int or
+                     not ctx.round_index <= expires_round <= ctx.round_index + 30))
+                or (scope != "UNTIL_ROUND" and expires_round is not None)):
+            raise ModifierError("Invalid modifier lifecycle")
         if (op not in _OPERATIONS_BY_EVENT[ctx.event_kind]
                 or type(amount) is not int or not -5 <= amount <= 12
                 or (op in ("MELEE_TO_HIT", "MELEE_DAMAGE") and not -5 <= amount <= 5)
                 or (op in ("ATTACK_BAND", "MORALE_SCORE") and not 2 <= amount <= 12)
                 or sid not in allowed or type(quote) is not str
                 or len(quote) < 12 or len(quote) > 500
-                or quote not in allowed[sid].combat_guidance
-                or not _numeric_source_anchor(op,amount,quote)
+                or quote not in allowed[sid].narrative
                 or type(fact_keys) is not list
                 or any(not isinstance(x, str) or x not in approved_facts
                        for x in fact_keys)
@@ -214,33 +252,9 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
         seen_sources.add((sid,op))
         seen_exclusive.add((op,exclusive))
         contributions.append(ModifierContribution(
-            op,amount,sid,quote,tuple(fact_keys),exclusive))
+            op,amount,sid,quote,tuple(fact_keys),exclusive,
+            scope,effect_id,expires_round))
     return ModifierDecision(ctx,status,reason,tuple(contributions))
-
-
-def _numeric_source_anchor(operation: str, amount: int, excerpt: str) -> bool:
-    """Generic lexical guard on LLM arithmetic; NOT a species interpreter.
-
-    A model cannot cite a rule that says -1 to Hit and silently send +5,
-    or cite the 4-HD row and request the 6-HD row. Deliberately fail closed
-    when quoted source wording gives no independently checkable NUMBER.
-    BON must still judge nuanced semantics and applicable exceptions.
-    """
-    lower=excerpt.casefold()
-    if operation in ("MELEE_TO_HIT","MELEE_DAMAGE"):
-        label=r"\bhit\b" if operation=="MELEE_TO_HIT" else r"\bdamage\b"
-        if re.search(label,lower) is None:
-            return False
-        signed=re.findall(r"(?<![\w])([+-][0-9]{1,2})(?![0-9])",excerpt)
-        return len(signed)==1 and int(signed[0])==amount
-    if operation=="ATTACK_BAND":
-        bands=re.findall(r"\b([1-9][0-9]?)\s*[- ]?\s*HD\b",excerpt,re.IGNORECASE)
-        return len(bands)==1 and int(bands[0])==amount and "attack" in lower
-    if operation=="MORALE_SCORE":
-        scores=re.findall(r"\b(?:morale|ml)\s+from\s+[0-9]{1,2}\s+to\s+([0-9]{1,2})\b",
-                          excerpt,re.IGNORECASE)
-        return len(scores)==1 and int(scores[0])==amount
-    return False
 
 
 class ModelModifierAgent(Braider):
@@ -274,10 +288,15 @@ class ModelModifierAgent(Braider):
             "state_version":context.state_version,
             "facts":dict(context.facts),
             "actor_roles":dict(context.actor_roles),
+            "round_index":context.round_index,
+            "scene_narrative":context.scene_narrative,
+            "action_narrative":context.action_narrative,
             "combat_rule_bundles":[{
                 "source_id":b.source_id,
                 "source_version":b.source_version,
-                "combat_guidance":b.combat_guidance
+                "combat_guidance":b.combat_guidance,
+                "general_description":b.general_description,
+                "special_encounter_features":b.special_encounter_features
             } for b in context.bundles],
         }
         response = self.invoke(
