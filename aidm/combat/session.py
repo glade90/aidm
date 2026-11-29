@@ -592,7 +592,13 @@ class CombatSessionService:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
-        phase = "MELEE" if pending else ("TERMINAL" if engine.outcome else snap["status"])
+        modifier_paused = (
+            engine.status() is CombatStatus.NEEDS_RULING
+            and bool(engine._blocked_reason)
+            and engine._blocked_reason.startswith("Modifier LLM failed ten times"))
+        phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
+                 "MELEE" if pending else
+                 "TERMINAL" if engine.outcome else snap["status"])
         cursor = body.get("log_since_sequence", 0)
         if type(cursor) is not int or cursor < 0:
             cursor = 0
@@ -608,7 +614,9 @@ class CombatSessionService:
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = None
-        if pending is not None and pending.actor_id in humans and not engine.outcome:
+        if (pending is not None and pending.actor_id in humans
+                and not engine.outcome
+                and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
             next_prompt = {
@@ -647,7 +655,14 @@ class CombatSessionService:
         }
         if error_code is None and status is ResultStatus.NEEDS_RULING:
             error_code = ErrorCode.UNSUPPORTED_RULE
-        if status is ResultStatus.ERROR:
+        if modifier_paused:
+            summary = (
+                "Combat PAUSED: the modifier LLM failed 10 attempts. "
+                "No attack was resolved. Inspect the private diagnostic "
+                "warnings before a human authorises further play.")
+            status = ResultStatus.NEEDS_RULING
+            error_code = ErrorCode.DEPENDENCY_UNAVAILABLE
+        elif status is ResultStatus.ERROR:
             summary = "Combat result is uncertain; inspect the current log before any retry."
         elif error_code is ErrorCode.INVALID_INPUT:
             allowed = pending.allowed_targets if pending else ()
