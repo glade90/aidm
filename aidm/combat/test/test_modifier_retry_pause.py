@@ -19,7 +19,7 @@ from aidm.combat.dice import FixedRollSource
 from aidm.combat.engine import CombatCommand, CombatStatus
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.modifiers import (
-    ModelModifierAgent, ModifierRetriesExhausted, ModifierContext, RuleBundle,
+    LegacyModelModifierAgent, ModifierRetriesExhausted, ModifierContext, RuleBundle,
 )
 from aidm.combat.session import CombatSessionService
 from aidm.combat.test.test_combat_session import WIN_FACES, FakeLogger, act, start
@@ -166,7 +166,7 @@ def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt(lim
     rule="An enchanted crest grants +1 to its bearer's melee Hit roll."
     bad=proposal(effect(request_context(),scope="ACTION",effect_id="bad"))
     runtime=SequencedModel(*([bad]*limit))
-    policy=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","scripted"))
+    policy=LegacyModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","scripted"))
     sources=[]
     def dice_factory():
         dice=FixedRollSource(WIN_FACES)

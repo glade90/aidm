@@ -10,7 +10,7 @@ import json
 import pytest
 from braider import ModelTarget
 from aidm.combat.modifiers import (
-    ModelModifierAgent, ModifierRetriesExhausted, validate_modifier_decision,
+    LegacyModelModifierAgent, ModifierRetriesExhausted, validate_modifier_decision,
     ModifierError, RuleBundle,
 )
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
@@ -19,7 +19,7 @@ from aidm.combat.test.test_modifier_engine import ORC_RULE, build, attack
 
 
 def strict_agent(runtime, limit=10):
-    return ModelModifierAgent(runtime=runtime, model_target=ModelTarget("fake","scripted"),
+    return LegacyModelModifierAgent(runtime=runtime, model_target=ModelTarget("fake","scripted"),
                               max_attempts=limit)
 
 
@@ -229,7 +229,7 @@ def live_demo():
     config = load_config(required_secrets=("OPENAI_API_KEY",))
     if not config.live_llm or not config.llm_model:
         raise SystemExit("Set AIDM_LIVE_LLM=1 and AIDM_LLM_MODEL before running the live demo.")
-    agent = ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(
+    agent = LegacyModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(
         api_key=config.get_secret("OPENAI_API_KEY"),model=config.llm_model),
         max_attempts=config.modifier_max_attempts)
     failures = 0

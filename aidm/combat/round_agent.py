@@ -39,7 +39,8 @@ class ResponsesBraiderRuntime:
     """Reuse DES-025.2's single opted-in Responses transport; no second client."""
 
     def __init__(self, policy: OpenAIResponsesPolicy, *,
-                 max_output_tokens: int = 250, max_text_chars: int = 2000) -> None:
+                 max_output_tokens: int = 250, max_text_chars: int = 2000,
+                 response_schema: dict[str, Any] | None = None) -> None:
         if not isinstance(policy, OpenAIResponsesPolicy):
             raise ValueError("Approved existing live-model adapter required")
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 1200
@@ -48,6 +49,7 @@ class ResponsesBraiderRuntime:
         self._policy = policy
         self._max_output_tokens = max_output_tokens
         self._max_text_chars = max_text_chars
+        self._response_schema = response_schema
 
     def invoke(self, *, model_target: ModelTarget, instructions: str,
                input_text: str, approved_context: Mapping[ContextItem, str]) -> str:
@@ -61,6 +63,15 @@ class ResponsesBraiderRuntime:
             "task":json.loads(input_text),
             "trusted_context":approved_context[ContextItem.TASK_CONTEXT]
         },separators=(",",":"))
+        if self._response_schema is not None:
+            # Structured melee: submit the separated trusted input directly.
+            # Retry metadata is separate from, and cannot replace, source data.
+            trusted = json.loads(approved_context[ContextItem.TASK_CONTEXT])
+            trusted["request"] = json.loads(input_text)
+            return self._policy._invoke(instructions=instructions,
+                input_text=json.dumps(trusted,separators=(",",":")),
+                max_output_tokens=self._max_output_tokens,max_text_chars=self._max_text_chars,
+                response_schema=self._response_schema)
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:
             # Preserve the exact original intent/narration transport path.
             return self._policy._invoke(instructions=instructions,input_text=request)

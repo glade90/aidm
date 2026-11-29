@@ -31,9 +31,7 @@ class MockEncounterActorNarrative:
             self.source_id, self.source_version, self.special_attacks_features,
             (self.actor_id,), source_status=self.source_status,
             test_only=self.test_only,
-            general_description=(self.general_description +
-                (("\nCurrent combatant role: " + self.role_narrative)
-                 if self.role_narrative else "")),
+            general_description=self.general_description,
             special_encounter_features=self.special_encounter_features,
         )
 
@@ -80,7 +78,8 @@ class MockEncounterNarrativeHandoff:
             command.actor_id,
             command.target_id, None, engine.definition.encounter_id,
             engine.version, engine.profile.profile_id,
-            (), (source.as_bundle(),), (),
+            (), (source.as_bundle(),),
+            ((source.actor_id,source.role_narrative),) if source.role_narrative else (),
             scene_narrative=scene,
             action_narrative=f"{actor.display_name} attempts {command.kind} against "
                              f"{target.display_name}"

@@ -13,7 +13,7 @@ import pytest
 
 from braider import ContextItem, FakeModelRuntime, ModelTarget
 from aidm.combat.modifiers import (
-    ModelModifierAgent, ModifierContext, ModifierError, RuleBundle,
+    LegacyModelModifierAgent, ModifierContext, ModifierError, RuleBundle,
 )
 
 
@@ -248,7 +248,7 @@ def test_existing_responses_transport_is_reused_without_second_model_client():
         [sid,"ATTACK_BAND","attacks on the 4-HD hit table","EXCLUDED",None,"Not the tribal chieftain."],
     ]
     model_reply = json.dumps(payload)
-    interpreter=ModelModifierAgent.from_live_policy(approved)
+    interpreter=LegacyModelModifierAgent.from_live_policy(approved)
     d=interpreter.interpret(context)
     assert d.total("MELEE_TO_HIT")==-1
     assert len(sent)==1 and sent[0][0]["store"] is False

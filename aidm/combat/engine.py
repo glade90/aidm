@@ -900,6 +900,9 @@ class CombatEngine:
                         ("MELEE_DAMAGE",damage_bonus.amount,damage_bonus.source_id))
                     if context.baseline_modifiers != expected_baseline:
                         raise ModifierError("Baseline modifiers changed or were omitted")
+                    if modifier_decision.contract == "melee-v4" and (
+                            context.attacker != actor or context.target != target):
+                        raise ModifierError("Actor or target snapshot changed")
                     validate_modifier_decision(modifier_decision)
                     for contribution in modifier_decision.effects:
                         if contribution.operation == "ATTACK_BAND":
@@ -956,7 +959,9 @@ class CombatEngine:
                     {"source_event_id": command.command_id,
                      "status": modifier_decision.status,
                      "reason": modifier_decision.reason,
+                     "contract": modifier_decision.contract,
                      "semantic_review": modifier_decision.review,
+                     "source_versions": {b.source_id:b.source_version for b in modifier_decision.context.bundles},
                      "rules_profile_ref": modifier_decision.context.rules_profile_ref,
                      "state_version": modifier_decision.context.state_version,
                      "fact_snapshot": dict(modifier_decision.context.facts),

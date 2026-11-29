@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Callable
 
-from .modifiers import (ModelModifierAgent, ModifierContext, ModifierDecision,
+from .modifiers import (LegacyModelModifierAgent, ModelModifierAgent, ModifierContext, ModifierDecision,
                         ModifierError, ModifierPolicy, ModifierRetriesExhausted)
 
 if TYPE_CHECKING:
@@ -53,9 +53,13 @@ class CombatAgentModifierResolver:
                         for op in ("MELEE_TO_HIT","MELEE_DAMAGE"))
                 except Exception:
                     raise ModifierError("Baseline ability modifier source unavailable") from None
-                ctx=replace(ctx,baseline_modifiers=already)
+                target=next((item for item in engine.definition.members
+                             if item.encounter_actor_id==command.target_id),None)
+                if target is None:
+                    raise ModifierError("Unknown authoritative target")
+                ctx=replace(ctx,baseline_modifiers=already,attacker=actor,target=target)
             try:
-                if isinstance(self._policy,ModelModifierAgent):
+                if isinstance(self._policy,LegacyModelModifierAgent):
                     # LLM retries belong to the specialist. Only safe warning
                     # metadata is sent to the private Engine journal.
                     result=self._policy.interpret(

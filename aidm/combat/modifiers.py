@@ -19,6 +19,7 @@ from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
 
 from aidm.config import load_config
 
+from .state import Combatant
 from .live_policy import OpenAIResponsesPolicy
 from .round_agent import ResponsesBraiderRuntime
 
@@ -221,6 +222,8 @@ class RuleBundle:
     test_only: bool = False
     general_description: str = ""
     special_encounter_features: str = ""
+    species: str | None = None
+    source_field: str = "combat_guidance"
 
     @property
     def narrative(self) -> str:
@@ -272,6 +275,8 @@ class ModifierContext:
     action_narrative: str = ""
     round_index: int = 1
     baseline_modifiers: tuple[tuple[str, int, str], ...] = ()
+    attacker: Combatant | None = None
+    target: Combatant | None = None
 
     def __post_init__(self) -> None:
         for field in ("event_id", "actor_id", "encounter_id", "rules_profile_ref"):
@@ -338,6 +343,7 @@ class ModifierDecision:
     reason: str
     effects: tuple[ModifierContribution, ...]
     review: tuple[tuple[str, str, str | None, str, int | None, str], ...] = ()
+    contract: str = "legacy"
 
     def total(self, operation: str) -> int:
         return sum(x.amount for x in self.effects if x.operation == operation)
@@ -504,6 +510,11 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
     """
     if not isinstance(decision, ModifierDecision):
         raise ModifierError("Structured modifier decision required")
+    if decision.contract == "melee-v4":
+        from .simple_melee import validate_simple_decision
+        return validate_simple_decision(decision)
+    if decision.contract != "legacy":
+        raise ModifierError("Unknown modifier contract")
     payload = {
         "status": decision.status,
         "reason": decision.reason,
@@ -523,7 +534,7 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
     return result
 
 
-class ModelModifierAgent(Braider):
+class LegacyModelModifierAgent(Braider):
     """Genuine model runtime, reusable existing Responses policy, no species code."""
 
     def __init__(self, *, runtime: ModelRuntime, model_target: ModelTarget,
@@ -681,3 +692,31 @@ class ModelModifierAgent(Braider):
         raise ModifierRetriesExhausted(
             event_id=context.event_id,attempts=self._max_attempts,
             last_failure_reason=last_failure_reason or "model unavailable")
+
+
+class ModelModifierAgent(LegacyModelModifierAgent):
+    """Current melee contract; retain the existing non-melee interpreter."""
+    def __init__(self, *, runtime: ModelRuntime, model_target: ModelTarget,
+                 max_attempts: int | None = None, melee_runtime: ModelRuntime | None = None):
+        super().__init__(runtime=runtime,model_target=model_target,max_attempts=max_attempts)
+        from .simple_melee import MELEE_PROMPT
+        self._melee = Braider(runtime=melee_runtime or runtime,
+            model_targets={ModelChoice.BALANCED:model_target},
+            model_choice=ModelChoice.BALANCED,
+            allowed_context=frozenset({ContextItem.TASK_CONTEXT}),instructions=MELEE_PROMPT)
+
+    @classmethod
+    def from_live_policy(cls, policy: OpenAIResponsesPolicy, *, max_attempts=None):
+        from .simple_melee import MELEE_SCHEMA
+        return cls(runtime=ResponsesBraiderRuntime(policy,max_output_tokens=1200,max_text_chars=12000),
+                   melee_runtime=ResponsesBraiderRuntime(policy,max_output_tokens=700,
+                       max_text_chars=6000,response_schema=MELEE_SCHEMA),
+                   model_target=ModelTarget("openai",policy.model),max_attempts=max_attempts)
+
+    def interpret(self, context: ModifierContext, *, on_failed_attempt=None) -> ModifierDecision:
+        if not isinstance(context,ModifierContext):
+            raise ModifierError("Trusted typed modifier context required")
+        if context.event_kind != "MELEE_ATTACK":
+            return super().interpret(context,on_failed_attempt=on_failed_attempt)
+        from .simple_melee import interpret_melee
+        return interpret_melee(self._melee,context,self._max_attempts,on_failed_attempt)

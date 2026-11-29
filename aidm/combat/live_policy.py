@@ -61,18 +61,25 @@ class OpenAIResponsesPolicy:
         return f"OpenAIResponsesPolicy(model={self.model!r}, api_key=<redacted>)"
 
     def _invoke(self, *, instructions: str, input_text: str,
-                max_output_tokens: int = 250, max_text_chars: int = 2000) -> str:
+                max_output_tokens: int = 250, max_text_chars: int = 2000,
+                response_schema: dict[str, Any] | None = None) -> str:
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 1200
                 or type(max_text_chars) is not int or not 1 <= max_text_chars <= 12000):
             raise ValueError("Invalid bounded response budget")
-        payload = json.dumps({
+        body = {
             "model": self.model,
             "instructions": instructions,
             "input": input_text,
             "max_output_tokens": max_output_tokens,
             "store": False,
-        }, separators=(",", ":")).encode("utf-8")
+        }
+        if response_schema is not None:
+            body["text"] = {"format":{"type":"json_schema","name":"melee_modifiers",
+                                       "strict":True,"schema":response_schema}}
+        payload = json.dumps(body,separators=(",",":")).encode("utf-8")
         response = self._transport(payload, self._api_key, self.timeout_seconds)
+        if response_schema is not None and response.get("status") != "completed":
+            raise ValueError("Structured model response incomplete")
         chunks = []
         for item in response.get("output", ()):
             if isinstance(item, dict) and item.get("type") == "message":
@@ -82,6 +89,8 @@ class OpenAIResponsesPolicy:
         value = "\n".join(x for x in chunks if isinstance(x, str)).strip()
         if not value:
             raise ValueError("Model produced no supported text")
+        if response_schema is not None and len(value) > max_text_chars:
+            raise ValueError("Structured model response exceeds budget")
         return value[:max_text_chars]
 
     def propose(self, *, player_text: str, actor_id: str,
