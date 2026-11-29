@@ -308,7 +308,8 @@ class CombatEngine:
                                           "MODEL_RUNTIME_FAILURE",
                                           "MODEL_NEEDS_RULING")):
                 raise CombatError("Invalid modifier warning context")
-            self._append(Phase.MELEE,"MODIFIER_LLM_ATTEMPT_WARNING",
+            self._append((Phase.MORALE if context.event_kind == "MORALE_RECHECK"
+                          else Phase.MELEE),"MODIFIER_LLM_ATTEMPT_WARNING",
                          self._actors[context.actor_id].side_id,
                          context.actor_id,{
                              "severity":"WARNING",
@@ -337,7 +338,8 @@ class CombatEngine:
                 return
             self._blocked_reason = (
                 "Modifier LLM failed ten times; manual investigation required")
-            self._append(Phase.MELEE,"MODIFIER_LLM_RETRIES_EXHAUSTED",
+            self._append((Phase.MORALE if context.event_kind == "MORALE_RECHECK"
+                          else Phase.MELEE),"MODIFIER_LLM_RETRIES_EXHAUSTED",
                          self._actors[context.actor_id].side_id,
                          context.actor_id,{
                              "severity":"ERROR",
