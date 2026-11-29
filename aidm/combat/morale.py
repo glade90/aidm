@@ -17,7 +17,7 @@ from .dice import Die, DiceRoller
 
 
 RULE_REF = "MENTZER_BASIC_1983_DMRB_P19"
-_IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,79}\Z")
+_IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_.:\-]{0,79}\Z")
 _INCAPACITATING = frozenset({"ASLEEP", "CONTROLLED", "DEAD"})
 
 
@@ -212,8 +212,7 @@ class MoraleProcessor:
         monster_dead = any(a.origin == "CREATURE" and a.dead_verified for a in facts)
         emitted: list[MoraleEvent] = []
         for subject in self._subjects:
-            if subject.subject_id in self._escaped or any(
-                    x in self._escaped for x in subject.actor_ids):
+            if any(x in self._escaped for x in subject.actor_ids):
                 continue
             members = tuple(current[x] for x in subject.actor_ids)
             active = any(not m.unavailable for m in members)
@@ -235,9 +234,8 @@ class MoraleProcessor:
                 )
             for trigger, due in triggers:
                 key = subject.subject_id, trigger.value
-                if not due or key in self._checked or subject.subject_id in {
-                    s.subject_id for s in self._subjects if s.actor_ids[0] in self._escaped
-                }:
+                if not due or key in self._checked or any(
+                        x in self._escaped for x in subject.actor_ids):
                     continue
                 if trigger is MoraleTrigger.DANGEROUS_ORDER:
                     continue  # explicit typed MOCKED_FALSE only in inspect_order().

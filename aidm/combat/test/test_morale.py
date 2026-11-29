@@ -245,7 +245,7 @@ def test_hp_zero_alone_remains_incapacitated_not_dead(bad):
 ])
 def test_bad_actor_authority_fails_closed(kwargs):
     with pytest.raises(MoraleError):
-        MoraleActor("orc1","CREATURE",8,8,**kwargs)
+        MoraleActor(**({**{"actor_id":"orc1","origin":"CREATURE","starting_hp":8,"current_hp":8},**kwargs}))
 
 
 @pytest.mark.parametrize("ml", [0,1,13,100,True])
