@@ -19,6 +19,7 @@ from aidm.combat.engine import (
 )
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.modifiers import ModelModifierAgent, ModifierContext, RuleBundle
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
 from aidm.combat.test.test_modifier_engine import json_model, contribution
 
@@ -84,7 +85,9 @@ def make_leadership_engine(*,model_results):
     engine=CombatEngine(d,surprise=surprise,roller=DiceRoller(source),
                         dice=canonical_dice_kit(d),profile=profile,
                         session_id="leadership",condition_state=conditions,
-                        modifier_policy=interpreter,modifier_context_factory=context)
+                        modifier_required=True)
+    engine._test_modifier_resolver=CombatAgentModifierResolver(
+        interpreter,context_factory=context)
     return engine,conditions,authority,source,policy_runtime
 
 
@@ -98,9 +101,11 @@ def test_verified_leader_death_source_changes_orc_morale_before_normal_check():
         model_results=(no_attack_modifier,changed))
     decision=e.next_decision()
     assert decision.actor_id=="alho"
-    e.submit(CombatCommand("alho-hits-leader",e.session_id,
-                           decision.actor_id,decision.version,decision.token,
-                           "ATTACK_MELEE","orc-01"))
+    command=CombatCommand("alho-hits-leader",e.session_id,
+                          decision.actor_id,decision.version,decision.token,
+                          "ATTACK_MELEE","orc-01")
+    e.submit(replace(command,modifier_decision=(
+        e._test_modifier_resolver.for_attack(command,e))))
     assert e.snapshot()["hp"]["orc-01"]==0
     assert not any(x.kind=="MORALE_CHECK" for x in e.journal())
     assert e._morale.current_score("orc-group-01")==8
@@ -117,7 +122,12 @@ def test_verified_leader_death_source_changes_orc_morale_before_normal_check():
         "verified-death-instance","DEAD",None,"mentzer.basic",
         "mentzer.basic.death",applied_at_game_seconds=0,
         expiry_at_game_seconds=None))
-    first=e.reconcile_verified_morale_conditions("leader-death-verified")
+    score_decision=e._test_modifier_resolver.for_verified_group_event(
+        "leader-death-verified","orc-group-01",e)
+    assert score_decision is not None
+    first=e.reconcile_verified_morale_conditions(
+        "leader-death-verified",
+        group_decisions={"orc-group-01":score_decision})
     assert e._morale.current_score("orc-group-01")==6
     updates=[x for x in e.journal() if x.kind=="MORALE_SCORE_UPDATED"]
     assert len(updates)==1
