@@ -15,11 +15,12 @@ from pathlib import Path
 import re
 from threading import RLock
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
+from .modifiers import ModifierContext, ModifierDecision, ModifierError, ModifierPolicy
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
 )
@@ -153,7 +154,9 @@ class CombatEngine:
                  profile: RuleProfile, session_id: str,
                  provider: ReferenceProvider | None = None,
                  morale_subjects: tuple[MoraleSubject, ...] = (),
-                 condition_state: ConditionStateService | None = None) -> None:
+                 condition_state: ConditionStateService | None = None,
+                 modifier_policy: ModifierPolicy | None = None,
+                 modifier_context_factory: Callable[[CombatCommand, "CombatEngine"], ModifierContext] | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -205,6 +208,16 @@ class CombatEngine:
         self._lock = RLock()
         self._initial_hp = dict(self._hp)
         self._condition_state = condition_state
+        # A trusted server-side Encounter/Rules orchestrator assembles context;
+        # neither HTTP/player text nor an LLM can inject authoritative facts.
+        if (modifier_policy is None) != (modifier_context_factory is None):
+            raise CombatError("Dynamic modifier policy requires a trusted context factory")
+        if modifier_policy is not None and not callable(getattr(modifier_policy, "interpret", None)):
+            raise CombatError("Typed model modifier interpreter required")
+        if modifier_context_factory is not None and not callable(modifier_context_factory):
+            raise CombatError("Trusted modifier facts source required")
+        self._modifier_policy = modifier_policy
+        self._modifier_context_factory = modifier_context_factory
         self._morale: MoraleProcessor | None = None
         self._morale_recorded_events: set[int] = set()
         self._morale_condition_ids: set[str] = set()
@@ -694,11 +707,55 @@ class CombatEngine:
             damage_die = self.dice.damage[actor.encounter_actor_id]
             if damage_die.sides != weapon.sides:
                 raise CombatError("Selected damage die does not match source-approved weapon")
+            # A model INTERPRETS pinned guidance; it cannot execute or author
+            # HP/dice. Re-evaluate EVERY relevant actor action, so daylight,
+            # equipment, role and condition changes are never stale.
+            modifier_decision: ModifierDecision | None = None
+            if self._modifier_policy is not None:
+                try:
+                    context = self._modifier_context_factory(command, self)
+                    if (not isinstance(context, ModifierContext)
+                            or context.event_kind != "MELEE_ATTACK"
+                            or context.event_id != command.command_id
+                            or context.actor_id != actor.encounter_actor_id
+                            or context.target_id != target.encounter_actor_id
+                            or context.encounter_id != self.definition.encounter_id
+                            or context.state_version != self._version
+                            or context.rules_profile_ref != self.profile.profile_id):
+                        raise ModifierError("Unverified current combat context")
+                    modifier_decision = self._modifier_policy.interpret(context)
+                    if (not isinstance(modifier_decision, ModifierDecision)
+                            or modifier_decision.context != context
+                            or modifier_decision.status == "NEEDS_RULING"):
+                        raise ModifierError("Rules interpretation requires a ruling")
+                    for contribution in modifier_decision.effects:
+                        if contribution.operation == "ATTACK_BAND":
+                            if (actor.origin is not Origin.CREATURE or
+                                    actor.monster_hd_ref not in (
+                                        f"owner.HD{contribution.amount}",
+                                        str(contribution.amount))):
+                                raise ModifierError("Attack row contradicts verified roster")
+                    # Currently the only integrated generic deterministic tool
+                    # operations are hit/damage. Attack band is served by the
+                    # separately source-verified ReferenceProvider; morale
+                    # score changes require a verified State/leadership event.
+                    if any(x.operation not in (
+                            "MELEE_TO_HIT", "MELEE_DAMAGE", "ATTACK_BAND")
+                           for x in modifier_decision.effects):
+                        raise ModifierError("Unsupported modifier operation")
+                except (ModifierError, ValueError, TypeError) as exc:
+                    raise CombatError("Modifier rule source or context unavailable") from None
+                except Exception:
+                    raise CombatError("Modifier interpreter unavailable") from None
+            special_hit = (modifier_decision.total("MELEE_TO_HIT")
+                           if modifier_decision else 0)
+            special_damage = (modifier_decision.total("MELEE_DAMAGE")
+                              if modifier_decision else 0)
             # For fixed queue the d20 is consumed first, and the damage die is
             # requested ONLY after an actual hit, never on miss.
             raw_hit = self.roller.roll(d20, roll_id=f"{self.session_id}:r{self._round}:hit:{command.command_id}",
                                        correlation_id=command.command_id)
-            modified = raw_hit.face + hit_bonus.amount
+            modified = raw_hit.face + hit_bonus.amount + special_hit
             hit = modified >= required
             raw_damage: RawDieResult | None = None
             damage = 0
@@ -706,7 +763,7 @@ class CombatEngine:
                 # If this source is exhausted, no HP, version or event changes.
                 raw_damage = self.roller.roll(damage_die, roll_id=f"{self.session_id}:r{self._round}:damage:{command.command_id}",
                                               correlation_id=command.command_id)
-                damage = max(0, raw_damage.face + damage_bonus.amount)
+                damage = max(0, raw_damage.face + damage_bonus.amount + special_damage)
             before = self._version
             hp_before = self._hp[target.encounter_actor_id]
             hp_after = max(0, hp_before - damage)
@@ -726,6 +783,19 @@ class CombatEngine:
                 "damage_roll": self._raw(raw_damage) if raw_damage else None,
                 "damage_modifier": asdict(damage_bonus) if hit else None,
                 "damage": damage, "hp_before": hp_before, "hp_after": hp_after,
+                "modifier_interpretation": (
+                    {"source_event_id": command.command_id,
+                     "status": modifier_decision.status,
+                     "reason": modifier_decision.reason,
+                     "rules_profile_ref": modifier_decision.context.rules_profile_ref,
+                     "state_version": modifier_decision.context.state_version,
+                     "fact_snapshot": dict(modifier_decision.context.facts),
+                     "roll_type": "MELEE_ATTACK",
+                     "actor_id": actor.encounter_actor_id,
+                     "target_id": target.encounter_actor_id,
+                     "contributions": [asdict(m) for m in modifier_decision.effects],
+                     "special_hit": special_hit, "special_damage": special_damage}
+                    if modifier_decision is not None else None),
                 "rules_profile_ref": self.profile.profile_id,
                 "house_rule_overlays": list(self.profile.house_rule_overlays),
             }
