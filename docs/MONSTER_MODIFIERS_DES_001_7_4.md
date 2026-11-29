@@ -1,47 +1,124 @@
-# AIDM-DES-001.7.4 — Source-interpreted monster and party modifiers
+# AIDM-DES-001.7.4 — Narrative-driven generic modifiers (rebaseline)
 
-COSTA — 29 November 2026 — FIRST SOURCE-BACKED COMBAT IMPLEMENTATION
+**COSTA · 29 November 2026 · Draft PR #35 · implementation not yet Functional UAT accepted.**
 
-Source contract: Mentzer Basic 1983; owner-authored, version-pinned Rules.Monster v0.4 SpecialAttacksFeatures (Combat only). GeneralDescription and SpecialEncounterFeatures belong to DM/Encounter and are not numeric Combat rules.
+## Correct responsibility boundary
 
-## Model and deterministic tool boundaries
+The **precombat Encounter Engine** will eventually read approved/versioned
+monster records from PEQUOD and build a complete actor roster, including
+stats, GeneralDescription, SpecialAttacksFeatures and
+SpecialEncounterFeatures. **This story mocks that upstream handoff.**
+Neither the Combat Agent nor the Combat Engine queries PEQUOD at runtime.
+The local SQL deployment sources
+\`Database/tables/inserts/Monster_Mentzer_Basic_Four_Species_Insert.sql\`
+and \`Monster_Mentzer_Basic_Goblin_Insert.sql\` provide controlled test
+narrative specimens; this is **not** a claim of having re-queried PEQUOD.
 
-A genuine Braider ModelModifierAgent runtime interprets a complete approved natural-language combat bundle using the same Responses model transport already available to CombatRoundAgent. No Orc, Goblin or species-specific switch exists in the interpreter.
+Per action:
 
-Each request requires a trusted per-event ModifierContext with versioned source, exact actor/target IDs, Encounter-provided roles and equipment, sourced HP/AC, scene facts such as FULL_DAYLIGHT and original rules profile. Approved sources are permitted; SourceChecked requires explicit TEST_ONLY, never auto-promoted.
+1. \`MockEncounterNarrativeHandoff\` holds sourced actor narratives and
+   supplies the **current scene as ordinary prose**, actor and target IDs,
+   verified actor source/version and actual combat round.
+2. \`CombatAgentModifierResolver\` calls the specialist
+   \`ModelModifierAgent\` (a Braider LLM using the existing opt-in Responses
+   transport). The **LLM**, not Python keywords or named daylight predicates,
+   interprets source narrative and actual situation. It emits a typed
+   \`ModifierDecision\`.
+3. \`CombatSessionService\` invokes the Combat Agent for BOTH human/player
+   and monster/NPC attacks, then submits the preinterpreted decision
+   attached to \`CombatCommand\`.
+4. \`CombatEngine\` **does not call any model**. It independently verifies
+   source/actor/target/round/version, permissible operations, bounded amounts,
+   source-excerpt provenance and exclusive stacking, then combines the
+   accepted modifier plan with deterministic base mechanics, rolls the
+   physical dice, updates HP and commits scope/consumption only after a real
+   legal action. Internal source/model traces remain private.
+5. The DM receives a player-safe projection, never raw monster narratives,
+   secret source IDs, model response or unverified rule claims.
 
-Model outputs are strict typed proposals: APPLY / NO_MODIFIER / NEEDS_RULING plus operation (MELEE_TO_HIT, MELEE_DAMAGE, ATTACK_BAND or MORALE_SCORE), signed amount or source row value, matching source ID, exact excerpt of approved Combat guidance, true fact keys and mutually exclusive stacking groups. Deterministic validation rejects fake quotes, untrue/unknown conditions, duplicate modifiers, oversized values, foreign actors, unsupported effects and model failures before dice.
+There is NO production \`if monster == Orc/Goblin\`, named
+\`FULL_DAYLIGHT\` prerequisite, or Python parser that tries to understand
+what daylight, a diving attack, a character's enchanted belt, etc. *means*.
+The model interprets those relationships from the supplied narratives.
+Rules-aware semantic correctness and uncertainty need independent BON UAT;
+source-excerpt membership is not proof of accurate interpretation.
 
-The deterministic CombatEngine alone resolves hit/damage dice, baseline ability modifiers and HP. It re-evaluates modifiers per melee action via an injected trusted source-facts factory, journals source/model decision/actor/target, and applies only allowed hit/damage arithmetic. ATTACK_BAND is verified against the pre-authored HD, not used to change it. Generic 1–4HD hit chart rows are sourced to Mentzer Basic DMRB pp.23,49.
+## Hybrid baseline + narrative effects
 
-## Examples and acceptance scope
+Known character STR-to-hit/STR-to-damage adjustments, equipment and hit
+tables remain in the deterministic \`ReferenceProvider\`. They are applied
+to player and monster actions according to that provider's approved
+underlying rules. **Do not propose or apply them a second time via an LLM.**
+The specialist model handles narrative-derived exceptions, special
+creatures, temporary spells, potions and environmental/encounter effects.
+The former must have separately authoritative sources and stats; the
+latter need active and accurately sourced encounter descriptions.
 
-Orc guidance: -1 Hit in FULL daylight for ordinary Orcs and chieftain; ordinary leader +1 Damage (never Hit); chieftain +2 Damage (not +3), with a pre-authored 4HD hit row. Orc leader's independently verified death must change group morale 8 to 6 at the NEXT NORMAL check, without a new trigger. HP/AC and variant roles come from the Encounter roster, not from this feature.
+This first slice provides the typed contract and generic lifecycle for
+such effects, but does **not** implement all spellcasting/potion/condition
+creation, state transition, dispel or movement mechanics. Those producers
+will send their events into the same shared modifier interface later.
 
-Goblin guidance: ordinary Goblin -1 Hit in full daylight; torches/lanterns alone do not count. No innate Goblin damage bonus. Goblin king and bodyguard exceptions require explicit authored roles, not automatic spawning.
+## Modifier data and lifetimes
 
-Genericity proof: an unrelated synthetic Fae gains +2 Damage while a silver bell rings, and a party-side cleric gains +1 Hit when carrying an approved banner. Both use exactly the same Python interpreter/validator.
+A model contribution carries \`operation\` (currently MELEE_TO_HIT,
+MELEE_DAMAGE, source-advisory ATTACK_BAND, or event-scoped MORALE_SCORE),
+signed \`amount\`, \`source_id\`, literal \`source_excerpt\`,
+\`fact_keys\` if available, mutually exclusive \`exclusive_group\`,
+and optional \`scope\`, \`effect_id\` and \`expires_round\`.
 
-## Functional dependencies / not yet accepted
+| Scope | Deterministic interpretation |
+|---|---|
+| ACTION | Current legal action only; never stored |
+| ONCE | One matching roll, then permanently consumed; a missed hit does **not** spend a one-use damage modifier |
+| ROUND | From first activation through that combat round only |
+| UNTIL_ROUND | Active through a designated inclusive round, never beyond |
+| COMBAT | Remains for combat until a trusted cancellation or encounter end |
 
-The current CombatEngine has a policy + trusted context injection seam, but the default CombatSessionService and browser do not yet supply reviewed source bundles. The source loader currently blocks all nonempty SpecialAttacksFeatures by design; controlled eligibility requires a separate affirmative rules-capability approval before such rows become playable.
+A stable effect instance ID prevents duplicated and renewed effects when
+the same source is reinterpreted across rounds. Scopes are **actor-specific**,
+not monster-specific, and work equally for NPCs and player characters.
+An LLM cannot assert that an effect starts, persists or ends unless the
+trusted current description and its source support that claim. A
+publisher-sourced "first swoop" can therefore be ONCE; a temporary
+magical bonus can be UNTIL_ROUND; an innate always-present trait can be
+COMBAT; a normal Strength bonus should stay in the deterministic source
+provider rather than entering the LLM lifecycle at all.
 
-MORALE_SCORE may be proposed as a typed event result, but the verified leader-DEAD-to-group-score update needs wiring to the existing generic MoraleProcessor. HP zero is not evidence of death. No extra morale roll may be created. Continuous live session/DM end-to-end source-backed UAT, genuine provider-backed model inference, and return path to the player-safe gateway also remain outstanding. A pre-scripted FakeModelRuntime is an offline regression oracle, not proof the model independently reasoned.
+Changing weather, equipment or conditions is supplied as **fresh narrative
+per relevant action**, not as a coded scene fact such as FULL_DAYLIGHT.
+This first prototype does not yet have a generic source-authorised
+condition/potion cancel producer, so persistent effect cancellation requires
+an explicit trusted integration later.
 
-Never treat a source excerpt alone as semantic verification of the arithmetic. BON must inspect source selection, applicability, actual roll calculations, re-evaluation on daylight/leader change, bounded ambiguity, no duplicate stacking, and player-safe output on actual provider-backed inputs.
+## Tests and acceptance
 
-## Governance
+- Source-controlled Orc and Goblin general/special narratives used as
+  **mocked** input samples, with no actual PEQUOD runtime connection.
+- Unknown fictional creature and character both accepted without species
+  code changes; full general + combat + encounter narratives are sent in
+  the model's authorised context.
+- Scripted-model integration through Combat Agent → real
+  CombatSession/Engine → actual deterministic d20/damage dice.
+- One use, round-only, explicit expiry, combat-long, replay, cancellation
+  and actor scoping; one-use Damage survives an attack miss.
+- A valid but manually forged dataclass (bypassing the model response
+  parser) is independently rejected by the deterministic engine.
+- Orc/Goblin baseline scenario fixtures and optional morale-score change
+  from a **verified** condition state; no additional morale roll.
+- Existing default combat (when no modifier resolver is enabled) remains
+  unchanged, including accepted legacy 3v3 regression.
 
-No SQL write, rule approval, B1 fixture activation, house-rule invention, source stats auto-generation, unexpected surprise or movement. Python >=90% coverage, independent Node tests, exact-SHA regression, BON Functional UAT and ALEK acceptance are separate gates. Actual development time requires owner confirmation.
+**Important remaining work:** run independent actual-provider LLM inference
+against BON-approved narrative samples; compare to current PEQUOD source
+records under owner permission; separately review correctness of
+spell/potion/effect producers and state cancellation. The local PEQUOD SQL
+instance is not accessible from the GitHub connector; no live DB test has
+been claimed. The old prototype \`CombatSessionService\` still contains
+Orc-specific status/target shortcuts from earlier demo stories. Those are
+**legacy orchestration debt**, NOT used to interpret modifiers, and should
+be generalised under a separate controlled story.
 
-
-## 29 November — bounded integration revisions
-
-The first documentation snapshot above described leadership and source clearance as outstanding. The development branch now includes **opt-in, independently bounded implementations**, not yet BON accepted:
-
-- **Leadership morale:** CombatEngine._reconcile_sourced_group_morale is invoked only after a source_event_id has been found in the trusted ConditionStateService ledger. It checks the preauthored Orc leader role, HP zero AND a verified DEAD status; it never treats HP zero alone as proof of death. The Braider modifier interpreter must return a source-referenced, validated group MORALE_SCORE value. The MoraleProcessor.set_verified_score records a source-verified change of group ML 8 to 6, with **no extra check or dice**. The ordinary source-verified morale trigger then uses ML6; the action and replay are audited. No general rule event factory for real DEATH is asserted: tests use an explicitly verified synthetic ConditionState receipt and a registered DEAD status in a dedicated test ledger.
-- **Loader gate:** prepare_prototype_encounter accepts an optional, separate `modifiers_supported` trusted capability callback that must explicitly approve the exact pinned Combat source before nonempty guidance is accepted; the existing mechanics_supported gate remains mandatory. Without both approvals, the loader continues to reject. This does not approve inactive SourceChecked database rows, B1 fixtures or unsupported species.
-- **Session gateway:** CombatSessionService accepts a trusted, server-injected modifier interpreter and per-event context factory. An opted-in test drives the actual existing Meta /api/turn through CombatSession and the deterministic Engine. The default app DOES NOT activate source modifiers, and no current source-loader side effects or real model API calls are implied.
-- **Re-evaluation:** tests verify the same actor source with FULL_DAYLIGHT true and false on consecutive decisions, new model invocation each time, and a player-only conditional banner bonus, without stale or stacked modifiers.
-
-The integration and model-run UAT still require independently approved source bundles and a genuine live-provider interpretation using fully trusted encounter/environment facts and authoritatively sourced event identities. Model outputs are not semantically infallible merely because quoted text and fact keys are valid. BON must independently check arithmetic, role distinctions, end-to-end application and the complete player-safe projection before Story acceptance.
+The PR stays **Draft, unmerged, In Progress / COSTA** until source-matched
+developer regression and ALEK/BON gates are satisfied. Do not treat
+scripted-model responses as genuine LLM Functional UAT.
