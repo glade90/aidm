@@ -141,10 +141,9 @@ def test_actual_combat_engine_turn_and_reset_are_100_percent_offline_after_disco
             reply = start(client)
             assert reply["status"] == "NEEDS_PLAYER_INPUT"
             view = reply["combat"]
-            # The loader injection seam works over the original, unchanged
-            # /api/turn combat contract: no unfinished selector metadata.
-            assert "fixture_id" not in view
-            assert "preloaded" in reply["message"]
+            assert view["fixture_id"] == "owner-canonical-3v3-fixture-v1"
+            assert view["fixture_status"] == "TEST_ONLY"
+            assert "preloaded" in view["fixture_label"]
             active = service._sessions["s1"].engine
             assert tuple(active.snapshot()["hp"][f"orc-{n:02d}"] for n in range(1, 4)) == expected_hp
             before = active.snapshot()["version"]
@@ -152,7 +151,7 @@ def test_actual_combat_engine_turn_and_reset_are_100_percent_offline_after_disco
             assert progressed["status"] in ("NEEDS_PLAYER_INPUT", "COMPLETED")
             assert active.snapshot()["version"] > before
             assert not any("parlay" in json.dumps(x) for x in active.player_view()["actors"])
-            assert log(client, progressed["combat"])["status"] in ("NEEDS_PLAYER_INPUT", "COMPLETED")
+            assert log(client, progressed["combat"])["combat"]["fixture_status"] == "TEST_ONLY"
             restored = reset(client, progressed["combat"])
             assert restored["combat"]["encounter_id"] != view["encounter_id"]
             assert tuple(
@@ -255,10 +254,75 @@ def test_preloaded_catalogue_does_not_enable_unreviewed_b1_selector_ids():
             "session_id": "b1-test", "correlation_id": "reject-b1",
             "combat": {"kind": "START", "fixture_id": "b1.stock.12"},
         })
-        # The original Pydantic contract prohibits unaccepted selector IDs:
-        # forbidden fixture_id input fails validation before Combat is entered.
-        assert blocked.status_code == 422
+        assert blocked.status_code == 200
+        assert blocked.json()["status"] == "BLOCKED"
         assert "b1-test" not in service._sessions
         allowed = start(client, session="b1-test")
-        assert allowed["status"] == "NEEDS_PLAYER_INPUT"
-        assert "fixture_id" not in allowed["combat"]
+        assert allowed["combat"]["fixture_status"] == "TEST_ONLY"
+        assert allowed["combat"]["fixture_id"] == "owner-canonical-3v3-fixture-v1"
+
+
+
+@pytest.mark.parametrize("hd,required", [("2*",16), ("3+1*",14), ("2**",16), ("1/2*",17)])
+def test_printed_hd_annotations_survive_handoff_and_do_not_bypass_special_gate(hd, required):
+    from aidm.combat.rules_reference import PrototypeReferenceProvider
+    fake, pair, template = prepared_pair()
+    # Mock source approval is purely a test fixture. The source value is
+    # forwarded by the actual catalogue and adapter, without rewriting it.
+    fake.monsters[0]["HitDiceText"] = hd
+    scenario = MonsterTestScenarios(fake).resolve(pair[0][0].code)
+    handoff = build_test_handoff(scenario, MonsterCatalogue(fake),
+                                 mechanics_verified_ref="mock.reviewed.star.lookup")
+    observed = []
+    def check(profile):
+        observed.append(profile.hit_dice_text)
+        return True
+    encounter = prepare_prototype_encounter(
+        handoff, authored_template=template, mechanics_supported=check)
+    assert observed == [hd]
+    assert handoff.sources[0].hit_dice_text == hd
+    assert encounter.monster_definitions[0].hit_dice_ref == hd
+    actor = encounter.opposing_forces[0].side.members[0]
+    assert actor.monster_hd_ref == hd
+    assert PrototypeReferenceProvider().attack_target(actor,2)[0] == required
+
+    # Accepting notation must never turn a special-ability creature into
+    # an ordinary melee fixture. Existing separate mechanics gate remains.
+    unresolved = replace(handoff, sources=(replace(
+        handoff.sources[0], special_attacks_features="Unimplemented mock special ability"),))
+    with pytest.raises(NotPlayable, match="Unimplemented monster special feature"):
+        prepare_prototype_encounter(unresolved, authored_template=template,
+                                    mechanics_supported=lambda _: True)
+
+
+def test_source_guidance_needs_specific_capability_approval_but_remains_offline():
+    """Nonempty monster guidance can never silently ride ordinary-melee support."""
+    query, pair,template=prepared_pair()
+    _,handoff,_=pair[0]
+    reviewed=replace(handoff.sources[0],
+        special_attacks_features=(
+            "A fighting Orc, including a chieftain, has -1 to its Hit roll in "
+            "daylight; this changes neither AC nor damage."
+        ))
+    prepared=replace(handoff,sources=(reviewed,))
+    kwargs=dict(authored_template=template,
+                mechanics_supported=lambda source: True)
+    with pytest.raises(NotPlayable,match="Unimplemented monster special"):
+        prepare_prototype_encounter(prepared,**kwargs)
+    with pytest.raises(NotPlayable,match="not approved"):
+        prepare_prototype_encounter(
+            prepared,modifiers_supported=lambda source: False,**kwargs)
+    accepted=[]
+    def explicit_source_capability(source):
+        accepted.append((source.identity,source.special_attacks_features))
+        return source.identity==("MentzerBECMI","ORC","2026-11-21") and (
+            "has -1 to its Hit roll in daylight" in source.special_attacks_features)
+    e=prepare_prototype_encounter(
+        prepared,modifiers_supported=explicit_source_capability,**kwargs)
+    assert len(accepted)==1
+    assert e.opposing_forces[0].groups[0].morale_rating==8
+    assert e.opposing_forces[0].side.members[0].hp_current==6
+    assert e.opposing_forces[0].side.members[0].armor_class_source==6
+    assert "daylight" not in repr(e)  # guidance remains in restricted source bundle
+    query.disconnected=True  # never re-query during a combat turn
+

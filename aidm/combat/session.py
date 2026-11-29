@@ -21,7 +21,12 @@ from typing import Any, Protocol
 from uuid import uuid4
 import re
 
+from aidm.battle_registry import BattleFixture
+from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
+from aidm.combat.rules_reference import PrototypeReferenceProvider
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
@@ -34,15 +39,49 @@ from aidm.internal_messages import (
 )
 
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+# The default remains the original owner-approved synthetic 3v3.
+# Additional fixtures require explicit trusted bootstrap; B1 stays blocked.
+APPROVED_TEST_FIXTURE_ID = "owner-canonical-3v3-fixture-v1"
 _TURN_LIMIT = 128
 # Questions are read-only even when the browser is awaiting a combat ACTION.
 # Interpret no general natural language here: only narrow status questions.
-_ORC_STATUS_QUESTION = re.compile(
-    r"(?:is|was)\s+(?:the\s+)?orc[ -]?0*([1-9][0-9]*)\s+"
-    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??",
-    re.IGNORECASE,
+_STATUS_QUESTION = re.compile(
+    r"(?:is|was)\s+(?:the\s+)?(.+?)\s+"
+    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??", re.IGNORECASE,
 )
-_ORC_TARGET_ONLY = re.compile(r"(?:orc[ -]?)?0*([1-9][0-9]*)", re.IGNORECASE)
+_NUMBERED_TARGET = re.compile(r"(?:(.+?)[ -]?)?([0-9]+)\Z")
+
+
+def _target_key(text: str) -> tuple[str, str] | None:
+    """Stable target suffix, never a position in the shrinking alive roster."""
+    text = text.strip().casefold()
+    if text.isascii() and text.isdecimal():
+        return "", text.lstrip("0")
+    match = _NUMBERED_TARGET.fullmatch(text)
+    if match is None:
+        return None
+    return ((match.group(1) or "").strip(" -"), match.group(2).lstrip("0"))
+
+
+def _matching_targets(text: str, targets: tuple[str, ...],
+                      labels: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Resolve exact ID/display label or unambiguous authored numeric suffix."""
+    text = text.strip().casefold()
+    names = labels or {}
+    exact = tuple(t for t in targets if text in (t.casefold(), names.get(t, "").casefold()))
+    if exact:
+        return exact
+    key = _target_key(text)
+    if key is None or not key[1]:
+        return ()
+    prefix, digits = key
+    result = []
+    for target in targets:
+        aliases = (target, names.get(target, ""))
+        if any(k is not None and k[1] == digits and (not prefix or k[0] == prefix)
+               for k in map(_target_key, aliases)):
+            result.append(target)
+    return tuple(result)
 # Display-only cues are derived from verified engine events. In particular,
 # FALL means incapacitated/out of the fight, not confirmed dead.
 _COMBAT_CUE_EMOJI = {
@@ -63,6 +102,7 @@ class IntentPolicy(Protocol):
 
 def _exact_human_combat_choice(
     player_text: str, allowed_targets: tuple[str, ...],
+    visible_labels: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None] | None:
     """Resolve unambiguous UI shortcuts without an LLM (or a dice roll).
 
@@ -74,20 +114,18 @@ def _exact_human_combat_choice(
     text = player_text.strip().casefold()
     if text == "hold":
         return "HOLD", None
-    if text in allowed_targets:
-        return "ATTACK_MELEE", text
-    number = re.fullmatch(r"(?:orc[ -]?)?([0-9]+)", text)
-    if number is None:
-        return None
-    # Avoid unbounded decimal-to-int conversion and retain arbitrary exact
-    # target IDs without guessing a new numbered opponent.
-    digits = number.group(1).lstrip("0")
-    if not digits:
+    known = tuple(visible_labels) if visible_labels is not None else allowed_targets
+    matches = _matching_targets(text, known, visible_labels)
+    if len(matches) == 1 and matches[0] in allowed_targets:
+        return "ATTACK_MELEE", matches[0]
+    key = _target_key(text)
+    prefixes = {k[0] for t in known
+                for alias in (t, (visible_labels or {}).get(t, ""))
+                if (k := _target_key(alias)) is not None}
+    if matches or (key is not None and
+                   (not key[0] or key[0] in prefixes or " " not in key[0])):
         return "NEEDS_CLARIFICATION", None
-    candidate = f"orc-{digits.zfill(2)}"
-    if candidate in allowed_targets:
-        return "ATTACK_MELEE", candidate
-    return "NEEDS_CLARIFICATION", None
+    return None
 
 
 class ScriptedIntentPolicy:
@@ -109,14 +147,18 @@ class ScriptedIntentPolicy:
             return "NEEDS_CLARIFICATION", None
         targeted = []
         for target in allowed_targets:
-            n = target.removeprefix("orc-").lstrip("0")
-            if (target.casefold() in text
-                    or re.search(rf"\borc[ -]?0?{re.escape(n)}\b", text)):
+            key = _target_key(target)
+            named = (key is not None and bool(key[0]) and
+                     re.search(rf"\b{re.escape(key[0])}[ -]?0*{re.escape(key[1])}\b", text))
+            if re.search(rf"(?<![\w-]){re.escape(target.casefold())}(?![\w-])", text) or named:
                 targeted.append(target)
         if len(targeted) == 1:
             return "ATTACK_MELEE", targeted[0]
-        if len(targeted) == 0 and len(allowed_targets) == 1 and "orc" in text:
-            return "ATTACK_MELEE", allowed_targets[0]
+        if len(targeted) == 0 and len(allowed_targets) == 1:
+            key = _target_key(allowed_targets[0])
+            if (key and key[0] and re.search(rf"\b{re.escape(key[0])}\b", text)
+                    and not re.search(rf"\b{re.escape(key[0])}[ -]?[0-9]+\b", text)):
+                return "ATTACK_MELEE", allowed_targets[0]
         return "NEEDS_CLARIFICATION", None
 
     def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
@@ -130,11 +172,13 @@ class _ActiveEncounter:
     encounter_id: str
     lock: RLock
     seen_actions: set[str]
+    fixture_id: str
+    modifier_resolver: CombatAgentModifierResolver | None = None
     last_narrated_seq: int = 0  # once per verified completed round for specialist only
 
 
 class CombatSessionService:
-    """One approved canonical 3v3 fixture per session, no external persistence.
+    """One trusted selected test fixture per session, no external persistence.
 
     The random encounter ID is a local bearer-like capability in addition to
     the session key, NOT a production user authentication mechanism.
@@ -149,14 +193,48 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        battle_fixtures: tuple[BattleFixture, ...] = (),
+        hit_chart: MonsterHitChart | None = None,
+        modifier_policy: ModifierPolicy | None = None,
+        modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
+        fixture_modifier_policy: ModifierPolicy | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
-        # DES-001.7.9: trusted, already-resolved immutable encounter snapshot.
-        # No SQL, selector ID, or B1 runtime activation is accepted here.
+        # Trusted, preconstructed in-memory prototype only. It cannot reach
+        # PEQUOD at runtime and cannot enable any B1 selector ID.
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        if (modifier_policy is None) != (modifier_context_factory is None):
+            raise ValueError("Trusted modifier policy and rules-context factory must be configured together")
+        self._modifier_resolver = (
+            CombatAgentModifierResolver(modifier_policy, context_factory=modifier_context_factory)
+            if modifier_policy is not None else None)
+        self._hit_chart = hit_chart if hit_chart is not None else synthetic_hit_chart()
+        if not isinstance(self._hit_chart, MonsterHitChart):
+            raise ValueError("Invalid preloaded monster hit chart")
+        if (not isinstance(battle_fixtures, tuple)
+                or any(not isinstance(f, BattleFixture) for f in battle_fixtures)):
+            raise ValueError("Trusted battle fixtures required")
+        if any(f.status == "READY" and (f.hit_chart is None or not f.hit_chart.approved)
+               for f in battle_fixtures):
+            raise ValueError("READY fixture requires approved chart snapshot")
+        if hit_chart is not None and any(f.hit_chart is not None and f.hit_chart != hit_chart
+                                         for f in battle_fixtures):
+            raise ValueError("Conflicting fixture and application chart versions")
+        planned = tuple(f for f in battle_fixtures if f.melee_plan is not None)
+        if planned and fixture_modifier_policy is None:
+            raise ValueError("Reviewed modifier fixtures require an explicit modifier interpreter")
+        if planned and self._modifier_resolver is not None:
+            raise ValueError("Do not mix fixture-bound and global modifier contexts")
+        self._fixture_resolvers = {
+            f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
+            for f in planned
+        }
+        self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
+        if len(self._battle_fixtures) != len(battle_fixtures):
+            raise ValueError("Duplicate battle fixture ID")
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -201,36 +279,75 @@ class CombatSessionService:
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
                 return self._action(request, current, body)
 
-    def _fresh_encounter(self, session_id: str) -> _ActiveEncounter:
-        """Construct a new real engine and independent roll source; no reuse."""
-        fixture = canonical_three_vs_three()
-        definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
-        dice = canonical_dice_kit(definition)
+    def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
+        """Only explicitly configured test IDs and safe labels; no source data."""
+        return tuple((f.fixture_id, f.label, f.status) for f in self._battle_fixtures.values())
+
+    def _eligible(self, fixture_id: str) -> bool:
+        return fixture_id == APPROVED_TEST_FIXTURE_ID or fixture_id in self._battle_fixtures
+
+    def _fixture_status(self, fixture_id: str) -> str:
+        selected = self._battle_fixtures.get(fixture_id)
+        return selected.status if selected is not None else "TEST_ONLY"
+
+    def _fixture_label(self, fixture_id: str) -> str:
+        if fixture_id in self._battle_fixtures:
+            return self._battle_fixtures[fixture_id].label
+        return ("TEST_ONLY: preloaded source-pinned synthetic combat"
+                if self._prototype_encounter is not None
+                else "Owner-approved synthetic 3 vs 3")
+
+    def _fresh_encounter(self, session_id: str,
+                         fixture_id: str = APPROVED_TEST_FIXTURE_ID) -> _ActiveEncounter:
+        """Create a fresh isolated engine from a trusted immutable test snapshot."""
+        if not self._eligible(fixture_id):
+            raise ValueError("Unavailable combat test fixture")
+        selected = self._battle_fixtures.get(fixture_id)
+        if selected is not None:
+            definition, dice, profile = selected.definition, selected.dice, selected.profile
+        else:
+            fixture = canonical_three_vs_three()
+            if fixture.fixture_id != fixture_id or fixture.rules_verified:
+                raise ValueError("Fixture eligibility contract mismatch")
+            definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
+            dice = canonical_dice_kit(definition)
+            profile = self._rule_profile_factory()
         encounter_id = f"enc-{uuid4().hex}"
         definition = replace(definition, encounter_id=encounter_id)
-        profile = self._rule_profile_factory()
         if not isinstance(profile, RuleProfile):
             raise ValueError("The configured combat rules profile is unavailable")
         surprise = SurpriseResult(
             SurpriseKind.NONE, encounter_id, "ENCOUNTER_AGENT",
-            "approved-synthetic-surprise-none", profile.profile_id,
+            ("reviewed-b1-test-surprise-none" if self._fixture_status(fixture_id) == "READY"
+             else "approved-synthetic-surprise-none"), profile.profile_id,
         )
+        resolver = self._fixture_resolvers.get(fixture_id, self._modifier_resolver)
         engine = CombatEngine(
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
+            modifier_required=resolver is not None,
+            provider=PrototypeReferenceProvider(
+                selected.hit_chart if selected is not None and selected.hit_chart is not None
+                else self._hit_chart),
         )
-        return _ActiveEncounter(engine, encounter_id, RLock(), set())
+        return _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
 
     def _start(self, request: InternalRequest) -> InternalResult:
         body = request.payload["combat"]
         if body.get("encounter_id") is not None:
             return safe_failure(request, ErrorCode.INVALID_INPUT, status=ResultStatus.BLOCKED)
+        fixture_id = body.get("fixture_id") or APPROVED_TEST_FIXTURE_ID
+        # Validate BEFORE touching the session map, dice or current battle.
+        if not isinstance(fixture_id, str) or not self._eligible(fixture_id):
+            return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)
+            if current is not None and current.fixture_id != fixture_id:
+                return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
             if current is None:
                 try:
-                    current = self._fresh_encounter(request.session_id)
+                    current = self._fresh_encounter(request.session_id, fixture_id)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = current
@@ -238,9 +355,11 @@ class CombatSessionService:
                 self._advance(current)
                 return self._result(
                     request, current, body,
-                    message=("TEST_ONLY: preloaded, source-pinned combat encounter begins."
+                    message=(f"{self._fixture_status(fixture_id)}: {self._fixture_label(fixture_id)} begins."
+                             if fixture_id in self._battle_fixtures
+                             else "TEST_ONLY: preloaded, source-pinned combat encounter begins."
                              if self._prototype_encounter is not None
-                             else "Combat begins: Alho, Evro and Sho face three visible orcs."),
+                             else "Combat begins."),
                 )
 
     def _reset(self, request: InternalRequest) -> InternalResult:
@@ -253,6 +372,10 @@ class CombatSessionService:
         START remains idempotent, while RESET explicitly creates a new fight.
         """
         body = request.payload["combat"]
+        fixture_id = body.get("fixture_id")
+        # Never allow an arbitrary B1 source ID to reset the running fixture.
+        if fixture_id is not None and (not isinstance(fixture_id, str) or not self._eligible(fixture_id)):
+            return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)
             if (current is None or not isinstance(body.get("encounter_id"), str)
@@ -260,7 +383,7 @@ class CombatSessionService:
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock:
                 try:
-                    fresh = self._fresh_encounter(request.session_id)
+                    fresh = self._fresh_encounter(request.session_id, fixture_id or current.fixture_id)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = fresh
@@ -268,15 +391,20 @@ class CombatSessionService:
                     self._advance(fresh)
                     return self._result(
                         request, fresh, body,
-                        message=("TEST_ONLY: preloaded source-pinned encounter reset."
+                        message=(f"Combat reset: {self._fixture_label(fresh.fixture_id)}."
+                                 if fresh.fixture_id in self._battle_fixtures
+                                 else "TEST_ONLY: preloaded source-pinned encounter reset."
                                  if self._prototype_encounter is not None
-                                 else "Combat reset. A fresh 3 vs 3 encounter begins: "
-                                      "Alho, Evro and Sho face three visible orcs."),
+                                 else "Combat reset. A fresh encounter begins."),
                     )
 
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
+        if engine.status() is CombatStatus.NEEDS_RULING:
+            return self._result(
+                request,current,body,status=ResultStatus.NEEDS_RULING,
+                error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,read_only=True)
         pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
         if engine.outcome is not None:
             return self._result(
@@ -303,17 +431,19 @@ class CombatSessionService:
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         # A status question is NOT an attack and consumes no decision/dice.
         # Query only the engine's *player-visible* defeated flag (never foe HP).
-        status_question = _ORC_STATUS_QUESTION.fullmatch(player_text.strip())
+        visible_foes = {
+            actor["actor_id"]: actor for actor in engine.player_view()["actors"]
+            if actor["side_id"] != engine.definition.party.side.side_id
+        }
+        visible_labels = {ident: actor["name"] for ident, actor in visible_foes.items()}
+        status_question = _STATUS_QUESTION.fullmatch(player_text.strip())
         if status_question is not None:
-            target_id = f"orc-{int(status_question.group(1)):02d}"
-            actors = engine.player_view()["actors"]
-            visible_foes = {
-                actor["actor_id"]: actor
-                for actor in actors if actor["side_id"] != engine.definition.party.side.side_id
-            }
-            foe = visible_foes.get(target_id)
+            matches = _matching_targets(status_question.group(1), tuple(visible_foes), visible_labels)
+            foe = visible_foes[matches[0]] if len(matches) == 1 else None
             if foe is None:
                 answer = "I cannot confirm the status of that opponent."
+            elif foe.get("withdrawn"):
+                answer = f"{foe['name']} has withdrawn from the fight."
             elif foe["defeated"]:
                 answer = f"{foe['name']} is down and out of the fight."
             else:
@@ -326,7 +456,7 @@ class CombatSessionService:
         # deterministically for ALL modes, including LIVE_LLM: model output
         # may not reliably parse a bare "1" and must not redirect an invalid
         # or already-defeated numbered target to some other living creature.
-        exact = _exact_human_combat_choice(player_text, pending.allowed_targets)
+        exact = _exact_human_combat_choice(player_text, pending.allowed_targets, visible_labels)
         if exact is not None:
             action, target = exact
         else:
@@ -370,8 +500,10 @@ class CombatSessionService:
             pending.version, pending.token, action, target,
         )
         try:
+            if command.kind == "ATTACK_MELEE" and current.modifier_resolver is not None:
+                command = replace(command, modifier_decision=current.modifier_resolver.for_attack(command, engine))
             engine.submit(command)
-        except CombatError:
+        except (CombatError, ModifierError):
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
         except Exception:
@@ -409,15 +541,22 @@ class CombatSessionService:
             if decision.side_id == engine.definition.party.side.side_id:
                 target = targets[0] if targets else None
             else:
-                target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
+                if self._fixture_status(active.fixture_id) == "READY":
+                    # Reviewed B1 fixtures have validated effective AC for
+                    # every actor; ordinary targeting uses the roster.
+                    target = targets[0] if targets else None
+                else:
+                    target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
             kind = "ATTACK_MELEE" if target is not None else "HOLD"
             try:
-                engine.submit(CombatCommand(
+                command = CombatCommand(
                     f"auto-{active.encounter_id}-{number}-{uuid4().hex[:12]}",
                     engine.session_id, decision.actor_id, decision.version,
-                    decision.token, kind, target,
-                ))
-            except CombatError:
+                    decision.token, kind, target)
+                if kind == "ATTACK_MELEE" and active.modifier_resolver is not None:
+                    command = replace(command, modifier_decision=active.modifier_resolver.for_attack(command, engine))
+                engine.submit(command)
+            except (CombatError, ModifierError):
                 # Do not silently substitute a HOLD after a failed ATTACK;
                 # pending survives, and public status indicates required ruling.
                 return
@@ -480,11 +619,17 @@ class CombatSessionService:
                     def public_side_name(side):
                         if side.side_id == engine.definition.party.side.side_id:
                             return "Party"
-                        if all(actor.publicly_visible
-                               and actor.display_name.startswith("Orc ")
-                               for actor in side.members):
-                            return "Orcs"
-                        return side.label.title()
+                        # Derive a display-only group label from the public
+                        # numbered names, never a species constant or hidden
+                        # side metadata. Fall back for mixed/unknown rosters.
+                        if all(actor.publicly_visible for actor in side.members):
+                            names = [re.fullmatch(r"(.+?)\s+[0-9]+", actor.display_name)
+                                     for actor in side.members]
+                            if all(names):
+                                stems = {match.group(1) for match in names if match is not None}
+                                if len(stems) == 1:
+                                    return next(iter(stems)) + "s"
+                        return "Opponents"
 
                     left_name, right_name = public_side_name(left), public_side_name(right)
                     verdict = (
@@ -502,6 +647,10 @@ class CombatSessionService:
                 cue = "ROUND"
             elif e.kind == "ACTION_HELD":
                 cue = "HOLD"
+            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST") and text is not None:
+                # Only the engine's visibility-checked public outcome; never
+                # expose morale score, raw dice, private trigger/HP or source.
+                cue = "MORALE"
             elif e.kind == "ENCOUNTER_TERMINAL":
                 cue = (
                     "VICTORY" if e.details.get("outcome") == "PARTY_VICTORY"
@@ -517,7 +666,9 @@ class CombatSessionService:
                 label = e.details.get("status")
                 if label in ("SCENARIO_RULE_DISABLED", "STATIONARY_SCENARIO", "NOT_DUE",
                              "BLOCKED_UNIMPLEMENTED", "READY_MELEE"):
-                    text = f"{e.phase}: {label}"
+                    text = ("Morale checks resolve when triggered"
+                            if label == "NOT_DUE" and e.phase == "MONSTER_NPC_MORALE"
+                            else f"{e.phase}: {label}")
             elif e.kind == "INTENT_REQUIRED":
                 # Do not reveal hidden NPC plans as the log grows.
                 if e.details.get("controller") == Controller.HUMAN.value:
@@ -545,15 +696,26 @@ class CombatSessionService:
                         # Out of the fight is NOT a death vs unconscious ruling.
                         text += f". {visible_foes[target_id]} falls"
                         cue = "FALL"
+                # Publish the signed total of all applied contributions, not
+                # only deterministic Strength. The journal remains authoritative;
+                # this does not run rules, consume dice or expose source text.
+                interpreted = d.get("modifier_interpretation") or {}
+                hit_modifier = d["hit_modifier"]["amount"] + interpreted.get("special_hit", 0)
+                damage_modifier = (d["damage_modifier"]["amount"]
+                                   + interpreted.get("special_damage", 0)
+                                   if raw_damage else None)
                 roll = {
                     "attack_face": raw_attack["face"] if raw_attack else None,
                     "attack_die_id": raw_attack["die_id"] if raw_attack else None,
-                    "attack_modifier": d["hit_modifier"]["amount"] if raw_attack else None,
+                    "attack_modifier": hit_modifier if raw_attack else None,
                     "attack_total": d.get("modified_hit"),
                     "damage_face": raw_damage["face"] if raw_damage else None,
                     "damage_die_id": raw_damage["die_id"] if raw_damage else None,
-                    "damage_modifier": d["damage_modifier"]["amount"] if raw_damage else None,
+                    "damage_modifier": damage_modifier,
                     "damage_total": d.get("damage"),
+                    "damage_floor_applied": (raw_damage is not None
+                                             and raw_damage["face"] + damage_modifier < 0
+                                             and d.get("damage") == 0),
                     "hit": d.get("hit"),
                 }
             if text:
@@ -575,7 +737,11 @@ class CombatSessionService:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
-        phase = "MELEE" if pending else ("TERMINAL" if engine.outcome else snap["status"])
+        exhausted_attempts = snap["modifier_pause_attempts"]
+        modifier_paused = (engine.status() is CombatStatus.NEEDS_RULING
+                           and exhausted_attempts is not None)
+        phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
+                 "MELEE" if pending else "TERMINAL" if engine.outcome else snap["status"])
         cursor = body.get("log_since_sequence", 0)
         if type(cursor) is not int or cursor < 0:
             cursor = 0
@@ -591,7 +757,8 @@ class CombatSessionService:
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = None
-        if pending is not None and pending.actor_id in humans and not engine.outcome:
+        if (pending is not None and pending.actor_id in humans and not engine.outcome
+                and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
             next_prompt = {
@@ -612,6 +779,9 @@ class CombatSessionService:
             )
         view = {
             "encounter_id": active.encounter_id,
+            "fixture_id": active.fixture_id,
+            "fixture_label": self._fixture_label(active.fixture_id),
+            "fixture_status": self._fixture_status(active.fixture_id),
             "intent_mode": self._intent_mode,
             "state_version": snap["version"],
             "current_round": snap["round_index"],
@@ -626,11 +796,20 @@ class CombatSessionService:
             "surviving_party_summary": party if engine.outcome else None,
             "deferred_labels": ["Missile and magic not resolved",
                                 "Movement limited to stationary scenario",
-                                "Morale deliberately disabled in scenario"],
+                                *([] if engine.profile.morale_enabled else
+                                  ["Morale deliberately disabled in scenario"])],
         }
         if error_code is None and status is ResultStatus.NEEDS_RULING:
             error_code = ErrorCode.UNSUPPORTED_RULE
-        if status is ResultStatus.ERROR:
+        if modifier_paused:
+            summary = (
+                f"Combat PAUSED: the modifier LLM failed {exhausted_attempts} "
+                f"{'attempt' if exhausted_attempts == 1 else 'attempts'}. "
+                "No attack was resolved. Inspect the private diagnostic "
+                "warnings before a human authorises further play.")
+            status = ResultStatus.NEEDS_RULING
+            error_code = ErrorCode.DEPENDENCY_UNAVAILABLE
+        elif status is ResultStatus.ERROR:
             summary = "Combat result is uncertain; inspect the current log before any retry."
         elif error_code is ErrorCode.INVALID_INPUT:
             allowed = pending.allowed_targets if pending else ()
@@ -638,11 +817,10 @@ class CombatSessionService:
                 a["actor_id"]: a for a in engine.player_view()["actors"]
                 if a["side_id"] != engine.definition.party.side.side_id
             }
-            requested = _ORC_TARGET_ONLY.fullmatch(
-                str(request.payload.get("message", "")).strip()
-            )
-            target_id = (f"orc-{int(requested.group(1)):02d}"
-                         if requested is not None else None)
+            matches = _matching_targets(str(request.payload.get("message", "")),
+                                        tuple(visible),
+                                        {ident: a["name"] for ident, a in visible.items()})
+            target_id = matches[0] if len(matches) == 1 else None
             if target_id in visible and visible[target_id]["defeated"]:
                 summary = f"{visible[target_id]['name']} is already down and cannot be targeted."
             else:

@@ -15,18 +15,24 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 import mimetypes
+import re
+from html import escape
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
+from aidm.battle_registry import BattleFixture
+from aidm.catalogue import RowReader
+from aidm.hit_chart_repository import load_monster_hit_chart
 from aidm.combat import CombatAgent
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat import live_policy as _combat_live_policy_module
 from aidm.combat.round_agent import CombatRoundAgent
+from aidm.combat.modifiers import ModifierPolicy, ModelModifierAgent
 from aidm.config import Settings, load_config
 from aidm.dm import DungeonMasterAgent
 from aidm.internal_messages import InternalRequest, InternalResult
@@ -47,6 +53,10 @@ def create_chat_app(
     dm_handler: Callable[[InternalRequest], InternalResult] | None = None,
     combat_session_handler: Callable[[InternalRequest], InternalResult] | None = None,
     intent_policy: IntentPolicy | None = None,
+    battle_fixtures: tuple[BattleFixture, ...] = (),
+    hit_chart_reader: RowReader | None = None,
+    hit_chart_version: str | None = None,
+    fixture_modifier_policy: ModifierPolicy | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -63,6 +73,15 @@ def create_chat_app(
         )
         combat_handler = combat.handle
 
+    if (hit_chart_reader is None) != (hit_chart_version is None):
+        raise ValueError("Explicit chart reader and version required together")
+    if hit_chart_reader is not None and combat_session_handler is not None:
+        raise ValueError("Configure chart on injected session service instead")
+    hit_chart = (load_monster_hit_chart(hit_chart_reader, record_date=hit_chart_version)
+                 if hit_chart_reader is not None else None)
+    if (battle_fixtures or fixture_modifier_policy is not None) and combat_session_handler is not None:
+        raise ValueError("Configure fixtures on the injected session service instead")
+    fixture_options: tuple[tuple[str, str, str], ...] = ()
     if combat_session_handler is None:
         if intent_policy is None:
             # Always resolve the *switch and model* through the validated
@@ -81,6 +100,9 @@ def create_chat_app(
                 if not secret or not model:
                     raise ValueError("Live model requires explicitly configured key and model")
                 existing_policy = OpenAIResponsesPolicy(api_key=secret, model=model)
+                if fixture_modifier_policy is None and any(f.melee_plan is not None for f in battle_fixtures):
+                    fixture_modifier_policy = ModelModifierAgent.from_live_policy(
+                        existing_policy, max_attempts=configured.modifier_max_attempts)
                 # DES-004.2: reuse this exact configured provider via Braider's
                 # specialist CombatAgent; no competing DM/Combat LLM parser.
                 # An explicitly monkeypatched/alternate policy in older tests
@@ -90,8 +112,12 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
-        service = CombatSessionService(intent_policy=intent_policy)
+        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
+                                       hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy)
+        fixture_options = service.public_fixture_options()
         combat_session_handler = service.handle
+    elif isinstance(combat_session_handler, CombatSessionService):
+        fixture_options = combat_session_handler.public_fixture_options()
 
     if dm_handler is None:
         dm_handler = DungeonMasterAgent(
@@ -118,11 +144,29 @@ def create_chat_app(
         return RedirectResponse("/chat", status_code=307)
 
     @app.get("/chat", include_in_schema=False)
-    def chat() -> FileResponse:
-        return FileResponse(
-            _STATIC / "index.html",
-            media_type="text/html",
-            headers={"Cache-Control": "no-store", "Content-Security-Policy": _CSP},
+    def chat() -> HTMLResponse:
+        # Same test/admin page and existing turn endpoint; only safe labels.
+        # No data provider calls while rendering, starting, or resetting.
+        page = (_STATIC / "index.html").read_text(encoding="utf-8")
+        if fixture_options:
+            options = []
+            for ident, label, status in fixture_options:
+                option = (f'<option value="{escape(ident, quote=True)}">'
+                          f'{escape(label)} — {escape(status)}</option>')
+                if status == "READY":
+                    # Replace only the exact registered B1 placeholder, never
+                    # duplicate IDs or enable any other source entry.
+                    pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
+                    page, count = re.subn(pattern, lambda _: option, page)
+                    if count != 1:
+                        raise ValueError("Missing or duplicate B1 selector placeholder")
+                else:
+                    options.append(option)
+            if options:
+                page = page.replace("<!-- trusted fixture options -->",
+                                    '<optgroup label="Prepared test battles">' + "".join(options) + "</optgroup>")
+        return HTMLResponse(
+            page, headers={"Cache-Control": "no-store", "Content-Security-Policy": _CSP},
         )
 
     return app
