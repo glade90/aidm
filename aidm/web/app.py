@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 import mimetypes
+import re
 from html import escape
 
 from fastapi import FastAPI
@@ -68,7 +69,7 @@ def create_chat_app(
 
     if battle_fixtures and combat_session_handler is not None:
         raise ValueError("Configure fixtures on the injected session service instead")
-    fixture_options: tuple[tuple[str, str], ...] = ()
+    fixture_options: tuple[tuple[str, str, str], ...] = ()
     if combat_session_handler is None:
         if intent_policy is None:
             # Always resolve the *switch and model* through the validated
@@ -132,12 +133,22 @@ def create_chat_app(
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
         if fixture_options:
-            options = "".join(
-                f'<option value="{escape(ident, quote=True)}">{escape(label)} — TEST_ONLY</option>'
-                for ident, label in fixture_options
-            )
-            page = page.replace("<!-- trusted fixture options -->",
-                                '<optgroup label="Prepared test battles">' + options + "</optgroup>")
+            options = []
+            for ident, label, status in fixture_options:
+                option = (f'<option value="{escape(ident, quote=True)}">'
+                          f'{escape(label)} — {escape(status)}</option>')
+                if status == "READY":
+                    # Replace only the exact registered B1 placeholder, never
+                    # duplicate IDs or enable any other source entry.
+                    pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
+                    page, count = re.subn(pattern, lambda _: option, page)
+                    if count != 1:
+                        raise ValueError("Missing or duplicate B1 selector placeholder")
+                else:
+                    options.append(option)
+            if options:
+                page = page.replace("<!-- trusted fixture options -->",
+                                    '<optgroup label="Prepared test battles">' + "".join(options) + "</optgroup>")
         return HTMLResponse(
             page, headers={"Cache-Control": "no-store", "Content-Security-Policy": _CSP},
         )

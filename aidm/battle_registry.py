@@ -39,10 +39,17 @@ class BattleFixture:
                 or self.fixture_id.casefold().startswith("b1")
                 or self.fixture_id == "owner-canonical-3v3-fixture-v1"):
             raise NotPlayable("Unsupported additional test fixture ID")
+        self._validate_snapshot()
+
+    def _validate_snapshot(self) -> None:
         if (not isinstance(self.definition, EncounterDefinition)
                 or not isinstance(self.dice, DiceKit)
                 or not isinstance(self.profile, RuleProfile)):
             raise NotPlayable("Complete trusted battle snapshot required")
+
+    @property
+    def status(self) -> str:
+        return "TEST_ONLY"
 
     @property
     def label(self) -> str:
@@ -79,8 +86,12 @@ def prepare_test_battle(
         handoff, authored_template=authored_template,
         mechanics_supported=mechanics_supported,
     )
-    # An injected capability callback cannot make an unsupported engine attack
-    # band or weapon executable. Use the same rule provider as CombatEngine.
+    return BattleFixture(scenario_code, definition, prepare_dice(definition, profile), profile)
+
+
+def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
+                 require_all_ac: bool = False) -> DiceKit:
+    """Preflight using the actual engine provider, not a second rules table."""
     rules = PrototypeReferenceProvider()
     attack, damage = {}, {}
     try:
@@ -90,6 +101,10 @@ def prepare_test_battle(
                 raise UnsupportedRule("Missing authored weapon")
             weapon = rules.weapon(actor.equipped_items[0].item_ref, profile)
             rules.attack_target(actor, 9)
+            if require_all_ac:
+                ac, _ = rules.effective_ac(actor, profile)
+                if not 0 <= ac <= 9:
+                    raise UnsupportedRule("Unsupported defender AC")
             rules.strength_modifier(actor, "MELEE_TO_HIT")
             rules.strength_modifier(actor, "MELEE_DAMAGE")
             attack[ident] = Die(f"fixture-{ident}-attack-d20", 20, "gold")
@@ -98,7 +113,6 @@ def prepare_test_battle(
         raise NotPlayable("Prepared encounter exceeds current combat rule subset") from None
     initiative = {s.side_id: Die(f"fixture-{s.side_id}-initiative-d6", 6, "white")
                   for s in definition.sides}
-    dice = DiceKit(initiative, attack, damage,
+    return DiceKit(initiative, attack, damage,
                    morale=(Die("fixture-morale-A-d6", 6, "white"),
                            Die("fixture-morale-B-d6", 6, "black")))
-    return BattleFixture(scenario_code, definition, dice, profile)

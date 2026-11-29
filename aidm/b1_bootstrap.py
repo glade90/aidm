@@ -1,0 +1,240 @@
+"""DES-001.7.12.1 — fail-closed first-five B1 admission at trusted bootstrap.
+
+Usage: review_first_five(scenarios, catalogue, reviews=...)
+Pass only returned non-None fixtures to create_chat_app(battle_fixtures=...).
+Change log: 2026-11-29 DAVOS — explicit per-entry source/scene/rule gates.
+
+The repository manifest is source evidence, never approval. No DB writes,
+automatic equipment/scene decisions, runtime SQL, or new rules are introduced.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+import json
+import re
+
+from aidm.b1_fixtures import B1Candidate, read_candidates
+from aidm.battle_registry import BattleFixture, prepare_dice
+from aidm.catalogue import (
+    CatalogueError, CombatMonsterProfile, MonsterCatalogue, MonsterTestScenarios,
+    NotPlayable, TestScenarioDefinition, build_test_handoff,
+)
+from aidm.catalogue_combat import prepare_prototype_encounter
+from aidm.combat.rules_reference import RuleProfile
+from aidm.combat.state import EncounterDefinition
+
+_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class B1Review:
+    """Trusted host-supplied review record, not an approval inferred from SQL."""
+    source_id: str
+    revision: int
+    record_date: str
+    source_review_ref: str
+    owner_scene_ref: str
+    mechanics_ref: str
+    template: EncounterDefinition
+    profile: RuleProfile
+    mechanics_supported: Callable[[CombatMonsterProfile], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedB1Battle(BattleFixture):
+    """Prepared B1 test encounter; explicit provenance, no player approval API."""
+    source_id: str
+    scenario_code: str
+    revision: int
+    approval_refs: tuple[str, str, str]
+
+    def __post_init__(self) -> None:
+        self._validate_snapshot()
+        if (self.source_id not in ("S12", "S15", "S16", "S20", "S25")
+                or self.fixture_id != f"b1.stock.{self.source_id[1:]}"
+                or self.scenario_code != f"B1-{self.source_id}"
+                or type(self.revision) is not int or self.revision < 1
+                or len(self.approval_refs) != 3
+                or not all(isinstance(r, str) and _REF.fullmatch(r) for r in self.approval_refs)
+                or not self.profile.morale_enabled):
+            raise NotPlayable("Invalid reviewed B1 fixture")
+
+    @property
+    def status(self) -> str:
+        return "READY"
+
+    @property
+    def label(self) -> str:
+        # No roster or hidden source text in the public selector.
+        return f"B1 {self.source_id} — reviewed stock test"
+
+
+@dataclass(frozen=True, slots=True)
+class B1Readiness:
+    source_id: str
+    fixture_id: str
+    blockers: tuple[str, ...]
+    fixture: ReviewedB1Battle | None = None
+
+    @property
+    def status(self) -> str:
+        return "READY" if self.fixture is not None and not self.blockers else "UNSUPPORTED"
+
+
+def _damage_key(value: str) -> str:
+    """Only normalize equivalent 1–N / 1dN notation; never change bonuses."""
+    text = value.casefold().strip()
+    return re.sub(r"^1[-–]([468])(?=\s|$)", r"1d\1", text)
+
+
+def _source_matches(candidate: B1Candidate, profile: CombatMonsterProfile) -> bool:
+    return (profile.identity[:2] == ("MentzerBECMI", candidate.species)
+            and profile.armor_class == candidate.armor_class
+            and profile.hit_dice_text == candidate.hit_dice
+            and profile.attack_pattern == str(candidate.attacks)
+            and _damage_key(profile.damage_pattern) == _damage_key(candidate.damage)
+            and profile.save_as == candidate.save_as
+            and profile.morale == candidate.morale)
+
+
+def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
+                  review: B1Review | None) -> list[str]:
+    blockers = []
+    if (scenario.code != candidate.scenario_code or scenario.ruleset_code != "MentzerBECMI"
+            or scenario.primary_monster_code != candidate.species
+            or scenario.origin_reference != candidate.source_ref):
+        blockers.append("SOURCE_IDENTITY_MISMATCH")
+    if not scenario.ready:
+        blockers.append("SCENARIO_OR_CASES_NOT_READY")
+    if {c.case_code for c in scenario.cases} != {
+        f"{candidate.source_id}-{suffix}" for suffix in ("SRC", "HANDOFF", "ROUND")
+    }:
+        blockers.append("NORMALIZED_CASE_SET_MISMATCH")
+    roster = json.loads(scenario.monster_roster_json)
+    expected = candidate.roster()
+    # Explicit maximum-count TEST selection from the existing manifest.
+    if (scenario.monster_count != candidate.count_max or len(roster) != len(expected)
+            or any(not isinstance(actual, dict)
+                   or any(actual.get(k) != source[k] for k in
+                          ("actor_id", "species", "hp_start", "armor_class", "source_hp_ordinal"))
+                   or type(actual.get("hp_start")) is not int
+                   for actual, source in zip(roster, expected))):
+        blockers.append("SOURCE_ROSTER_MISMATCH")
+    if any(not isinstance(a, dict) or not isinstance(a.get("weapon"), str)
+           or not a.get("weapon") or a.get("role") not in ("ordinary", "standard")
+           for a in roster):
+        blockers.append("EQUIPMENT_OR_ROLE_UNRESOLVED")
+    if any(not isinstance(a, dict) or not isinstance(a.get("species_record_date"), str)
+           or not _DATE.fullmatch(a["species_record_date"])
+           or (review is not None and a["species_record_date"] != review.record_date)
+           for a in roster):
+        blockers.append("SPECIES_VERSION_UNPINNED_OR_STALE")
+    scene = json.loads(scenario.scene_facts_json)
+    if (scene.get("b1_source_id") != candidate.source_id
+            or scene.get("module_page") != candidate.source_page
+            or scene.get("stocking_optional") is not True
+            or scene.get("actual_room_assignment") is not None
+            or scene.get("initial_hostility") != "HOSTILE"
+            or scene.get("surprise") != "NONE"
+            or scene.get("geometry") != "STATIONARY_MELEE"
+            or scene.get("approved_for_test_bootstrap") is not True
+            or scene.get("bon_source_approved") is not True
+            or scene.get("verified_mechanics") is not True):
+        blockers.append("SCENE_OR_SOURCE_APPROVAL_UNRESOLVED")
+    if review is not None and (
+        scenario.revision != review.revision
+        or scene.get("source_review_ref") != review.source_review_ref
+        or scene.get("owner_scene_ref") != review.owner_scene_ref
+        or scene.get("mechanics_ref") != review.mechanics_ref
+    ):
+        blockers.append("REVIEW_REVISION_OR_RECEIPT_MISMATCH")
+    return blockers
+
+
+def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
+    return (isinstance(review, B1Review) and review.source_id == candidate.source_id
+            and type(review.revision) is int and review.revision > 0
+            and isinstance(review.record_date, str) and bool(_DATE.fullmatch(review.record_date))
+            and all(isinstance(r, str) and _REF.fullmatch(r) for r in
+                    (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref))
+            and isinstance(review.template, EncounterDefinition)
+            and isinstance(review.profile, RuleProfile)
+            and review.profile.morale_enabled and review.profile.stationary_fixture
+            and review.profile.fixture_loadout_confirmed
+            and not review.profile.magic_enabled and not review.profile.missile_enabled
+            and callable(review.mechanics_supported))
+
+
+def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
+             catalogue: MonsterCatalogue, review: B1Review | None) -> B1Readiness:
+    blockers = []
+    if review is None:
+        blockers.append("EXPLICIT_REVIEW_REQUIRED")
+    elif not _valid_review(candidate, review):
+        return B1Readiness(candidate.source_id, candidate.fixture_id, ("INVALID_REVIEW",))
+    # Current attack provider implements HD 1 only. This is a capability
+    # restriction, not a source rule or an inferred attack band.
+    if candidate.hit_dice != "1":
+        blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
+    if candidate.source_id == "S12":
+        blockers.append("GNOLL_DAMAGE_MODIFIER_UNIMPLEMENTED")
+    try:
+        scenario = scenarios.resolve(candidate.scenario_code, include_unready_test_only=True)
+    except CatalogueError:
+        blockers.append("SCENARIO_UNAVAILABLE")
+        return B1Readiness(candidate.source_id, candidate.fixture_id, tuple(blockers))
+    blockers.extend(_row_blockers(candidate, scenario, review))
+    # Never use a draft source or resolve an unpinned latest version.
+    roster = json.loads(scenario.monster_roster_json)
+    dates = {a.get("species_record_date") for a in roster
+             if isinstance(a, dict) and isinstance(a.get("species_record_date"), str)}
+    if len(dates) == 1 and all(_DATE.fullmatch(d) for d in dates):
+        try:
+            source = catalogue.resolve("MentzerBECMI", candidate.species, record_date=next(iter(dates)))
+            if not source.reference_complete:
+                blockers.append("SPECIES_RULES_INCOMPLETE")
+            if source.special_attacks_features.strip():
+                blockers.append("SPECIAL_ATTACK_FEATURE_UNIMPLEMENTED")
+            if (source.movement_turn_feet != candidate.movement_turn_feet
+                    or source.movement_round_feet != candidate.movement_round_feet):
+                blockers.append("SOURCE_MOVEMENT_OVERRIDE_UNRESOLVED")
+        except CatalogueError:
+            blockers.append("APPROVED_SPECIES_VERSION_UNAVAILABLE")
+    if blockers:
+        return B1Readiness(candidate.source_id, candidate.fixture_id, tuple(blockers))
+    assert review is not None
+    try:
+        handoff = build_test_handoff(scenario, catalogue, mechanics_verified_ref=review.mechanics_ref)
+        if len(handoff.sources) != 1 or not _source_matches(candidate, handoff.sources[0]):
+            raise NotPlayable("B1 source override needs explicit implementation")
+        definition = prepare_prototype_encounter(
+            handoff, authored_template=review.template, mechanics_supported=review.mechanics_supported)
+        # Every selected creature must actually be available to the player.
+        if any(not a.publicly_visible or a.special_action_refs or a.status_tags
+               for f in definition.opposing_forces for a in f.side.members):
+            raise NotPlayable("Unimplemented scene or special actor state")
+        dice = prepare_dice(definition, review.profile, require_all_ac=True)
+        fixture = ReviewedB1Battle(
+            candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
+            candidate.scenario_code, review.revision,
+            (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref))
+    except (CatalogueError, ValueError):
+        return B1Readiness(candidate.source_id, candidate.fixture_id,
+                           ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))
+    return B1Readiness(candidate.source_id, candidate.fixture_id, (), fixture)
+
+
+def review_first_five(scenarios: MonsterTestScenarios, catalogue: MonsterCatalogue,
+                      *, reviews: Mapping[str, B1Review] | None = None) -> tuple[B1Readiness, ...]:
+    """Return all five results; one blocked row cannot prevent other inspections.
+
+    No caller-supplied IDs enter SQL. Use explicit review records only. Nothing
+    in this function changes readiness, source approval, or database state.
+    """
+    candidates = read_candidates()
+    supplied = reviews or {}
+    if set(supplied) - {c.source_id for c in candidates}:
+        raise NotPlayable("Unexpected B1 review source ID")
+    return tuple(_inspect(c, scenarios, catalogue, supplied.get(c.source_id)) for c in candidates)

@@ -247,12 +247,16 @@ class CombatSessionService:
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
                 return self._action(request, current, body)
 
-    def public_fixture_options(self) -> tuple[tuple[str, str], ...]:
+    def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
         """Only explicitly configured test IDs and safe labels; no source data."""
-        return tuple((f.fixture_id, f.label) for f in self._battle_fixtures.values())
+        return tuple((f.fixture_id, f.label, f.status) for f in self._battle_fixtures.values())
 
     def _eligible(self, fixture_id: str) -> bool:
         return fixture_id == APPROVED_TEST_FIXTURE_ID or fixture_id in self._battle_fixtures
+
+    def _fixture_status(self, fixture_id: str) -> str:
+        selected = self._battle_fixtures.get(fixture_id)
+        return selected.status if selected is not None else "TEST_ONLY"
 
     def _fixture_label(self, fixture_id: str) -> str:
         if fixture_id in self._battle_fixtures:
@@ -282,7 +286,8 @@ class CombatSessionService:
             raise ValueError("The configured combat rules profile is unavailable")
         surprise = SurpriseResult(
             SurpriseKind.NONE, encounter_id, "ENCOUNTER_AGENT",
-            "approved-synthetic-surprise-none", profile.profile_id,
+            ("reviewed-b1-test-surprise-none" if self._fixture_status(fixture_id) == "READY"
+             else "approved-synthetic-surprise-none"), profile.profile_id,
         )
         engine = CombatEngine(
             definition, surprise=surprise,
@@ -313,7 +318,7 @@ class CombatSessionService:
                 self._advance(current)
                 return self._result(
                     request, current, body,
-                    message=(f"TEST_ONLY: {self._fixture_label(fixture_id)} begins."
+                    message=(f"{self._fixture_status(fixture_id)}: {self._fixture_label(fixture_id)} begins."
                              if fixture_id in self._battle_fixtures
                              else "TEST_ONLY: preloaded, source-pinned combat encounter begins."
                              if self._prototype_encounter is not None
@@ -397,6 +402,8 @@ class CombatSessionService:
             foe = visible_foes[matches[0]] if len(matches) == 1 else None
             if foe is None:
                 answer = "I cannot confirm the status of that opponent."
+            elif foe.get("withdrawn"):
+                answer = f"{foe['name']} has withdrawn from the fight."
             elif foe["defeated"]:
                 answer = f"{foe['name']} is down and out of the fight."
             else:
@@ -697,7 +704,7 @@ class CombatSessionService:
             "encounter_id": active.encounter_id,
             "fixture_id": active.fixture_id,
             "fixture_label": self._fixture_label(active.fixture_id),
-            "fixture_status": "TEST_ONLY",
+            "fixture_status": self._fixture_status(active.fixture_id),
             "intent_mode": self._intent_mode,
             "state_version": snap["version"],
             "current_round": snap["round_index"],
