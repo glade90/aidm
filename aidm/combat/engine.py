@@ -399,6 +399,16 @@ class CombatEngine:
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
+            if self.condition_runtime is not None and self._round_started:
+                # HR-004: count the genuinely started terminal round for time
+                # only. Do not invent completed phases or outstanding actions.
+                self._append(Phase.DM_END, "TERMINAL_ROUND_ACCOUNTED", None, None,
+                             {"house_rule_ref": "HR-004-v1.0",
+                              "outcome": self._outcome, "time_only": True,
+                              "player_visible": False})
+                self._after_clock_event(self._events[-1])
+                if self._blocked_reason:
+                    return
             self._append(Phase.DM_END, "ENCOUNTER_TERMINAL", None, None,
                          {"outcome": self._outcome, "rule_id": (
                              "MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"

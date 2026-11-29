@@ -73,7 +73,7 @@ class Model:
         return json.dumps({"narration":"The verified combat continues."})
 
 
-def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None):
+def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None, prototype=None):
     clock_authority = ClockEventAuthority()
     clock = GameClock.create_clock("campaign-0065",MENTZER_BASIC_1983,clock_authority)
     rules = SyntheticHitRules(enabled,wrong_target)
@@ -90,7 +90,7 @@ def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=N
         return runtime
 
     service = CombatSessionService(roll_source_factory=lambda:dice,
-        intent_policy=agent,condition_runtime_factory=factory)
+        intent_policy=agent,condition_runtime_factory=factory,prototype_encounter=prototype)
     app = create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"},
         dotenv_path="/unavailable/.env"),logger=FakeLogger(),
         combat_session_handler=service)
@@ -189,6 +189,8 @@ def test_no_source_rule_no_status_and_normal_settlement_then_same_clock_handoff(
         done = act(client,v2,"Orc 2",action_id="end-3")
         assert done["status"] == "COMPLETED"
         assert clock.read_clock().elapsed_game_seconds == 600
+        assert [r.delta_seconds for r in clock.snapshot().receipts] == [10,10,580]
+        assert clock.snapshot().encounters[0].round_ids == (1,2)
         assert not [c for c in model.calls if c[0]["task"]=="CONDITION_PROPOSAL"]
         assert dice.cursor == len(WIN_FACES)
         runtime = runtimes[0]
@@ -201,6 +203,38 @@ def test_no_source_rule_no_status_and_normal_settlement_then_same_clock_handoff(
         assert len(catchup) == 1 and catchup[0].clock_receipt_id == receipt.receipt_id
         assert runtime.conditions.snapshot().latest_clock_seconds == 1200
         assert runtime.bridge.reconcile_clock() == ()
+
+
+def test_hr004_first_round_terminal_counts_once_and_settles():
+    # Explicit weak-opponent synthetic fixture. One successful blow per foe.
+    from aidm.combat.fixtures import canonical_three_vs_three
+    fixture = canonical_three_vs_three().encounter
+    force = fixture.opposing_forces[0]
+    weak = tuple(replace(a,hp_current=1,hp_max=1) for a in force.side.members)
+    definition = replace(fixture,opposing_forces=(replace(force,side=replace(force.side,members=weak)),))
+    faces = (6,2,20,1,20,1,20,1)
+    app,service,runtimes,clock,_,dice,_,_ = make_app(faces=faces,prototype=definition)
+    with TestClient(app) as client:
+        first = start(client)["combat"]
+        v1 = act(client,first,"Orc 1",action_id="terminal-first-hit")["combat"]
+        done = act(client,v1,"Orc 3",action_id="terminal-first-finish")
+        assert done["status"] == "COMPLETED", done
+        assert clock.read_clock().elapsed_game_seconds == 600
+        assert [r.delta_seconds for r in clock.snapshot().receipts] == [10,590]
+        assert clock.snapshot().encounters[0].round_ids == (1,)
+        runtime = runtimes[0]
+        assert runtime.conditions.get_active("orc-01").instances[0].status is ConditionStatus.EXPIRED
+        engine = service._sessions["s1"].engine
+        events = engine.journal()
+        accounted = [e for e in events if e.kind=="TERMINAL_ROUND_ACCOUNTED"]
+        assert len(accounted)==1 and accounted[0].details["house_rule_ref"]=="HR-004-v1.0"
+        assert not [e for e in events if e.kind=="ROUND_COMPLETED"]
+        assert len([e for e in events if e.kind=="CONDITION_EXPIRY_COMMITTED"])==1
+        before = clock.snapshot()
+        log(client,done["combat"])
+        assert clock.snapshot()==before
+        assert runtime.after_clock_event(accounted[0]) == (None,None)
+        assert clock.snapshot()==before
 
 
 def test_tied_initiative_effect_only_after_batch_commit():

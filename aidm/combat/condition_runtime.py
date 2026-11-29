@@ -115,19 +115,24 @@ class CombatConditionRuntime:
         read = self.clock.read_clock()
         env = ClockCommand(self.clock.clock_id,"COMBAT",f"{eid}:clock",eid,
                            read.version,self.clock.profile.ref,eid)
-        if event.kind == "ROUND_COMPLETED":
+        if event.kind in ("ROUND_COMPLETED", "TERMINAL_ROUND_ACCOUNTED"):
+            if event.kind == "TERMINAL_ROUND_ACCOUNTED" and (
+                    event.details.get("house_rule_ref") != "HR-004-v1.0"
+                    or event.details.get("time_only") is not True):
+                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
+                                  "Missing approved terminal round accounting rule")
             evidence = self._clock_authority.completed_round(self.clock.clock_id,eid,
                                                             self.encounter_id,event.round_index)
             receipt = self.clock.complete_combat_round(ClockRoundCompleted(
                 env,self.encounter_id,event.round_index,evidence))
         elif event.kind == "ENCOUNTER_TERMINAL":
-            # The current clock contract requires at least one verified round.
-            # Do not manufacture one when combat ended before a round completed.
+            # HR-004 accounts the started final round before terminal closure.
+            # A battle that never started still cannot create a round.
             recorded = next((e for e in self.clock.snapshot().encounters
                              if e.encounter_id == self.encounter_id),None)
-            if recorded is None:
+            if recorded is None or event.round_index not in recorded.round_ids:
                 raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
-                                  "Terminal battle lacks a verified completed round")
+                                  "Terminal battle lacks verified final-round accounting")
             evidence = self._clock_authority.closed_normal_combat(
                 self.clock.clock_id,eid,self.encounter_id)
             receipt = self.clock.settle_combat(ClockCombatSettled(env,self.encounter_id,evidence))
