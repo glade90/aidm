@@ -9,7 +9,7 @@ No SQL in Combat, browser, or reset; no B1 approvals or new combat mechanics.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 from aidm.catalogue import (
@@ -18,6 +18,7 @@ from aidm.catalogue import (
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
 from aidm.combat.dice import Die
+from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.engine import DiceKit
 from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile, UnsupportedRule
 from aidm.combat.state import EncounterDefinition
@@ -33,6 +34,7 @@ class BattleFixture:
     definition: EncounterDefinition
     dice: DiceKit
     profile: RuleProfile
+    hit_chart: MonsterHitChart | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
@@ -44,7 +46,8 @@ class BattleFixture:
     def _validate_snapshot(self) -> None:
         if (not isinstance(self.definition, EncounterDefinition)
                 or not isinstance(self.dice, DiceKit)
-                or not isinstance(self.profile, RuleProfile)):
+                or not isinstance(self.profile, RuleProfile)
+                or (self.hit_chart is not None and not isinstance(self.hit_chart, MonsterHitChart))):
             raise NotPlayable("Complete trusted battle snapshot required")
 
     @property
@@ -66,6 +69,7 @@ def prepare_test_battle(
     profile: RuleProfile,
     mechanics_verified_ref: str,
     mechanics_supported: Callable[[CombatMonsterProfile], bool],
+    hit_chart: MonsterHitChart | None = None,
 ) -> BattleFixture:
     """Resolve approved rows once, validate the existing rule subset and pin dice.
 
@@ -86,13 +90,15 @@ def prepare_test_battle(
         handoff, authored_template=authored_template,
         mechanics_supported=mechanics_supported,
     )
-    return BattleFixture(scenario_code, definition, prepare_dice(definition, profile), profile)
+    return BattleFixture(scenario_code, definition, prepare_dice(definition, profile, hit_chart=hit_chart),
+                         profile, hit_chart=hit_chart)
 
 
 def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
-                 require_all_ac: bool = False) -> DiceKit:
+                 require_all_ac: bool = False,
+                 hit_chart: MonsterHitChart | None = None) -> DiceKit:
     """Preflight using the actual engine provider, not a second rules table."""
-    rules = PrototypeReferenceProvider()
+    rules = PrototypeReferenceProvider(hit_chart)
     attack, damage = {}, {}
     try:
         for actor in definition.members:
@@ -103,8 +109,9 @@ def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
             rules.attack_target(actor, 9)
             if require_all_ac:
                 ac, _ = rules.effective_ac(actor, profile)
-                if not 0 <= ac <= 9:
-                    raise UnsupportedRule("Unsupported defender AC")
+                for attacker in definition.members:
+                    if attacker.side_id != actor.side_id:
+                        rules.attack_target(attacker, ac)
             rules.strength_modifier(actor, "MELEE_TO_HIT")
             rules.strength_modifier(actor, "MELEE_DAMAGE")
             attack[ident] = Die(f"fixture-{ident}-attack-d20", 20, "gold")

@@ -9,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aidm.b1_bootstrap import B1Review, review_first_five
+from aidm.hit_chart_repository import load_monster_hit_chart
+from aidm.test.test_monster_hit_chart import approved_rows
 from aidm.b1_fixtures import read_candidates
 from aidm.catalogue import MonsterCatalogue, MonsterTestScenarios, NotPlayable
 from aidm.combat.dice import FixedRollSource
@@ -95,8 +97,10 @@ def review(candidate):
                     "mock.rules", template, PROFILE, lambda profile: True)
 
 
-def inspect(fake, reviews=None):
-    return review_first_five(MonsterTestScenarios(fake), MonsterCatalogue(fake), reviews=reviews)
+def inspect(fake, reviews=None, *, approved=True):
+    chart = load_monster_hit_chart(lambda *_: approved_rows(), record_date="2026-11-29") if approved else None
+    return review_first_five(MonsterTestScenarios(fake), MonsterCatalogue(fake),
+                             reviews=reviews, hit_chart=chart)
 
 
 @pytest.mark.parametrize("candidate", CANDIDATES, ids=lambda c: c.source_id)
@@ -113,14 +117,13 @@ def test_each_actual_draft_remains_blocked(candidate):
     assert all("SELECT" in sql.upper() for sql, _ in fake.calls)
 
 
-@pytest.mark.parametrize("candidate", [c for c in CANDIDATES if c.hit_dice != "1"],
-                         ids=lambda c: c.source_id)
-def test_even_mock_review_cannot_bypass_unsupported_hd(candidate):
+@pytest.mark.parametrize("candidate", CANDIDATES, ids=lambda c: c.source_id)
+def test_even_mock_review_requires_approved_hit_chart(candidate):
     row, cases, source = rows(candidate, reviewed=True)
     result = next(r for r in inspect(FakeQuery(monsters=[source], scenarios=[row], cases=cases),
-                                    {candidate.source_id: review(candidate)})
+                                    {candidate.source_id: review(candidate)}, approved=False)
                   if r.source_id == candidate.source_id)
-    assert result.fixture is None and "HIT_DICE_BAND_UNIMPLEMENTED" in result.blockers
+    assert result.fixture is None and "APPROVED_HIT_CHART_REQUIRED" in result.blockers
     if "weapon +1" in candidate.damage:
         assert "WEAPON_DAMAGE_MODIFIER_UNIMPLEMENTED" in result.blockers
 

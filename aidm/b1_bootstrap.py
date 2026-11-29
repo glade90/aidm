@@ -22,6 +22,7 @@ from aidm.catalogue import (
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
 from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile
+from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.state import EncounterDefinition
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -58,7 +59,8 @@ class ReviewedB1Battle(BattleFixture):
                 or type(self.revision) is not int or self.revision < 1
                 or len(self.approval_refs) != 3
                 or not all(isinstance(r, str) and _REF.fullmatch(r) for r in self.approval_refs)
-                or not self.profile.morale_enabled):
+                or not self.profile.morale_enabled
+                or self.hit_chart is None or not self.hit_chart.approved):
             raise NotPlayable("Invalid reviewed B1 fixture")
 
     @property
@@ -168,7 +170,8 @@ def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
             and type(review.revision) is int and review.revision > 0
             and isinstance(review.record_date, str) and bool(_DATE.fullmatch(review.record_date))
             and all(isinstance(r, str) and _REF.fullmatch(r) for r in
-                    (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref))
+                    (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
+            hit_chart=hit_chart)
             and isinstance(review.template, EncounterDefinition)
             and isinstance(review.profile, RuleProfile)
             and review.profile.morale_enabled and review.profile.stationary_fixture
@@ -178,8 +181,11 @@ def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
 
 
 def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
-             catalogue: MonsterCatalogue, review: B1Review | None) -> B1Readiness:
+             catalogue: MonsterCatalogue, review: B1Review | None,
+             hit_chart: MonsterHitChart | None) -> B1Readiness:
     blockers = []
+    if hit_chart is None or not hit_chart.approved:
+        blockers.append("APPROVED_HIT_CHART_REQUIRED")
     if review is None:
         blockers.append("EXPLICIT_REVIEW_REQUIRED")
     elif not _valid_review(candidate, review):
@@ -201,7 +207,7 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
                 blockers.append("SPECIES_RULES_INCOMPLETE")
             # Capability comes from the actual pinned creature profile and
             # the current rules provider, never an encounter or species ID.
-            if not PrototypeReferenceProvider().supports_monster_hit_dice(source.hit_dice_text):
+            if hit_chart is not None and not PrototypeReferenceProvider(hit_chart).supports_monster_hit_dice(source.hit_dice_text):
                 blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
             # This first-slice provider has no source weapon-damage modifier
             # executor. Detect a signed bonus from the supplied damage data,
@@ -233,7 +239,7 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
                 or any(definition.battleground.melee(a.encounter_actor_id, b.encounter_actor_id) is not True
                        for a in definition.party.members for b in foes)):
             raise NotPlayable("Unimplemented scene or special actor state")
-        dice = prepare_dice(definition, review.profile, require_all_ac=True)
+        dice = prepare_dice(definition, review.profile, require_all_ac=True, hit_chart=hit_chart)
         fixture = ReviewedB1Battle(
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
@@ -245,7 +251,8 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
 
 
 def review_first_five(scenarios: MonsterTestScenarios, catalogue: MonsterCatalogue,
-                      *, reviews: Mapping[str, B1Review] | None = None) -> tuple[B1Readiness, ...]:
+                      *, reviews: Mapping[str, B1Review] | None = None,
+                      hit_chart: MonsterHitChart | None = None) -> tuple[B1Readiness, ...]:
     """Return all five results; one blocked row cannot prevent other inspections.
 
     No caller-supplied IDs enter SQL. Use explicit review records only. Nothing
@@ -255,4 +262,5 @@ def review_first_five(scenarios: MonsterTestScenarios, catalogue: MonsterCatalog
     supplied = reviews or {}
     if set(supplied) - {c.source_id for c in candidates}:
         raise NotPlayable("Unexpected B1 review source ID")
-    return tuple(_inspect(c, scenarios, catalogue, supplied.get(c.source_id)) for c in candidates)
+    return tuple(_inspect(c, scenarios, catalogue, supplied.get(c.source_id), hit_chart)
+                 for c in candidates)

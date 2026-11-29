@@ -25,6 +25,8 @@ from fastapi.staticfiles import StaticFiles
 from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
 from aidm.battle_registry import BattleFixture
+from aidm.catalogue import RowReader
+from aidm.hit_chart_repository import load_monster_hit_chart
 from aidm.combat import CombatAgent
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.live_policy import OpenAIResponsesPolicy
@@ -51,6 +53,8 @@ def create_chat_app(
     combat_session_handler: Callable[[InternalRequest], InternalResult] | None = None,
     intent_policy: IntentPolicy | None = None,
     battle_fixtures: tuple[BattleFixture, ...] = (),
+    hit_chart_reader: RowReader | None = None,
+    hit_chart_version: str | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -67,6 +71,12 @@ def create_chat_app(
         )
         combat_handler = combat.handle
 
+    if (hit_chart_reader is None) != (hit_chart_version is None):
+        raise ValueError("Explicit chart reader and version required together")
+    if hit_chart_reader is not None and combat_session_handler is not None:
+        raise ValueError("Configure chart on injected session service instead")
+    hit_chart = (load_monster_hit_chart(hit_chart_reader, record_date=hit_chart_version)
+                 if hit_chart_reader is not None else None)
     if battle_fixtures and combat_session_handler is not None:
         raise ValueError("Configure fixtures on the injected session service instead")
     fixture_options: tuple[tuple[str, str, str], ...] = ()
@@ -97,7 +107,8 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
-        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures)
+        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
+                                       hit_chart=hit_chart)
         fixture_options = service.public_fixture_options()
         combat_session_handler = service.handle
     elif isinstance(combat_session_handler, CombatSessionService):

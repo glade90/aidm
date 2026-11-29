@@ -22,6 +22,8 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
+from aidm.combat.rules_reference import PrototypeReferenceProvider
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
@@ -189,6 +191,7 @@ class CombatSessionService:
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
         battle_fixtures: tuple[BattleFixture, ...] = (),
+        hit_chart: MonsterHitChart | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -197,9 +200,18 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        self._hit_chart = hit_chart if hit_chart is not None else synthetic_hit_chart()
+        if not isinstance(self._hit_chart, MonsterHitChart):
+            raise ValueError("Invalid preloaded monster hit chart")
         if (not isinstance(battle_fixtures, tuple)
                 or any(not isinstance(f, BattleFixture) for f in battle_fixtures)):
             raise ValueError("Trusted battle fixtures required")
+        if any(f.status == "READY" and (f.hit_chart is None or not f.hit_chart.approved)
+               for f in battle_fixtures):
+            raise ValueError("READY fixture requires approved chart snapshot")
+        if hit_chart is not None and any(f.hit_chart is not None and f.hit_chart != hit_chart
+                                         for f in battle_fixtures):
+            raise ValueError("Conflicting fixture and application chart versions")
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
         if len(self._battle_fixtures) != len(battle_fixtures):
             raise ValueError("Duplicate battle fixture ID")
@@ -293,6 +305,9 @@ class CombatSessionService:
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
+            provider=PrototypeReferenceProvider(
+                selected.hit_chart if selected is not None and selected.hit_chart is not None
+                else self._hit_chart),
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id)
 

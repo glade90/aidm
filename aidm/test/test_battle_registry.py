@@ -143,7 +143,7 @@ def test_registry_rejects_unready_or_unimplemented_source(mode):
     elif mode == "profile":
         profile = replace(PROFILE, magic_enabled=True)
     elif mode == "hd":
-        fake.monsters[0]["HitDiceText"] = "2"
+        fake.monsters[0]["HitDiceText"] = "unknown"
     else:
         code = "b1.stock.12"
     with pytest.raises(NotPlayable):
