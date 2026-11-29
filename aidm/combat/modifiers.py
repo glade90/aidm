@@ -9,7 +9,7 @@ No species is encoded as a Python conditional, keyword parser or lookup table.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import re
 from typing import Any, Protocol
@@ -255,6 +255,32 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
             op,amount,sid,quote,tuple(fact_keys),exclusive,
             scope,effect_id,expires_round))
     return ModifierDecision(ctx,status,reason,tuple(contributions))
+
+
+def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
+    """Revalidate a typed model proposal at the deterministic Engine boundary.
+
+    A dataclass can otherwise be fabricated without going through the LLM
+    response parser. This is generic schema/provenance verification, not an
+    interpretation of any monster, character, spell or environmental rule.
+    """
+    if not isinstance(decision, ModifierDecision):
+        raise ModifierError("Structured modifier decision required")
+    payload = {
+        "status": decision.status,
+        "reason": decision.reason,
+        "effects": [
+            {**asdict(effect), "fact_keys": list(effect.fact_keys)}
+            for effect in decision.effects
+        ],
+    }
+    try:
+        result = _parse_model_decision(json.dumps(payload), decision.context)
+    except (TypeError, ValueError, AttributeError):
+        raise ModifierError("Invalid typed modifier decision") from None
+    if result != decision:
+        raise ModifierError("Modifier data differs from its verified source")
+    return result
 
 
 class ModelModifierAgent(Braider):

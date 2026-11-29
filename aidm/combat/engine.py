@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
-from .modifiers import ModifierContext, ModifierDecision, ModifierError, ModifierPolicy
+from .modifiers import ModifierContext, ModifierDecision, ModifierError, validate_modifier_decision
 from .modifier_lifecycle import ModifierLedger, ModifierPlan
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
@@ -811,6 +811,7 @@ class CombatEngine:
                             or context.rules_profile_ref != self.profile.profile_id
                             or modifier_decision.status == "NEEDS_RULING"):
                         raise ModifierError("Missing or stale trusted modifier")
+                    validate_modifier_decision(modifier_decision)
                     for contribution in modifier_decision.effects:
                         if contribution.operation == "ATTACK_BAND":
                             if (actor.origin is not Origin.CREATURE or
