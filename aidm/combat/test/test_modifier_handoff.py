@@ -7,6 +7,7 @@ scripts; no live local SQL call is asserted.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import pytest
 
@@ -86,6 +87,10 @@ def test_mock_precombat_encounter_passes_unmodified_full_narratives_to_model():
 
 def test_actual_legal_melee_uses_narrative_model_no_named_sunlight_predicate():
     d=canonical_three_vs_three().encounter
+    # This isolated test needs a verified, deterministic defender AC.
+    opponent=replace(d.party.side.members[0],armor_class_source=9)
+    d=replace(d,party=replace(d.party,side=replace(
+        d.party.side,members=(opponent,*d.party.side.members[1:]))))
     source=FixedRollSource([1,6,18,3])
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True)
     handoff=MockEncounterNarrativeHandoff((
