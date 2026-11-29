@@ -647,6 +647,10 @@ class CombatSessionService:
                 cue = "ROUND"
             elif e.kind == "ACTION_HELD":
                 cue = "HOLD"
+            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST") and text is not None:
+                # Only the engine's visibility-checked public outcome; never
+                # expose morale score, raw dice, private trigger/HP or source.
+                cue = "MORALE"
             elif e.kind == "ENCOUNTER_TERMINAL":
                 cue = (
                     "VICTORY" if e.details.get("outcome") == "PARTY_VICTORY"
@@ -662,7 +666,9 @@ class CombatSessionService:
                 label = e.details.get("status")
                 if label in ("SCENARIO_RULE_DISABLED", "STATIONARY_SCENARIO", "NOT_DUE",
                              "BLOCKED_UNIMPLEMENTED", "READY_MELEE"):
-                    text = f"{e.phase}: {label}"
+                    text = ("Morale checks resolve when triggered"
+                            if label == "NOT_DUE" and e.phase == "MONSTER_NPC_MORALE"
+                            else f"{e.phase}: {label}")
             elif e.kind == "INTENT_REQUIRED":
                 # Do not reveal hidden NPC plans as the log grows.
                 if e.details.get("controller") == Controller.HUMAN.value:
@@ -690,15 +696,26 @@ class CombatSessionService:
                         # Out of the fight is NOT a death vs unconscious ruling.
                         text += f". {visible_foes[target_id]} falls"
                         cue = "FALL"
+                # Publish the signed total of all applied contributions, not
+                # only deterministic Strength. The journal remains authoritative;
+                # this does not run rules, consume dice or expose source text.
+                interpreted = d.get("modifier_interpretation") or {}
+                hit_modifier = d["hit_modifier"]["amount"] + interpreted.get("special_hit", 0)
+                damage_modifier = (d["damage_modifier"]["amount"]
+                                   + interpreted.get("special_damage", 0)
+                                   if raw_damage else None)
                 roll = {
                     "attack_face": raw_attack["face"] if raw_attack else None,
                     "attack_die_id": raw_attack["die_id"] if raw_attack else None,
-                    "attack_modifier": d["hit_modifier"]["amount"] if raw_attack else None,
+                    "attack_modifier": hit_modifier if raw_attack else None,
                     "attack_total": d.get("modified_hit"),
                     "damage_face": raw_damage["face"] if raw_damage else None,
                     "damage_die_id": raw_damage["die_id"] if raw_damage else None,
-                    "damage_modifier": d["damage_modifier"]["amount"] if raw_damage else None,
+                    "damage_modifier": damage_modifier,
                     "damage_total": d.get("damage"),
+                    "damage_floor_applied": (raw_damage is not None
+                                             and raw_damage["face"] + damage_modifier < 0
+                                             and d.get("damage") == 0),
                     "hit": d.get("hit"),
                 }
             if text:

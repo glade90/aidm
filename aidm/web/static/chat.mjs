@@ -8,9 +8,15 @@ import { ChatApiClient } from "./client.mjs";
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
 const COMBAT_CUE_SYMBOLS = Object.freeze({
   HIT: "⚔️", MISS: "💨", FALL: "💀", HOLD: "✋",
-  ROUND: "🔄", INITIATIVE: "🎲",
+  ROUND: "🔄", INITIATIVE: "🎲", MORALE: "🛡️",
   VICTORY: "🏆", DEFEAT: "💔", END: "🏁",
 });
+
+// Format authoritative values only; never decide a hit or damage in the DOM.
+export function formatRoll(face, modifier, total, floorApplied = false) {
+  const expression = `${face} ${modifier < 0 ? "-" : "+"} ${Math.abs(modifier)}`;
+  return `${floorApplied ? `max(0, ${expression})` : expression} = ${total}`;
+}
 
 export function mountChat({
   documentRef = globalThis.document,
@@ -118,10 +124,10 @@ export function mountChat({
       let text = `${cue}R${entry.round} · ${entry.phase}: ${entry.text}`;
       const roll = entry.roll;
       if (roll && Number.isInteger(roll.attack_face)) {
-        text += ` | d20 ${roll.attack_face} + ${roll.attack_modifier} = ${roll.attack_total}`;
+        text += ` | d20 ${formatRoll(roll.attack_face, roll.attack_modifier, roll.attack_total)}`;
       }
       if (roll && Number.isInteger(roll.damage_face)) {
-        text += ` | damage die ${roll.damage_face} + ${roll.damage_modifier} = ${roll.damage_total}`;
+        text += ` | damage die ${formatRoll(roll.damage_face, roll.damage_modifier, roll.damage_total, roll.damage_floor_applied)}`;
       }
       item.textContent = text; // No private HTML/raw journal insertion.
       combatEvents.appendChild(item);

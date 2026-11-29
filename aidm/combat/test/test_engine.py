@@ -809,3 +809,47 @@ def test_hr002_flail_accepts_upper_d8_faces_in_real_combat(face):
     assert detail["damage_roll"]["face"]==face
     assert engine.snapshot()["hp"]["orc-01"]==0
     assert src.cursor==4
+
+
+
+@pytest.mark.parametrize("morale_faces,passed,hidden", [
+    ((2,2),True,False), ((6,6),False,False), ((2,2),True,True),
+    ((6,6),False,True),
+])
+def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces, passed, hidden):
+    from aidm.combat.session import CombatSessionService
+
+    d = scene()
+    foe = d.opposing_forces[0]
+    members = (replace(foe.side.members[0], hp_current=1),
+               replace(foe.side.members[1], hp_current=1),
+               replace(foe.side.members[2], publicly_visible=not hidden))
+    d = replace(d, opposing_forces=(replace(foe, side=replace(foe.side, members=members)),))
+    profile = RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                          fixture_loadout_confirmed=True, morale_enabled=True)
+    e, source = make_engine([6,3,18,4,12,1,*morale_faces], definition=d, profile=profile)
+    act(e, "ATTACK_MELEE", "orc-01")
+    before, cursor = CombatSessionService._public_events(e, 0)
+    assert not any(x["kind"] == "MORALE_CHECK" for x in before)
+    assert any("Morale checks resolve when triggered" in x["text"] for x in before)
+    assert not any("NOT_DUE" in x["text"] for x in before)
+    act(e, "ATTACK_MELEE", "orc-02")
+    authoritative = events(e, "MORALE_CHECK")
+    assert len(authoritative) == 1 and authoritative[0].details["passed"] is passed
+    assert authoritative[0].details["trigger_id"] == "HALF_GROUP_UNAVAILABLE"
+    full, end = CombatSessionService._public_events(e, 0)
+    delta, same_end = CombatSessionService._public_events(e, cursor)
+    visible = [x for x in full if x["kind"] == "MORALE_CHECK"]
+    assert visible == [x for x in delta if x["kind"] == "MORALE_CHECK"]
+    assert len(visible) == (0 if hidden else 1)
+    if visible:
+        entry = visible[0]
+        assert entry["seq"] == authoritative[0].seq
+        assert entry["cue"] == "MORALE"
+        assert ("passed" if passed else "failed") in entry["text"]
+        assert set(entry) == {"seq", "round", "phase", "kind", "text", "cue"}
+    if hidden:
+        assert not any(x["kind"] == "ESCAPED" for x in full)
+    assert same_end == end
+    assert CombatSessionService._public_events(e, end) == ([], end)
+    assert source.cursor == 8
