@@ -73,12 +73,12 @@ class Model:
         return json.dumps({"narration":"The verified combat continues."})
 
 
-def make_app(*, faces, enabled=True, mode="correct",wrong_target=False):
+def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None):
     clock_authority = ClockEventAuthority()
     clock = GameClock.create_clock("campaign-0065",MENTZER_BASIC_1983,clock_authority)
     rules = SyntheticHitRules(enabled,wrong_target)
     model = Model(mode)
-    agent = CombatRoundAgent(runtime=model,model_target=ModelTarget("fake","scripted"))
+    agent = policy if policy is not None else CombatRoundAgent(runtime=model,model_target=ModelTarget("fake","scripted"))
     runtimes = []
     dice = FixedRollSource(faces)
 
@@ -220,3 +220,37 @@ def test_tied_initiative_effect_only_after_batch_commit():
         assert status > batch
         assert clock.read_clock().elapsed_game_seconds == 10
         assert done["combat"]["current_round"] == 2
+
+
+def live_demo():
+    """Explicit owner-run provider-backed smoke, never part of CI."""
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    config = load_config(required_secrets=("OPENAI_API_KEY",))
+    if not config.live_llm or not config.llm_model or not config.get_secret("OPENAI_API_KEY"):
+        raise SystemExit("Explicit live model and configured API credential required")
+    agent = CombatRoundAgent.from_live_policy(OpenAIResponsesPolicy(
+        api_key=config.get_secret("OPENAI_API_KEY"),model=config.llm_model))
+    faces = (6,2,20,1,1,20,1,1,1,6,2,1,1,1,1,6,2)
+    app,_,runtimes,clock,_,_,_,_ = make_app(faces=faces,policy=agent)
+    with TestClient(app) as client:
+        first = start(client)["combat"]
+        hit = act(client,first,"Orc 1",action_id="live-condition-1")
+        if hit["status"] != "NEEDS_PLAYER_INPUT":
+            print("FAIL: condition proposal or combat blocked")
+            return 1
+        runtime = runtimes[0]
+        if not any(c.code=="POISONED" for c in runtime.conditions.get_active("orc-01").active):
+            print("FAIL: no verified synthetic condition")
+            return 1
+        second = act(client,hit["combat"],"HOLD",action_id="live-condition-2")
+        passed = (second["status"] == "NEEDS_PLAYER_INPUT"
+                  and clock.read_clock().elapsed_game_seconds == 10
+                  and not runtime.conditions.get_active("orc-01").active
+                  and any(c.code=="NAUSEATED" for c in runtime.conditions.get_active("evro").active))
+        print("PASS: genuine provider proposal, deterministic synthetic effect, verified round expiry" if passed
+              else "FAIL: integrated round/expiry proof")
+        return int(not passed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(live_demo())
