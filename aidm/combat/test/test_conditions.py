@@ -295,3 +295,20 @@ def test_17_full_clock_receipt_fingerprint_detects_same_id_modified_payload():
     assert service.process_due(receipt,authority=auth)==()
     rejected(service,ConditionErrorCode.CLOCK_REPLAY,
              lambda:service.process_due(replace(receipt,source_event_id='forged'),authority=auth))
+
+
+def test_18_exact_action_replay_survives_clock_advance_but_fresh_stale_time_is_rejected():
+    s,authority,_=ready()
+    original=apply(s,authority,"pc-alpha",event="old-action",
+                   applied_at=0,expires_at=100)
+    first=s.apply(original)
+    receipt=clock(s)[0]
+    assert s.process_due(receipt,authority=authority)==()
+    assert s.snapshot().latest_clock_seconds==10
+    assert s.apply(original) is first  # not blocked by old applied_at=0
+    assert s.get_active("pc-alpha").condition_version==1
+    rejected(s,ConditionErrorCode.REPLAY_CONFLICT,
+             lambda:s.apply(replace(original,expiry_at_game_seconds=101)))
+    fresh=apply(s,authority,"mob-1",event="wrong-clock",
+                applied_at=0,expires_at=100)
+    rejected(s,ConditionErrorCode.INVALID_DEADLINE,lambda:s.apply(fresh))
