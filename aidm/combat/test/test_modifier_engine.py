@@ -14,7 +14,7 @@ from aidm.combat.engine import (
 )
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.modifiers import (
-    ModelModifierAgent, ModifierContext, RuleBundle,
+    ModelModifierAgent, ModifierContext, ModifierError, RuleBundle,
 )
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
@@ -133,7 +133,7 @@ def test_daylight_false_rejects_stale_model_claim_before_any_attack_die():
     e,dice,_,_=build([1,6,10,5],fake,fact_source=lambda:False)
     d=e.next_decision()
     assert d.actor_id=="orc-01" and dice.cursor==2
-    with pytest.raises(CombatError,match="Modifier rule"):
+    with pytest.raises(ModifierError,match="source/condition"):
         attack(e)
     assert dice.cursor==2 and not any(x.kind=="MELEE_RESOLVED" for x in e.journal())
     assert e.snapshot()["hp"]["alho"]==8
@@ -202,7 +202,7 @@ def test_llm_unavailable_is_ruling_without_roll_or_hp_change():
     e,dice,fake,_=build([1,6,10,3],
         json_model(status="NEEDS_RULING",reason="Source context ambiguous."))
     e.next_decision()
-    with pytest.raises(CombatError,match="Modifier"):
+    with pytest.raises(ModifierError,match="ruling"):
         attack(e)
     assert dice.cursor==2
     assert e.snapshot()["hp"]["alho"]==8
@@ -215,7 +215,7 @@ def test_missing_interpreter_context_factory_fails_constructor():
         "ENCOUNTER_AGENT","source-event",p.profile_id)
     fake=ModelModifierAgent(runtime=FakeModelRuntime("foo"),
                             model_target=ModelTarget("fake-provider","synthetic"))
-    with pytest.raises(CombatError,match="trusted context"):
+    with pytest.raises(ModifierError,match="trusted encounter"):
         CombatAgentModifierResolver(fake,context_factory=None)
 
 
