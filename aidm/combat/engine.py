@@ -285,6 +285,70 @@ class CombatEngine:
         with self._lock:
             return tuple(deepcopy(self._events))
 
+    def record_modifier_attempt_warning(
+            self, context: ModifierContext, attempt: int,
+            max_attempts: int, error_code: str) -> None:
+        """Private, source-redacted WARNING for every failed LLM request.
+
+        Audit only: no dice consumption, HP/status changes, queue advances,
+        effect-ledger commits or state-version increments.
+        """
+        with self._lock:
+            if (not self._modifier_required
+                    or not isinstance(context,ModifierContext)
+                    or context.encounter_id != self.definition.encounter_id
+                    or context.state_version != self._version
+                    or context.round_index != self._round
+                    or context.actor_id not in self._actors
+                    or type(attempt) is not int
+                    or type(max_attempts) is not int
+                    or max_attempts != 10 or not 1 <= attempt <= max_attempts
+                    or error_code not in ("INVALID_MODIFIER_CONTRACT",
+                                          "MODEL_UNAVAILABLE",
+                                          "MODEL_RUNTIME_FAILURE",
+                                          "MODEL_NEEDS_RULING")):
+                raise CombatError("Invalid modifier warning context")
+            self._append(Phase.MELEE,"MODIFIER_LLM_ATTEMPT_WARNING",
+                         self._actors[context.actor_id].side_id,
+                         context.actor_id,{
+                             "severity":"WARNING",
+                             "event_id":context.event_id,
+                             "attempt":attempt,
+                             "max_attempts":max_attempts,
+                             "error_code":error_code,
+                             "dice_consumed":False,
+                             "state_mutated":False,
+                             "player_visible":False,
+                         })
+
+    def pause_modifier_interpretation(
+            self, context: ModifierContext, attempts: int) -> None:
+        """Hard-stop after all 10 failures until a human investigates."""
+        with self._lock:
+            if (not self._modifier_required
+                    or not isinstance(context,ModifierContext)
+                    or context.encounter_id != self.definition.encounter_id
+                    or context.state_version != self._version
+                    or context.round_index != self._round
+                    or context.actor_id not in self._actors
+                    or type(attempts) is not int or attempts != 10):
+                raise CombatError("Invalid modifier pause context")
+            if self._blocked_reason is not None:
+                return
+            self._blocked_reason = (
+                "Modifier LLM failed ten times; manual investigation required")
+            self._append(Phase.MELEE,"MODIFIER_LLM_RETRIES_EXHAUSTED",
+                         self._actors[context.actor_id].side_id,
+                         context.actor_id,{
+                             "severity":"ERROR",
+                             "event_id":context.event_id,
+                             "attempts":attempts,
+                             "status":"PAUSED_FOR_INVESTIGATION",
+                             "dice_consumed":False,
+                             "state_mutated":False,
+                             "player_visible":False,
+                         })
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {"encounter_id": self.definition.encounter_id, "session_id": self.session_id,
