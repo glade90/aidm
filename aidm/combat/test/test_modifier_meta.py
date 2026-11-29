@@ -77,7 +77,8 @@ def test_meta_to_combat_session_to_source_model_to_real_dice_remains_player_safe
         orc_resolved=[e for e in active.journal() if
                       e.kind=="MELEE_RESOLVED" and
                       e.actor_id in ("orc-01","orc-02","orc-03")]
-        assert orc_resolved, "The authenticated CombatSession must invoke a real orc turn"
+        assert orc_resolved, ("The authenticated CombatSession must invoke a real orc turn; "
+            + "reply=" + repr(result)[:1200] + "; internal=" + repr([(x.kind,x.actor_id,x.details) for x in active.journal()[-12:]])[:2200])
         for event in orc_resolved:
             decision=event.details["modifier_interpretation"]
             assert decision["special_hit"]==-1
