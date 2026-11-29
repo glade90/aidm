@@ -233,11 +233,18 @@ export function mountChat({
       input.focus();
     }
   }
-  const approvedTestFixture = "owner-canonical-3v3-fixture-v1";
   function selectedFixture() {
     // The test/admin interface is a chooser, NEVER a rules or eligibility
     // authority. Backend independently rejects unsupported fixture IDs.
     return fixtureSelect ? fixtureSelect.value : undefined;
+  }
+  function selectedFixturePlayable() {
+    if (!fixtureSelect) return true;
+    // Options are rendered by trusted bootstrap, not client-supplied rules.
+    const option = Array.from(fixtureSelect.options ?? []).find(
+      (entry) => entry.value === selectedFixture()
+    );
+    return Boolean(option && !option.disabled && !option.parentElement?.disabled);
   }
   if (selectButton && selectorPanel) {
     selectButton.addEventListener("click", () => {
@@ -249,8 +256,7 @@ export function mountChat({
   }
   if (startButton) {
     startButton.addEventListener("click", () => {
-      if (selectedFixture() !== undefined
-          && selectedFixture() !== approvedTestFixture) {
+      if (!selectedFixturePlayable()) {
         setStatus("Selected B1 fixture is not verified or playable", "error");
         return;
       }
@@ -266,8 +272,7 @@ export function mountChat({
   if (resetButton) {
     resetButton.addEventListener("click", () => {
       if (!client.combatState || pending) return;
-      if (selectedFixture() !== undefined
-          && selectedFixture() !== approvedTestFixture) {
+      if (!selectedFixturePlayable()) {
         setStatus("Selected B1 fixture is not verified or playable", "error");
         return;
       }

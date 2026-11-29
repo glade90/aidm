@@ -172,6 +172,11 @@ function makeDom({ withSelector = false } = {}) {
   if (withSelector) {
     controls["battle-selector"].hidden = true;
     controls["battle-fixture"].value = "owner-canonical-3v3-fixture-v1";
+    controls["battle-fixture"].options = [
+      {value: "owner-canonical-3v3-fixture-v1", disabled: false},
+      {value: "b1.upper.wandering.01", disabled: true},
+      {value: "ORC-T001-A", disabled: false},
+    ];
   }
   controls["service-status"].parentElement = new FakeElement();
   controls["transcript"].parentElement = controls["chat-panel"];

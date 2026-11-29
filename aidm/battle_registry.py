@@ -1,0 +1,104 @@
+"""DES-001.7.1 trusted bootstrap for additional TEST_ONLY battles.
+
+Usage: prepare_test_battle(scenarios, catalogue, scenario_code=..., ...)
+Pass the returned immutable snapshot to CombatSessionService(battle_fixtures=...).
+Change Log: 2026-11-29 DAVOS — explicit read-only catalogue selection boundary.
+
+No SQL in Combat, browser, or reset; no B1 approvals or new combat mechanics.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import re
+
+from aidm.catalogue import (
+    CombatMonsterProfile, MonsterCatalogue, MonsterTestScenarios, NotPlayable,
+    build_test_handoff,
+)
+from aidm.catalogue_combat import prepare_prototype_encounter
+from aidm.combat.dice import Die
+from aidm.combat.engine import DiceKit
+from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile, UnsupportedRule
+from aidm.combat.state import EncounterDefinition
+
+_TEST_ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class BattleFixture:
+    """Trusted process-local, source-pinned TEST_ONLY selection; never client input."""
+
+    fixture_id: str
+    definition: EncounterDefinition
+    dice: DiceKit
+    profile: RuleProfile
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
+                or self.fixture_id.casefold().startswith("b1")
+                or self.fixture_id == "owner-canonical-3v3-fixture-v1"):
+            raise NotPlayable("Unsupported additional test fixture ID")
+        if (not isinstance(self.definition, EncounterDefinition)
+                or not isinstance(self.dice, DiceKit)
+                or not isinstance(self.profile, RuleProfile)):
+            raise NotPlayable("Complete trusted battle snapshot required")
+
+    @property
+    def label(self) -> str:
+        """Do not project DB descriptions, origins, hidden HP or source details."""
+        return f"Source-pinned synthetic test {self.fixture_id}"
+
+
+def prepare_test_battle(
+    scenarios: MonsterTestScenarios,
+    catalogue: MonsterCatalogue,
+    *,
+    scenario_code: str,
+    authored_template: EncounterDefinition,
+    profile: RuleProfile,
+    mechanics_verified_ref: str,
+    mechanics_supported: Callable[[CombatMonsterProfile], bool],
+) -> BattleFixture:
+    """Resolve approved rows once, validate the existing rule subset and pin dice.
+
+    Call from trusted Meta/test bootstrap, not on player START or RESET.
+    Only stationary melee TEST_ONLY scenarios are admitted in this increment;
+    authentic B1 activation requires DES-001.7.12.1 and independent approval.
+    """
+    if (not isinstance(scenario_code, str) or not _TEST_ID.fullmatch(scenario_code)
+            or scenario_code.casefold().startswith("b1")):
+        raise NotPlayable("Additional B1 or invalid test scenario not eligible")
+    if (not isinstance(profile, RuleProfile) or not profile.fixture_loadout_confirmed
+            or not profile.stationary_fixture or profile.magic_enabled or profile.missile_enabled):
+        raise NotPlayable("Verified stationary test loadout and supported rules required")
+    scenario = scenarios.resolve(scenario_code)
+    handoff = build_test_handoff(scenario, catalogue,
+                                 mechanics_verified_ref=mechanics_verified_ref)
+    definition = prepare_prototype_encounter(
+        handoff, authored_template=authored_template,
+        mechanics_supported=mechanics_supported,
+    )
+    # An injected capability callback cannot make an unsupported engine attack
+    # band or weapon executable. Use the same rule provider as CombatEngine.
+    rules = PrototypeReferenceProvider()
+    attack, damage = {}, {}
+    try:
+        for actor in definition.members:
+            ident = actor.encounter_actor_id
+            if not actor.equipped_items:
+                raise UnsupportedRule("Missing authored weapon")
+            weapon = rules.weapon(actor.equipped_items[0].item_ref, profile)
+            rules.attack_target(actor, 9)
+            rules.strength_modifier(actor, "MELEE_TO_HIT")
+            rules.strength_modifier(actor, "MELEE_DAMAGE")
+            attack[ident] = Die(f"fixture-{ident}-attack-d20", 20, "gold")
+            damage[ident] = Die(f"fixture-{ident}-damage-d{weapon.sides}", weapon.sides, "red")
+    except UnsupportedRule:
+        raise NotPlayable("Prepared encounter exceeds current combat rule subset") from None
+    initiative = {s.side_id: Die(f"fixture-{s.side_id}-initiative-d6", 6, "white")
+                  for s in definition.sides}
+    dice = DiceKit(initiative, attack, damage,
+                   morale=(Die("fixture-morale-A-d6", 6, "white"),
+                           Die("fixture-morale-B-d6", 6, "black")))
+    return BattleFixture(scenario_code, definition, dice, profile)

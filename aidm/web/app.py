@@ -15,13 +15,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 import mimetypes
+from html import escape
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
+from aidm.battle_registry import BattleFixture
 from aidm.combat import CombatAgent
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.live_policy import OpenAIResponsesPolicy
@@ -47,6 +49,7 @@ def create_chat_app(
     dm_handler: Callable[[InternalRequest], InternalResult] | None = None,
     combat_session_handler: Callable[[InternalRequest], InternalResult] | None = None,
     intent_policy: IntentPolicy | None = None,
+    battle_fixtures: tuple[BattleFixture, ...] = (),
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -63,6 +66,9 @@ def create_chat_app(
         )
         combat_handler = combat.handle
 
+    if battle_fixtures and combat_session_handler is not None:
+        raise ValueError("Configure fixtures on the injected session service instead")
+    fixture_options: tuple[tuple[str, str], ...] = ()
     if combat_session_handler is None:
         if intent_policy is None:
             # Always resolve the *switch and model* through the validated
@@ -90,8 +96,11 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
-        service = CombatSessionService(intent_policy=intent_policy)
+        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures)
+        fixture_options = service.public_fixture_options()
         combat_session_handler = service.handle
+    elif isinstance(combat_session_handler, CombatSessionService):
+        fixture_options = combat_session_handler.public_fixture_options()
 
     if dm_handler is None:
         dm_handler = DungeonMasterAgent(
@@ -118,11 +127,19 @@ def create_chat_app(
         return RedirectResponse("/chat", status_code=307)
 
     @app.get("/chat", include_in_schema=False)
-    def chat() -> FileResponse:
-        return FileResponse(
-            _STATIC / "index.html",
-            media_type="text/html",
-            headers={"Cache-Control": "no-store", "Content-Security-Policy": _CSP},
+    def chat() -> HTMLResponse:
+        # Same test/admin page and existing turn endpoint; only safe labels.
+        # No data provider calls while rendering, starting, or resetting.
+        page = (_STATIC / "index.html").read_text(encoding="utf-8")
+        if fixture_options:
+            options = "".join(
+                f'<option value="{escape(ident, quote=True)}">{escape(label)} — TEST_ONLY</option>'
+                for ident, label in fixture_options
+            )
+            page = page.replace("<!-- trusted fixture options -->",
+                                '<optgroup label="Prepared test battles">' + options + "</optgroup>")
+        return HTMLResponse(
+            page, headers={"Cache-Control": "no-store", "Content-Security-Policy": _CSP},
         )
 
     return app

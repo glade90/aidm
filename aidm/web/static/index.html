@@ -39,6 +39,7 @@
         <optgroup label="Owner-approved synthetic test">
           <option value="owner-canonical-3v3-fixture-v1">Alho, Evro and Sho vs three orcs — TEST_ONLY</option>
         </optgroup>
+        <!-- trusted fixture options -->
         <optgroup label="B1 Upper Wandering — source verification pending">
           <option value="b1.upper.wandering.01" disabled>U01 — UNSUPPORTED (source fixture pending)</option>
           <option value="b1.upper.wandering.02" disabled>U02 — UNSUPPORTED (source fixture pending)</option>
@@ -117,7 +118,7 @@
       <label for="player-message">Your message</label>
       <div class="composer-controls">
         <textarea id="player-message" name="message" rows="2" maxlength="4000"
-                  placeholder="During combat: Orc 1, 1, or HOLD"
+                  placeholder="During combat: target name, number, or HOLD"
                   aria-describedby="input-help" required></textarea>
         <button id="send-button" type="submit">Send</button>
       </div>

@@ -86,7 +86,7 @@ class PrototypeReferenceProvider:
         "shortsword": WeaponRule("shortsword", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
     }
     _supported_classes = frozenset(("human.fighter.1", "halfling.1"))
-    _supported_hd = frozenset(("owner.HD1",))
+    _supported_hd = frozenset(("owner.HD1", "1"))  # exact pinned HD1, same existing band
 
     def weapon(self, weapon_id: str, profile: RuleProfile) -> WeaponRule:
         if weapon_id == "flail":

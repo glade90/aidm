@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 import re
 
+from aidm.battle_registry import BattleFixture
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
@@ -40,12 +41,40 @@ APPROVED_TEST_FIXTURE_ID = "owner-canonical-3v3-fixture-v1"
 _TURN_LIMIT = 128
 # Questions are read-only even when the browser is awaiting a combat ACTION.
 # Interpret no general natural language here: only narrow status questions.
-_ORC_STATUS_QUESTION = re.compile(
-    r"(?:is|was)\s+(?:the\s+)?orc[ -]?0*([1-9][0-9]*)\s+"
-    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??",
-    re.IGNORECASE,
+_STATUS_QUESTION = re.compile(
+    r"(?:is|was)\s+(?:the\s+)?(.+?)\s+"
+    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??", re.IGNORECASE,
 )
-_ORC_TARGET_ONLY = re.compile(r"(?:orc[ -]?)?0*([1-9][0-9]*)", re.IGNORECASE)
+_NUMBERED_TARGET = re.compile(r"(?:(.+?)[ -]?)?([0-9]+)\Z")
+
+
+def _target_key(text: str) -> tuple[str, str] | None:
+    """Stable target suffix, never a position in the shrinking alive roster."""
+    match = _NUMBERED_TARGET.fullmatch(text.strip().casefold())
+    if match is None:
+        return None
+    return ((match.group(1) or "").strip(" -"), match.group(2).lstrip("0"))
+
+
+def _matching_targets(text: str, targets: tuple[str, ...],
+                      labels: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Resolve exact ID/display label or unambiguous authored numeric suffix."""
+    text = text.strip().casefold()
+    names = labels or {}
+    exact = tuple(t for t in targets if text in (t.casefold(), names.get(t, "").casefold()))
+    if exact:
+        return exact
+    key = _target_key(text)
+    if key is None or not key[1]:
+        return ()
+    prefix, digits = key
+    result = []
+    for target in targets:
+        aliases = (target, names.get(target, ""))
+        if any(k is not None and k[1] == digits and (not prefix or k[0] == prefix)
+               for k in map(_target_key, aliases)):
+            result.append(target)
+    return tuple(result)
 # Display-only cues are derived from verified engine events. In particular,
 # FALL means incapacitated/out of the fight, not confirmed dead.
 _COMBAT_CUE_EMOJI = {
@@ -66,6 +95,7 @@ class IntentPolicy(Protocol):
 
 def _exact_human_combat_choice(
     player_text: str, allowed_targets: tuple[str, ...],
+    visible_labels: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None] | None:
     """Resolve unambiguous UI shortcuts without an LLM (or a dice roll).
 
@@ -77,20 +107,13 @@ def _exact_human_combat_choice(
     text = player_text.strip().casefold()
     if text == "hold":
         return "HOLD", None
-    if text in allowed_targets:
-        return "ATTACK_MELEE", text
-    number = re.fullmatch(r"(?:orc[ -]?)?([0-9]+)", text)
-    if number is None:
-        return None
-    # Avoid unbounded decimal-to-int conversion and retain arbitrary exact
-    # target IDs without guessing a new numbered opponent.
-    digits = number.group(1).lstrip("0")
-    if not digits:
+    known = tuple(visible_labels) if visible_labels is not None else allowed_targets
+    matches = _matching_targets(text, known, visible_labels)
+    if len(matches) == 1 and matches[0] in allowed_targets:
+        return "ATTACK_MELEE", matches[0]
+    if matches or _target_key(text) is not None:
         return "NEEDS_CLARIFICATION", None
-    candidate = f"orc-{digits.zfill(2)}"
-    if candidate in allowed_targets:
-        return "ATTACK_MELEE", candidate
-    return "NEEDS_CLARIFICATION", None
+    return None
 
 
 class ScriptedIntentPolicy:
@@ -112,14 +135,17 @@ class ScriptedIntentPolicy:
             return "NEEDS_CLARIFICATION", None
         targeted = []
         for target in allowed_targets:
-            n = target.removeprefix("orc-").lstrip("0")
-            if (target.casefold() in text
-                    or re.search(rf"\borc[ -]?0?{re.escape(n)}\b", text)):
+            key = _target_key(target)
+            named = (key is not None and bool(key[0]) and
+                     re.search(rf"\b{re.escape(key[0])}[ -]?0*{re.escape(key[1])}\b", text))
+            if re.search(rf"(?<![\w-]){re.escape(target.casefold())}(?![\w-])", text) or named:
                 targeted.append(target)
         if len(targeted) == 1:
             return "ATTACK_MELEE", targeted[0]
-        if len(targeted) == 0 and len(allowed_targets) == 1 and "orc" in text:
-            return "ATTACK_MELEE", allowed_targets[0]
+        if len(targeted) == 0 and len(allowed_targets) == 1:
+            key = _target_key(allowed_targets[0])
+            if key and key[0] and re.search(rf"\b{re.escape(key[0])}\b", text):
+                return "ATTACK_MELEE", allowed_targets[0]
         return "NEEDS_CLARIFICATION", None
 
     def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
@@ -138,7 +164,7 @@ class _ActiveEncounter:
 
 
 class CombatSessionService:
-    """One approved canonical 3v3 fixture per session, no external persistence.
+    """One trusted selected test fixture per session, no external persistence.
 
     The random encounter ID is a local bearer-like capability in addition to
     the session key, NOT a production user authentication mechanism.
@@ -153,6 +179,7 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        battle_fixtures: tuple[BattleFixture, ...] = (),
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -161,6 +188,12 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        if (not isinstance(battle_fixtures, tuple)
+                or any(not isinstance(f, BattleFixture) for f in battle_fixtures)):
+            raise ValueError("Trusted battle fixtures required")
+        self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
+        if len(self._battle_fixtures) != len(battle_fixtures):
+            raise ValueError("Duplicate battle fixture ID")
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -205,19 +238,37 @@ class CombatSessionService:
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
                 return self._action(request, current, body)
 
+    def public_fixture_options(self) -> tuple[tuple[str, str], ...]:
+        """Only explicitly configured test IDs and safe labels; no source data."""
+        return tuple((f.fixture_id, f.label) for f in self._battle_fixtures.values())
+
+    def _eligible(self, fixture_id: str) -> bool:
+        return fixture_id == APPROVED_TEST_FIXTURE_ID or fixture_id in self._battle_fixtures
+
+    def _fixture_label(self, fixture_id: str) -> str:
+        if fixture_id in self._battle_fixtures:
+            return self._battle_fixtures[fixture_id].label
+        return ("TEST_ONLY: preloaded source-pinned synthetic combat"
+                if self._prototype_encounter is not None
+                else "Owner-approved synthetic 3 vs 3")
+
     def _fresh_encounter(self, session_id: str,
                          fixture_id: str = APPROVED_TEST_FIXTURE_ID) -> _ActiveEncounter:
-        """Use exactly one eligible synthetic fixture; future B1 provider is separate."""
-        if fixture_id != APPROVED_TEST_FIXTURE_ID:
+        """Create a fresh isolated engine from a trusted immutable test snapshot."""
+        if not self._eligible(fixture_id):
             raise ValueError("Unavailable combat test fixture")
-        fixture = canonical_three_vs_three()
-        if fixture.fixture_id != fixture_id or fixture.rules_verified:
-            raise ValueError("Fixture eligibility contract mismatch")
-        definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
-        dice = canonical_dice_kit(definition)
+        selected = self._battle_fixtures.get(fixture_id)
+        if selected is not None:
+            definition, dice, profile = selected.definition, selected.dice, selected.profile
+        else:
+            fixture = canonical_three_vs_three()
+            if fixture.fixture_id != fixture_id or fixture.rules_verified:
+                raise ValueError("Fixture eligibility contract mismatch")
+            definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
+            dice = canonical_dice_kit(definition)
+            profile = self._rule_profile_factory()
         encounter_id = f"enc-{uuid4().hex}"
         definition = replace(definition, encounter_id=encounter_id)
-        profile = self._rule_profile_factory()
         if not isinstance(profile, RuleProfile):
             raise ValueError("The configured combat rules profile is unavailable")
         surprise = SurpriseResult(
@@ -237,7 +288,7 @@ class CombatSessionService:
             return safe_failure(request, ErrorCode.INVALID_INPUT, status=ResultStatus.BLOCKED)
         fixture_id = body.get("fixture_id") or APPROVED_TEST_FIXTURE_ID
         # Validate BEFORE touching the session map, dice or current battle.
-        if fixture_id != APPROVED_TEST_FIXTURE_ID:
+        if not self._eligible(fixture_id):
             return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)
@@ -253,7 +304,9 @@ class CombatSessionService:
                 self._advance(current)
                 return self._result(
                     request, current, body,
-                    message=("TEST_ONLY: preloaded, source-pinned combat encounter begins."
+                    message=(f"TEST_ONLY: {self._fixture_label(fixture_id)} begins."
+                             if fixture_id in self._battle_fixtures
+                             else "TEST_ONLY: preloaded, source-pinned combat encounter begins."
                              if self._prototype_encounter is not None
                              else "Combat begins: Alho, Evro and Sho face three visible orcs."),
                 )
@@ -270,7 +323,7 @@ class CombatSessionService:
         body = request.payload["combat"]
         fixture_id = body.get("fixture_id")
         # Never allow an arbitrary B1 source ID to reset the running fixture.
-        if fixture_id is not None and fixture_id != APPROVED_TEST_FIXTURE_ID:
+        if fixture_id is not None and not self._eligible(fixture_id):
             return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
         with self._lock:
             current = self._sessions.get(request.session_id)
@@ -287,7 +340,9 @@ class CombatSessionService:
                     self._advance(fresh)
                     return self._result(
                         request, fresh, body,
-                        message=("TEST_ONLY: preloaded source-pinned encounter reset."
+                        message=(f"Combat reset: {self._fixture_label(fresh.fixture_id)}."
+                                 if fresh.fixture_id in self._battle_fixtures
+                                 else "TEST_ONLY: preloaded source-pinned encounter reset."
                                  if self._prototype_encounter is not None
                                  else "Combat reset. A fresh 3 vs 3 encounter begins: "
                                       "Alho, Evro and Sho face three visible orcs."),
@@ -322,15 +377,15 @@ class CombatSessionService:
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         # A status question is NOT an attack and consumes no decision/dice.
         # Query only the engine's *player-visible* defeated flag (never foe HP).
-        status_question = _ORC_STATUS_QUESTION.fullmatch(player_text.strip())
+        visible_foes = {
+            actor["actor_id"]: actor for actor in engine.player_view()["actors"]
+            if actor["side_id"] != engine.definition.party.side.side_id
+        }
+        visible_labels = {ident: actor["name"] for ident, actor in visible_foes.items()}
+        status_question = _STATUS_QUESTION.fullmatch(player_text.strip())
         if status_question is not None:
-            target_id = f"orc-{int(status_question.group(1)):02d}"
-            actors = engine.player_view()["actors"]
-            visible_foes = {
-                actor["actor_id"]: actor
-                for actor in actors if actor["side_id"] != engine.definition.party.side.side_id
-            }
-            foe = visible_foes.get(target_id)
+            matches = _matching_targets(status_question.group(1), tuple(visible_foes), visible_labels)
+            foe = visible_foes[matches[0]] if len(matches) == 1 else None
             if foe is None:
                 answer = "I cannot confirm the status of that opponent."
             elif foe["defeated"]:
@@ -345,7 +400,7 @@ class CombatSessionService:
         # deterministically for ALL modes, including LIVE_LLM: model output
         # may not reliably parse a bare "1" and must not redirect an invalid
         # or already-defeated numbered target to some other living creature.
-        exact = _exact_human_combat_choice(player_text, pending.allowed_targets)
+        exact = _exact_human_combat_choice(player_text, pending.allowed_targets, visible_labels)
         if exact is not None:
             action, target = exact
         else:
@@ -503,7 +558,7 @@ class CombatSessionService:
                                and actor.display_name.startswith("Orc ")
                                for actor in side.members):
                             return "Orcs"
-                        return side.label.title()
+                        return "Opponents"
 
                     left_name, right_name = public_side_name(left), public_side_name(right)
                     verdict = (
@@ -632,9 +687,7 @@ class CombatSessionService:
         view = {
             "encounter_id": active.encounter_id,
             "fixture_id": active.fixture_id,
-            "fixture_label": ("TEST_ONLY: preloaded source-pinned synthetic combat"
-                              if self._prototype_encounter is not None
-                              else "Owner-approved synthetic 3 vs 3"),
+            "fixture_label": self._fixture_label(active.fixture_id),
             "fixture_status": "TEST_ONLY",
             "intent_mode": self._intent_mode,
             "state_version": snap["version"],
@@ -650,7 +703,8 @@ class CombatSessionService:
             "surviving_party_summary": party if engine.outcome else None,
             "deferred_labels": ["Missile and magic not resolved",
                                 "Movement limited to stationary scenario",
-                                "Morale deliberately disabled in scenario"],
+                                *([] if engine.profile.morale_enabled else
+                                  ["Morale deliberately disabled in scenario"])],
         }
         if error_code is None and status is ResultStatus.NEEDS_RULING:
             error_code = ErrorCode.UNSUPPORTED_RULE
@@ -662,11 +716,10 @@ class CombatSessionService:
                 a["actor_id"]: a for a in engine.player_view()["actors"]
                 if a["side_id"] != engine.definition.party.side.side_id
             }
-            requested = _ORC_TARGET_ONLY.fullmatch(
-                str(request.payload.get("message", "")).strip()
-            )
-            target_id = (f"orc-{int(requested.group(1)):02d}"
-                         if requested is not None else None)
+            matches = _matching_targets(str(request.payload.get("message", "")),
+                                        tuple(visible),
+                                        {ident: a["name"] for ident, a in visible.items()})
+            target_id = matches[0] if len(matches) == 1 else None
             if target_id in visible and visible[target_id]["defeated"]:
                 summary = f"{visible[target_id]['name']} is already down and cannot be targeted."
             else:
