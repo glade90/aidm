@@ -22,6 +22,8 @@ from uuid import uuid4
 import re
 
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
@@ -149,6 +151,8 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        modifier_policy: ModifierPolicy | None = None,
+        modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -157,6 +161,12 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        if (modifier_policy is None) != (modifier_context_factory is None):
+            raise ValueError("Trusted modifier policy and rules-context factory must be configured together")
+        self._modifier_resolver = (
+            CombatAgentModifierResolver(modifier_policy,
+                                        context_factory=modifier_context_factory)
+            if modifier_policy is not None else None)
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -219,6 +229,7 @@ class CombatSessionService:
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
+            modifier_required=self._modifier_resolver is not None,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())
 
@@ -277,6 +288,12 @@ class CombatSessionService:
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
+        if engine.status() is CombatStatus.NEEDS_RULING:
+            # A manually paused encounter must never make an eleventh LLM
+            # request just because a client repeats the same ACTION.
+            return self._result(
+                request,current,body,status=ResultStatus.NEEDS_RULING,
+                error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,read_only=True)
         pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
         if engine.outcome is not None:
             return self._result(
@@ -370,8 +387,11 @@ class CombatSessionService:
             pending.version, pending.token, action, target,
         )
         try:
+            if command.kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
+                command=replace(command,modifier_decision=(
+                    self._modifier_resolver.for_attack(command,engine)))
             engine.submit(command)
-        except CombatError:
+        except (CombatError, ModifierError):
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
         except Exception:
@@ -412,12 +432,15 @@ class CombatSessionService:
                 target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
             kind = "ATTACK_MELEE" if target is not None else "HOLD"
             try:
-                engine.submit(CombatCommand(
+                command=CombatCommand(
                     f"auto-{active.encounter_id}-{number}-{uuid4().hex[:12]}",
                     engine.session_id, decision.actor_id, decision.version,
-                    decision.token, kind, target,
-                ))
-            except CombatError:
+                    decision.token, kind, target)
+                if kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
+                    command=replace(command,modifier_decision=(
+                        self._modifier_resolver.for_attack(command,engine)))
+                engine.submit(command)
+            except (CombatError,ModifierError):
                 # Do not silently substitute a HOLD after a failed ATTACK;
                 # pending survives, and public status indicates required ruling.
                 return
@@ -575,7 +598,12 @@ class CombatSessionService:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
-        phase = "MELEE" if pending else ("TERMINAL" if engine.outcome else snap["status"])
+        exhausted_attempts = snap["modifier_pause_attempts"]
+        modifier_paused = (engine.status() is CombatStatus.NEEDS_RULING
+                           and exhausted_attempts is not None)
+        phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
+                 "MELEE" if pending else
+                 "TERMINAL" if engine.outcome else snap["status"])
         cursor = body.get("log_since_sequence", 0)
         if type(cursor) is not int or cursor < 0:
             cursor = 0
@@ -591,7 +619,9 @@ class CombatSessionService:
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = None
-        if pending is not None and pending.actor_id in humans and not engine.outcome:
+        if (pending is not None and pending.actor_id in humans
+                and not engine.outcome
+                and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
             next_prompt = {
@@ -630,7 +660,15 @@ class CombatSessionService:
         }
         if error_code is None and status is ResultStatus.NEEDS_RULING:
             error_code = ErrorCode.UNSUPPORTED_RULE
-        if status is ResultStatus.ERROR:
+        if modifier_paused:
+            summary = (
+                f"Combat PAUSED: the modifier LLM failed {exhausted_attempts} "
+                f"{'attempt' if exhausted_attempts == 1 else 'attempts'}. "
+                "No attack was resolved. Inspect the private diagnostic "
+                "warnings before a human authorises further play.")
+            status = ResultStatus.NEEDS_RULING
+            error_code = ErrorCode.DEPENDENCY_UNAVAILABLE
+        elif status is ResultStatus.ERROR:
             summary = "Combat result is uncertain; inspect the current log before any retry."
         elif error_code is ErrorCode.INVALID_INPUT:
             allowed = pending.allowed_targets if pending else ()

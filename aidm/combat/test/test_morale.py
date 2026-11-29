@@ -264,3 +264,31 @@ def test_no_chase_or_surrender_fabricated_and_flags_are_typed():
     assert result[-1].kind=="ESCAPED"
     assert not any(e.kind in ("CHASE", "SURRENDER", "MOVEMENT") for e in result)
     assert "ESCAPED" in json.dumps([e.kind for e in p.journal()])
+
+
+def test_verified_leadership_score_change_is_no_roll_and_next_normal_check_uses_six():
+    processor,source=setup([3,4],group(8))
+    change=processor.set_verified_score("group",6,"source-leader-dead",
+                                         "Rules.Monster.ORC.2026-11-21")
+    assert change.kind=="MORALE_SCORE_UPDATED"
+    assert change.details["previous_score"]==8
+    assert change.details["new_score"]==6
+    assert change.details["dice_rolled"] is False
+    assert change.details["check_created"] is False
+    assert processor.current_score("group")==6
+    assert processor.check_count("group")==0 and source.cursor==0
+    replay=processor.set_verified_score("group",6,"source-leader-dead",
+                                          "Rules.Monster.ORC.2026-11-21")
+    assert replay==change and source.cursor==0
+    with pytest.raises(MoraleError,match="Conflicting"):
+        processor.set_verified_score("group",7,"source-leader-dead",
+                                     "Rules.Monster.ORC.2026-11-21")
+    # One verified leader death IS itself the ordinary first-death trigger;
+    # no unsolicited additional morale dice or check is generated.
+    result=observe(processor,"source-leader-dead",orcs={1:orc(1,0,dead=True)})
+    c=checks(result)
+    assert len(c)==1 and c[0].trigger_id=="FIRST_DEATH_EITHER_SIDE"
+    assert c[0].details["morale_score"]==6
+    assert c[0].details["raw_total"]==7 and not c[0].details["passed"]
+    assert source.cursor==2 and processor.check_count("group")==1
+    assert processor.escaped_actor_ids==frozenset({"orc1","orc2","orc3","orc4"})

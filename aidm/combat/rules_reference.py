@@ -86,7 +86,16 @@ class PrototypeReferenceProvider:
         "shortsword": WeaponRule("shortsword", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
     }
     _supported_classes = frozenset(("human.fighter.1", "halfling.1"))
-    _supported_hd = frozenset(("owner.HD1",))
+    # Reviewed Mentzer Basic 1983 Monster Hit Tables, DMRB pp.23,49:
+    # up to 1HD -> 10 vs AC9; 1+..2 -> 9; 2+..3 -> 8; 3+..4 -> 7.
+    # The Encounter owns validated monster HD; this subset never rolls HP.
+    # These are generic HD bands, NOT monster-species handlers.
+    _monster_base_at_ac9 = {
+        "owner.HD1": 10, "1": 10, "1-1": 10,
+        "owner.HD2": 9, "2": 9,
+        "owner.HD3": 8, "3": 8,
+        "owner.HD4": 7, "4": 7,
+    }
 
     def weapon(self, weapon_id: str, profile: RuleProfile) -> WeaponRule:
         if weapon_id == "flail":
@@ -137,10 +146,12 @@ class PrototypeReferenceProvider:
         if type(defender_ac) is not int or not 0 <= defender_ac <= 9:
             raise UnsupportedRule("This source-verified first slice supports defender AC 0..9 only")
         if actor.origin is Origin.CREATURE:
-            if actor.monster_hd_ref not in self._supported_hd:
-                raise UnsupportedRule("Unsupported monster hit-dice attack band")
-            rule_id = "BASIC83-MONSTER-HD1-ATTACK"
-            base_at_ac9 = 10
+            try:
+                base_at_ac9 = self._monster_base_at_ac9[actor.monster_hd_ref]
+            except (KeyError, TypeError):
+                raise UnsupportedRule("Unsupported monster hit-dice attack band") from None
+            rule_id = ("BASIC83-MONSTER-HD1-ATTACK" if base_at_ac9 == 10 else
+                       "BASIC83-MONSTER-ATTACK-BAND:" + str(actor.monster_hd_ref))
         elif actor.class_level_ref in self._supported_classes:
             rule_id = "BASIC83-CHARACTER-LEVEL1-ATTACK"
             base_at_ac9 = 11

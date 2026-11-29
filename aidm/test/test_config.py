@@ -39,6 +39,16 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(got.log_level, "INFO")
         self.assertEqual(got.request_timeout_seconds, 30.0)
 
+    def test_modifier_attempt_limit_configuration(self):
+        self.assertEqual(self.load().modifier_max_attempts, 10)
+        self.dotenv.write_text("AIDM_MODIFIER_MAX_ATTEMPTS=3\n")
+        self.assertEqual(self.load().modifier_max_attempts, 3)
+        self.assertEqual(self.load({"AIDM_MODIFIER_MAX_ATTEMPTS": "12"}).modifier_max_attempts, 12)
+        self.assertEqual(self.load({"AIDM_MODE": "test"}).modifier_max_attempts, 10)
+        for bad in ("0", "-1", "1.5", "invalid", ""):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "AIDM_MODIFIER_MAX_ATTEMPTS"):
+                self.load({"AIDM_MODIFIER_MAX_ATTEMPTS": bad})
+
     def test_test_ci_and_production_ignore_dotenv(self):
         self.dotenv.write_text("AIDM_DEBUG=not-a-boolean\nDEMO_SECRET=not-the-real-secret\n")
         for mode in ("test", "ci", "production"):
