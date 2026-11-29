@@ -541,9 +541,9 @@ class CombatSessionService:
             if decision.side_id == engine.definition.party.side.side_id:
                 target = targets[0] if targets else None
             else:
-                if active.fixture_id in self._battle_fixtures:
-                    # Prepared fixtures have validated effective AC for each
-                    # actor, so ordinary target choice comes from the roster.
+                if self._fixture_status(active.fixture_id) == "READY":
+                    # Reviewed B1 fixtures have validated effective AC for
+                    # every actor; ordinary targeting uses the roster.
                     target = targets[0] if targets else None
                 else:
                     target = next((a for a in ("evro", "sho-rembo") if a in targets), None)

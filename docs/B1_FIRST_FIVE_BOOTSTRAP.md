@@ -26,3 +26,22 @@ All five also need actual reviewed source versions, normalized ready cases, owne
 ## Verification
 
 `python -m pytest aidm/test/test_b1_bootstrap.py -q` verifies five draft blockers, unsupported bands, inconsistent source/review data, and a **mock** reviewed HD1 Bandit end-to-end round and reset. A mock approval exercises the gate only; it is not evidence that actual B1 bandits are ready. The live PEQUOD smoke, five actual gameplay outcomes, owner browser demonstration and independent BON UAT remain outstanding.
+
+
+## 29 November — accepted ACTION modifier integration
+
+Main PR35 (152da8fad696b03c11f41fe9767d91e41d127d3f) is incorporated into davos. Its accepted scope is ACTION-only melee Hit/Damage. Persistent effects, exceptional role/attack-tier changes, additional saves/conditions and other unimplemented mechanics remain blocked. The complete DES-001.7.14 chart remains the actual deterministic lookup; the small temporary attack-band table was not adopted.
+
+The real catalogue text contains descriptive attacks, damage and save notation, unlike the compact B1 printed entries. Do NOT change species records or B1 facts to make strings match. A trusted B1Review may now carry an optional B1MeleeReview with:
+- independently reviewed exact source identity (ruleset, species code, version), exact AttackPattern, DamagePattern, SaveAs and SpecialAttacksFeatures from that version; BON attests equivalence/explicit chosen weapon mode and all applicable mechanics for this ordinary encounter;
+- distinct reviewed receipt matched to scenario SceneFactsJson.melee_review_ref, exact modifier_environment and modifier_facts, e.g. an explicitly approved underground torchlit scene with FULL_DAYLIGHT=false; no invented daylight/roles;
+- independently reviewed per-party role and combat-only RuleBundle data, including the approved absence of additional special modifiers if appropriate. No GeneralDescription or SpecialEncounterFeatures enters the modifier context.
+
+Numeric AC, HD, morale, source IDs, roster/HP and movement checks remain exact. Any discrepancy, unresolved source, wrong receipt or unsupported capability blocks readiness. The existing mechanics_supported callback remains mandatory; a textual reconciliation never authorizes persistent or special mechanics. The private FixtureMeleePlan is bound to all selected actor identities and sources, preflight validated, then uses COSTA's ModelModifierAgent via the normal CombatSessionService for both human and NPC melee attacks. The app can create the interpreter only in explicitly configured live mode, or accept an injected policy for tests. No modifier-source or DB query at runtime. No global context reuse when switching/resetting fixtures. No policy -> no fixture admission to the session. Existing default synthetic fixture and mock baseline remain available, no automatic real B1 activation.
+
+### Suggested first two live test cases for owner/BON review
+S12 and S25 are distinct authentic source entries with already verified counts and HP, testing both an ordinary weapon damage modifier and conditional daylight guidance. This is a developer recommendation, not approval of their actual scene, equipment or source versions. Alternative S15/S25 avoids weapon-bonus reconciliation if BON prefers. The selector AC6 requires two distinct B1 sets; if upper wandering remains mandatory per existing governance, obtain ALEK's explicit scope disposition rather than silently substituting stock sets.
+
+Before live bootstrap: confirm actual approved chart and all 5 scenario/source versions; get BON's explicit review of B1 vs Mentzer damage mode, one equipped weapon and save notation, no exceptional roles/persistent effects in these scenes; get owner-confirmed actual weapons and party AC/loadout (Alho unresolved historically), count selection, no surprise, hostile stationary scenario, exact environment, roles/party bundles. Persist audited exact approved receipts and normalized test cases, not the mock values. None of these live approvals or SQL writes are performed by this build.
+
+Developer test uses source-faithful S12/S25 roster IDs/HP and explicitly MOCK reviewed source/scene approvals. It checks actual engine attacks, distinct per-fixture modifier context, player source vs enemy source, source privacy, reset/stale rejection and no SQL after preparation. No real-model or PEQUOD proof is implied. Actual two-battle owner live demonstration and all five actual outcomes still need the reviewed local data and live run.
