@@ -33,3 +33,15 @@ Never treat a source excerpt alone as semantic verification of the arithmetic. B
 ## Governance
 
 No SQL write, rule approval, B1 fixture activation, house-rule invention, source stats auto-generation, unexpected surprise or movement. Python >=90% coverage, independent Node tests, exact-SHA regression, BON Functional UAT and ALEK acceptance are separate gates. Actual development time requires owner confirmation.
+
+
+## 29 November — bounded integration revisions
+
+The first documentation snapshot above described leadership and source clearance as outstanding. The development branch now includes **opt-in, independently bounded implementations**, not yet BON accepted:
+
+- **Leadership morale:** CombatEngine._reconcile_sourced_group_morale is invoked only after a source_event_id has been found in the trusted ConditionStateService ledger. It checks the preauthored Orc leader role, HP zero AND a verified DEAD status; it never treats HP zero alone as proof of death. The Braider modifier interpreter must return a source-referenced, validated group MORALE_SCORE value. The MoraleProcessor.set_verified_score records a source-verified change of group ML 8 to 6, with **no extra check or dice**. The ordinary source-verified morale trigger then uses ML6; the action and replay are audited. No general rule event factory for real DEATH is asserted: tests use an explicitly verified synthetic ConditionState receipt and a registered DEAD status in a dedicated test ledger.
+- **Loader gate:** prepare_prototype_encounter accepts an optional, separate `modifiers_supported` trusted capability callback that must explicitly approve the exact pinned Combat source before nonempty guidance is accepted; the existing mechanics_supported gate remains mandatory. Without both approvals, the loader continues to reject. This does not approve inactive SourceChecked database rows, B1 fixtures or unsupported species.
+- **Session gateway:** CombatSessionService accepts a trusted, server-injected modifier interpreter and per-event context factory. An opted-in test drives the actual existing Meta /api/turn through CombatSession and the deterministic Engine. The default app DOES NOT activate source modifiers, and no current source-loader side effects or real model API calls are implied.
+- **Re-evaluation:** tests verify the same actor source with FULL_DAYLIGHT true and false on consecutive decisions, new model invocation each time, and a player-only conditional banner bonus, without stale or stacked modifiers.
+
+The integration and model-run UAT still require independently approved source bundles and a genuine live-provider interpretation using fully trusted encounter/environment facts and authoritatively sourced event identities. Model outputs are not semantically infallible merely because quoted text and fact keys are valid. BON must independently check arithmetic, role distinctions, end-to-end application and the complete player-safe projection before Story acceptance.
