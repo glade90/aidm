@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import logging
 import re
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
 
@@ -144,6 +145,20 @@ reply NEEDS_RULING with effects:[] rather than inventing mechanics.
 
 class ModifierError(ValueError):
     """Fail-closed rules-adjudication error; no dice or HP should be consumed."""
+
+
+class ModifierRetriesExhausted(ModifierError):
+    """All ten attempts failed. Trusted orchestrator must PAUSE combat."""
+
+    def __init__(self, *, event_id: str, attempts: int) -> None:
+        self.event_id = event_id
+        self.attempts = attempts
+        super().__init__("Modifier interpretation exhausted; combat must pause")
+
+
+_MAX_MODIFIER_ATTEMPTS = 10
+_MODIFIER_LOG = logging.getLogger("aidm.combat.modifiers")
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,7 +420,10 @@ class ModelModifierAgent(Braider):
             policy,max_output_tokens=700,max_text_chars=6000),
                    model_target=ModelTarget("openai",policy.model))
 
-    def interpret(self, context: ModifierContext) -> ModifierDecision:
+    def interpret(
+            self, context: ModifierContext, *,
+            on_failed_attempt: Callable[[ModifierContext, int, int, str], None] | None = None,
+    ) -> ModifierDecision:
         if not isinstance(context, ModifierContext):
             raise ModifierError("Trusted typed modifier context required")
         # All source and rules material enters through the separately
@@ -456,30 +474,69 @@ class ModelModifierAgent(Braider):
             {"task":"EVALUATE_MODIFIERS","event_id":context.event_id},
             separators=(",",":"))
         approved = {ContextItem.TASK_CONTEXT:json.dumps(task,separators=(",",":"))}
-        response = self.invoke(
-            task_input, approved_context=approved, trace_id=context.event_id)
-        if response.error_code is not None or not isinstance(response.text,str):
-            raise ModifierError("Combat modifier model unavailable")
-        try:
-            return _parse_model_decision(response.text,context)
-        except ModifierError as exc:
-            # At most ONE contract-correction attempt. The model gets the same
-            # authoritative encounter facts; no additional facts are invented.
-            # There has been no dice roll or HP/state commit at this point.
-            validation_error = str(exc)
-            correction_request = json.dumps({
-                "task":"REPAIR_MODIFIER_JSON",
-                "event_id":context.event_id,
-                "invalid_response":response.text[:1800],
-                "validation_error":validation_error,
-                "repair_contract":"Reread the trusted context, retain correct source-based "
-                    "semantics, replace invalid keys/values, output one valid JSON "
-                    "object. Do not copy untrusted invalid values blindly. "
-                    "When unfixable return NEEDS_RULING with effects:[].",
-            },separators=(",",":"))
-            corrected=self.invoke(
-                correction_request,approved_context=approved,
-                trace_id=context.event_id + ".contract-repair")
-            if corrected.error_code is not None or not isinstance(corrected.text,str):
-                raise ModifierError("Combat modifier contract correction unavailable") from None
-            return _parse_model_decision(corrected.text,context)
+        if on_failed_attempt is not None and not callable(on_failed_attempt):
+            raise ModifierError("Invalid internal modifier-warning callback")
+        last_response: str | None = None
+        last_failure_reason: str | None = None
+        # EXACTLY ten total model requests maximum, including original.
+        # No roll, HP mutation, encounter version change or effect commit
+        # can happen in this specialist; Engine runs only after success.
+        for attempt in range(1, _MAX_MODIFIER_ATTEMPTS + 1):
+            if attempt == 1:
+                request = task_input
+            else:
+                request = json.dumps({
+                    "task":"REPAIR_MODIFIER_JSON" if last_response is not None
+                           else "RETRY_MODIFIER_INTERPRETATION",
+                    "event_id":context.event_id,
+                    "attempt":attempt,
+                    "max_attempts":_MAX_MODIFIER_ATTEMPTS,
+                    "invalid_response":last_response[:1800]
+                        if last_response is not None else None,
+                    "validation_error":last_failure_reason,
+                    "repair_contract":"Read the SAME authoritative context and output "
+                        "one strictly valid source-grounded proposal. Correct schema "
+                        "errors without introducing actor/source/facts. If the "
+                        "prerequisite cannot be established, NEEDS_RULING with "
+                        "effects:[]; never guess, skip or silently apply baseline.",
+                }, separators=(",",":"))
+            failure_code: str
+            last_response = None
+            try:
+                response = self.invoke(
+                    request, approved_context=approved,
+                    trace_id=f"{context.event_id}.modifier-attempt-{attempt}")
+                if response.error_code is not None or not isinstance(response.text,str):
+                    raise ModifierError("Combat modifier model unavailable")
+                last_response = response.text
+                decision = _parse_model_decision(response.text, context)
+                if decision.status == "NEEDS_RULING":
+                    failure_code = "MODEL_NEEDS_RULING"
+                    last_failure_reason = "Source prerequisite needs a ruling"
+                else:
+                    # BOTH APPLY and a valid NO_MODIFIER are structural
+                    # successes. Semantic mistakes still need BON UAT.
+                    return decision
+            except ModifierError as exc:
+                failure_code = "INVALID_MODIFIER_CONTRACT"
+                last_failure_reason = str(exc)[:180]
+                if last_response is None:
+                    failure_code = "MODEL_UNAVAILABLE"
+            except Exception:
+                # Provider/network/adapter errors are retried as bounded
+                # failures. Never print exception str, API keys or raw source.
+                failure_code = "MODEL_RUNTIME_FAILURE"
+                last_failure_reason = "Model transport unavailable"
+            # A warning is mandatory from attempt ONE, even if recovery
+            # subsequently succeeds. Journal callback receives metadata
+            # only. Failed source/model output never enters public narration.
+            _MODIFIER_LOG.warning(
+                "modifier_llm_attempt_failed event_id=%s actor_id=%s "
+                "attempt=%d max_attempts=%d error_code=%s",
+                context.event_id, context.actor_id,
+                attempt, _MAX_MODIFIER_ATTEMPTS, failure_code)
+            if on_failed_attempt is not None:
+                on_failed_attempt(
+                    context,attempt,_MAX_MODIFIER_ATTEMPTS,failure_code)
+        raise ModifierRetriesExhausted(
+            event_id=context.event_id,attempts=_MAX_MODIFIER_ATTEMPTS)
