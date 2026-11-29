@@ -220,3 +220,29 @@ def test_missing_model_returns_safe_non_commit_error():
                             model_target=ModelTarget("fake-provider","synthetic"))
     with pytest.raises(ModifierError,match="model unavailable"):
         agent.interpret(ctx())
+
+
+def test_existing_responses_transport_is_reused_without_second_model_client():
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    context=ctx()
+    model_reply=response(effect(
+        context.bundles[0].source_id,
+        "has -1 to its Hit roll in daylight",
+        "MELEE_TO_HIT",-1,["FULL_DAYLIGHT"]))
+    sent=[]
+    def transport(payload, credential, timeout):
+        body=json.loads(payload)
+        sent.append((body,credential,timeout))
+        return {"output":[{"type":"message","content":[
+            {"type":"output_text","text":model_reply}]}]}
+    approved=OpenAIResponsesPolicy(
+        api_key="INJECTED_TEST_SECRET",model="gpt-4.1-mini",transport=transport)
+    interpreter=ModelModifierAgent.from_live_policy(approved)
+    d=interpreter.interpret(context)
+    assert d.total("MELEE_TO_HIT")==-1
+    assert len(sent)==1 and sent[0][0]["store"] is False
+    assert sent[0][0]["model"]=="gpt-4.1-mini"
+    task=json.loads(sent[0][0]["input"])
+    assert "EVALUATE_MODIFIERS" in task["task"]["task"]
+    assert context.bundles[0].combat_guidance in task["trusted_context"]
+    assert "INJECTED_TEST_SECRET" not in repr(d)
