@@ -150,7 +150,8 @@ class PrototypeReferenceProvider:
                 base_at_ac9 = self._monster_base_at_ac9[actor.monster_hd_ref]
             except (KeyError, TypeError):
                 raise UnsupportedRule("Unsupported monster hit-dice attack band") from None
-            rule_id = "BASIC83-MONSTER-ATTACK-BAND:" + str(actor.monster_hd_ref)
+            rule_id = ("BASIC83-MONSTER-HD1-ATTACK" if base_at_ac9 == 10 else
+                       "BASIC83-MONSTER-ATTACK-BAND:" + str(actor.monster_hd_ref))
         elif actor.class_level_ref in self._supported_classes:
             rule_id = "BASIC83-CHARACTER-LEVEL1-ATTACK"
             base_at_ac9 = 11
