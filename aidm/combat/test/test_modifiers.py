@@ -116,7 +116,7 @@ def test_ordinary_leader_damage_is_not_a_hit_modifier_and_chief_exclusive():
                                      ("FULL_DAYLIGHT",True)))
     d,_=interpreted(chief,response(effect(
         chief.bundles[0].source_id,
-        "adds +2 weapon damage, NOT an additional ordinary leader +1",
+        "adds +2 weapon damage",
         "MELEE_DAMAGE",2,["ROLE_CHIEFTAIN"],group="role-damage")))
     assert d.total("MELEE_DAMAGE")==2
     with pytest.raises(ModifierError,match="Duplicate"):
@@ -246,3 +246,18 @@ def test_existing_responses_transport_is_reused_without_second_model_client():
     assert "EVALUATE_MODIFIERS" in task["task"]["task"]
     assert context.bundles[0].combat_guidance in task["trusted_context"]
     assert "INJECTED_TEST_SECRET" not in repr(d)
+
+
+@pytest.mark.parametrize("source_excerpt,op,wrong", [
+    ("has -1 to its Hit roll in daylight","MELEE_TO_HIT",+5),
+    ("has +1 damage on successful weapon hits","MELEE_DAMAGE",+2),
+    ("has -1 to its Hit roll in daylight","MELEE_DAMAGE",-1),
+    ("has +1 damage on successful weapon hits","MELEE_TO_HIT",+1),
+    ("adds +2 weapon damage, NOT an additional ordinary leader +1","MELEE_DAMAGE",2),
+])
+def test_deterministic_numeric_anchor_rejects_invented_or_ambiguous_model_arithmetic(
+        source_excerpt,op,wrong):
+    scene=ctx()
+    with pytest.raises(ModifierError):
+        interpreted(scene,response(effect(scene.bundles[0].source_id,
+            source_excerpt,op,wrong,["FULL_DAYLIGHT"],group="numeric-consistency")))
