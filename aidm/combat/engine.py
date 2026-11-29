@@ -221,6 +221,7 @@ class CombatEngine:
         self._morale: MoraleProcessor | None = None
         self._morale_recorded_events: set[int] = set()
         self._morale_condition_ids: set[str] = set()
+        self._morale_leadership_events: set[tuple[str, str]] = set()
         if profile.morale_enabled:
             if dice.morale is None or type(morale_subjects) is not tuple:
                 raise CombatError("Enabled morale needs selected 2d6 and typed subject fixtures")
@@ -609,6 +610,87 @@ class CombatEngine:
             self._append(Phase.MORALE, "MORALE_SOURCE_UNAVAILABLE", None, None,
                          {"status": "BLOCKED", "no_fabricated_morale_result": True})
 
+    def _reconcile_sourced_group_morale(self, source_event_id: str) -> None:
+        """Observe verified leader death, update group ML; NEVER add a roll.
+
+        The score update is performed BEFORE the existing normal morale
+        observe(), so the same verified first-death event (if normally due)
+        uses the new score without an additional unscheduled check.
+        """
+        if (self._modifier_policy is None or self._morale is None
+                or self._condition_state is None):
+            return
+        for force in self.definition.opposing_forces:
+            for group in force.groups:
+                key = (group.group_id, source_event_id)
+                if key in self._morale_leadership_events:
+                    continue
+                # Compose one trusted internal context; model/player cannot
+                # create a DEAD status in the ConditionState ledger.
+                actor_id = group.member_actor_ids[0]
+                event_id = ("morale." + source_event_id + "." + group.group_id)[:127]
+                internal = CombatCommand(
+                    event_id,self.session_id,actor_id,self._version,
+                    "INTERNAL_VERIFIED_LEDGER","MORALE_RECHECK",None)
+                try:
+                    context = self._modifier_context_factory(internal,self)
+                    if (not isinstance(context,ModifierContext)
+                            or context.event_id != event_id
+                            or context.event_kind != "MORALE_RECHECK"
+                            or context.actor_id != actor_id
+                            or context.group_id != group.group_id
+                            or context.target_id is not None
+                            or context.encounter_id != self.definition.encounter_id
+                            or context.state_version != self._version
+                            or context.rules_profile_ref != self.profile.profile_id):
+                        raise ModifierError("Unverified group modifier context")
+                    leaders = tuple(
+                        a for a, role in context.actor_roles
+                        if role in ("leader","ordinary_leader")
+                        and a in group.member_actor_ids)
+                    if not leaders:
+                        # No leader present: no contingent leadership rule
+                        # may be fabricated or evaluated.
+                        continue
+                    actually_dead = any(
+                        self._hp[leader] == 0 and
+                        any(c.code == "DEAD" for c in
+                            self._condition_state.get_active(leader).active)
+                        for leader in leaders)
+                    if not actually_dead:
+                        continue
+                    if ("VERIFIED_LEADER_DEAD",True) not in context.facts:
+                        raise ModifierError("Missing leadership event attestation")
+                    decision = self._modifier_policy.interpret(context)
+                    if (not isinstance(decision,ModifierDecision)
+                            or decision.context != context
+                            or decision.status == "NEEDS_RULING"):
+                        raise ModifierError("Leadership interpretation requires ruling")
+                    if decision.status == "APPLY":
+                        effects = decision.effects
+                        if (len(effects) != 1
+                                or effects[0].operation != "MORALE_SCORE"):
+                            raise ModifierError("One source-certified score replacement required")
+                        old=self._morale.current_score(group.group_id)
+                        if old != effects[0].amount:
+                            evt=self._morale.set_verified_score(
+                                group.group_id,effects[0].amount,
+                                source_event_id,effects[0].source_id)
+                            self._record_morale_events((evt,))
+                    self._morale_leadership_events.add(key)
+                except (ModifierError, MoraleError, ValueError, TypeError):
+                    self._blocked_reason = "Verified leadership modifier requires a ruling"
+                    self._append(Phase.MORALE,"MORALE_MODIFIER_SOURCE_UNAVAILABLE",
+                                 None,None,{"source_event_id":source_event_id,
+                                           "group_id":group.group_id,"status":"BLOCKED"})
+                    return
+                except Exception:
+                    self._blocked_reason = "Leadership model unavailable"
+                    self._append(Phase.MORALE,"MORALE_MODIFIER_SOURCE_UNAVAILABLE",
+                                 None,None,{"source_event_id":source_event_id,
+                                           "group_id":group.group_id,"status":"BLOCKED"})
+                    return
+
     def reconcile_verified_morale_conditions(self, source_event_id: str) -> tuple:
         """Trusted internal integration with DES-006 condition ledger only.
 
@@ -622,6 +704,9 @@ class CombatEngine:
             if source_event_id not in ledger.source_event_ids:
                 raise CombatError("No matching verified condition-source event")
             if source_event_id in self._morale_condition_ids:
+                return self._morale.journal()
+            self._reconcile_sourced_group_morale(source_event_id)
+            if self._blocked_reason:
                 return self._morale.journal()
             self._observe_morale(source_event_id)
             self._morale_condition_ids.add(source_event_id)
