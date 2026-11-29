@@ -63,6 +63,26 @@ jobs:
           python --version
           node --version
 
+      - name: Validate reader infrastructure PowerShell syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = @(Get-ChildItem 'scripts/reader-infra' -Filter '*.ps1')
+          if ($scripts.Count -ne 5) { throw 'Expected five reader infrastructure scripts' }
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              foreach ($parseError in $parseErrors) {
+                Write-Output ("Parser error at line {0}, column {1}: {2}" -f $parseError.Extent.StartLineNumber, $parseError.Extent.StartColumnNumber, $parseError.ErrorId)
+              }
+              throw "PowerShell syntax invalid: $($script.Name)"
+            }
+            Write-Output "PowerShell syntax PASS: $($script.Name)"
+          }
+          & './scripts/reader-infra/Test-ReaderPrincipal.ps1'
+
       - name: Focused Python regression
         id: focused
         continue-on-error: true
