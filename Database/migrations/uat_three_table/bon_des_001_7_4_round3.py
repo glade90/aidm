@@ -56,6 +56,16 @@ agent=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key=key,mode
 print("SOURCE",SHA,"CLEAN","MODEL",model,"SEMANTIC_RETRY_LIMIT",10,"PREFLIGHT",PREFLIGHT,flush=True)
 def ck(ok,msg):
     if not ok: raise AssertionError(msg)
+def residual_orc_refs(value, path=""):
+    # Inspect data values, not dictionary field names. "force" is NOT "Orc".
+    # Accept only whole species tokens (including IDs like owner.orc.weapon).
+    if isinstance(value,dict):
+        return [hit for k,v in value.items() for hit in residual_orc_refs(v,path+"."+str(k))]
+    if isinstance(value,(list,tuple)):
+        return [hit for i,v in enumerate(value) for hit in residual_orc_refs(v,path+"["+str(i)+"]")]
+    if isinstance(value,str) and re.search(r"(?<![A-Za-z])orcs?(?![A-Za-z])",value,re.I):
+        return [(path,value)]
+    return []
 def refused(fn,types):
     try: fn()
     except types: return
@@ -106,7 +116,8 @@ def make(faces,*,hd="owner.HD1",foe_hp=None,morale=False,ledger=False,modifier=T
             melee_relations=tuple(replace(x,actor_a=mapped(x.actor_a),actor_b=mapped(x.actor_b)) for x in d.battleground.melee_relations))
         d=replace(d,encounter_id="bon-"+slug+"-encounter",opposing_forces=(force,),battleground=bg,
             monster_definitions=(MonsterDefinitionSnapshot(src_ref,6,hd,"1","by equipped weapon","90/30",save,ml,"BON_TEST_ONLY"),))
-        ck(all("orc" not in str(asdict(a)).lower() for a in mobs),"residual Orc actor source")
+        residual=residual_orc_refs(asdict(d))
+        ck(not residual,"residual Orc encounter references: "+repr(residual))
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,morale_enabled=morale)
     src=FixedRollSource(faces)
     auth=ConditionEventAuthority() if ledger else None
@@ -468,7 +479,15 @@ def preflight():
         slug=species.lower();aid=slug+"-01"
         n=(narrative(aid,"Rules.Monster.GOBLIN",GOB,"ordinary member") if species=="Goblin" else custom(aid,"BON.novel."+slug,"Test-only "+species+" preflight."))
         hand=MockEncounterNarrativeHandoff((n,),scene_provider=lambda e:DARK)
-        ck(all("orc" not in str(asdict(x)).lower() for x in e.definition.opposing_forces),"residual Orc fixture data")
+        residual=residual_orc_refs(asdict(e.definition))
+        ck(not residual,"residual Orc fixture references: "+repr(residual))
+        f=e.definition.opposing_forces[0]
+        ids=tuple(f"{slug}-{i:02d}" for i in range(1,4))
+        ck(tuple(x.encounter_actor_id for x in f.side.members)==ids,"incorrect foe roster")
+        ck(f.force_id==slug+"-force" and f.side.side_id==slug+"-side","incorrect force/side identity")
+        ck(f.groups[0].group_id==slug+"-group" and f.groups[0].member_actor_ids==ids,"incorrect group identity")
+        ck(all(x.source_ref=="BON.fixture."+slug and x.monster_hd_ref==hd for x in f.side.members),"incorrect source/HD identity")
+        ck({x.actor_id for x in e.definition.battleground.initial_placements}=={x.encounter_actor_id for x in e.definition.members},"incorrect spatial roster")
         for i in range(rounds):
             dec=e.next_decision()
             ck(dec.actor_id==aid and dec.round_index==i+1 and "alho" in dec.allowed_targets,"fixture actor/round/target incoherent")
