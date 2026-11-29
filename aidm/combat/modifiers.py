@@ -17,6 +17,8 @@ from typing import Any, Callable, Protocol
 
 from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
 
+from aidm.config import load_config
+
 from .live_policy import OpenAIResponsesPolicy
 from .round_agent import ResponsesBraiderRuntime
 
@@ -148,7 +150,7 @@ class ModifierError(ValueError):
 
 
 class ModifierRetriesExhausted(ModifierError):
-    """All ten attempts failed. Trusted orchestrator must PAUSE combat."""
+    """All configured attempts failed. Trusted orchestrator must PAUSE combat."""
 
     def __init__(self, *, event_id: str, attempts: int,
                  last_failure_reason: str) -> None:
@@ -162,7 +164,6 @@ class ModifierRetriesExhausted(ModifierError):
             + last_failure_reason)
 
 
-_MAX_MODIFIER_ATTEMPTS = 10
 _MODIFIER_LOG = logging.getLogger("aidm.combat.modifiers")
 
 
@@ -409,7 +410,13 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
 class ModelModifierAgent(Braider):
     """Genuine model runtime, reusable existing Responses policy, no species code."""
 
-    def __init__(self, *, runtime: ModelRuntime, model_target: ModelTarget) -> None:
+    def __init__(self, *, runtime: ModelRuntime, model_target: ModelTarget,
+                 max_attempts: int | None = None) -> None:
+        if max_attempts is None:
+            max_attempts = load_config().modifier_max_attempts
+        if type(max_attempts) is not int or max_attempts < 1:
+            raise ModifierError("Modifier max_attempts must be a positive integer")
+        self._max_attempts = max_attempts
         super().__init__(
             runtime=runtime,
             model_targets={ModelChoice.BALANCED: model_target},
@@ -419,12 +426,14 @@ class ModelModifierAgent(Braider):
         )
 
     @classmethod
-    def from_live_policy(cls, policy: OpenAIResponsesPolicy) -> "ModelModifierAgent":
+    def from_live_policy(cls, policy: OpenAIResponsesPolicy, *,
+                         max_attempts: int | None = None) -> "ModelModifierAgent":
         # Typed multi-field modifier proposals need more output space than
         # short intent/narration; only this specialist opts into the budget.
         return cls(runtime=ResponsesBraiderRuntime(
             policy,max_output_tokens=700,max_text_chars=6000),
-                   model_target=ModelTarget("openai",policy.model))
+                   model_target=ModelTarget("openai",policy.model),
+                   max_attempts=max_attempts)
 
     def interpret(
             self, context: ModifierContext, *,
@@ -484,10 +493,10 @@ class ModelModifierAgent(Braider):
             raise ModifierError("Invalid internal modifier-warning callback")
         last_response: str | None = None
         last_failure_reason: str | None = None
-        # EXACTLY ten total model requests maximum, including original.
+        # Configured total model requests maximum, including original.
         # No roll, HP mutation, encounter version change or effect commit
         # can happen in this specialist; Engine runs only after success.
-        for attempt in range(1, _MAX_MODIFIER_ATTEMPTS + 1):
+        for attempt in range(1, self._max_attempts + 1):
             if attempt == 1:
                 request = task_input
             else:
@@ -496,7 +505,7 @@ class ModelModifierAgent(Braider):
                            else "RETRY_MODIFIER_INTERPRETATION",
                     "event_id":context.event_id,
                     "attempt":attempt,
-                    "max_attempts":_MAX_MODIFIER_ATTEMPTS,
+                    "max_attempts":self._max_attempts,
                     "invalid_response":last_response[:1800]
                         if last_response is not None else None,
                     "validation_error":last_failure_reason,
@@ -540,10 +549,10 @@ class ModelModifierAgent(Braider):
                 "modifier_llm_attempt_failed event_id=%s actor_id=%s "
                 "attempt=%d max_attempts=%d error_code=%s",
                 context.event_id, context.actor_id,
-                attempt, _MAX_MODIFIER_ATTEMPTS, failure_code)
+                attempt, self._max_attempts, failure_code)
             if on_failed_attempt is not None:
                 on_failed_attempt(
-                    context,attempt,_MAX_MODIFIER_ATTEMPTS,failure_code)
+                    context,attempt,self._max_attempts,failure_code)
         raise ModifierRetriesExhausted(
-            event_id=context.event_id,attempts=_MAX_MODIFIER_ATTEMPTS,
+            event_id=context.event_id,attempts=self._max_attempts,
             last_failure_reason=last_failure_reason or "model unavailable")

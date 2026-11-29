@@ -302,7 +302,7 @@ class CombatEngine:
                     or context.actor_id not in self._actors
                     or type(attempt) is not int
                     or type(max_attempts) is not int
-                    or max_attempts != 10 or not 1 <= attempt <= max_attempts
+                    or not 1 <= attempt <= max_attempts
                     or error_code not in ("INVALID_MODIFIER_CONTRACT",
                                           "MODEL_UNAVAILABLE",
                                           "MODEL_RUNTIME_FAILURE",
@@ -324,7 +324,7 @@ class CombatEngine:
 
     def pause_modifier_interpretation(
             self, context: ModifierContext, attempts: int) -> None:
-        """Hard-stop after all 10 failures until a human investigates."""
+        """Hard-stop after the configured limit, proven by the final warning."""
         with self._lock:
             if (not self._modifier_required
                     or not isinstance(context,ModifierContext)
@@ -332,12 +332,21 @@ class CombatEngine:
                     or context.state_version != self._version
                     or context.round_index != self._round
                     or context.actor_id not in self._actors
-                    or type(attempts) is not int or attempts != 10):
+                    or type(attempts) is not int or attempts < 1):
                 raise CombatError("Invalid modifier pause context")
             if self._blocked_reason is not None:
                 return
+            last = self._events[-1] if self._events else None
+            if (last is None or last.kind != "MODIFIER_LLM_ATTEMPT_WARNING"
+                    or last.actor_id != context.actor_id
+                    or last.state_version_after != self._version
+                    or last.details.get("event_id") != context.event_id
+                    or last.details.get("attempt") != attempts
+                    or last.details.get("max_attempts") != attempts):
+                raise CombatError("Modifier retry limit not exhausted")
             self._blocked_reason = (
-                "Modifier LLM failed ten times; manual investigation required")
+                f"Modifier LLM retries exhausted after {attempts} attempts; "
+                "manual investigation required")
             self._append((Phase.MORALE if context.event_kind == "MORALE_RECHECK"
                           else Phase.MELEE),"MODIFIER_LLM_RETRIES_EXHAUSTED",
                          self._actors[context.actor_id].side_id,

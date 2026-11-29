@@ -158,10 +158,12 @@ def test_warning_audited_after_one_failure_but_real_melee_completes():
         "MODIFIER_LLM_RETRIES_EXHAUSTED")==0
 
 
-def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt():
+@pytest.mark.parametrize("limit", [1, 3, 10, 12])
+def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt(limit, monkeypatch):
+    monkeypatch.setenv("AIDM_MODIFIER_MAX_ATTEMPTS", str(limit))
     rule="An enchanted crest grants +1 to its bearer's melee Hit roll."
     bad=proposal(effect(request_context(),scope="ACTION",effect_id="bad"))
-    policy,runtime=_model(*([bad]*10))
+    policy,runtime=_model(*([bad]*limit))
     sources=[]
     def dice_factory():
         dice=FixedRollSource(WIN_FACES)
@@ -195,11 +197,13 @@ def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt():
         e=service._sessions["s1"].engine
         warnings=[x for x in e.journal() if
                   x.kind=="MODIFIER_LLM_ATTEMPT_WARNING"]
-        assert len(warnings)==10 and sources[0].cursor==2
+        assert len(warnings)==limit and sources[0].cursor==2
+        assert all(x.details["max_attempts"]==limit for x in warnings)
+        assert [x.details["attempt"] for x in warnings]==list(range(1,limit+1))
         assert "Approved.source.test" not in str(reply)
         assert "modifier_interpretation" not in str(reply)
         blocked=act(client,initial["combat"],"attack orc 1",
                     action_id="pause-next-attempt")
         assert blocked["status"] in ("BLOCKED","NEEDS_RULING")
-        assert len(runtime.calls)==10
+        assert len(runtime.calls)==limit
         assert sources[0].cursor==2

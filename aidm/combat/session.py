@@ -601,7 +601,7 @@ class CombatSessionService:
         modifier_paused = (
             engine.status() is CombatStatus.NEEDS_RULING
             and bool(engine._blocked_reason)
-            and engine._blocked_reason.startswith("Modifier LLM failed ten times"))
+            and engine._blocked_reason.startswith("Modifier LLM retries exhausted"))
         phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
                  "MELEE" if pending else
                  "TERMINAL" if engine.outcome else snap["status"])
