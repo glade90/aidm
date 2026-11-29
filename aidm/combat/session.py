@@ -22,6 +22,7 @@ from uuid import uuid4
 import re
 
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
@@ -149,6 +150,8 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        modifier_policy: ModifierPolicy | None = None,
+        modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -157,6 +160,10 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        if (modifier_policy is None) != (modifier_context_factory is None):
+            raise ValueError("Trusted modifier policy and rules-context factory must be configured together")
+        self._modifier_policy = modifier_policy
+        self._modifier_context_factory = modifier_context_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
@@ -219,6 +226,8 @@ class CombatSessionService:
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
+            modifier_policy=self._modifier_policy,
+            modifier_context_factory=self._modifier_context_factory,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())
 
