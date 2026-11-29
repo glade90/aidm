@@ -28,6 +28,7 @@ _MODES = frozenset(("development", "test", "ci", "production"))
 _LEVELS = frozenset(("INFO", "DEBUG", "TRACE"))
 _BOOLEAN_TRUE = frozenset(("true", "1", "yes", "on"))
 _BOOLEAN_FALSE = frozenset(("false", "0", "no", "off"))
+DEFAULT_MODIFIER_MAX_ATTEMPTS = 10
 
 
 class ConfigError(ValueError):
@@ -51,7 +52,7 @@ class Settings:
     """
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
-                 "live_llm", "llm_model", "_secrets")
+                 "live_llm", "llm_model", "modifier_max_attempts", "_secrets")
 
     def __init__(
         self,
@@ -63,6 +64,7 @@ class Settings:
         secrets: Mapping[str, str],
         live_llm: bool = False,
         llm_model: str | None = None,
+        modifier_max_attempts: int = DEFAULT_MODIFIER_MAX_ATTEMPTS,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -70,6 +72,9 @@ class Settings:
         self.request_timeout_seconds = request_timeout_seconds
         self.live_llm = live_llm
         self.llm_model = llm_model
+        if type(modifier_max_attempts) is not int or modifier_max_attempts < 1:
+            raise ConfigError("AIDM_MODIFIER_MAX_ATTEMPTS")
+        self.modifier_max_attempts = modifier_max_attempts
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -202,6 +207,12 @@ def load_config(
     live_llm = _bool(effective.get("AIDM_LIVE_LLM", "false"), "AIDM_LIVE_LLM")
     llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or None
 
+    try:
+        modifier_max_attempts = int(effective.get(
+            "AIDM_MODIFIER_MAX_ATTEMPTS", str(DEFAULT_MODIFIER_MAX_ATTEMPTS)))
+    except (TypeError, ValueError):
+        raise ConfigError("AIDM_MODIFIER_MAX_ATTEMPTS") from None
+
     requested = _valid_names(optional_secrets)
     required = _valid_names(required_secrets)
     secrets = {}
@@ -220,4 +231,5 @@ def load_config(
         secrets=secrets,
         live_llm=live_llm,
         llm_model=llm_model,
+        modifier_max_attempts=modifier_max_attempts,
     )

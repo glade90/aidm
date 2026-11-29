@@ -157,6 +157,10 @@ class MoraleProcessor:
         self._dice = dice
         self._last = dict(self._initial)
         self._checked: set[tuple[str, str]] = set()
+        # A leader's verified death may alter the SCORE, not the two-check
+        # schedule. Previous dice or HP are never recalculated.
+        self._score_overrides: dict[str, int] = {}
+        self._score_receipts: dict[tuple[str,str], MoraleEvent] = {}
         self._processed: dict[str, tuple[tuple[MoraleActor, ...], tuple[MoraleEvent, ...]]] = {}
         self._escaped: set[str] = set()
         self._events: list[MoraleEvent] = []
@@ -178,6 +182,40 @@ class MoraleProcessor:
 
     def check_count(self, subject_id: str) -> int:
         return sum(1 for sid, _ in self._checked if sid == subject_id)
+
+    def current_score(self, subject_id: str) -> int:
+        subject = next((x for x in self._subjects if x.subject_id == subject_id), None)
+        if subject is None:
+            raise MoraleError("Unknown morale subject")
+        return self._score_overrides.get(subject_id, subject.morale_score)
+
+    def set_verified_score(self, subject_id: str, new_score: int,
+                           source_event_id: str, source_ref: str) -> MoraleEvent:
+        """Trusted Combat caller owns the independently verified death source."""
+        subject = next((s for s in self._subjects if s.subject_id == subject_id), None)
+        if subject is None or subject.kind is not MoraleSubjectType.MONSTER_GROUP:
+            raise MoraleError("Sourced score change requires a known monster group")
+        if (type(new_score) is not int or not 3 <= new_score <= 11
+                or not isinstance(source_event_id,str) or not _IDENT.fullmatch(source_event_id)
+                or not isinstance(source_ref,str) or not source_ref.strip()):
+            raise MoraleError("Invalid verified morale rating source")
+        key = (subject_id, source_event_id)
+        previous = self._score_receipts.get(key)
+        if previous is not None:
+            if (previous.details["new_score"] != new_score or
+                    previous.details["source_ref"] != source_ref):
+                raise MoraleError("Conflicting morale source replay")
+            return deepcopy(previous)
+        old = self.current_score(subject_id)
+        if old == new_score:
+            raise MoraleError("No changed morale rating")
+        self._score_overrides[subject_id] = new_score
+        event = self._add("MORALE_SCORE_UPDATED",subject,None,source_event_id,
+                          {"previous_score":old,"new_score":new_score,
+                           "source_ref":source_ref,"dice_rolled":False,
+                           "check_created":False,"source":RULE_REF})
+        self._score_receipts[key] = deepcopy(event)
+        return deepcopy(event)
 
     def _add(self, kind: str, subject: MoraleSubject, trigger: str | None,
              source_id: str, details: dict[str, Any]) -> MoraleEvent:
@@ -239,7 +277,8 @@ class MoraleProcessor:
                     continue
                 if trigger is MoraleTrigger.DANGEROUS_ORDER:
                     continue  # explicit typed MOCKED_FALSE only in inspect_order().
-                if subject.morale_score == 12:
+                score = self.current_score(subject.subject_id)
+                if score == 12:
                     self._checked.add(key)
                     emitted.append(self._add("MORALE_AUTO_STEADFAST", subject,
                         trigger.value, source_event_id,
@@ -261,13 +300,13 @@ class MoraleProcessor:
                                             else "PC_DEAD_NO_MONSTERS_KILLED"),
                                  "amount": amount})
                 adjusted = raw + sum(m["amount"] for m in mods)
-                passed = adjusted <= subject.morale_score
+                passed = adjusted <= score
                 self._checked.add(key)
                 event = self._add("MORALE_CHECK", subject, trigger.value, source_event_id,
                     {"subject_type": subject.kind.value, "actor_ids": list(subject.actor_ids),
                      "original_actor_count": len(subject.actor_ids),
                      "starting_hp": {m.actor_id: m.starting_hp for m in members},
-                     "morale_score": subject.morale_score, "source_ref": subject.source_ref,
+                     "morale_score": score, "source_ref": subject.source_ref,
                      "rule_ref": RULE_REF,
                      "dice": [
                          {"die_id": r.die_id, "face": r.face, "sides": r.sides,

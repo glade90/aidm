@@ -31,13 +31,15 @@ def normalize_hit_dice(value: str | None) -> int:
     Trailing asterisks are printed special-ability/XP annotations, not HD.
     Ignore them ONLY in this lookup; the original encounter HD expression,
     special-ability metadata and separate mechanics gates are not modified.
-    Legacy owner.HD1 is an explicit synthetic fixture notation alias.
+    Legacy owner.HD1..4 are explicit synthetic fixture notation aliases.
     """
     if not isinstance(value, str) or len(value) > 40:
         raise HitChartError("Missing or invalid monster Hit Dice")
     text = value.strip().replace("−", "-")
-    if text == "owner.HD1":
-        text = "1"
+    # Compatibility for the four owner-authored legacy test HD tokens.
+    # The number is supplied by the encounter, never derived from species.
+    if re.fullmatch(r"owner\.HD[1-4]", text):
+        text = text.removeprefix("owner.HD")
     else:
         # Remove only a contiguous trailing star suffix from the local
         # lookup text. The complete base expression must still match the
