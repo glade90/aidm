@@ -13,9 +13,24 @@ VERSION="2026-11-29"
 RULESET="MentzerBECMI"
 SOURCE="Mentzer Basic DMRB first printing May 1983 p49 (inside back cover)"
 ROOT=Path.cwd().resolve()
+phase=sys.argv[1] if len(sys.argv)>1 else "offline"
 def git(*args):return subprocess.check_output(["git",*args],cwd=ROOT,text=True).strip()
-if not __debug__ or git("rev-parse","HEAD")!=SHA or git("status","--porcelain"):
-    raise SystemExit("BLOCKED: clean exact candidate checkout required")
+if not __debug__:raise SystemExit("BLOCKED: assertions required")
+if phase=="offline":
+    if git("rev-parse","HEAD")!=SHA or git("status","--porcelain"):
+        raise SystemExit("BLOCKED: clean exact candidate checkout required")
+else:
+    # The reader must not need access to the owner's Git repository. An admin
+    # stages an exact git archive and hashes every runtime file under an RX ACL.
+    manifest=json.loads((ROOT/"BON_manifest.json").read_text(encoding="utf-8-sig"))
+    if manifest["source_sha"]!=SHA:raise SystemExit("BLOCKED: wrong staged source")
+    files=manifest["files"]
+    actual={str(p.relative_to(ROOT)).replace("\\","/") for p in ROOT.rglob("*.py")}
+    if set(files)!=actual:raise SystemExit("BLOCKED: staged code file set mismatch")
+    for rel,digest in files.items():
+        p=(ROOT/rel).resolve()
+        if not p.is_relative_to(ROOT) or sha256(p.read_bytes()).hexdigest()!=digest:
+            raise SystemExit("BLOCKED: staged source hash mismatch "+rel)
 sys.path.insert(0,str(ROOT))
 from aidm.combat.hit_chart import HitChartError, normalize_hit_dice, synthetic_hit_chart
 from aidm.hit_chart_repository import load_monster_hit_chart
@@ -164,7 +179,7 @@ def u05():
     ck(e.outcome=="PARTY_VICTORY" and src.cursor==8,"canonical battle regression")
     opts=CombatSessionService().public_fixture_options()
     print("FIXTURE_OPTIONS",opts,flush=True)
-    ck(not opts or all("b1" not in str(x).lower() or "READY" not in x for x in opts),"B1 prematurely ready")
+    ck(not opts,"Unexpected configured B1 or other custom fixture in default service")
     calls=[]
     def q(sql,params):
         calls.append((sql,params));return mock_rows()
@@ -186,7 +201,8 @@ def live(phase):
     def factory():
         opens.append(1)
         return pyodbc.connect("DRIVER={"+driver+"};SERVER=PEQUOD;DATABASE=DnD;Trusted_Connection=yes;",timeout=5,autocommit=False)
-    with factory() as cn:
+    cn=factory()
+    try:
         cur=cn.cursor()
         cur.execute("SELECT ORIGINAL_LOGIN(), SUSER_SNAME(), DB_NAME(), IS_SRVROLEMEMBER('sysadmin'), IS_MEMBER('db_owner'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','SELECT'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','INSERT'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','UPDATE'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','DELETE'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','ALTER'), HAS_PERMS_BY_NAME('Rules.MonsterHitRoll','OBJECT','CONTROL')")
         perms=tuple(cur.fetchone())
@@ -194,6 +210,7 @@ def live(phase):
         cur.execute("SELECT RecordDate,RulesetCode,HitDiceBand,HitDiceBandLabel,DefenderAC,RequiredRoll,Active,SourceStatus,SourceReference FROM Rules.MonsterHitRoll WHERE RulesetCode=? AND RecordDate=?",RULESET,VERSION)
         names=[x[0] for x in cur.description];rows=[dict(zip(names,x)) for x in cur.fetchmany(225)]
         cur.close()
+    finally:cn.close()
     info=compare(rows);print("LIVE_SOURCE",json.dumps(info,default=str),"IDENTITY_PERMISSIONS",perms,flush=True)
     reader=SqlServerReader(factory)
     if phase=="preapproval":
@@ -211,7 +228,6 @@ def live(phase):
     ck(len(opens)==count+1,"SQL connection opened during combat")
     refuse(lambda:load_monster_hit_chart(reader,record_date="1999-01-01"),CatalogueError)
     return "Approved exact live chart loaded once; deterministic combat from immutable snapshot, no subsequent SQL; wrong version rejected."
-phase=sys.argv[1] if len(sys.argv)>1 else "offline"
 tests=(("01-offline",u01_offline),("02-offline",u02_offline),("03",u03),("04-offline",u04),("05",u05)) if phase=="offline" else ((phase,lambda:live(phase)),)
 if phase not in ("offline","preapproval","approved"):raise SystemExit("Unknown phase")
 print("SOURCE",SHA,"CLEAN","PHASE",phase,flush=True)
