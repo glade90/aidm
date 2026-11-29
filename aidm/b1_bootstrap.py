@@ -10,7 +10,7 @@ automatic equipment/scene decisions, runtime SQL, or new rules are introduced.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -18,15 +18,43 @@ from aidm.b1_fixtures import B1Candidate, read_candidates
 from aidm.battle_registry import BattleFixture, prepare_dice
 from aidm.catalogue import (
     CatalogueError, CombatMonsterProfile, MonsterCatalogue, MonsterTestScenarios,
-    NotPlayable, TestScenarioDefinition, build_test_handoff,
+    NotPlayable, TestScenarioDefinition, MonsterSnapshot, build_test_handoff,
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
 from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile
 from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.state import EncounterDefinition
+from aidm.combat.modifiers import RuleBundle
+from aidm.fixture_modifiers import FixtureMeleePlan
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class B1MeleeReview:
+    """Exact independently reviewed source text and authored ACTION-only scene.
+
+    Reconciles textual B1/Mentzer differences; not a source-stat override.
+    BON must verify that all applicable mechanics are supported for this
+    specific ordinary, stationary encounter. The reference is matched to
+    the stored scene receipt. Nothing here is automatically inferred.
+    """
+    review_ref: str
+    identity: tuple[str, str, str]
+    attack_pattern: str
+    damage_pattern: str
+    save_as: str
+    guidance: str = field(repr=False)
+    scene: str
+    facts: tuple[tuple[str, bool], ...]
+    party_roles: tuple[tuple[str, str], ...]
+    party_bundles: tuple[RuleBundle, ...] = field(repr=False)
+
+    def matches(self, source: CombatMonsterProfile | MonsterSnapshot) -> bool:
+        return (source.identity == self.identity and
+                (source.attack_pattern, source.damage_pattern, source.save_as, source.special_attacks_features)
+                == (self.attack_pattern, self.damage_pattern, self.save_as, self.guidance))
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +69,7 @@ class B1Review:
     template: EncounterDefinition
     profile: RuleProfile
     mechanics_supported: Callable[[CombatMonsterProfile], bool]
+    melee: B1MeleeReview | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,14 +120,21 @@ def _damage_key(value: str) -> str:
     return re.sub(r"^1[-–]([468])(?=\s|$)", r"1d\1", text)
 
 
-def _source_matches(candidate: B1Candidate, profile: CombatMonsterProfile) -> bool:
-    return (profile.identity[:2] == ("MentzerBECMI", candidate.species)
+def _source_matches(candidate: B1Candidate, profile: CombatMonsterProfile,
+                    melee: B1MeleeReview | None) -> bool:
+    # Numeric B1 facts are never overwritten by a textual reconciliation.
+    if not (profile.identity[:2] == ("MentzerBECMI", candidate.species)
             and profile.armor_class == candidate.armor_class
             and profile.hit_dice_text == candidate.hit_dice
-            and profile.attack_pattern == str(candidate.attacks)
+            and profile.morale == candidate.morale):
+        return False
+    if melee is not None:
+        # BON's exact, scene-specific source reconciliation, not fuzzy
+        # matching or an LLM decision. Must cover attacks/damage/save.
+        return melee.matches(profile)
+    return (profile.attack_pattern == str(candidate.attacks)
             and _damage_key(profile.damage_pattern) == _damage_key(candidate.damage)
-            and profile.save_as == candidate.save_as
-            and profile.morale == candidate.morale)
+            and profile.save_as == candidate.save_as)
 
 
 def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
@@ -162,6 +198,12 @@ def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
         or scene.get("mechanics_ref") != review.mechanics_ref
     ):
         blockers.append("REVIEW_REVISION_OR_RECEIPT_MISMATCH")
+    if review is not None and review.melee is not None:
+        m = review.melee
+        if (scene.get("melee_review_ref") != m.review_ref
+                or scene.get("modifier_environment") != m.scene
+                or scene.get("modifier_facts") != dict(m.facts)):
+            blockers.append("MELEE_SCENE_OR_RECEIPT_MISMATCH")
     return blockers
 
 
@@ -176,7 +218,12 @@ def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
             and review.profile.morale_enabled and review.profile.stationary_fixture
             and review.profile.fixture_loadout_confirmed
             and not review.profile.magic_enabled and not review.profile.missile_enabled
-            and callable(review.mechanics_supported))
+            and callable(review.mechanics_supported)
+            and (review.melee is None or (isinstance(review.melee, B1MeleeReview)
+                and isinstance(review.melee.review_ref, str) and bool(_REF.fullmatch(review.melee.review_ref))
+                and isinstance(review.melee.facts, tuple)
+                and isinstance(review.melee.party_bundles, tuple)
+                and isinstance(review.melee.party_roles, tuple))))
 
 
 def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
@@ -199,6 +246,8 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
     roster = json.loads(scenario.monster_roster_json)
     dates = {a.get("species_record_date") for a in roster
              if isinstance(a, dict) and isinstance(a.get("species_record_date"), str)}
+    source = None
+    melee = review.melee if review is not None else None
     if len(dates) == 1 and all(_DATE.fullmatch(d) for d in dates):
         try:
             source = catalogue.resolve("MentzerBECMI", candidate.species, record_date=next(iter(dates)))
@@ -208,15 +257,18 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             # the current rules provider, never an encounter or species ID.
             if hit_chart is not None and not PrototypeReferenceProvider(hit_chart).supports_monster_hit_dice(source.hit_dice_text):
                 blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
-            # This first-slice provider has no source weapon-damage modifier
-            # executor. Detect a signed bonus from the supplied damage data,
-            # not from a particular creature. Unresolved differences from
-            # printed source data are still rejected by _source_matches.
+            # ACTION-only guidance must have an exact reviewed source and
+            # scene. Never assume a signed damage bonus is implemented just
+            # because a model is connected.
+            reviewed_melee = (melee is not None and melee.matches(source)
+                              and bool(source.special_attacks_features.strip()))
             if any(re.search(r"\bweapon\s*[+-]\s*\d+", text, re.IGNORECASE)
-                   for text in (source.damage_pattern or "", candidate.damage)):
+                   for text in (source.damage_pattern or "", candidate.damage)) and not reviewed_melee:
                 blockers.append("WEAPON_DAMAGE_MODIFIER_UNIMPLEMENTED")
-            if source.special_attacks_features.strip():
+            if source.special_attacks_features.strip() and not reviewed_melee:
                 blockers.append("SPECIAL_ATTACK_FEATURE_UNIMPLEMENTED")
+            if melee is not None and not melee.matches(source):
+                blockers.append("MELEE_SOURCE_REVIEW_MISMATCH")
             if (source.movement_turn_feet != candidate.movement_turn_feet
                     or source.movement_round_feet != candidate.movement_round_feet):
                 blockers.append("SOURCE_MOVEMENT_OVERRIDE_UNRESOLVED")
@@ -227,10 +279,11 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
     assert review is not None
     try:
         handoff = build_test_handoff(scenario, catalogue, mechanics_verified_ref=review.mechanics_ref)
-        if len(handoff.sources) != 1 or not _source_matches(candidate, handoff.sources[0]):
+        if len(handoff.sources) != 1 or not _source_matches(candidate, handoff.sources[0], melee):
             raise NotPlayable("B1 source override needs explicit implementation")
         definition = prepare_prototype_encounter(
-            handoff, authored_template=review.template, mechanics_supported=review.mechanics_supported)
+            handoff, authored_template=review.template, mechanics_supported=review.mechanics_supported,
+            modifiers_supported=melee.matches if melee is not None else None)
         # This authored first slice is fully visible stationary melee.
         foes = tuple(a for f in definition.opposing_forces for a in f.side.members)
         if (any(not a.publicly_visible or a.special_action_refs or a.status_tags for a in foes)
@@ -239,11 +292,30 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
                        for a in definition.party.members for b in foes)):
             raise NotPlayable("Unimplemented scene or special actor state")
         dice = prepare_dice(definition, review.profile, require_all_ac=True, hit_chart=hit_chart)
+        plan = None
+        if melee is not None:
+            if source is None or not melee.matches(source):
+                raise NotPlayable("Exact approved modifier source unavailable")
+            # Build private bundles from the actual pinned source. Encounter
+            # roles and circumstances are explicit, not inferred by species.
+            monster_rules = tuple(RuleBundle(
+                actor.source_ref, source.record_date, source.special_attacks_features,
+                (actor.encounter_actor_id,), source_status=source.source_status,
+                species=source.monster_name, source_field="SpecialAttacksFeatures")
+                for actor in foes)
+            party_ids = {a.encounter_actor_id for a in definition.party.members}
+            if any(not set(b.actor_ids).issubset(party_ids) for b in melee.party_bundles):
+                raise NotPlayable("Party source bound to non-party actor")
+            plan = FixtureMeleePlan(
+                tuple((a.encounter_actor_id,a.source_ref) for a in definition.members),
+                melee.party_roles + tuple((seed.actor_id,seed.role) for seed in handoff.actors),
+                melee.facts, melee.scene, melee.party_bundles + monster_rules)
+            plan.validate(definition, review.profile.profile_id)
         fixture = ReviewedB1Battle(
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
             (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
-            hit_chart=hit_chart)
+            hit_chart=hit_chart, melee_plan=plan)
     except (CatalogueError, ValueError):
         return B1Readiness(candidate.source_id, candidate.fixture_id,
                            ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))

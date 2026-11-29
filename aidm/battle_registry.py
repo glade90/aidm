@@ -17,6 +17,7 @@ from aidm.catalogue import (
     build_test_handoff,
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
+from aidm.fixture_modifiers import FixtureMeleePlan
 from aidm.combat.dice import Die
 from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.engine import DiceKit
@@ -35,6 +36,7 @@ class BattleFixture:
     dice: DiceKit
     profile: RuleProfile
     hit_chart: MonsterHitChart | None = field(default=None, kw_only=True)
+    melee_plan: FixtureMeleePlan | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
@@ -49,6 +51,10 @@ class BattleFixture:
                 or not isinstance(self.profile, RuleProfile)
                 or (self.hit_chart is not None and not isinstance(self.hit_chart, MonsterHitChart))):
             raise NotPlayable("Complete trusted battle snapshot required")
+        if self.melee_plan is not None:
+            if not isinstance(self.melee_plan, FixtureMeleePlan):
+                raise NotPlayable("Invalid trusted melee plan")
+            self.melee_plan.validate(self.definition, self.profile.profile_id)
 
     @property
     def status(self) -> str:

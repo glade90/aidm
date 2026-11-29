@@ -32,6 +32,7 @@ from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat import live_policy as _combat_live_policy_module
 from aidm.combat.round_agent import CombatRoundAgent
+from aidm.combat.modifiers import ModifierPolicy, ModelModifierAgent
 from aidm.config import Settings, load_config
 from aidm.dm import DungeonMasterAgent
 from aidm.internal_messages import InternalRequest, InternalResult
@@ -55,6 +56,7 @@ def create_chat_app(
     battle_fixtures: tuple[BattleFixture, ...] = (),
     hit_chart_reader: RowReader | None = None,
     hit_chart_version: str | None = None,
+    fixture_modifier_policy: ModifierPolicy | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -77,7 +79,7 @@ def create_chat_app(
         raise ValueError("Configure chart on injected session service instead")
     hit_chart = (load_monster_hit_chart(hit_chart_reader, record_date=hit_chart_version)
                  if hit_chart_reader is not None else None)
-    if battle_fixtures and combat_session_handler is not None:
+    if (battle_fixtures or fixture_modifier_policy is not None) and combat_session_handler is not None:
         raise ValueError("Configure fixtures on the injected session service instead")
     fixture_options: tuple[tuple[str, str, str], ...] = ()
     if combat_session_handler is None:
@@ -98,6 +100,9 @@ def create_chat_app(
                 if not secret or not model:
                     raise ValueError("Live model requires explicitly configured key and model")
                 existing_policy = OpenAIResponsesPolicy(api_key=secret, model=model)
+                if fixture_modifier_policy is None and any(f.melee_plan is not None for f in battle_fixtures):
+                    fixture_modifier_policy = ModelModifierAgent.from_live_policy(
+                        existing_policy, max_attempts=configured.modifier_max_attempts)
                 # DES-004.2: reuse this exact configured provider via Braider's
                 # specialist CombatAgent; no competing DM/Combat LLM parser.
                 # An explicitly monkeypatched/alternate policy in older tests
@@ -108,7 +113,7 @@ def create_chat_app(
                     else existing_policy
                 )
         service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
-                                       hit_chart=hit_chart)
+                                       hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy)
         fixture_options = service.public_fixture_options()
         combat_session_handler = service.handle
     elif isinstance(combat_session_handler, CombatSessionService):

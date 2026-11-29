@@ -173,6 +173,7 @@ class _ActiveEncounter:
     lock: RLock
     seen_actions: set[str]
     fixture_id: str
+    modifier_resolver: CombatAgentModifierResolver | None = None
     last_narrated_seq: int = 0  # once per verified completed round for specialist only
 
 
@@ -196,6 +197,7 @@ class CombatSessionService:
         hit_chart: MonsterHitChart | None = None,
         modifier_policy: ModifierPolicy | None = None,
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
+        fixture_modifier_policy: ModifierPolicy | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -221,6 +223,15 @@ class CombatSessionService:
         if hit_chart is not None and any(f.hit_chart is not None and f.hit_chart != hit_chart
                                          for f in battle_fixtures):
             raise ValueError("Conflicting fixture and application chart versions")
+        planned = tuple(f for f in battle_fixtures if f.melee_plan is not None)
+        if planned and fixture_modifier_policy is None:
+            raise ValueError("Reviewed modifier fixtures require an explicit modifier interpreter")
+        if planned and self._modifier_resolver is not None:
+            raise ValueError("Do not mix fixture-bound and global modifier contexts")
+        self._fixture_resolvers = {
+            f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
+            for f in planned
+        }
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
         if len(self._battle_fixtures) != len(battle_fixtures):
             raise ValueError("Duplicate battle fixture ID")
@@ -310,16 +321,17 @@ class CombatSessionService:
             ("reviewed-b1-test-surprise-none" if self._fixture_status(fixture_id) == "READY"
              else "approved-synthetic-surprise-none"), profile.profile_id,
         )
+        resolver = self._fixture_resolvers.get(fixture_id, self._modifier_resolver)
         engine = CombatEngine(
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id,
-            modifier_required=self._modifier_resolver is not None,
+            modifier_required=resolver is not None,
             provider=PrototypeReferenceProvider(
                 selected.hit_chart if selected is not None and selected.hit_chart is not None
                 else self._hit_chart),
         )
-        return _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id)
+        return _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
 
     def _start(self, request: InternalRequest) -> InternalResult:
         body = request.payload["combat"]
@@ -488,8 +500,8 @@ class CombatSessionService:
             pending.version, pending.token, action, target,
         )
         try:
-            if command.kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
-                command = replace(command, modifier_decision=self._modifier_resolver.for_attack(command, engine))
+            if command.kind == "ATTACK_MELEE" and current.modifier_resolver is not None:
+                command = replace(command, modifier_decision=current.modifier_resolver.for_attack(command, engine))
             engine.submit(command)
         except (CombatError, ModifierError):
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
@@ -529,15 +541,20 @@ class CombatSessionService:
             if decision.side_id == engine.definition.party.side.side_id:
                 target = targets[0] if targets else None
             else:
-                target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
+                if active.fixture_id in self._battle_fixtures:
+                    # Prepared fixtures have validated effective AC for each
+                    # actor, so ordinary target choice comes from the roster.
+                    target = targets[0] if targets else None
+                else:
+                    target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
             kind = "ATTACK_MELEE" if target is not None else "HOLD"
             try:
                 command = CombatCommand(
                     f"auto-{active.encounter_id}-{number}-{uuid4().hex[:12]}",
                     engine.session_id, decision.actor_id, decision.version,
                     decision.token, kind, target)
-                if kind == "ATTACK_MELEE" and self._modifier_resolver is not None:
-                    command = replace(command, modifier_decision=self._modifier_resolver.for_attack(command, engine))
+                if kind == "ATTACK_MELEE" and active.modifier_resolver is not None:
+                    command = replace(command, modifier_decision=active.modifier_resolver.for_attack(command, engine))
                 engine.submit(command)
             except (CombatError, ModifierError):
                 # Do not silently substitute a HOLD after a failed ATTACK;
