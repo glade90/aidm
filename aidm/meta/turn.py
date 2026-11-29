@@ -106,6 +106,7 @@ class CombatRollView(BaseModel):
     damage_die_id: str | None = None
     damage_modifier: int | None = None
     damage_total: int | None = None
+    damage_floor_applied: bool = False
     hit: bool | None = None
 
 
@@ -117,7 +118,7 @@ class CombatLogView(BaseModel):
     kind: str = Field(max_length=80)
     text: str = Field(max_length=1000)
     cue: Literal["HIT", "MISS", "FALL", "HOLD", "ROUND", "INITIATIVE",
-                 "VICTORY", "DEFEAT", "END"] | None = None
+                 "VICTORY", "DEFEAT", "END", "MORALE"] | None = None
     roll: CombatRollView | None = None
 
 
