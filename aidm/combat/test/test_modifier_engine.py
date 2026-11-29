@@ -16,6 +16,7 @@ from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.modifiers import (
     ModelModifierAgent, ModifierContext, RuleBundle,
 )
+from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
 
 
@@ -90,17 +91,22 @@ def build(faces, model_text, *, attacker="orc-01", role="ordinary",
                             "ENCOUNTER_AGENT","source-safe",profile.profile_id)
     engine=CombatEngine(d,surprise=surprise,roller=DiceRoller(source),
                         dice=canonical_dice_kit(d),profile=profile,
-                        session_id="modifiers",modifier_policy=agent,
-                        modifier_context_factory=trusted)
+                        session_id="modifiers",modifier_required=True)
+    engine._test_modifier_resolver=CombatAgentModifierResolver(
+        agent,context_factory=trusted)
     return engine,source,fake,seen
 
 
 def attack(engine,target="alho",id="a01"):
     decision=engine.next_decision()
     assert decision is not None
-    return engine.submit(CombatCommand(
+    command=CombatCommand(
         id,engine.session_id,decision.actor_id,decision.version,
-        decision.token,"ATTACK_MELEE",target))
+        decision.token,"ATTACK_MELEE",target)
+    resolver=getattr(engine,"_test_modifier_resolver",None)
+    if resolver is not None:
+        command=replace(command,modifier_decision=resolver.for_attack(command,engine))
+    return engine.submit(command)
 
 
 def test_orc_full_daylight_penalty_is_hit_only_and_misses_at_9():
@@ -210,9 +216,7 @@ def test_missing_interpreter_context_factory_fails_constructor():
     fake=ModelModifierAgent(runtime=FakeModelRuntime("foo"),
                             model_target=ModelTarget("fake-provider","synthetic"))
     with pytest.raises(CombatError,match="trusted context"):
-        CombatEngine(d,surprise=surprise,roller=DiceRoller(FixedRollSource([])),
-                     dice=canonical_dice_kit(d),profile=p,session_id="bad",
-                     modifier_policy=fake)
+        CombatAgentModifierResolver(fake,context_factory=None)
 
 
 def test_morale_disabled_existing_engine_has_no_modifier_model_call():
@@ -267,8 +271,8 @@ def test_daylight_toggle_between_two_orc_attacks_reinterprets_each_action():
         d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
                                   "ENCOUNTER_AGENT","source",p.profile_id),
         roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,
-        session_id="two-actions",modifier_policy=agent,
-        modifier_context_factory=facts)
+        session_id="two-actions",modifier_required=True)
+    e._test_modifier_resolver=CombatAgentModifierResolver(agent,context_factory=facts)
     assert attack(e,id="orc-day-1")["hit"] is False
     daylight["enabled"]=False  # verified new Encounter light snapshot
     assert attack(e,id="orc-night-2")["hit"] is True
@@ -308,8 +312,8 @@ def test_approved_party_side_guidance_is_applied_only_to_actual_party_actor():
         d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
                                   "ENCOUNTER_AGENT","source",p.profile_id),
         roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,
-        session_id="party-source",modifier_policy=agent,
-        modifier_context_factory=facts)
+        session_id="party-source",modifier_required=True)
+    e._test_modifier_resolver=CombatAgentModifierResolver(agent,context_factory=facts)
     result=attack(e,target="orc-01",id="player-rule-1")
     assert result["hit"] is True
     j=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1]
