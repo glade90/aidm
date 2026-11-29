@@ -135,7 +135,7 @@ def u06_partial(agent=None):
     ck(a.receipt.success and not b.receipt.success and a.receipt.threshold.target==b.receipt.threshold.target==16 and c.receipt is None and c.decision.status=="NO_SAVE","prospective save contract")
     ck(c.decision.source_rule_ref=="bon.sleep" and s.cursor==2 and e.version==0,"no-save effect")
     if calls is not None: ck(len(calls)==3,"unexpected call count")
-    if agent is None:
+    if calls is not None:
         e2,s2=engine([6,1,20,6,20,1,20,3])
         for i,target in enumerate(("orc-01","orc-02","orc-03")):
             d=e2.next_decision()
