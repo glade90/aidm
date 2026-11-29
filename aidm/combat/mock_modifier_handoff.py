@@ -31,7 +31,9 @@ class MockEncounterActorNarrative:
             self.source_id, self.source_version, self.special_attacks_features,
             (self.actor_id,), source_status=self.source_status,
             test_only=self.test_only,
-            general_description=self.general_description,
+            general_description=(self.general_description +
+                (("\nCurrent combatant role: " + self.role_narrative)
+                 if self.role_narrative else "")),
             special_encounter_features=self.special_encounter_features,
         )
 
@@ -73,12 +75,12 @@ class MockEncounterNarrativeHandoff:
         if command.target_id is not None and target is None:
             raise ModifierError("Unverified encounter target")
         return ModifierContext(
-            command.command_id, command.kind, command.actor_id,
+            command.command_id,
+            "MELEE_ATTACK" if command.kind == "ATTACK_MELEE" else command.kind,
+            command.actor_id,
             command.target_id, None, engine.definition.encounter_id,
             engine.version, engine.profile.profile_id,
-            (), (source.as_bundle(),),
-            ((command.actor_id, source.role_narrative),)
-            if source.role_narrative else (),
+            (), (source.as_bundle(),), (),
             scene_narrative=scene,
             action_narrative=f"{actor.display_name} attempts {command.kind} against "
                              f"{target.display_name}"

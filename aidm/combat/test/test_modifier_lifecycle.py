@@ -40,7 +40,7 @@ def spec(operation,amount,scope,effect_id="",expires_round=None,
     item=dict(operation=operation,amount=amount,source_id="test.novel.creature",
               source_excerpt=source_excerpt,fact_keys=[],
               exclusive_group=exclusive_group)
-    if scope != "ACTION":
+    if scope != "ACTION" or effect_id:
         item.update(scope=scope,effect_id=effect_id)
     if expires_round is not None:
         item["expires_round"]=expires_round
