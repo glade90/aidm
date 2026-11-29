@@ -139,32 +139,35 @@ LIFETIME IS STRICT:
   exclusive_group. Do not duplicate the same source clause and operation.
 - MORALE_SCORE and ATTACK_BAND use ACTION, effect_id:"", expires_round:null.
 
-EXACT MODEL EXAMPLES (fictional, NOT species rules):
-1. A source says 'The silver sign grants +1 to melee hit rolls' and the
-   scene says that actor carries the sign; baseline STR is +3/+3, facts={}
-   => {"status":"APPLY","reason":"Separate silver-sign hit bonus applies.",
-       "effects":[{"operation":"MELEE_TO_HIT","amount":1,
-       "source_id":"source.sign.v1",
-       "source_excerpt":"silver sign grants +1 to melee hit rolls",
-       "fact_keys":[],"exclusive_group":"silver-sign-hit",
-       "scope":"ACTION","effect_id":"","expires_round":null}]}
-2. Source says 'morale from 8 to 6' for the verified current event:
-   => {"status":"APPLY","reason":"Sourced rating changes from 8 to 6.",
-       "effects":[{"operation":"MORALE_SCORE","amount":6,
-       "source_id":"source.rating.v1","source_excerpt":"morale from 8 to 6",
-       "fact_keys":[],"exclusive_group":"rating-change",
-       "scope":"ACTION","effect_id":"","expires_round":null}]}
-3. A one-round enchantment says '+2 melee damage for this round only':
-   => {"status":"APPLY","reason":"Enchantment lasts this round.",
-       "effects":[{"operation":"MELEE_DAMAGE","amount":2,
-       "source_id":"source.enchant.v1",
-       "source_excerpt":"+2 melee damage for this round only",
-       "fact_keys":[],"exclusive_group":"enchantment-damage",
-       "scope":"ROUND","effect_id":"enchant-damage-instance",
-       "expires_round":null}]}
-These are EFFECT illustrations, not full replies: the required review array
-must also be populated for every source and allowed operation. Copy real source_id and real excerpt
-from trusted input; never copy example source IDs or facts into a real reply.
+EXACT FULL REPLY EXAMPLE (fictional, NOT species rules):
+Source source.reed.v1: "A reed knight on wet stone suffers -1 to melee hit;
+this does not affect damage. A knight carrying a copper seal gains +1 melee
+damage. A knight with a shattered seal instead suffers -2 melee damage."
+Current actor is a reed knight with an intact copper seal on wet stone; facts
+dictionary is empty but the scene establishes those conditions.
+Return:
+{"status":"APPLY","reason":"Wet stone and intact seal independently apply.",
+ "review":[
+ ["source.reed.v1","MELEE_TO_HIT","suffers -1 to melee hit","APPLY",0,"On wet stone."],
+ ["source.reed.v1","MELEE_DAMAGE","gains +1 melee damage","APPLY",1,"Copper seal intact."],
+ ["source.reed.v1","MELEE_DAMAGE","instead suffers -2 melee damage","ALTERNATIVE",1,"Seal is not shattered."],
+ ["source.reed.v1","ATTACK_BAND",null,"NO_RULE",null,"No attack-table rule."]],
+ "effects":[
+ {"operation":"MELEE_TO_HIT","amount":-1,"source_id":"source.reed.v1",
+  "source_excerpt":"suffers -1 to melee hit","fact_keys":[],
+  "exclusive_group":"wet-stone-hit","scope":"ACTION","effect_id":"","expires_round":null},
+ {"operation":"MELEE_DAMAGE","amount":1,"source_id":"source.reed.v1",
+  "source_excerpt":"gains +1 melee damage","fact_keys":[],
+  "exclusive_group":"seal-damage","scope":"ACTION","effect_id":"","expires_round":null}]}
+The first clause's "does not affect damage" does NOT cancel the independent
+seal damage. Review each operation separately, then reconcile the effects.
+
+For a MORALE_RECHECK with source "morale from 8 to 6" and a verified
+trigger, review that source's MORALE_SCORE and emit one ACTION amount 6.
+A one-round +2 melee damage enchantment uses ROUND, a stable effect_id,
+and expires_round:null. A baseline-only source still requires review rows;
+do not duplicate deterministic modifiers. These are illustrations, not
+game rules. Copy real source IDs and literal excerpts from trusted input.
 
 Before sending, check ALL of these mechanically: each operation legal for the
 event, value is the correct signed INCREMENT or absolute SET, literal source

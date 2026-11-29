@@ -35,7 +35,9 @@ def payload(effects, review, status="APPLY"):
 def leader_case():
     c = request_context(rule=ORC_RULE,
                         facts=(("FULL_DAYLIGHT",True),("ROLE_LEADER",True)))
-    c = replace(c, actor_roles=((c.actor_id,"leader"),),
+    c = replace(c, actor_id="orc-leader-01",
+                bundles=(replace(c.bundles[0],actor_ids=("orc-leader-01",)),),
+                actor_roles=(("orc-leader-01","leader"),),
                 scene_narrative="The attacking ordinary Orc group leader fights in full daylight.",
                 action_narrative="The ordinary group leader makes a melee weapon attack.")
     hit = "has -1 to its Hit roll in daylight"
@@ -62,7 +64,9 @@ def novel_case():
             "With a broken mirror it instead takes -2 melee hit.")
     c = request_context(rule=rule, facts=(("BELLS",True),("WET_STONES",True),
                                         ("INTACT_MIRROR",True),("BROKEN_MIRROR",False)))
-    c = replace(c, scene_narrative="A glassback on wet stones carries an intact mirror while bells ring.")
+    c = replace(c, actor_id="glassback-01",
+                bundles=(replace(c.bundles[0],actor_ids=("glassback-01",)),),
+                scene_narrative="A glassback on wet stones carries an intact mirror while bells ring.")
     quotes = ["gains +2 melee damage","gains +1 melee damage","gains +1 melee hit",
               "instead takes -2 melee hit"]
     effects = [
@@ -189,7 +193,7 @@ def test_invalid_inventory_is_not_a_semantic_success(malformation):
 
 
 def test_no_modifier_still_requires_review_of_every_source_and_operation():
-    ctx,_,_ = leader_case()
+    ctx = request_context(rule="The creature has no additional combat rules.")
     ctx = replace(ctx,bundles=ctx.bundles+(RuleBundle("other.source","v1",
                   "There are no extra combat rules in this source.",(ctx.actor_id,)),))
     review = [row(ctx,op,None,"NO_RULE",None,"No applicable rule found.")
@@ -199,6 +203,16 @@ def test_no_modifier_still_requires_review_of_every_source_and_operation():
     review += [["other.source",op,None,"NO_RULE",None,"No extra rules."]
                for op in ("MELEE_TO_HIT","MELEE_DAMAGE","ATTACK_BAND")]
     assert strict_agent(SequencedModel(payload([],review,"NO_MODIFIER")),1).interpret(ctx).status == "NO_MODIFIER"
+
+
+def test_duplicate_or_mutually_exclusive_signed_effects_remain_rejected():
+    ctx,effects,review = novel_case()
+    duplicate = dict(effects[0],exclusive_group="new-group")
+    with pytest.raises(ModifierRetriesExhausted,match="Duplicate"):
+        strict_agent(SequencedModel(payload(effects+[duplicate],review)),1).interpret(ctx)
+    effects[1]["exclusive_group"] = effects[0]["exclusive_group"]
+    with pytest.raises(ModifierRetriesExhausted,match="Duplicate"):
+        strict_agent(SequencedModel(payload(effects,review)),1).interpret(ctx)
 
 
 def test_forged_typed_inventory_revalidated_by_engine_boundary():
