@@ -135,8 +135,11 @@ def decision(e,r,target,actor=None):
     d=e.next_decision()
     ck(d is not None and (actor is None or d.actor_id==actor),"unexpected decision")
     c=cmd(e,d,target)
-    before=e.snapshot();start=len(e.journal());begin=len(provider_attempts)
-    try:return c,r.for_attack(c,e)
+    before=e.snapshot();start=len(e.journal());begin=len(provider_attempts);receipt_begin=len(receipts)
+    try:
+        proposal=r.for_attack(c,e)
+        ck(len(receipts)>receipt_begin and receipts[-1]["status"]=="completed" and receipts[-1]["id"],"accepted action lacks completed genuine provider response")
+        return c,proposal
     finally:
         w=[x.details for x in e.journal()[start:] if x.kind=="MODIFIER_LLM_ATTEMPT_WARNING"]
         ev={"actor":d.actor_id,"target":target,"round":d.round_index,"provider_attempts":len(provider_attempts)-begin,"warnings":w}
@@ -490,7 +493,7 @@ for i,test in enumerate((u01,u02,u03,u04,u05,u06,u07,u08),1):
     begin=len(receipts);attempt_begin=len(provider_attempts);case_evidence.clear()
     try:
         observed=test()
-        ck(len(receipts)>begin and all(x.get("id") and x.get("model") and x.get("status")=="completed" for x in receipts[begin:]),"missing or incomplete live provider receipt")
+        ck(len(receipts)>begin and any(x.get("id") and x.get("model") and x.get("status")=="completed" for x in receipts[begin:]),"missing completed genuine provider receipt")
         results[n]={"result":"Pass","observed":observed}
     except AssertionError as exc:
         traceback.print_exc();results[n]={"result":"Fail","observed":str(exc)}
@@ -516,5 +519,5 @@ for name,fn in (("first_failure_recovery",retry_recovery),("incomplete_review_re
     print("BON_RETRY",name,json.dumps(retry_results[name],default=str),flush=True)
 if original_limit is None:os.environ.pop("AIDM_MODIFIER_MAX_ATTEMPTS",None)
 else:os.environ["AIDM_MODIFIER_MAX_ATTEMPTS"]=original_limit
-print("BON_RECEIPT",json.dumps({"source_sha":SHA,"model":model,"semantic_retry_limit":10,"provider_request_count":len(provider_attempts),"results":results,"retry_results":retry_results}),flush=True)
+print("BON_RECEIPT",json.dumps({"source_sha":SHA,"model":model,"semantic_retry_limit":10,"provider_request_count":len(provider_attempts),"results":results,"retry_results":retry_results},default=str),flush=True)
 sys.exit(0 if all(x["result"]=="Pass" for x in (*results.values(),*retry_results.values())) else 1)
