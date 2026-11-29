@@ -1,4 +1,5 @@
 /* BON 29 Nov 2026: independent DES-001.5.1 UAT definitions only.
+   Existing linked monster cases (e.g. NORMAL_BAT-T001 BAT-C10/11/12) are independent and preserved.
    Existing PEQUOD DnD_Test registry; no migration, execution results or source data changes. */
 USE [DnD_Test];
 GO
@@ -19,7 +20,7 @@ INSERT @T VALUES
 BEGIN TRY
  BEGIN TRANSACTION;
  IF DB_NAME()<>N'DnD_Test' OR OBJECT_ID(N'Test.UATTestScenario',N'U') IS NULL OR OBJECT_ID(N'Test.UATTestCase',N'U') IS NULL OR OBJECT_ID(N'Test.UATTestExecution',N'U') IS NULL THROW 56961,'Existing three-table registry required.',1;
- IF EXISTS(SELECT 1 FROM Test.UATTestCase WITH(UPDLOCK,HOLDLOCK) WHERE LinkedStoryRef=@Story AND (ScenarioCode<>@S OR TestRevision<>1 OR TestCaseCode NOT IN(SELECT @Story+N'-UAT-'+Suffix FROM @T))) THROW 56962,'Existing story cases require reconciliation.',1;
+ IF EXISTS(SELECT 1 FROM Test.UATTestCase WITH(UPDLOCK,HOLDLOCK) WHERE LinkedStoryRef=@Story AND (ScenarioCode=@S OR TestCaseCode LIKE @Story+N'-UAT-%') AND (ScenarioCode<>@S OR TestRevision<>1 OR TestCaseCode NOT IN(SELECT @Story+N'-UAT-'+Suffix FROM @T))) THROW 56962,'Existing story cases require reconciliation.',1;
  IF EXISTS(SELECT 1 FROM Test.UATTestScenario WITH(UPDLOCK,HOLDLOCK) WHERE ScenarioCode=@S AND (ScenarioKind<>N'STORY' OR FixtureRevision<>1 OR ScenarioName<>@Name OR ISNULL(OriginReference,N'')<>@Origin)) THROW 56963,'Conflicting scenario definition.',1;
  IF NOT EXISTS(SELECT 1 FROM Test.UATTestScenario WITH(UPDLOCK,HOLDLOCK) WHERE ScenarioCode=@S)
  INSERT Test.UATTestScenario(ScenarioCode,ScenarioName,ScenarioKind,FixtureRevision,SpecificationStatus,ReadyForExecution,OriginReference,Notes)
