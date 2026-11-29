@@ -260,3 +260,36 @@ def test_preloaded_catalogue_does_not_enable_unreviewed_b1_selector_ids():
         allowed = start(client, session="b1-test")
         assert allowed["combat"]["fixture_status"] == "TEST_ONLY"
         assert allowed["combat"]["fixture_id"] == "owner-canonical-3v3-fixture-v1"
+
+
+
+@pytest.mark.parametrize("hd,required", [("2*",16), ("3+1*",14), ("2**",16), ("1/2*",17)])
+def test_printed_hd_annotations_survive_handoff_and_do_not_bypass_special_gate(hd, required):
+    from aidm.combat.rules_reference import PrototypeReferenceProvider
+    fake, pair, template = prepared_pair()
+    # Mock source approval is purely a test fixture. The source value is
+    # forwarded by the actual catalogue and adapter, without rewriting it.
+    fake.monsters[0]["HitDiceText"] = hd
+    scenario = MonsterTestScenarios(fake).resolve(pair[0][0].code)
+    handoff = build_test_handoff(scenario, MonsterCatalogue(fake),
+                                 mechanics_verified_ref="mock.reviewed.star.lookup")
+    observed = []
+    def check(profile):
+        observed.append(profile.hit_dice_text)
+        return True
+    encounter = prepare_prototype_encounter(
+        handoff, authored_template=template, mechanics_supported=check)
+    assert observed == [hd]
+    assert handoff.sources[0].hit_dice_text == hd
+    assert encounter.monster_definitions[0].hit_dice_ref == hd
+    actor = encounter.opposing_forces[0].side.members[0]
+    assert actor.monster_hd_ref == hd
+    assert PrototypeReferenceProvider().attack_target(actor,2)[0] == required
+
+    # Accepting notation must never turn a special-ability creature into
+    # an ordinary melee fixture. Existing separate mechanics gate remains.
+    unresolved = replace(handoff, sources=(replace(
+        handoff.sources[0], special_attacks_features="Unimplemented mock special ability"),))
+    with pytest.raises(NotPlayable, match="Unimplemented monster special feature"):
+        prepare_prototype_encounter(unresolved, authored_template=template,
+                                    mechanics_supported=lambda _: True)

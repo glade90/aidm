@@ -23,3 +23,8 @@ Before activation, this call MUST fail for inactive/SourceChecked rows. After ap
 
 ## Test
 `python -m pytest aidm/test/test_monster_hit_chart.py -q` and canonical full regression. Independent literal oracle, SQL seed comparison, all 224 cells, HD boundaries, invalid data, read-only query contract, deterministic engine journal and app bootstrap. CI uses mocked reference rows; live PEQUOD deployment, approval and BON verification remain separate.
+
+## BON U03 remediation — 29 November 2026
+BON identified the printed chart as Mentzer Basic Dungeon Masters Rulebook, first printing May 1983, reference p49/inside back cover; p22 explains HP pips and p24 explains asterisks as special-ability/XP notation. Independent review of the owner primary source found all 224 values and labels match the existing seed. Exact live deployment and approval remain outstanding. No change to the existing SQL seed or its metadata is made in this parser patch; source provenance reconciliation is a separately audited deployment/approval step.
+
+The normalization function now accepts a contiguous trailing asterisk suffix on a valid numeric HD expression (including pips or proper fractions). Only the temporary lookup string is normalized. Original HD, special-attack text and capability checks are preserved, and unresolved special mechanics remain blocked. Invalid embedded or standalone stars and malformed base expressions fail closed. Developer tests cover BON's four rejected expressions, additional valid and invalid forms, actual deterministic attacks, source-to-encounter preservation and the independent special-attack gate. This does not alter the chart, modifier logic, character rules or source approval flags.

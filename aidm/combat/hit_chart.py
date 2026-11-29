@@ -28,6 +28,9 @@ def normalize_hit_dice(value: str | None) -> int:
     """Integer HD is inclusive; positive pips move above that integer boundary.
     Negative pips remain below that boundary; pips are not whole dice.
     Proper fractions are up to 1; ranges, HP-only and unknown notation fail.
+    Trailing asterisks are printed special-ability/XP annotations, not HD.
+    Ignore them ONLY in this lookup; the original encounter HD expression,
+    special-ability metadata and separate mechanics gates are not modified.
     Legacy owner.HD1 is an explicit synthetic fixture notation alias.
     """
     if not isinstance(value, str) or len(value) > 40:
@@ -35,6 +38,11 @@ def normalize_hit_dice(value: str | None) -> int:
     text = value.strip().replace("−", "-")
     if text == "owner.HD1":
         text = "1"
+    else:
+        # Remove only a contiguous trailing star suffix from the local
+        # lookup text. The complete base expression must still match the
+        # existing numeric grammar; embedded stars or other prose fail.
+        text = re.sub(r"\s*\*+\Z", "", text)
     fraction = _FRACTION.fullmatch(text)
     if fraction:
         numerator, denominator = map(int, fraction.groups())

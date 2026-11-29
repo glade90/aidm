@@ -63,6 +63,8 @@ def test_every_published_cell(chart, band, ac, expected):
     ("1+1",2), ("1+2",2), ("2-1",2), ("2+1",3), ("3+1",4),
     ("4+1",5), ("5+1",6), ("6+1",7), ("7+1",8), ("8+1",9),
     ("9+1",10), ("10",10), ("10+1",10), ("11",10), ("11+1",11),
+    ("2*",2), ("3+1*",4), ("2**",2), ("1/2*",1),
+    ("1-1*",1), ("1 − 1**",1), ("17+1***",14), ("2 **",2),
     ("12",11), ("13",11), ("13+1",12), ("14",12), ("15",12),
     ("15+1",13), ("16",13), ("17",13), ("17+1",14), ("18",14), ("99",14),
 ])
@@ -71,7 +73,9 @@ def test_band_boundaries(hd, band):
 
 
 @pytest.mark.parametrize("bad", [None, 1, True, "", "0", "-1", "1+", "1-8", "1+0",
-                                  "1/0", "2/1", "1d8", "1 to 2", "1 HP", "unknown", "9"*50])
+                                  "1/0", "2/1", "1d8", "1 to 2", "1 HP", "unknown", "9"*50,
+                                  "*", "**", "*2", "2*+1", "2* *", "2*notes", "2*3",
+                                  "1+*", "1/0*", "1-8*", "1 HP*", "owner.HD1*"])
 def test_invalid_hd(chart, bad):
     with pytest.raises(HitChartError):
         chart.lookup(bad, 4)
@@ -149,7 +153,10 @@ def test_web_bootstrap_reads_once_and_fails_closed():
         create_chat_app(settings=settings, hit_chart_version=VERSION)
 
 
-@pytest.mark.parametrize("hd,required,hit", [("1-1", 17, False), ("1+1", 16, True), ("2", 16, True)])
+@pytest.mark.parametrize("hd,required,hit", [
+    ("1-1", 17, False), ("1+1", 16, True), ("2", 16, True),
+    ("2*", 16, True), ("3+1*", 14, True), ("2**", 16, True), ("1/2*", 17, False),
+])
 def test_deterministic_engine_uses_chart_before_dice_and_records_version(chart, hd, required, hit):
     from aidm.combat.dice import DiceRoller, FixedRollSource
     from aidm.combat.engine import CombatEngine, CombatCommand, SurpriseKind, SurpriseResult, canonical_dice_kit
@@ -177,6 +184,8 @@ def test_deterministic_engine_uses_chart_before_dice_and_records_version(chart, 
     assert event.details["hit_table_rule_ref"] == chart.lookup(hd,2)[1]
     assert source.cursor == (4 if hit else 3)
     assert engine.snapshot()["hp"]["evro"] == (5 if hit else 8)
+    assert first.monster_hd_ref == hd
+    assert engine.definition.opposing_forces[0].side.members[0].monster_hd_ref == hd
 
 
 def test_no_species_or_legacy_arithmetic_in_lookup():
