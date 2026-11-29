@@ -147,3 +147,45 @@ def test_web_bootstrap_reads_once_and_fails_closed():
         create_chat_app(settings=settings, hit_chart_reader=lambda *_: [], hit_chart_version=VERSION)
     with pytest.raises(ValueError):
         create_chat_app(settings=settings, hit_chart_version=VERSION)
+
+
+@pytest.mark.parametrize("hd,required,hit", [("1-1", 17, False), ("1+1", 16, True), ("2", 16, True)])
+def test_deterministic_engine_uses_chart_before_dice_and_records_version(chart, hd, required, hit):
+    from aidm.combat.dice import DiceRoller, FixedRollSource
+    from aidm.combat.engine import CombatEngine, CombatCommand, SurpriseKind, SurpriseResult, canonical_dice_kit
+    from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
+    scene = canonical_three_vs_three().encounter
+    force = scene.opposing_forces[0]
+    first = replace(force.side.members[0], monster_hd_ref=hd, display_name="Generic adversary")
+    force = replace(force, side=replace(force.side, members=(first, *force.side.members[1:])))
+    scene = replace(scene, opposing_forces=(force,))
+    profile = RuleProfile(house_rule_overlays=(FLAIL_RULE,), fixture_loadout_confirmed=True)
+    # Opposing side wins initiative, chooses Evro (effective AC 2).
+    source = FixedRollSource((2,6,16,3))
+    engine = CombatEngine(scene, surprise=SurpriseResult(SurpriseKind.NONE, scene.encounter_id,
+                          "ENCOUNTER_AGENT","mock-source",profile.profile_id),
+                          roller=DiceRoller(source), dice=canonical_dice_kit(scene), profile=profile,
+                          session_id="chart-test", provider=PrototypeReferenceProvider(chart))
+    decision = engine.next_decision()
+    assert decision.actor_id == first.encounter_actor_id
+    result = engine.submit(CombatCommand("chart-attack","chart-test",decision.actor_id,
+                           decision.version,decision.token,"ATTACK_MELEE","evro"))
+    assert result["hit"] is hit
+    event = next(e for e in engine.journal() if e.kind == "MELEE_RESOLVED")
+    assert event.details["needed_hit"] == required
+    assert event.details["defender_ac"] == 2
+    assert event.details["hit_table_rule_ref"] == chart.lookup(hd,2)[1]
+    assert source.cursor == (4 if hit else 3)
+    assert engine.snapshot()["hp"]["evro"] == (5 if hit else 8)
+
+
+def test_no_species_or_legacy_arithmetic_in_lookup():
+    scene = canonical_three_vs_three().encounter
+    actor = replace(scene.opposing_forces[0].side.members[0], monster_hd_ref="2")
+    rows = approved_rows()
+    # A different mock value in range must reach the provider; the engine
+    # may not replace the reference with an arithmetic approximation.
+    row = next(r for r in rows if r["HitDiceBand"] == 2 and r["DefenderAC"] == 4)
+    row["RequiredRoll"] = 12
+    mock = load_monster_hit_chart(lambda *_: rows, record_date=VERSION)
+    assert PrototypeReferenceProvider(mock).attack_target(actor,4)[0] == 12

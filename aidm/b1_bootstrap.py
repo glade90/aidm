@@ -170,8 +170,7 @@ def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
             and type(review.revision) is int and review.revision > 0
             and isinstance(review.record_date, str) and bool(_DATE.fullmatch(review.record_date))
             and all(isinstance(r, str) and _REF.fullmatch(r) for r in
-                    (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
-            hit_chart=hit_chart)
+                    (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref))
             and isinstance(review.template, EncounterDefinition)
             and isinstance(review.profile, RuleProfile)
             and review.profile.morale_enabled and review.profile.stationary_fixture
@@ -243,7 +242,8 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
         fixture = ReviewedB1Battle(
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
-            (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref))
+            (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
+            hit_chart=hit_chart)
     except (CatalogueError, ValueError):
         return B1Readiness(candidate.source_id, candidate.fixture_id,
                            ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))
