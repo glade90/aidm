@@ -60,13 +60,18 @@ class MockEncounterNarrativeHandoff:
         if command.actor_id not in self._actors:
             raise ModifierError("No precombat source for current actor")
         # The trusted current encounter roster fixes identity, not the LLM.
-        actor = engine.definition.actor(command.actor_id)
-        if actor.encounter_actor_id != command.actor_id:
+        actor = next((a for a in engine.definition.members
+                      if a.encounter_actor_id == command.actor_id), None)
+        if actor is None:
             raise ModifierError("Unverified encounter roster actor")
         source = self._actors[command.actor_id]
         scene = self._scene_provider(engine)
         if not isinstance(scene, str) or not scene.strip():
             raise ModifierError("Current encounter description missing")
+        target = next((a for a in engine.definition.members
+                       if a.encounter_actor_id == command.target_id), None)
+        if command.target_id is not None and target is None:
+            raise ModifierError("Unverified encounter target")
         return ModifierContext(
             command.command_id, command.kind, command.actor_id,
             command.target_id, None, engine.definition.encounter_id,
@@ -76,7 +81,7 @@ class MockEncounterNarrativeHandoff:
             if source.role_narrative else (),
             scene_narrative=scene,
             action_narrative=f"{actor.display_name} attempts {command.kind} against "
-                             f"{engine.definition.actor(command.target_id).display_name}"
+                             f"{target.display_name}"
                              if command.target_id is not None else command.kind,
             round_index=engine.round_index,
         )
