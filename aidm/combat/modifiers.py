@@ -202,6 +202,7 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
                 or sid not in allowed or type(quote) is not str
                 or len(quote) < 12 or len(quote) > 500
                 or quote not in allowed[sid].combat_guidance
+                or not _numeric_source_anchor(op,amount,quote)
                 or type(fact_keys) is not list
                 or any(not isinstance(x, str) or x not in approved_facts
                        for x in fact_keys)
@@ -215,6 +216,31 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
         contributions.append(ModifierContribution(
             op,amount,sid,quote,tuple(fact_keys),exclusive))
     return ModifierDecision(ctx,status,reason,tuple(contributions))
+
+
+def _numeric_source_anchor(operation: str, amount: int, excerpt: str) -> bool:
+    """Generic lexical guard on LLM arithmetic; NOT a species interpreter.
+
+    A model cannot cite a rule that says -1 to Hit and silently send +5,
+    or cite the 4-HD row and request the 6-HD row. Deliberately fail closed
+    when quoted source wording gives no independently checkable NUMBER.
+    BON must still judge nuanced semantics and applicable exceptions.
+    """
+    lower=excerpt.casefold()
+    if operation in ("MELEE_TO_HIT","MELEE_DAMAGE"):
+        label=r"\bhit\b" if operation=="MELEE_TO_HIT" else r"\bdamage\b"
+        if re.search(label,lower) is None:
+            return False
+        signed=re.findall(r"(?<![\w])([+-][0-9]{1,2})(?![0-9])",excerpt)
+        return len(signed)==1 and int(signed[0])==amount
+    if operation=="ATTACK_BAND":
+        bands=re.findall(r"\b([1-9][0-9]?)\s*[- ]?\s*HD\b",excerpt,re.IGNORECASE)
+        return len(bands)==1 and int(bands[0])==amount and "attack" in lower
+    if operation=="MORALE_SCORE":
+        scores=re.findall(r"\b(?:morale|ml)\s+from\s+[0-9]{1,2}\s+to\s+([0-9]{1,2})\b",
+                          excerpt,re.IGNORECASE)
+        return len(scores)==1 and int(scores[0])==amount
+    return False
 
 
 class ModelModifierAgent(Braider):
