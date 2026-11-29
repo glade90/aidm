@@ -24,7 +24,7 @@ from aidm.combat.test.test_combat_session import WIN_FACES, FakeLogger, act, sta
 from aidm.combat.test.test_modifier_contract_uat import (
     SequencedModel, effect, proposal, request_context,
 )
-from aidm.combat.test.test_modifier_engine import build
+from aidm.combat.test.test_modifier_engine import build, contribution, json_model
 from aidm.config import load_config
 from aidm.web.app import create_chat_app
 
@@ -86,8 +86,17 @@ def test_all_ten_fail_and_halt_without_silently_dropping_modifiers():
     assert not runtime.replies
 
 
+def fixture_attack_reply(*,invalid=False):
+    item=contribution("MELEE_TO_HIT",-1,"Rules.Monster.ORC.v04",
+                      "has -1 to its Hit roll in daylight",
+                      ["FULL_DAYLIGHT"],"fixture-condition")
+    if invalid:
+        item.update(scope="ACTION",effect_id="bad")
+    return json_model(item)
+
+
 def test_exhaustion_sets_private_warning_events_and_hard_pauses_real_engine():
-    invalid=proposal(effect(request_context(),scope="ACTION",effect_id="bad"))
+    invalid=fixture_attack_reply(invalid=True)
     engine,source,fake,seen=build([1,6,18,3],invalid)
     pending=engine.next_decision()
     assert pending is not None
@@ -124,8 +133,8 @@ def test_exhaustion_sets_private_warning_events_and_hard_pauses_real_engine():
 
 
 def test_warning_audited_after_one_failure_but_real_melee_completes():
-    invalid=proposal(effect(request_context(),scope="ACTION",effect_id="bad"))
-    valid=proposal(effect(request_context()))
+    invalid=fixture_attack_reply(invalid=True)
+    valid=fixture_attack_reply()
     engine,source,fake,seen=build([1,6,18,3],valid)
     policy,runtime=_model(invalid,valid)
     old=engine._test_modifier_resolver
@@ -136,7 +145,7 @@ def test_warning_audited_after_one_failure_but_real_melee_completes():
                           pending.actor_id,pending.version,pending.token,
                           "ATTACK_MELEE","alho")
     resolved=engine._test_modifier_resolver.for_attack(command,engine)
-    assert resolved.total("MELEE_TO_HIT")==1
+    assert resolved.total("MELEE_TO_HIT")==-1
     assert len([e for e in engine.journal() if e.kind==
                 "MODIFIER_LLM_ATTEMPT_WARNING"])==1
     assert engine.status() is not CombatStatus.NEEDS_RULING
