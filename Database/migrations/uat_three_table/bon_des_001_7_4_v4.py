@@ -32,13 +32,26 @@ p.add_argument("--preflight",action="store_true")
 p.add_argument("--live",action="store_true")
 p.add_argument("--developer",required=True)
 p.add_argument("--goblin-date")
+p.add_argument("--goblin-only",action="store_true")
+p.add_argument("--summary",action="store_true",help="Print concise case status; retain full evidence locally")
 args=p.parse_args()
 if args.preflight==args.live:raise SystemExit("Choose --preflight or --live")
+if args.goblin_only and not args.live:raise SystemExit("--goblin-only requires --live")
 def ck(ok,msg):
     if not ok:raise AssertionError(msg)
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def write(path,data):path.write_text(json.dumps(data,indent=2,ensure_ascii=False,default=str),encoding="utf-8")
-def emit(label,data):print(label,json.dumps(data,ensure_ascii=True,default=str),flush=True)
+def emit(label,data):
+    if args.summary:
+        if label.startswith("BON_CASE "):
+            print(label,data["result"],flush=True)
+        elif label=="BON_RECEIPT":
+            print(label,json.dumps({"sha":data["sha"],"mode":data["mode"],"provider_requests":data["provider_requests"],"results":{k:v["result"] for k,v in data["results"].items()},"evidence_path":data["evidence_path"]}),flush=True)
+        elif label=="BON_ATTACK":
+            j=data["committed"]
+            print(label,json.dumps({"actor":data["actor"],"round":data["round"],"expected":data["expected"],"actual":[j["modifier_interpretation"]["special_hit"],j["modifier_interpretation"]["special_damage"]],"hit_total":j["modified_hit"],"damage":j["damage"],"provider_id":data["provider_id"],"requests":data["requests"],"warnings":len(data["warnings"])}),flush=True)
+        return
+    print(label,json.dumps(data,ensure_ascii=True,default=str),flush=True)
 def read(path):return json.loads(path.read_text(encoding="utf-8-sig"))
 out=root/"reports"/"bon-modifier-v4"/(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+"-"+SHA[:12])
 out.mkdir(parents=True,exist_ok=False)
@@ -235,7 +248,12 @@ def attack(e,dice,h,snap,role,day,actor,target,expected,raw,damage,needed,baseli
     j=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1];m=j["modifier_interpretation"]
     ck(m["contract"]=="melee-v4" and (m["special_hit"],m["special_damage"])==expected,"commit totals")
     ck(j["needed_hit"]==needed and j["modified_hit"]==raw+baseline[0]+expected[0] and result["damage"]==damage,"arithmetic")
-    ck((j["hit_modifier"]["amount"],j["damage_modifier"]["amount"])==baseline,"deterministic modifier altered")
+    ck(j["hit_modifier"]["amount"]==baseline[0],"deterministic hit modifier altered")
+    if j["hit"]:
+        ck(j["damage_modifier"]["amount"]==baseline[1] and j["damage_roll"] is not None,"deterministic damage modifier altered")
+    else:
+        ck(j["damage_modifier"] is None and j["damage_roll"] is None and result["damage"]==0,"miss incorrectly rolled damage")
+    ck(dice.cursor==cursor+(2 if j["hit"] else 1),"unexpected attack dice consumption")
     ck(j["hp_before"]-j["hp_after"]==damage,"HP mismatch")
     safe(e,allowed)
     warnings=[x.details for x in e.journal() if x.kind=="MODIFIER_LLM_ATTEMPT_WARNING" and x.details["event_id"]==c.command_id]
@@ -252,8 +270,9 @@ def run(name,fn):
     except Exception as exc:
         traceback.print_exc();results[name]={"result":"Blocked","observed":type(exc).__name__+": "+str(exc)}
     emit("BON_CASE "+name,results[name]);write(out/"results.json",results)
-run("developer-review",review_developer)
-run("offline-contract-safety",offline)
+if not args.goblin_only:
+    run("developer-review",review_developer)
+    run("offline-contract-safety",offline)
 # Zero-provider Goblin roster and dice preflight before any paid call.
 def goblin_preflight():
     e,d=setup(gob,"ordinary",(1,6,10,1,6,10,2,1,6,10),rename=True)
@@ -273,7 +292,7 @@ def regression():
     print(proc.stdout,flush=True)
     ck(proc.returncode==0,"targeted unchanged regression failed")
     return proc.stdout.strip()
-run("unchanged-morale-and-browser-regression",regression)
+if not args.goblin_only:run("unchanged-morale-and-browser-regression",regression)
 def http_privacy():
     from fastapi.testclient import TestClient
     from aidm.combat.session import CombatSessionService
@@ -327,7 +346,7 @@ def http_privacy():
         send(c,{"session_id":"bon","combat":{"kind":"VIEW_LOG","encounter_id":r["combat"]["encounter_id"],"log_since_sequence":0}})
         emit("HTTP_PRIVACY",{"scripted":True,"calls":rt.calls,"public_response":r,"committed":[x.details for x in j]})
     return "Actual HTTP session and player-safe log; real catalogue, scripted v4 proposals for both sides; private reasons and rules suppressed."
-run("v4-http-privacy",http_privacy)
+if not args.goblin_only:run("v4-http-privacy",http_privacy)
 if args.live and all(x["result"]=="Pass" for x in results.values()):
     cfg=load_config(required_secrets=("OPENAI_API_KEY",))
     ck(cfg.live_llm and cfg.llm_model and cfg.get_secret("OPENAI_API_KEY"),"configure live model and credentials")
@@ -336,7 +355,8 @@ if args.live and all(x["result"]=="Pass" for x in results.values()):
         name,role,day,expected,hp,needed=case
         e,d=setup(orc,role,(1,6,18,3),hp=hp)
         return attack(e,d,handoff(orc,"orc-01",role,lambda e:day),orc,role,day,"orc-01","alho",expected,18,3+expected[1],needed)
-    for case in cases:run(case[0],lambda case=case:one(case))
+    if not args.goblin_only:
+        for case in cases:run(case[0],lambda case=case:one(case))
     def goblins():
         e,d=setup(gob,"ordinary",(1,6,10,1,6,10,2,1,6,10),rename=True)
         h=handoff(gob,"goblin-01","ordinary non-lair member, not king or bodyguard",lambda e:e.round_index!=2)
@@ -352,9 +372,9 @@ if args.live and all(x["result"]=="Pass" for x in results.values()):
         e,d=setup(orc,"ordinary",(6,1,11,2),hp=20)
         e.submit(command(e))
         return attack(e,d,player_context,None,"standard bearer",False,"evro","orc-01",(1,0),11,5,14,(3,3))
-    run("player-strength-independent",player)
+    if not args.goblin_only:run("player-strength-independent",player)
 receipt={"sha":SHA,"mode":"preflight" if args.preflight else "live","source_records":[source_info(x) for x in (orc,gob)],
          "provider_requests":len(calls),"results":results,"evidence_path":str(out)}
 write(out/"bon_receipt.json",receipt)
 emit("BON_RECEIPT",receipt)
-sys.exit(0 if all(x["result"]=="Pass" for x in results.values()) and (args.preflight or "player-strength-independent" in results) else 1)
+sys.exit(0 if all(x["result"]=="Pass" for x in results.values()) and (args.preflight or ("goblin-light-transitions" if args.goblin_only else "player-strength-independent") in results) else 1)
