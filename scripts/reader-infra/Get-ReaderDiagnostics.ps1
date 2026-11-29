@@ -8,6 +8,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ReaderPrincipal.ps1')
 if ($Minutes -lt 1 -or $Minutes -gt 1440) { throw 'Minutes must be 1..1440' }
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if (-not $task) {
@@ -22,11 +23,18 @@ $status = switch ($last) {
     0 { 'LAST_TASK_EXIT_ZERO_NOT_SUFFICIENT_ALONE' }
     default { 'NONZERO_OR_UNKNOWN_RESULT' }
 }
+$expectedSid = $null
+$principalSid = $null
+try {
+    $expectedSid = (Get-LocalUser -Name 'AIDM_Reader' -ErrorAction Stop).SID.Value
+    $principalSid = Resolve-ReaderPrincipalSid -Identity ([string]$task.Principal.UserId) -ComputerName $env:COMPUTERNAME
+} catch { Write-Output 'READER_PRINCIPAL_SID_UNVERIFIED' }
 # Never print task action arguments: they could contain past sensitive data.
 [PSCustomObject]@{
     Task = $TaskName
     TaskState = [string]$task.State
     Principal = [string]$task.Principal.UserId
+    PrincipalSidMatchesReader = [bool]($expectedSid -and $principalSid -and $expectedSid -eq $principalSid)
     LogonType = [string]$task.Principal.LogonType
     RunLevel = [string]$task.Principal.RunLevel
     LastResultHex = ('0x{0:X8}' -f ($last -band 0xffffffffL))

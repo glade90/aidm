@@ -78,6 +78,9 @@ jobs:
               }
               Write-Output "PowerShell syntax PASS: $($script.Name)"
             }
+            if (Test-Path 'scripts/reader-infra/Test-ReaderPrincipal.ps1') {
+              & './scripts/reader-infra/Test-ReaderPrincipal.ps1'
+            }
           }
 
       - name: Focused Python regression
