@@ -811,6 +811,11 @@ class CombatEngine:
                             or context.rules_profile_ref != self.profile.profile_id
                             or modifier_decision.status == "NEEDS_RULING"):
                         raise ModifierError("Missing or stale trusted modifier")
+                    expected_baseline=(
+                        ("MELEE_TO_HIT",hit_bonus.amount,hit_bonus.source_id),
+                        ("MELEE_DAMAGE",damage_bonus.amount,damage_bonus.source_id))
+                    if context.baseline_modifiers != expected_baseline:
+                        raise ModifierError("Baseline modifiers changed or were omitted")
                     validate_modifier_decision(modifier_decision)
                     for contribution in modifier_decision.effects:
                         if contribution.operation == "ATTACK_BAND":

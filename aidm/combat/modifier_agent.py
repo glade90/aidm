@@ -6,6 +6,7 @@ Only the server-injected encounter context factory supplies authority.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Callable
 
 from .modifiers import ModifierContext, ModifierDecision, ModifierError, ModifierPolicy
@@ -39,6 +40,19 @@ class CombatAgentModifierResolver:
                     or ctx.rules_profile_ref != engine.profile.profile_id
                     or (group_id is not None and ctx.group_id != group_id)):
                 raise ModifierError("Untrusted or stale source context")
+            if event_kind == "MELEE_ATTACK":
+                actor=next((item for item in engine.definition.members
+                            if item.encounter_actor_id==command.actor_id),None)
+                if actor is None:
+                    raise ModifierError("Unknown authoritative attacking actor")
+                try:
+                    already=tuple((op,
+                        engine.provider.strength_modifier(actor,op).amount,
+                        engine.provider.strength_modifier(actor,op).source_id)
+                        for op in ("MELEE_TO_HIT","MELEE_DAMAGE"))
+                except Exception:
+                    raise ModifierError("Baseline ability modifier source unavailable") from None
+                ctx=replace(ctx,baseline_modifiers=already)
             result=self._policy.interpret(ctx)
             if (not isinstance(result, ModifierDecision)
                     or result.context != ctx

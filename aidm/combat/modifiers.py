@@ -40,6 +40,7 @@ _INSTRUCTIONS = (
     "the first matching roll; ROUND lasts through the current combat round; "
     "UNTIL_ROUND expires after the explicitly stated round; COMBAT remains "
     "until the encounter ends or a trusted cancellation event. "
+    "Never re-propose an already-applied deterministic baseline modifier. "
     "Use non-ACTION scope only when the supplied source and context justify "
     "its duration. Give persistent effects a stable effect_id so they cannot "
     "stack each time they are reinterpreted. The source_excerpt must appear "
@@ -120,6 +121,7 @@ class ModifierContext:
     scene_narrative: str = ""
     action_narrative: str = ""
     round_index: int = 1
+    baseline_modifiers: tuple[tuple[str, int, str], ...] = ()
 
     def __post_init__(self) -> None:
         for field in ("event_id", "actor_id", "encounter_id", "rules_profile_ref"):
@@ -143,6 +145,14 @@ class ModifierContext:
                 any(not isinstance(name, str) or not _ID.fullmatch(name)
                     or type(value) is not bool for name, value in self.facts)):
             raise ModifierError("Untrusted or ambiguous environment facts")
+        if (type(self.baseline_modifiers) is not tuple
+                or any(type(item) is not tuple or len(item) != 3
+                       or item[0] not in ("MELEE_TO_HIT","MELEE_DAMAGE")
+                       or type(item[1]) is not int
+                       or not isinstance(item[2],str) or not item[2]
+                       for item in self.baseline_modifiers)
+                or len({x[0] for x in self.baseline_modifiers}) != len(self.baseline_modifiers)):
+            raise ModifierError("Invalid independently applied baseline modifiers")
         if (type(self.actor_roles) is not tuple or
                 len({name for name, _ in self.actor_roles}) != len(self.actor_roles)
                 or any(not isinstance(n, str) or not _ID.fullmatch(n)
@@ -317,6 +327,9 @@ class ModelModifierAgent(Braider):
             "round_index":context.round_index,
             "scene_narrative":context.scene_narrative,
             "action_narrative":context.action_narrative,
+            "already_applied_deterministic_modifiers": [
+                {"operation":op,"amount":amount,"source_id":source}
+                for op,amount,source in context.baseline_modifiers],
             "combat_rule_bundles":[{
                 "source_id":b.source_id,
                 "source_version":b.source_version,
