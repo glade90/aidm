@@ -108,8 +108,10 @@ def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
         blockers.append("SOURCE_IDENTITY_MISMATCH")
     if not scenario.ready:
         blockers.append("SCENARIO_OR_CASES_NOT_READY")
-    if {c.case_code for c in scenario.cases} != {
-        f"{candidate.source_id}-{suffix}" for suffix in ("SRC", "HANDOFF", "ROUND")
+    if {(c.case_code, c.phase, c.sequence) for c in scenario.cases} != {
+        (f"{candidate.source_id}-SRC", "ENCOUNTER", 1),
+        (f"{candidate.source_id}-HANDOFF", "COMBAT_HANDOFF", 2),
+        (f"{candidate.source_id}-ROUND", "COMBAT", 3),
     }:
         blockers.append("NORMALIZED_CASE_SET_MISMATCH")
     roster = json.loads(scenario.monster_roster_json)
@@ -131,6 +133,13 @@ def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
            or (review is not None and a["species_record_date"] != review.record_date)
            for a in roster):
         blockers.append("SPECIES_VERSION_UNPINNED_OR_STALE")
+    count = json.loads(scenario.count_roll_json) if scenario.count_roll_json else None
+    if (not isinstance(count, dict)
+            or count.get("b1_count_min") != candidate.count_min
+            or count.get("b1_count_max") != candidate.count_max
+            or count.get("test_selection") != candidate.count_max
+            or count.get("selection_policy") != "OWNER_APPROVED_MAXIMUM_TEST_COUNT_NOT_MANDATORY_MODULE_STOCKING"):
+        blockers.append("TEST_COUNT_SELECTION_UNAPPROVED")
     scene = json.loads(scenario.scene_facts_json)
     if (scene.get("b1_source_id") != candidate.source_id
             or scene.get("module_page") != candidate.source_page
@@ -139,6 +148,7 @@ def _row_blockers(candidate: B1Candidate, scenario: TestScenarioDefinition,
             or scene.get("initial_hostility") != "HOSTILE"
             or scene.get("surprise") != "NONE"
             or scene.get("geometry") != "STATIONARY_MELEE"
+            or scene.get("equipment") != "REVIEWED"
             or scene.get("approved_for_test_bootstrap") is not True
             or scene.get("bon_source_approved") is not True
             or scene.get("verified_mechanics") is not True):
@@ -211,9 +221,12 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             raise NotPlayable("B1 source override needs explicit implementation")
         definition = prepare_prototype_encounter(
             handoff, authored_template=review.template, mechanics_supported=review.mechanics_supported)
-        # Every selected creature must actually be available to the player.
-        if any(not a.publicly_visible or a.special_action_refs or a.status_tags
-               for f in definition.opposing_forces for a in f.side.members):
+        # This authored first slice is fully visible stationary melee.
+        foes = tuple(a for f in definition.opposing_forces for a in f.side.members)
+        if (any(not a.publicly_visible or a.special_action_refs or a.status_tags for a in foes)
+                or any(a.status_tags or a.special_action_refs for a in definition.party.members)
+                or any(definition.battleground.melee(a.encounter_actor_id, b.encounter_actor_id) is not True
+                       for a in definition.party.members for b in foes)):
             raise NotPlayable("Unimplemented scene or special actor state")
         dice = prepare_dice(definition, review.profile, require_all_ac=True)
         fixture = ReviewedB1Battle(
