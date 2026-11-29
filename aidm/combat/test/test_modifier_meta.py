@@ -72,6 +72,12 @@ def test_meta_to_combat_session_to_source_model_to_real_dice_remains_player_safe
     with TestClient(app) as client:
         current=start(client)["combat"]
         result=act(client,current,"HOLD",action_id="modifier-start")
+        assert result["status"] == "NEEDS_PLAYER_INPUT"
+        # The owner-authored 3v3 has TWO human decision slots, Alho and
+        # Sho-Rembo. After Alho holds, Evro acts, then Sho must decide
+        # before ANY Orc gets its turn. Never silently inject a human HOLD.
+        assert result["combat"]["next_decision"]["actor_id"]=="sho-rembo"
+        result=act(client,result["combat"],"HOLD",action_id="modifier-sho")
         assert result["status"] in ("NEEDS_PLAYER_INPUT","COMPLETED","NEEDS_RULING")
         active=service._sessions["s1"].engine
         orc_resolved=[e for e in active.journal() if
