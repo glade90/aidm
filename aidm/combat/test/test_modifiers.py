@@ -125,7 +125,7 @@ def test_ordinary_leader_damage_is_not_a_hit_modifier_and_chief_exclusive():
                    "has +1 damage on successful weapon hits",
                    "MELEE_DAMAGE",1,[],group="role-damage"),
             effect(chief.bundles[0].source_id,
-                   "adds +2 weapon damage, NOT an additional ordinary leader +1",
+                   "adds +2 weapon damage",
                    "MELEE_DAMAGE",2,["ROLE_CHIEFTAIN"],group="role-damage")))
 
 
