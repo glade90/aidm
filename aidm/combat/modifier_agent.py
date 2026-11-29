@@ -9,7 +9,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Callable
 
-from .modifiers import ModifierContext, ModifierDecision, ModifierError, ModifierPolicy
+from .modifiers import (ModelModifierAgent, ModifierContext, ModifierDecision,
+                        ModifierError, ModifierPolicy, ModifierRetriesExhausted)
 
 if TYPE_CHECKING:
     from .engine import CombatCommand, CombatEngine
@@ -53,7 +54,17 @@ class CombatAgentModifierResolver:
                 except Exception:
                     raise ModifierError("Baseline ability modifier source unavailable") from None
                 ctx=replace(ctx,baseline_modifiers=already)
-            result=self._policy.interpret(ctx)
+            try:
+                if isinstance(self._policy,ModelModifierAgent):
+                    # LLM retries belong to the specialist. Only safe warning
+                    # metadata is sent to the private Engine journal.
+                    result=self._policy.interpret(
+                        ctx,on_failed_attempt=engine.record_modifier_attempt_warning)
+                else:
+                    result=self._policy.interpret(ctx)
+            except ModifierRetriesExhausted as exc:
+                engine.pause_modifier_interpretation(ctx,exc.attempts)
+                raise
             if (not isinstance(result, ModifierDecision)
                     or result.context != ctx
                     or result.status == "NEEDS_RULING"):
