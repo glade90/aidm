@@ -822,7 +822,7 @@ def test_missing_flail_overlay_requires_ruling_without_roll():
         assert sources[0].cursor == 2
 
 
-def test_due_morale_blocks_truthfully_when_unimplemented():
+def test_enabled_morale_does_not_fabricate_group_death_on_zero_hp():
     app, service, sources = make_app(rule_profile=RuleProfile(
         house_rule_overlays=("HR-WEAPON-FLAIL-001",),
         fixture_loadout_confirmed=True, morale_enabled=True,
@@ -830,12 +830,10 @@ def test_due_morale_blocks_truthfully_when_unimplemented():
     with TestClient(app) as client:
         initial = start(client)["combat"]
         after = act(client, initial, "HOLD", action_id="morale-due")
-        assert after["status"] == "NEEDS_RULING"
-        assert after["error"]["code"] == "UNSUPPORTED_RULE"
+        assert after["status"] == "NEEDS_PLAYER_INPUT"
         events = service._sessions["s1"].engine.journal()
-        assert any(e.kind == "MORALE_TRIGGER" and
-                   e.details.get("status") == "BLOCKED_UNIMPLEMENTED" for e in events)
-        assert sources[0].cursor == 4  # No secret 2d6 morale invented.
+        assert not any(e.kind == "MORALE_CHECK" for e in events)
+        assert sources[0].cursor == 4  # Only initiative and Evro's melee dice.
 
 
 def test_unsupported_nonattack_action_is_explicit_ruling():
