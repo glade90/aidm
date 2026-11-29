@@ -639,3 +639,119 @@ def test_invalid_command_identifier_types_fail_safe_before_membership_check():
     with pytest.raises(CombatError,match="Invalid expected state version"):
         e.submit(bad)
     assert src.cursor==2 and e.version==0
+
+
+def test_morale_single_creature_first_damage_escapes_without_hp_or_chase_side_effect():
+    from aidm.combat.state import BattlegroundDefinition
+    d=scene()
+    foe=d.opposing_forces[0]
+    only=foe.side.members[0]
+    side=replace(foe.side,members=(only,))
+    singleton=replace(foe.groups[0],member_actor_ids=("orc-01",))
+    bg=replace(d.battleground,
+        initial_placements=tuple(p for p in d.battleground.initial_placements
+                                 if p.actor_id not in ("orc-02","orc-03")),
+        melee_relations=tuple(r for r in d.battleground.melee_relations
+                              if r.actor_a not in ("orc-02","orc-03")
+                              and r.actor_b not in ("orc-02","orc-03")))
+    d=replace(d,opposing_forces=(replace(foe,side=side,groups=(singleton,)),),
+              battleground=bg)
+    profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                        fixture_loadout_confirmed=True,morale_enabled=True)
+    e,src=make_engine([6,3,18,1,6,6],definition=d,profile=profile)
+    act(e,"ATTACK_MELEE","orc-01")
+    rolls=events(e,"MORALE_CHECK")
+    assert len(rolls)==1 and rolls[0].details["trigger_id"]=="FIRST_DAMAGE"
+    assert rolls[0].details["raw_total"]==12 and not rolls[0].details["passed"]
+    assert e.snapshot()["hp"]["orc-01"]==5
+    assert e.outcome=="PARTY_VICTORY" and src.cursor==6
+    assert [x.kind for x in e.journal() if x.kind in ("WITHDRAWAL_INTENT","ESCAPED")]==[
+        "WITHDRAWAL_INTENT","ESCAPED"]
+
+
+def test_morale_score_two_will_not_fight_before_initiative_and_twelve_never_checks():
+    d=scene()
+    foe=d.opposing_forces[0]
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,morale_enabled=True)
+    d2=replace(d,opposing_forces=(replace(foe,groups=(replace(
+        foe.groups[0],morale_rating=2),)),))
+    e,s=make_engine([],definition=d2,profile=p)
+    assert e.next_decision() is None and e.outcome=="PARTY_VICTORY"
+    assert len(events(e,"MORALE_NO_FIGHT"))==1 and s.cursor==0
+    assert set(e.snapshot()["morale_escaped_actor_ids"])=={"orc-01","orc-02","orc-03"}
+
+    d12=replace(d,opposing_forces=(replace(foe,groups=(replace(
+        foe.groups[0],morale_rating=12),)),))
+    foe12=d12.opposing_forces[0]
+    members=(replace(foe12.side.members[0],hp_current=1),
+             replace(foe12.side.members[1],hp_current=1),
+             foe12.side.members[2])
+    d12=replace(d12,opposing_forces=(replace(foe12,side=replace(
+        foe12.side,members=members)),))
+    e2,s2=make_engine([6,3,18,4,12,1],definition=d12,profile=p)
+    act(e2,"ATTACK_MELEE","orc-01")
+    act(e2,"ATTACK_MELEE","orc-02")
+    assert len(events(e2,"MORALE_AUTO_STEADFAST"))==1
+    assert not events(e2,"MORALE_CHECK") and s2.cursor==6
+
+
+def test_verified_asleep_condition_ledger_triggers_half_group_with_no_fake_death():
+    from aidm.combat.conditions import (
+        ApplyCondition, ConditionCommand, ConditionEventAuthority,
+        ConditionStateService, EncounterActorIndex,
+    )
+    d=scene();foe=d.opposing_forces[0]
+    first=replace(foe.side.members[0],hp_current=1)
+    d=replace(d,opposing_forces=(replace(foe,side=replace(
+        foe.side,members=(first,*foe.side.members[1:]))),))
+    authority=ConditionEventAuthority()
+    ledger=ConditionStateService(EncounterActorIndex(d.members),authority,clock_id="morale-clock")
+    profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                        fixture_loadout_confirmed=True,morale_enabled=True)
+    surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT",
+                            "verified-surprise",profile.profile_id)
+    source=FixedRollSource([6,3,18,4,6,6])
+    e=CombatEngine(d,surprise=surprise,roller=DiceRoller(source),
+                   dice=canonical_dice_kit(d),profile=profile,
+                   session_id="sleep-test",condition_state=ledger)
+    act(e,"ATTACK_MELEE","orc-01")
+    assert not events(e,"MORALE_CHECK") # HP zero does not prove first actual death.
+    before=e.snapshot()
+    with pytest.raises(CombatError):
+        e.reconcile_verified_morale_conditions("forged-sleep")
+    assert e.snapshot()==before and source.cursor==4
+    request=ApplyCondition(
+        ConditionCommand("sleep-action","verified-sleep","orc-02",0,"sleep-correlation",
+                         authority.verified("verified-sleep","orc-02","APPLY","mentzer.basic")),
+        "sleep-instance","ASLEEP",None,"mentzer.basic","sleep.source.rule",
+        applied_at_game_seconds=0,expiry_at_game_seconds=None)
+    ledger.apply(request)
+    e.reconcile_verified_morale_conditions("verified-sleep")
+    checks=events(e,"MORALE_CHECK")
+    assert len(checks)==1 and checks[0].details["trigger_id"]=="HALF_GROUP_UNAVAILABLE"
+    assert checks[0].details["raw_total"]==12 and source.cursor==6
+    assert events(e,"ESCAPED") and e.next_decision() is None
+    assert e.outcome=="PARTY_VICTORY"
+
+
+def test_tied_initiative_defers_morale_until_single_aggregate_hp_commit():
+    d=scene();foe=d.opposing_forces[0]
+    members=(replace(foe.side.members[0],hp_current=1),
+             replace(foe.side.members[1],hp_current=1),
+             foe.side.members[2])
+    d=replace(d,opposing_forces=(replace(foe,side=replace(
+        foe.side,members=members)),))
+    p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                  fixture_loadout_confirmed=True,morale_enabled=True)
+    e,src=make_engine([6,6,18,4,12,1,6,6],definition=d,profile=p)
+    act(e,"ATTACK_MELEE","orc-01")
+    act(e,"ATTACK_MELEE","orc-02")
+    assert not events(e,"MORALE_CHECK") and e.snapshot()["hp"]["orc-01"]==1
+    for _ in range(4):
+        act(e)  # Sho plus three orcs hold; everybody acts in tied initiative.
+    assert not events(e,"MORALE_CHECK") # final HOLD only staged
+    assert e.next_decision() is None
+    assert len(events(e,"SIMULTANEOUS_EXCHANGE_COMMITTED"))==1
+    assert len(events(e,"MORALE_CHECK"))==1
+    assert len(events(e,"ESCAPED"))==1
+    assert e.outcome=="PARTY_VICTORY" and src.cursor==8
