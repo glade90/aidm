@@ -183,7 +183,11 @@ try {
 }
 catch {
     # Never dump credentials, ODBC errors or user-specific filesystem paths.
-    if ($_.Exception.Message -cmatch '^BLOCKED: [A-Z0-9_]+
+    if ($_.Exception.Message -cmatch '^BLOCKED: [A-Z0-9_]+$') {
+        Write-Output $_.Exception.Message
+    } else {
+        Write-Output 'BLOCKED: setup, task execution or reader proof failed.'
+    }
     exit 3
 }
 finally {
@@ -196,20 +200,6 @@ finally {
                 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
             }
         }
-        catch { Write-Output 'WARNING: MANUAL_TASK_CLEANUP_REQUIRED' }
-    }
-    # Deliberately do not delete legacy AIDM-Reader-Probe without owner review.
-}
-) {
-        Write-Output $_.Exception.Message
-    } else {
-        Write-Output 'BLOCKED: setup, task execution or reader proof failed.'
-    }
-    exit 3
-}
-finally {
-    if ($TaskCreated) {
-        try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop }
         catch { Write-Output 'WARNING: MANUAL_TASK_CLEANUP_REQUIRED' }
     }
     # Deliberately do not delete legacy AIDM-Reader-Probe without owner review.
