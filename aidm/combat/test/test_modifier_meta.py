@@ -5,6 +5,8 @@ UAT must run an independent genuine configured Responses model.
 """
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 import json
 from fastapi.testclient import TestClient
 
@@ -43,7 +45,7 @@ class ScriptedModelOutput:
 
 def test_meta_to_combat_session_to_source_model_to_real_dice_remains_player_safe():
     model=ScriptedModelOutput()
-    agent=ModelModifierAgent(runtime=model,
+    agent=LegacyFixtureModifierAgent(runtime=model,
                             model_target=ModelTarget("fake","synthetic"))
     def ctx(command,engine):
         is_orc=command.actor_id.startswith("orc-")

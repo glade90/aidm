@@ -598,10 +598,9 @@ class CombatSessionService:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
-        modifier_paused = (
-            engine.status() is CombatStatus.NEEDS_RULING
-            and bool(engine._blocked_reason)
-            and engine._blocked_reason.startswith("Modifier LLM retries exhausted"))
+        exhausted_attempts = snap["modifier_pause_attempts"]
+        modifier_paused = (engine.status() is CombatStatus.NEEDS_RULING
+                           and exhausted_attempts is not None)
         phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
                  "MELEE" if pending else
                  "TERMINAL" if engine.outcome else snap["status"])
@@ -663,7 +662,8 @@ class CombatSessionService:
             error_code = ErrorCode.UNSUPPORTED_RULE
         if modifier_paused:
             summary = (
-                "Combat PAUSED: the modifier LLM failed 10 attempts. "
+                f"Combat PAUSED: the modifier LLM failed {exhausted_attempts} "
+                f"{'attempt' if exhausted_attempts == 1 else 'attempts'}. "
                 "No attack was resolved. Inspect the private diagnostic "
                 "warnings before a human authorises further play.")
             status = ResultStatus.NEEDS_RULING

@@ -5,6 +5,8 @@ reasoning. BON must run an independent provider-backed case before UAT PASS.
 """
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import json
 import pytest
@@ -66,7 +68,7 @@ def response(*effects,status="APPLY",reason="The authored conditional rule appli
 
 def interpreted(context, text):
     runtime=FakeModelRuntime(text)
-    agent=ModelModifierAgent(runtime=runtime,
+    agent=LegacyFixtureModifierAgent(runtime=runtime,
                             model_target=ModelTarget("fake-provider","synthetic"))
     result=agent.interpret(context)
     return result,runtime
@@ -216,7 +218,7 @@ def test_sourcechecked_only_test_mode_and_invalid_facts_are_rejected():
 
 def test_missing_model_returns_safe_non_commit_error():
     runtime=FakeModelRuntime(fail=True)
-    agent=ModelModifierAgent(runtime=runtime,
+    agent=LegacyFixtureModifierAgent(runtime=runtime,
                             model_target=ModelTarget("fake-provider","synthetic"))
     with pytest.raises(ModifierError,match="exhausted"):
         agent.interpret(ctx())
@@ -237,12 +239,21 @@ def test_existing_responses_transport_is_reused_without_second_model_client():
             {"type":"output_text","text":model_reply}]}]}
     approved=OpenAIResponsesPolicy(
         api_key="INJECTED_TEST_SECRET",model="gpt-4.1-mini",transport=transport)
+    payload = json.loads(model_reply)
+    sid = context.bundles[0].source_id
+    payload["review"] = [
+        [sid,"MELEE_TO_HIT",payload["effects"][0]["source_excerpt"],"APPLY",0,"Daylight is verified."],
+        [sid,"MELEE_DAMAGE","has +1 damage on successful weapon hits","EXCLUDED",None,"Ordinary member, not assigned leader."],
+        [sid,"MELEE_DAMAGE","adds +2 weapon damage","EXCLUDED",None,"Not the tribal chieftain."],
+        [sid,"ATTACK_BAND","attacks on the 4-HD hit table","EXCLUDED",None,"Not the tribal chieftain."],
+    ]
+    model_reply = json.dumps(payload)
     interpreter=ModelModifierAgent.from_live_policy(approved)
     d=interpreter.interpret(context)
     assert d.total("MELEE_TO_HIT")==-1
     assert len(sent)==1 and sent[0][0]["store"] is False
     assert sent[0][0]["model"]=="gpt-4.1-mini"
-    assert sent[0][0]["max_output_tokens"]==700
+    assert sent[0][0]["max_output_tokens"]==1200
     task=json.loads(sent[0][0]["input"])
     assert "EVALUATE_MODIFIERS" in task["task"]["task"]
     assert context.bundles[0].combat_guidance in task["trusted_context"]

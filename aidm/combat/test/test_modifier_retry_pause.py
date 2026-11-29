@@ -6,6 +6,8 @@ wiring without invoking an external model or consuming false combat dice.
 """
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import logging
 
@@ -31,7 +33,7 @@ from aidm.web.app import create_chat_app
 
 def _model(*responses):
     runtime=SequencedModel(*responses)
-    return ModelModifierAgent(
+    return LegacyFixtureModifierAgent(
         runtime=runtime,model_target=ModelTarget("fake","scripted")),runtime
 
 
@@ -194,6 +196,8 @@ def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt(lim
         assert combat["next_decision"] is None
         assert combat["awaiting_player"] is False
         assert "PAUSED" in reply["message"].upper() or "PAUSED" in str(reply)
+        expected = f"failed {limit} {'attempt' if limit == 1 else 'attempts'}."
+        assert expected in reply["message"]
         e=service._sessions["s1"].engine
         warnings=[x for x in e.journal() if
                   x.kind=="MODIFIER_LLM_ATTEMPT_WARNING"]
@@ -205,5 +209,7 @@ def test_meta_gateway_reports_paused_investigation_not_another_combat_prompt(lim
         blocked=act(client,initial["combat"],"attack orc 1",
                     action_id="pause-next-attempt")
         assert blocked["status"] in ("BLOCKED","NEEDS_RULING")
+        assert expected in blocked["message"]
+        assert e.snapshot()["modifier_pause_attempts"] == limit
         assert len(runtime.calls)==limit
         assert sources[0].cursor==2

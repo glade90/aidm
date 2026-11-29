@@ -7,6 +7,8 @@ scripts; no live local SQL call is asserted.
 """
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import json
 import pytest
@@ -75,7 +77,7 @@ def test_mock_precombat_encounter_passes_unmodified_full_narratives_to_model():
     assert context.bundles[0].combat_guidance==ORC_GUIDANCE
     assert "ordinary member" in context.bundles[0].general_description
     model=FakeModelRuntime('{"status":"NO_MODIFIER","reason":"No roll here.","effects":[]}')
-    interpreter=ModelModifierAgent(runtime=model,
+    interpreter=LegacyFixtureModifierAgent(runtime=model,
                                    model_target=ModelTarget("fake","scripted"))
     interpreter.interpret(context)
     task=json.loads(model.calls[0]["approved_context"][ContextItem.TASK_CONTEXT])
@@ -109,7 +111,7 @@ def test_actual_legal_melee_uses_narrative_model_no_named_sunlight_predicate():
         }],
     })
     runtime=FakeModelRuntime(reply)
-    agent=ModelModifierAgent(runtime=runtime,model_target=ModelTarget("fake","scripted"))
+    agent=LegacyFixtureModifierAgent(runtime=runtime,model_target=ModelTarget("fake","scripted"))
     e=CombatEngine(d,surprise=SurpriseResult(
         SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","mock-source",p.profile_id),
         roller=DiceRoller(source),dice=canonical_dice_kit(d),profile=p,

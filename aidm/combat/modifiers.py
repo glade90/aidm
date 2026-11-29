@@ -58,7 +58,7 @@ TRUST BOUNDARY:
 RETURN CONTRACT (EXACTLY ONE JSON OBJECT, no markdown, commentary or fences):
 {"status":"APPLY|NO_MODIFIER|NEEDS_RULING",
  "reason":"short source-grounded explanation",
- "effects":[{"operation":"MELEE_TO_HIT|MELEE_DAMAGE|ATTACK_BAND|MORALE_SCORE",
+ "review":[],"effects":[{"operation":"MELEE_TO_HIT|MELEE_DAMAGE|ATTACK_BAND|MORALE_SCORE",
  "amount":0,"source_id":"exact source_id",
  "source_excerpt":"literal contiguous quote from that source",
  "fact_keys":[],"exclusive_group":"stable-safe-id",
@@ -66,8 +66,37 @@ RETURN CONTRACT (EXACTLY ONE JSON OBJECT, no markdown, commentary or fences):
  "effect_id":"","expires_round":null}]}
 The two | separators in the display above describe ALTERNATIVE enum values;
 emit ONE exact value, never the pipe-delimited text. All field names are exact.
-Only status,reason,effects at the top level. APPLY requires 1-8 effects.
+Only status,reason,effects,review at the top level. APPLY requires 1-8 effects.
 NO_MODIFIER and NEEDS_RULING require effects:[]; NEVER append guessed effects.
+
+MANDATORY SEMANTIC REVIEW (before constructing effects):
+1. Read every field of EVERY supplied bundle, start to finish. Inventory each
+   mechanical clause separately; do not stop after finding the first effect.
+2. For EVERY source and EVERY allowed operation, record one or more review
+   rows. Specifically evaluate Hit and Damage independently: a rule saying
+   it does not change damage restricts THAT rule only, not a separate clause.
+   Evaluate actor identity/role, equipment, target, scene, and prerequisites.
+3. Each review row is a compact JSON array in this exact order:
+   [source_id, operation, source_excerpt, disposition, effect_index, reason]
+   disposition is APPLY, EXCLUDED, ALTERNATIVE, BASELINE or NO_RULE.
+   APPLY: exact literal excerpt and zero-based index of its matching effect.
+   EXCLUDED: literal excerpt and null index; explain unmet condition.
+   ALTERNATIVE: literal excerpt and index of the selected competing effect
+   of the same operation; explain why this alternative does not stack.
+   BASELINE: literal excerpt and null index; explain the already-applied
+   deterministic source. NO_RULE: null excerpt and null index; only when
+   no clause for this operation exists anywhere in that source.
+   Reasons are concise (1-160 chars), grounded in actual supplied evidence.
+   If prerequisites or rule meaning cannot be resolved, use NEEDS_RULING
+   with effects:[] and review:[]; do not hide uncertainty as EXCLUDED.
+4. After the inventory, construct effects for ALL APPLY rows. Re-read the
+   complete source again and independently check each operation against the
+   inventory; verify every APPLY has exactly one matching effect and no
+   excluded rule is emitted. NO_MODIFIER requires a complete review with
+   no APPLY rows. Do not let examples replace the actual supplied rules.
+   Multiple independent modifiers may coexist, including distinct clauses
+   for the same signed operation; do not stack overlapping quotations or
+   mutually exclusive groups. An absolute replacement is unique per operation.
 
 OPERATION SEMANTICS:
 - MELEE_TO_HIT: signed INCREMENT applied to the d20 attack roll (+1 or -1).
@@ -107,7 +136,7 @@ LIFETIME IS STRICT:
   instance across decisions; never add event IDs or round indices to it.
   Different independent effects get distinct exclusive_group identifiers;
   mutually exclusive alternatives (e.g. two variants of one role) share one
-  exclusive_group. Do not stack the same source and operation twice.
+  exclusive_group. Do not duplicate the same source clause and operation.
 - MORALE_SCORE and ATTACK_BAND use ACTION, effect_id:"", expires_round:null.
 
 EXACT MODEL EXAMPLES (fictional, NOT species rules):
@@ -133,20 +162,26 @@ EXACT MODEL EXAMPLES (fictional, NOT species rules):
        "fact_keys":[],"exclusive_group":"enchantment-damage",
        "scope":"ROUND","effect_id":"enchant-damage-instance",
        "expires_round":null}]}
-These examples are SCHEMA illustrations. Copy real source_id and real excerpt
+These are EFFECT illustrations, not full replies: the required review array
+must also be populated for every source and allowed operation. Copy real source_id and real excerpt
 from trusted input; never copy example source IDs or facts into a real reply.
 
 Before sending, check ALL of these mechanically: each operation legal for the
 event, value is the correct signed INCREMENT or absolute SET, literal source
 quote and exact ID, fact_keys only supplied true keys, scope compatible with
 effect_id/expires_round, independent bonuses not swallowed by baseline,
-no repeated/stacked effects. If a required rule fact or source is missing,
-reply NEEDS_RULING with effects:[] rather than inventing mechanics.
+no repeated/stacked effects; every review APPLY row matches one effect, and
+all source/operation pairs are reviewed. If a required rule fact or source is missing,
+reply NEEDS_RULING with effects:[] and review:[] rather than inventing mechanics.
 """
 
 
 class ModifierError(ValueError):
     """Fail-closed rules-adjudication error; no dice or HP should be consumed."""
+
+
+class ModifierReviewError(ModifierError):
+    """The model inventory and executable effects do not reconcile."""
 
 
 class ModifierRetriesExhausted(ModifierError):
@@ -299,6 +334,7 @@ class ModifierDecision:
     status: str
     reason: str
     effects: tuple[ModifierContribution, ...]
+    review: tuple[tuple[str, str, str | None, str, int | None, str], ...] = ()
 
     def total(self, operation: str) -> int:
         return sum(x.amount for x in self.effects if x.operation == operation)
@@ -308,12 +344,76 @@ class ModifierPolicy(Protocol):
     def interpret(self, context: ModifierContext) -> ModifierDecision: ...
 
 
-def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
+def _review_rows(rows: Any, decision: ModifierDecision) -> ModifierDecision:
+    """Validate declared semantic coverage, not natural-language truth."""
+    ctx = decision.context
+    if decision.status == "NEEDS_RULING":
+        if rows != []:
+            raise ModifierReviewError("Ruling response must have an empty review")
+        return decision
+    if type(rows) is not list or not 1 <= len(rows) <= 48:
+        raise ModifierReviewError("Missing or oversized semantic rule review")
+    sources = {b.source_id: b for b in ctx.bundles}
+    ops = _OPERATIONS_BY_EVENT[ctx.event_kind]
+    required = {(sid, op) for sid in sources for op in ops}
+    covered: set[tuple[str, str]] = set()
+    no_rule: set[tuple[str, str]] = set()
+    clauses: set[tuple[str, str, str | None]] = set()
+    applied: set[int] = set()
+    result = []
+    for row in rows:
+        if type(row) is not list or len(row) != 6:
+            raise ModifierReviewError("Malformed semantic review row")
+        sid, op, quote, disposition, index, reason = row
+        if (type(sid) is not str or sid not in sources or type(op) is not str
+                or op not in ops or disposition not in
+                ("APPLY","EXCLUDED","ALTERNATIVE","BASELINE","NO_RULE")
+                or type(reason) is not str or not reason.strip() or len(reason) > 160):
+            raise ModifierReviewError("Invalid semantic review source or operation")
+        pair = (sid, op)
+        if disposition == "NO_RULE":
+            if quote is not None or index is not None or pair in covered:
+                raise ModifierReviewError("Conflicting no-rule review")
+            no_rule.add(pair)
+        elif (type(quote) is not str or not 12 <= len(quote) <= 500
+                or quote not in sources[sid].narrative or pair in no_rule):
+            raise ModifierReviewError("Review clause lacks literal source evidence")
+        if (sid,op,quote) in clauses:
+            raise ModifierReviewError("Duplicate semantic review clause")
+        clauses.add((sid,op,quote))
+        covered.add(pair)
+        if disposition in ("APPLY","ALTERNATIVE"):
+            if type(index) is not int or not 0 <= index < len(decision.effects):
+                raise ModifierReviewError("Applicable or competing rule missing its effect")
+            effect = decision.effects[index]
+            if effect.operation != op:
+                raise ModifierReviewError("Semantic review operation differs from effect")
+            if disposition == "APPLY":
+                if (index in applied or effect.source_id != sid
+                        or effect.source_excerpt != quote):
+                    raise ModifierReviewError("Applicable review does not match effect")
+                applied.add(index)
+            elif effect.source_id == sid and effect.source_excerpt == quote:
+                raise ModifierReviewError("Alternative cannot be its own selected effect")
+        elif index is not None:
+            raise ModifierReviewError("Excluded rule must not reference an effect")
+        if disposition == "BASELINE" and not any(
+                baseline[0] == op for baseline in ctx.baseline_modifiers):
+            raise ModifierReviewError("No deterministic baseline for excluded rule")
+        result.append(tuple(row))
+    if covered != required or applied != set(range(len(decision.effects))):
+        raise ModifierReviewError("Incomplete source/operation review or unmatched effects")
+    return ModifierDecision(ctx,decision.status,decision.reason,decision.effects,tuple(result))
+
+
+def _parse_model_decision(raw: str, ctx: ModifierContext, *,
+                          require_review: bool = False) -> ModifierDecision:
     try:
         obj = json.loads(raw)
     except (ValueError, TypeError) as exc:
         raise ModifierError("Invalid model modifier proposal") from None
-    if not isinstance(obj, dict) or set(obj) != {"status", "reason", "effects"}:
+    if not isinstance(obj, dict) or set(obj) not in (
+            {"status", "reason", "effects"}, {"status", "reason", "effects", "review"}):
         raise ModifierError("Invalid model modifier contract")
     status, reason, raw_effects = obj["status"], obj["reason"], obj["effects"]
     if (status not in ("APPLY", "NO_MODIFIER", "NEEDS_RULING")
@@ -321,14 +421,19 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
             or type(raw_effects) is not list or len(raw_effects) > 8
             or (status == "APPLY") != bool(raw_effects)):
         raise ModifierError("Incoherent modifier proposal")
-    if status == "NEEDS_RULING":
-        return ModifierDecision(ctx, status, reason, ())
-    if status == "NO_MODIFIER":
-        return ModifierDecision(ctx, status, reason, ())
+    def finish(effects):
+        decision = ModifierDecision(ctx,status,reason,tuple(effects))
+        if "review" in obj:
+            return _review_rows(obj["review"],decision)
+        if require_review:
+            raise ModifierReviewError("Mandatory semantic review missing")
+        return decision
+    if status in ("NEEDS_RULING","NO_MODIFIER"):
+        return finish(())
     allowed = {bundle.source_id: bundle for bundle in ctx.bundles}
     approved_facts = {key for key, true in ctx.facts if true}
     contributions: list[ModifierContribution] = []
-    seen_sources: set[tuple[str, str]] = set()
+    seen_sources: dict[tuple[str, str], list[tuple[int,int]]] = {}
     seen_exclusive: set[tuple[str, str]] = set()
     for raw_item in raw_effects:
         if (not isinstance(raw_item, dict)
@@ -371,14 +476,20 @@ def _parse_model_decision(raw: str, ctx: ModifierContext) -> ModifierDecision:
                 or len(fact_keys) != len(set(fact_keys))
                 or type(exclusive) is not str or not _ID.fullmatch(exclusive)):
             raise ModifierError("Modifier lacks valid signed source/condition proof")
-        if (sid,op) in seen_sources or (op,exclusive) in seen_exclusive:
+        start = allowed[sid].narrative.index(quote)
+        end = start + len(quote)
+        spans = seen_sources.setdefault((sid,op),[])
+        if ((op,exclusive) in seen_exclusive
+                or any(start < b and a < end for a,b in spans)
+                or (op in ("ATTACK_BAND","MORALE_SCORE") and
+                    any(previous.operation == op for previous in contributions))):
             raise ModifierError("Duplicate or mutually exclusive modifier")
-        seen_sources.add((sid,op))
+        spans.append((start,end))
         seen_exclusive.add((op,exclusive))
         contributions.append(ModifierContribution(
             op,amount,sid,quote,tuple(fact_keys),exclusive,
             scope,effect_id,expires_round))
-    return ModifierDecision(ctx,status,reason,tuple(contributions))
+    return finish(contributions)
 
 
 def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
@@ -398,6 +509,8 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
             for effect in decision.effects
         ],
     }
+    if decision.review:
+        payload["review"] = list(decision.review)
     try:
         result = _parse_model_decision(json.dumps(payload), decision.context)
     except (TypeError, ValueError, AttributeError):
@@ -431,9 +544,12 @@ class ModelModifierAgent(Braider):
         # Typed multi-field modifier proposals need more output space than
         # short intent/narration; only this specialist opts into the budget.
         return cls(runtime=ResponsesBraiderRuntime(
-            policy,max_output_tokens=700,max_text_chars=6000),
+            policy,max_output_tokens=1200,max_text_chars=12000),
                    model_target=ModelTarget("openai",policy.model),
                    max_attempts=max_attempts)
+
+    def _parse_response(self, raw: str, context: ModifierContext) -> ModifierDecision:
+        return _parse_model_decision(raw,context,require_review=True)
 
     def interpret(
             self, context: ModifierContext, *,
@@ -459,8 +575,11 @@ class ModelModifierAgent(Braider):
                 {"operation":op,"amount":amount,"source_id":source}
                 for op,amount,source in context.baseline_modifiers],
             "output_contract":{
-                "schema_revision":"AIDM-DES-001.7.4-LLM-v2",
-                "required_top_level_keys":["status","reason","effects"],
+                "schema_revision":"AIDM-DES-001.7.4-LLM-v3",
+                "required_top_level_keys":["status","reason","effects","review"],
+                "review_row_fields":["source_id","operation","source_excerpt",
+                    "disposition","effect_index","reason"],
+                "review_coverage":"every supplied source x allowed operation; every APPLY maps to one effect",
                 "required_effect_keys":["operation","amount","source_id",
                     "source_excerpt","fact_keys","exclusive_group","scope",
                     "effect_id","expires_round"],
@@ -511,7 +630,7 @@ class ModelModifierAgent(Braider):
                     "validation_error":last_failure_reason,
                     "repair_contract":"Read the SAME authoritative context and output "
                         "one strictly valid source-grounded proposal. Correct schema "
-                        "errors without introducing actor/source/facts. If the "
+                        "or review omissions without introducing actor/source/facts. Re-scan ALL source clauses and both Hit and Damage independently. If the "
                         "prerequisite cannot be established, NEEDS_RULING with "
                         "effects:[]; never guess, skip or silently apply baseline.",
                 }, separators=(",",":"))
@@ -524,14 +643,17 @@ class ModelModifierAgent(Braider):
                 if response.error_code is not None or not isinstance(response.text,str):
                     raise ModifierError("Combat modifier model unavailable")
                 last_response = response.text
-                decision = _parse_model_decision(response.text, context)
+                decision = self._parse_response(response.text, context)
                 if decision.status == "NEEDS_RULING":
                     failure_code = "MODEL_NEEDS_RULING"
                     last_failure_reason = "Source prerequisite needs a ruling"
                 else:
-                    # BOTH APPLY and a valid NO_MODIFIER are structural
-                    # successes. Semantic mistakes still need BON UAT.
+                    # Model-declared completeness and exact effect mapping
+                    # are checked. Semantic truth still needs live UAT.
                     return decision
+            except ModifierReviewError as exc:
+                failure_code = "INCOMPLETE_MODIFIER_REVIEW"
+                last_failure_reason = str(exc)[:180]
             except ModifierError as exc:
                 failure_code = "INVALID_MODIFIER_CONTRACT"
                 last_failure_reason = str(exc)[:180]

@@ -1,6 +1,8 @@
 """DES-001.7.4 — generic sourced modifier scopes for either side of combat."""
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import json
 
@@ -48,7 +50,7 @@ def spec(operation,amount,scope,effect_id="",expires_round=None,
 
 
 def propose(ctx,*effects):
-    agent=ModelModifierAgent(
+    agent=LegacyFixtureModifierAgent(
         runtime=FakeModelRuntime(json.dumps({
             "status":"APPLY" if effects else "NO_MODIFIER",
             "reason":"Interpret the provided source in its current circumstances.",
@@ -60,7 +62,7 @@ def propose(ctx,*effects):
 def test_full_mock_narrative_reaches_model_without_programmed_species_or_light_rules():
     c=context(scene="A windchime rings, while a swimmer holds a lantern.")
     fake=FakeModelRuntime('{"status":"NO_MODIFIER","reason":"No applicable sourced modifier.","effects":[]}')
-    agent=ModelModifierAgent(runtime=fake,model_target=ModelTarget("fake","scripted"))
+    agent=LegacyFixtureModifierAgent(runtime=fake,model_target=ModelTarget("fake","scripted"))
     result=agent.interpret(c)
     task=json.loads(fake.calls[0]["approved_context"][ContextItem.TASK_CONTEXT])
     assert task["combat_rule_bundles"][0]["general_description"]==NARRATIVE

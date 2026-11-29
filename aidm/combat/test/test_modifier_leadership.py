@@ -1,6 +1,8 @@
 """DES-001.7.4 — actual verified ConditionState -> sourced ML change integration."""
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import json
 
@@ -58,7 +60,7 @@ def make_leadership_engine(*,model_results):
         EncounterActorIndex(d.members),authority,clock_id="leader-clock",
         definitions=DEFAULT_CONDITIONS+(ConditionDefinition("DEAD"),))
     policy_runtime=QueuedModel(*model_results)
-    interpreter=ModelModifierAgent(runtime=policy_runtime,
+    interpreter=LegacyFixtureModifierAgent(runtime=policy_runtime,
                                    model_target=ModelTarget("fake","synthetic"))
     def context(command,engine):
         if command.kind=="MORALE_RECHECK":

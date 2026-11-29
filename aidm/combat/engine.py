@@ -202,6 +202,7 @@ class CombatEngine:
         self._processed_ids: set[str] = set()
         self._outcome: str | None = None
         self._blocked_reason: str | None = None
+        self._modifier_pause_attempts: int | None = None
         self._opening = surprise.kind is SurpriseKind.SURPRISING_SIDE
         self._round_started = False
         self._simultaneous = False
@@ -304,6 +305,7 @@ class CombatEngine:
                     or type(max_attempts) is not int
                     or not 1 <= attempt <= max_attempts
                     or error_code not in ("INVALID_MODIFIER_CONTRACT",
+                                          "INCOMPLETE_MODIFIER_REVIEW",
                                           "MODEL_UNAVAILABLE",
                                           "MODEL_RUNTIME_FAILURE",
                                           "MODEL_NEEDS_RULING")):
@@ -344,6 +346,7 @@ class CombatEngine:
                     or last.details.get("attempt") != attempts
                     or last.details.get("max_attempts") != attempts):
                 raise CombatError("Modifier retry limit not exhausted")
+            self._modifier_pause_attempts = attempts
             self._blocked_reason = (
                 f"Modifier LLM retries exhausted after {attempts} attempts; "
                 "manual investigation required")
@@ -368,6 +371,7 @@ class CombatEngine:
                     "simultaneous_exchange_pending": self._simultaneous,
                     "pending_actor": self._pending.actor_id if self._pending else None,
                     "status": self.status().value,
+                    "modifier_pause_attempts": self._modifier_pause_attempts,
                     "rules_profile_ref": self.profile.profile_id,
                     "house_rule_overlays": list(self.profile.house_rule_overlays),
                     "morale_escaped_actor_ids": (
@@ -737,6 +741,11 @@ class CombatEngine:
                             or decision.context != context
                             or decision.status == "NEEDS_RULING"):
                         raise ModifierError("Leadership interpretation requires ruling")
+                    validate_modifier_decision(decision)
+                    if decision.review:
+                        self._append(Phase.MORALE,"MODIFIER_SEMANTIC_REVIEW",
+                                     None,actor_id,{"source_event_id":event_id,
+                                      "review":decision.review,"player_visible":False})
                     if decision.status == "APPLY":
                         effects = decision.effects
                         if (len(effects) != 1
@@ -947,6 +956,7 @@ class CombatEngine:
                     {"source_event_id": command.command_id,
                      "status": modifier_decision.status,
                      "reason": modifier_decision.reason,
+                     "semantic_review": modifier_decision.review,
                      "rules_profile_ref": modifier_decision.context.rules_profile_ref,
                      "state_version": modifier_decision.context.state_version,
                      "fact_snapshot": dict(modifier_decision.context.facts),

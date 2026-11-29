@@ -6,6 +6,8 @@ they do NOT claim to reproduce real model semantic reasoning.
 """
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 import json
 
 import pytest
@@ -66,7 +68,7 @@ def effect(ctx,operation="MELEE_TO_HIT",amount=1,*,quote=None,fact_keys=(),
 
 def interpret(ctx, *replies):
     mock=SequencedModel(*replies)
-    agent=ModelModifierAgent(
+    agent=LegacyFixtureModifierAgent(
         runtime=mock,model_target=ModelTarget("fake","scripted"))
     return mock,agent.interpret(ctx)
 
@@ -90,7 +92,7 @@ def test_uat_01_08_bad_action_identity_and_invented_fact_key_get_one_repair():
     assert contract["allowed_source_ids"]==["Approved.source.test"]
     assert contract["action_effect_id"]==""
     assert contract["action_expires_round"] is None
-    assert contract["schema_revision"]=="AIDM-DES-001.7.4-LLM-v2"
+    assert contract["schema_revision"]=="AIDM-DES-001.7.4-LLM-v3"
     assert "scene_narrative" in original["instructions"]
     assert "fact_keys MUST be []" in original["instructions"]
     assert "effect_id MUST be" in original["instructions"]
@@ -161,7 +163,7 @@ def test_ten_failed_responses_exhaust_budget_without_silent_coercion():
     c=request_context()
     bad=proposal(effect(c,scope="ACTION",effect_id="wrong"))
     mock=SequencedModel(*([bad]*10))
-    agent=ModelModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
+    agent=LegacyFixtureModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
     warnings=[]
     with pytest.raises(ModifierRetriesExhausted) as err:
         agent.interpret(c,on_failed_attempt=lambda ctx,n,total,code:
@@ -179,7 +181,7 @@ def test_repeated_needs_ruling_exhausts_and_requires_human_investigation():
     reply=proposal(status="NEEDS_RULING",
                    reason="Source prerequisite not established.")
     mock=SequencedModel(*([reply]*10))
-    agent=ModelModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
+    agent=LegacyFixtureModifierAgent(runtime=mock,model_target=ModelTarget("fake","scripted"))
     with pytest.raises(ModifierRetriesExhausted):
         agent.interpret(c)
     assert len(mock.calls)==10

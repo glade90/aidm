@@ -1,6 +1,8 @@
 """DES-001.7.4 — source-guided model-to-deterministic melee tool tests."""
 from __future__ import annotations
 
+from aidm.combat.test.modifier_fixture_agent import LegacyFixtureModifierAgent
+
 from dataclasses import replace
 import json
 
@@ -70,7 +72,7 @@ def build(faces, model_text, *, attacker="orc-01", role="ordinary",
                         fixture_loadout_confirmed=True)
     source=FixedRollSource(faces)
     fake=FakeModelRuntime(model_text)
-    agent=ModelModifierAgent(runtime=fake,
+    agent=LegacyFixtureModifierAgent(runtime=fake,
                             model_target=ModelTarget("fake-provider","synthetic"))
     reference=RuleBundle(source_id,"2026-11-21",source_text,
                          (attacker,),"SourceChecked",True)
@@ -213,7 +215,7 @@ def test_missing_interpreter_context_factory_fails_constructor():
     p=RuleProfile()
     surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,
         "ENCOUNTER_AGENT","source-event",p.profile_id)
-    fake=ModelModifierAgent(runtime=FakeModelRuntime("foo"),
+    fake=LegacyFixtureModifierAgent(runtime=FakeModelRuntime("foo"),
                             model_target=ModelTarget("fake-provider","synthetic"))
     with pytest.raises(ModifierError,match="trusted encounter"):
         CombatAgentModifierResolver(fake,context_factory=None)
@@ -250,7 +252,7 @@ def test_daylight_toggle_between_two_orc_attacks_reinterprets_each_action():
         json_model(status="NO_MODIFIER",reason="After nightfall no full daylight."),
     )
     fake=QueueRuntime(*texts)
-    agent=ModelModifierAgent(runtime=fake,
+    agent=LegacyFixtureModifierAgent(runtime=fake,
                             model_target=ModelTarget("fake-provider","synthetic"))
     d=canonical_three_vs_three().encounter
     target=replace(d.party.side.members[0],armor_class_source=9)
@@ -294,7 +296,7 @@ def test_approved_party_side_guidance_is_applied_only_to_actual_party_actor():
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),
                   fixture_loadout_confirmed=True)
     d=canonical_three_vs_three().encounter
-    agent=ModelModifierAgent(
+    agent=LegacyFixtureModifierAgent(
         runtime=FakeModelRuntime(json_model(
             contribution("MELEE_TO_HIT",1,sid,
                          "gains +1 to the Hit roll",
