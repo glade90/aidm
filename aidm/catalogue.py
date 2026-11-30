@@ -32,6 +32,10 @@ _MONSTER_COLS = (
     "D1Feet", "D2Feet", "ZFeet", "SizeBasis", "IllustrationPath", "MapIconPath",
     "NotesMarkdown",
 )
+_HIT_CHART_COLS = (
+    "RecordDate", "RulesetCode", "HitDiceBand", "HitDiceBandLabel",
+    "DefenderAC", "RequiredRoll", "Active", "SourceStatus", "SourceReference",
+)
 _SCENARIO_COLS = (
     "ScenarioCode", "ScenarioName", "RulesetCode", "PrimaryMonsterCode",
     "FixtureRevision", "ScenarioStatus", "ReadyForExecution", "OriginReference",
@@ -141,7 +145,7 @@ def _select(columns: tuple[str, ...], table: str, tail: str) -> str:
 
 
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly SIX fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly SEVEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -165,12 +169,20 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
                       "[ScenarioCode] = ?")] = ("ScenarioCode",)
     contracts[_select(_CASE_COLS, "[Test].[MonsterTestCase]",
                       "[ScenarioCode] = ?")] = ("ScenarioCode",)
-    assert len(contracts) == 6, "Reviewed read-only contract must remain explicit"
+    contracts[_select(_HIT_CHART_COLS, "[Rules].[MonsterHitRoll]",
+                      "[RulesetCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")] = (
+        "RulesetCode", "RecordDate",
+    )
+    assert len(contracts) == 7, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
 # Immutable mapping protects the reviewed query family against later mutation.
 _REVIEWED_SQL_READS = MappingProxyType(_reviewed_read_contracts())
+MONSTER_HIT_CHART_SQL = _select(
+    _HIT_CHART_COLS, "[Rules].[MonsterHitRoll]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'",
+)
 
 
 def _check_reviewed_read(sql: object, parameters: object) -> None:
@@ -221,8 +233,9 @@ class SqlServerReader:
             cursor.execute(sql, *parameters)
             names = tuple(column[0] for column in cursor.description)
             # Fetch limited, not unbounded results (case list capped at 100).
-            rows = cursor.fetchmany(101)
-            if len(rows) > 100 or len(names) != len(set(names)):
+            limit = 224 if sql == MONSTER_HIT_CHART_SQL else 100
+            rows = cursor.fetchmany(limit + 1)
+            if len(rows) > limit or len(names) != len(set(names)):
                 raise CatalogueError("Provider result limit exceeded")
             return [dict(zip(names, row, strict=True)) for row in rows]
         except CatalogueError:
