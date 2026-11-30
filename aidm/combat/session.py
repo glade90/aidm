@@ -30,7 +30,8 @@ from aidm.combat.engine import (
     SurpriseKind, SurpriseResult, canonical_dice_kit,
 )
 from aidm.combat.fixtures import canonical_three_vs_three
-from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
+from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile, PrototypeReferenceProvider
+from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.state import Controller, EncounterDefinition
 from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_result, safe_failure,
@@ -152,6 +153,7 @@ class CombatSessionService:
         intent_policy: IntentPolicy | None = None,
         rule_profile_factory: Callable[[], RuleProfile] | None = None,
         prototype_encounter: EncounterDefinition | None = None,
+        hit_chart: MonsterHitChart | None = None,
         modifier_policy: ModifierPolicy | None = None,
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
@@ -163,6 +165,9 @@ class CombatSessionService:
         if prototype_encounter is not None and not isinstance(prototype_encounter, EncounterDefinition):
             raise ValueError("Invalid preloaded combat encounter")
         self._prototype_encounter = prototype_encounter
+        self._hit_chart = hit_chart if hit_chart is not None else synthetic_hit_chart()
+        if not isinstance(self._hit_chart, MonsterHitChart):
+            raise ValueError("Invalid preloaded monster hit chart")
         if (modifier_policy is None) != (modifier_context_factory is None):
             raise ValueError("Trusted modifier policy and rules-context factory must be configured together")
         self._modifier_resolver = (
@@ -236,6 +241,7 @@ class CombatSessionService:
             definition, surprise=surprise,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
+            provider=PrototypeReferenceProvider(self._hit_chart),
             modifier_required=self._modifier_resolver is not None,
         )
         return _ActiveEncounter(engine, encounter_id, RLock(), set())

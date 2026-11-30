@@ -170,7 +170,7 @@ def test_orc_chieftain_uses_pre_authored_4hd_band_and_exact_plus_two_damage():
     assert result["hit"] is True and result["damage"]==5
     detail=[x.details for x in e.journal() if x.kind=="MELEE_RESOLVED"][-1]
     assert detail["needed_hit"]==7
-    assert detail["hit_table_rule_ref"].endswith("owner.HD4")
+    assert detail["hit_table_rule_ref"] == "BASIC83-MONSTER-HIT:2026-11-29:TEST_ONLY:B04"
     assert detail["modifier_interpretation"]["special_damage"]==2
     assert e.snapshot()["hp"]["orc-01"]==15
     assert dice.cursor==4

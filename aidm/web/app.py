@@ -22,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 
 from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
+from aidm.catalogue import RowReader
+from aidm.hit_chart_repository import load_monster_hit_chart
 from aidm.combat import CombatAgent
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.condition_runtime import CombatConditionRuntime
@@ -49,6 +51,8 @@ def create_chat_app(
     dm_handler: Callable[[InternalRequest], InternalResult] | None = None,
     combat_session_handler: Callable[[InternalRequest], InternalResult] | None = None,
     intent_policy: IntentPolicy | None = None,
+    hit_chart_reader: RowReader | None = None,
+    hit_chart_version: str | None = None,
     condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
@@ -65,6 +69,13 @@ def create_chat_app(
             approved_encounter_context="Approved synthetic combat training encounter",
         )
         combat_handler = combat.handle
+
+    if (hit_chart_reader is None) != (hit_chart_version is None):
+        raise ValueError("Explicit chart reader and version required together")
+    if hit_chart_reader is not None and combat_session_handler is not None:
+        raise ValueError("Configure chart on injected session service instead")
+    hit_chart = (load_monster_hit_chart(hit_chart_reader, record_date=hit_chart_version)
+                 if hit_chart_reader is not None else None)
 
     if combat_session_handler is None:
         if intent_policy is None:
@@ -93,7 +104,7 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
-        service = CombatSessionService(intent_policy=intent_policy,
+        service = CombatSessionService(intent_policy=intent_policy, hit_chart=hit_chart,
                                        condition_runtime_factory=condition_runtime_factory)
         combat_session_handler = service.handle
 
