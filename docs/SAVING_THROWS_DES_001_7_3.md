@@ -4,15 +4,20 @@ Scope: generic source-backed saving throw lookup, signed modifier arithmetic,
 idempotent d20 receipt and a bounded Combat Agent interpretation seam. This is
 a Functional build; BON independent UAT remains mandatory.
 
-## Source and unresolved ruling
+## Source and approved ruling
 
 Owner-held Mentzer 1983 Basic Set: DMRB printed p49 (combined PDF p119)
 saving throw chart; PM printed pp23,36,51 (PDF pp25,38,53) for successful
 threshold comparison, starting values and Wisdom adjustments against spells.
 All explicit class-level bands on DMRB p49 are represented, with no inferred
-higher-level rows. Normal Man Rods/Staves/Spells is unresolved: PM p36 prints
-17, DMRB p49 prints 18. That one lookup raises SaveError before dice; no
-implicit source precedence or house rule. Other Normal Man categories work.
+higher-level rows. Normal Man Rods/Staves/Spells: PM p36 prints 17, DMRB
+p49 prints 18. Owner-approved RI-001 v1.0 (29 Nov 2026) selects 18; owner
+confirmed on 30 Nov that the Dungeon Masters Rulebook takes precedence
+over the Players Manual. The threshold receipt preserves both source
+references and the RI-001-v1.0 interpretation. Raw 17 fails; raw 18 succeeds
+without modifiers. All other saving throw values remain unchanged. The
+table_ref continues to identify the same printed DMRB table; the ruling
+is recorded separately, not as a new mechanic or a new table edition.
 Exact imported SaveAs (e.g. F1, T1, NM) or trusted class-level ref is normalised;
 never infer SaveAs from HD or monster name.
 
@@ -65,8 +70,18 @@ BON should use approved source references and fixed dice, verify current
 actor/circumstance changes, signed positive/negative/zero contributions,
 source/target validation, tool journal, repeated request id, no-save,
 missing/ambiguous profiles, actual combat seam and independent non-combat
-caller; verify exact source-table values and record Normal Man discrepancy
-as blocked pending owner ruling. Genuine provider optional demonstration
+caller; verify exact source-table values including RI-001 and both boundary
+rolls. Genuine provider optional demonstration
 must not be reported from scripted tests. Existing seven functional UAT
 cases remain; U06 actual Charm/Light integration cannot be claimed until
 DES-001.4.2 exists.
+
+## BON remediation — 30 Nov 2026
+
+BON's fresh-process standalone import exposed the eager combat package ->
+engine -> shared saving throw module cycle (U07). The shared module still
+uses the existing raw dice; engine now imports the tool only at composition
+in its constructor. Public exports and the independent BON import order are
+unchanged. Fresh subprocess tests import saving_throws first and combat
+first, execute a real independent fixed-dice request, verify RI-001 and replay,
+and then instantiate the existing combat engine. No new spell functionality.

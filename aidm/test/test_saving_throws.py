@@ -1,5 +1,8 @@
 """Source numeric oracles and deterministic noncombat tool acceptance."""
 from dataclasses import replace
+import subprocess
+import sys
+from pathlib import Path
 import pytest
 from aidm.combat.dice import DiceRoller, Die, FixedRollSource
 from aidm.saving_throws import (
@@ -23,10 +26,33 @@ def test_printed_source_bands(ref,expected):
     assert all(lookup_save(ref,c).table_ref == SAVE_TABLE_REF for c in C)
 
 
-def test_normal_man_conflicting_spell_value_is_not_guessed():
-    assert tuple(lookup_save("Normal Man",c).target for c in tuple(C)[:4]) == (14,15,16,17)
-    with pytest.raises(SaveError,match="needs source ruling"):
-        lookup_save("NM",C.RODS_STAVES_SPELLS)
+def test_normal_man_dmrb_precedence_and_provenance():
+    assert tuple(lookup_save("Normal Man",c).target for c in C) == (14,15,16,17,18)
+    threshold=lookup_save("NM",C.RODS_STAVES_SPELLS)
+    assert threshold.table_ref == SAVE_TABLE_REF
+    assert threshold.interpretation_ref == "RI-001-v1.0"
+    assert threshold.source_conflict_refs == (
+        "Mentzer Basic DMRB p49: 18 (governing)",
+        "Mentzer Basic Players Manual p36: 17 (superseded)")
+    for c in tuple(C)[:4]:
+        assert lookup_save("NM",c).interpretation_ref is None
+    assert lookup_save("F1",C.RODS_STAVES_SPELLS).source_conflict_refs == ()
+
+
+@pytest.mark.parametrize("face,adjust,success",[(17,0,False),(18,0,True),
+                                              (17,1,True),(18,-1,False)])
+def test_normal_man_spell_save_boundary_and_modifiers(face,adjust,success):
+    service,source=tool([face])
+    ctx=replace(context("NM"), guidance=(
+        SaveGuidance("trap.source","Verified magical exposure; save versus spells."),
+        SaveGuidance("fixture.adjustment","Synthetic situational adjustment.")))
+    mods=(SaveModifier(adjust,"fixture.adjustment","Applicable adjustment"),) if adjust else ()
+    req=request(ctx,C.RODS_STAVES_SPELLS,mods)
+    receipt=service.resolve(req)
+    assert receipt.threshold.target==18 and receipt.threshold.interpretation_ref=="RI-001-v1.0"
+    assert receipt.raw_roll.face==face and receipt.modified_total==face+adjust
+    assert receipt.success is success
+    assert service.resolve(req) is receipt and source.cursor==1
 
 
 @pytest.mark.parametrize("ref", [None,"","HD2","F0","F13","C5","MU6","D4","E4","H4","T5","F1 or F2","F-1","F1-1","F+1","F01","F.1.1","HD1","OWNER.SAVEF-1"])
@@ -107,7 +133,7 @@ def test_modifier_amount_validation(amount):
 def test_invalid_table_or_die_no_roll():
     service,source=tool([12])
     with pytest.raises(SaveError):
-        service.resolve(request(context("NM"),C.RODS_STAVES_SPELLS))
+        service.resolve(request(context("F13"),C.RODS_STAVES_SPELLS))
     assert source.cursor==0
     service2,source2=tool([6],Die("bad",6,"red"))
     with pytest.raises(SaveError):
@@ -147,3 +173,38 @@ def test_source_selector_failure_and_invalid_tool():
 def test_context_validation(kwargs):
     with pytest.raises(SaveError):
         replace(context(),**kwargs)
+
+
+# Fresh processes are essential: pytest collection can preload combat.dice
+# and thereby conceal the exact standalone import failure BON reported.
+@pytest.mark.parametrize("first",["shared","combat"])
+def test_public_save_tool_import_order_in_fresh_interpreter(first):
+    prefix = ("from aidm.saving_throws import SavingThrowTool\n" if first == "shared"
+              else "from aidm.combat import CombatEngine\n")
+    script = prefix + """
+from aidm.saving_throws import (
+    SaveActor, SaveCategory, SaveContext, SaveGuidance, SaveRequest,
+    SavingThrowTool, lookup_save,
+)
+from aidm.combat.dice import DiceRoller, Die, FixedRollSource
+source = FixedRollSource([18])
+ctx = SaveContext("expedition", "trap-001", "corr-001", "basic", 0,
+                  "Verified magical exposure", (SaveActor("pc", "NM"),),
+                  (SaveGuidance("source", "Saving throw versus spells."),))
+req = SaveRequest(ctx, "pc", "NM", SaveCategory.RODS_STAVES_SPELLS,
+                  "source", "Verified magical exposure")
+tool = SavingThrowTool(DiceRoller(source), lambda actor: Die("d20",20,"blue"))
+receipt = tool.resolve(req)
+assert receipt.success and receipt.threshold.target == 18
+assert receipt.threshold.interpretation_ref == "RI-001-v1.0"
+assert tool.resolve(req) is receipt and source.cursor == 1
+from aidm.combat import CombatEngine
+from aidm.combat.test.test_engine import make_engine
+engine, _ = make_engine()
+assert isinstance(engine, CombatEngine)
+assert isinstance(engine.saving_throws, SavingThrowTool)
+"""
+    result=subprocess.run([sys.executable,"-c",script],
+                          cwd=Path(__file__).resolve().parents[2],
+                          capture_output=True,text=True,timeout=30)
+    assert result.returncode==0, result.stderr

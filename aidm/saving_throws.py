@@ -33,7 +33,8 @@ SAVE_BASE_RULES = "mentzer-basic-1983"
 # Numeric facts transcribed from owner-held Mentzer Basic DMRB printed p49
 # (combined PDF p119), cross-checked at starting level against PM p36.
 # Order follows SaveCategory. No extrapolation beyond printed ranges.
-# NM spells conflicts: PM p36 =17, DMRB p49 =18. Await owner ruling.
+# NM spells: DMRB p49=18 governs over PM p36=17 (owner RI-001 v1.0).
+# 30 Nov 2026: owner confirms DMRB precedence over Players Manual.
 _ROWS = MappingProxyType({
     "CLERIC": ((1, 4, (11, 12, 14, 16, 15)),),
     "DWARF": ((1, 3, (8, 9, 10, 13, 12)),),
@@ -45,7 +46,7 @@ _ROWS = MappingProxyType({
     "HALFLING": ((1, 3, (8, 9, 10, 13, 12)),),
     "MAGIC_USER": ((1, 5, (13, 14, 13, 16, 15)),),
     "THIEF": ((1, 4, (13, 14, 13, 16, 15)),),
-    "NORMAL_MAN": ((0, 0, (14, 15, 16, 17, None)),),
+    "NORMAL_MAN": ((0, 0, (14, 15, 16, 17, 18)),),
 })
 _CLASSES = MappingProxyType({
     "C": "CLERIC", "CLERIC": "CLERIC", "D": "DWARF", "DWARF": "DWARF",
@@ -96,6 +97,8 @@ class SaveThreshold:
     target: int
     level_band: tuple[int, int]
     table_ref: str = SAVE_TABLE_REF
+    interpretation_ref: str | None = None
+    source_conflict_refs: tuple[str, ...] = ()
 
 
 def lookup_save(profile_ref: str, category: SaveCategory) -> SaveThreshold:
@@ -105,8 +108,11 @@ def lookup_save(profile_ref: str, category: SaveCategory) -> SaveThreshold:
     for lo, hi, values in _ROWS[profile.class_id]:
         if lo <= profile.level <= hi:
             target = values[tuple(SaveCategory).index(category)]
-            if target is None:
-                raise SaveError("Normal Man spell save needs source ruling: PM36=17, DMRB49=18")
+            if profile.class_id == "NORMAL_MAN" and category is SaveCategory.RODS_STAVES_SPELLS:
+                return SaveThreshold(profile, category, target, (lo, hi),
+                    interpretation_ref="RI-001-v1.0",
+                    source_conflict_refs=("Mentzer Basic DMRB p49: 18 (governing)",
+                                          "Mentzer Basic Players Manual p36: 17 (superseded)"))
             return SaveThreshold(profile, category, target, (lo, hi))
     raise SaveError("Save level outside reviewed printed table")
 
