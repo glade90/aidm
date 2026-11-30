@@ -188,6 +188,11 @@ class CombatEngine:
         self.surprise = surprise
         self.roller = roller
         self.dice = dice
+        # Compose the shared service here, not at module import: the public
+        # saving_throws module imports raw dice through combat's package.
+        # Eager engine imports would otherwise create a circular dependency.
+        from aidm.saving_throws import SavingThrowTool
+        self.saving_throws = SavingThrowTool(roller, lambda actor_id: dice.attack[actor_id])
         self.profile = profile
         self.session_id = session_id
         self.provider = provider if provider is not None else PrototypeReferenceProvider()
