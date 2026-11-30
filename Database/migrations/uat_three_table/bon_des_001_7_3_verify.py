@@ -5,7 +5,7 @@ Live mode uses configured actual Responses provider, no mocked transport.
 import json, os, subprocess, sys, traceback
 from pathlib import Path
 from dataclasses import replace, asdict
-SHA="9a810535374030ca5749c2497b69535b0781086c"
+SHA="c3885446d6bad769f0f1b6e8ab435a41c6dbee53"
 ROOT=Path.cwd()
 mode=sys.argv[1] if len(sys.argv)>1 else "offline"
 if mode not in ("offline","live"): raise SystemExit("unknown phase")
@@ -53,8 +53,18 @@ def u01():
                 a=lookup_save(prefix+str(level),cat)
                 ck((a.target,a.level_band,a.table_ref)==(value,(lo,hi),"mentzer-basic-1983.dmrb.p49.saves.v1"),"printed table mismatch")
                 n+=1
-    ck(tuple(lookup_save("NM",c).target for c in tuple(C)[:4])==(14,15,16,17),"normal man")
-    refuse(lambda:lookup_save("NM",C.RODS_STAVES_SPELLS))
+    ck(tuple(lookup_save("NM",c).target for c in C)==(14,15,16,17,18),"normal man")
+    th=lookup_save("NM",C.RODS_STAVES_SPELLS)
+    ck(th.interpretation_ref=="RI-001-v1.0" and th.table_ref=="mentzer-basic-1983.dmrb.p49.saves.v1" and len(th.source_conflict_refs)==2 and "p49: 18" in th.source_conflict_refs[0] and "p36: 17" in th.source_conflict_refs[1],"RI-001 provenance")
+    nt,ns=tool([17,18,17,18])
+    for j,(face,adj,success) in enumerate(((17,0,False),(18,0,True),(17,1,True),(18,-1,False))):
+        mods=(SaveModifier(adj,"bon.adjust","Synthetic signed adjustment"),) if adj else ()
+        q=req("nm-"+str(j),C.RODS_STAVES_SPELLS,"NM",mods)
+        q=replace(q,context=replace(q.context,event="Synthetic magical exposure",guidance=(SaveGuidance("bon.trap","The exposed explorer saves against spells."),SaveGuidance("bon.adjust","Synthetic signed adjustment applies."))))
+        rr=nt.resolve(q)
+        ck(rr.threshold==th and rr.raw_roll.face==face and rr.modified_total==face+adj and rr.success is success,"RI-001 boundary")
+        ck(nt.resolve(q) is rr,"RI-001 replay")
+    ck(ns.cursor==4,"RI-001 dice count")
     for alias,expected in (("human.fighter.1",12),("owner.SaveF1",12),("halfling.1",8),("Magic-user 1",13)):
         ck(lookup_save(alias,C.DEATH_RAY_POISON).target==expected,"alias")
     t,s=tool([11,12,12,13,14,15])
@@ -62,7 +72,7 @@ def u01():
         r=t.resolve(req(str(i),cat))
         ck((r.raw_roll.face,r.threshold.target,r.success)==(face,target,success),"save boundary")
     ck(s.cursor==6,"roll count")
-    return f"{n+4} supported class-level/category lookups, boundaries and aliases; NM spell discrepancy explicitly refused (ruling outstanding)."
+    return f"{n+5} supported class-level/category lookups, boundaries, aliases and RI-001 provenance, four NM signed/boundary receipts."
 
 GUIDE=(SaveGuidance("bon.exposure","A verified synthetic poison exposure affects Alho only; the affected actor makes a death ray/poison saving throw. The other actor is an unaffected witness."),SaveGuidance("bon.ward","For this synthetic exposure, apply +2 to Alho's saving roll when ward_state is protected, -2 when ward_state is vulnerable, and no adjustment when ward_state is neutral. The three states are mutually exclusive."))
 def raw(amount=None,actor="alho",category="DEATH_RAY_POISON",source="bon.exposure",status="SAVE"):
@@ -109,7 +119,7 @@ def u05():
     for profile in ("HD2","F-1","F1-1","F13","F0","unknown"):
         refuse(lambda:lookup_save(profile,C.DEATH_RAY_POISON))
     t,s=tool([12])
-    refuse(lambda:t.resolve(req("nm",C.RODS_STAVES_SPELLS,"NM")))
+    refuse(lambda:t.resolve(req("invalid-level",C.RODS_STAVES_SPELLS,"F13")))
     for bad in (dict(actor="evro",source="forged"),dict(actor="absent"),dict(category="MORALE"),dict(amount=True),dict(amount=0),dict(status="NEEDS_RULING",actor=None,category=None,source=None)):
         e,source=engine([12])
         agent,calls=fake([raw(**bad)])
@@ -136,11 +146,11 @@ def u06_partial(agent=None):
     ck(c.decision.source_rule_ref=="bon.sleep" and s.cursor==2 and e.version==0,"no-save effect")
     if calls is not None: ck(len(calls)==3,"unexpected call count")
     if calls is not None:
-        e2,s2=engine([6,1,20,6,20,1,20,3])
+        e2,s2=engine([6,1,20,6,20,4,20,4])
         for i,target in enumerate(("orc-01","orc-02","orc-03")):
             d=e2.next_decision()
             e2.submit(CombatCommand("bon-golden-"+str(i),e2.session_id,d.actor_id,d.version,d.token,"ATTACK_MELEE",target))
-        ck(e2.outcome=="PARTY_VICTORY" and s2.cursor==8,"3v3 regression")
+        ck(e2.next_decision() is None and e2.outcome=="PARTY_VICTORY" and s2.cursor==8,"3v3 regression")
     return "Prospective Charm/Light/Sleep call contracts passed; actual spell integration remains BLOCKED."
 
 def u07():
@@ -170,5 +180,5 @@ for name,fn in tests:
         traceback.print_exc()
         results[name]={"result":"Blocked","observed":type(e).__name__+": "+str(e)}
     print("BON-UAT",name,json.dumps(results[name]),flush=True)
-print("BON_RECEIPT",json.dumps({"source_sha":SHA,"mode":mode,"results":results,"qualifications":["Normal Man spell save ruling outstanding","U06 actual spell integration blocked by DES-001.4.2"]}),flush=True)
+print("BON_RECEIPT",json.dumps({"source_sha":SHA,"mode":mode,"results":results,"qualifications":["RI-001 implemented; independent source and boundary checks in U01","U06 actual spell integration blocked by DES-001.4.2"]}),flush=True)
 sys.exit(0 if all(r["result"]=="Pass" for r in results.values()) else 1)
