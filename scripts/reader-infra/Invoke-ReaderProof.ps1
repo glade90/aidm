@@ -18,6 +18,7 @@ $BaseDir = Join-Path $env:ProgramData 'AIDM\Reader0371'
 $RuntimeDir = Join-Path $BaseDir 'Runtime'
 $ReportDir = Join-Path $BaseDir 'Reports'
 $TaskCreated = $false
+. (Join-Path $PSScriptRoot 'ReaderPrincipal.ps1')
 
 function Fail([string]$code) { throw "BLOCKED: $code" }
 
@@ -131,22 +132,28 @@ try {
     }
 
     $registered = Get-ScheduledTask -TaskName $TaskName
-    if ($registered.Principal.UserId -ine $ReaderAccount -or
+    $registeredSid = Resolve-ReaderPrincipalSid -Identity ([string]$registered.Principal.UserId) -ComputerName $env:COMPUTERNAME
+    if ($registeredSid -ne $reader.SID.Value -or
         $registered.Principal.RunLevel -ne 'Limited' -or
         $registered.Principal.LogonType -ne 'Password') {
         Fail 'SCHEDULED_TASK_PRINCIPAL_UNVERIFIED'
     }
+    $previousRun = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
     Start-ScheduledTask -TaskName $TaskName
     $lastResult = 267011  # 0x41303 means "has not run", NOT a Python error.
-    for ($n = 0; $n -lt 30; $n++) {
+    $finished = $false
+    for ($n = 0; $n -lt 90; $n++) {
         Start-Sleep -Seconds 1
         $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName
         $lastResult = [long]$taskInfo.LastTaskResult
-        if ($lastResult -eq 0 -and (Test-Path -LiteralPath $ReportFile -PathType Leaf)) { break }
-        if ($lastResult -notin @(0,267011,267009)) { break }
+        $taskState = (Get-ScheduledTask -TaskName $TaskName).State
+        if ($taskInfo.LastRunTime -gt $previousRun -and $taskState -notin @('Running','Queued') -and $lastResult -notin @(267011,267009,267010)) {
+            $finished = $true
+            break
+        }
     }
 
-    if (-not (Test-Path -LiteralPath $ReportFile -PathType Leaf)) {
+    if (-not $finished -or -not (Test-Path -LiteralPath $ReportFile -PathType Leaf)) {
         Write-Output ("BLOCKED: NO_PROCESS_REPORT; LastTaskResult=0x{0:X}" -f $lastResult)
         Write-Output 'Review Microsoft-Windows-TaskScheduler/Operational events; no reader runtime proved.'
         exit 3
@@ -164,6 +171,7 @@ try {
     if ($lastResult -ne 0 -or $receipt.status -ne 'PASS' -or
         $receipt.source_sha -ne $gitSha -or $receipt.script_sha256 -ne $hash -or
         $receipt.process_account -ine $ReaderAccount -or
+        $receipt.process_sid -ne $reader.SID.Value -or
         @($receipt.objects).Count -ne 3 -or
         $receipt.provider_smoke.status -ne 'DEVELOPER_SMOKE_PASS_NOT_BON_UAT' -or
         $receipt.provider_smoke.catalogue_sha256 -ne $catalogueHash) {
@@ -175,12 +183,23 @@ try {
 }
 catch {
     # Never dump credentials, ODBC errors or user-specific filesystem paths.
-    Write-Output 'BLOCKED: setup, task execution or reader proof failed.'
+    if ($_.Exception.Message -cmatch '^BLOCKED: [A-Z0-9_]+$') {
+        Write-Output $_.Exception.Message
+    } else {
+        Write-Output 'BLOCKED: setup, task execution or reader proof failed.'
+    }
     exit 3
 }
 finally {
     if ($TaskCreated) {
-        try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop }
+        try {
+            $cleanupTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+            if ($cleanupTask.State -in @('Running','Queued')) {
+                Write-Output 'WARNING: TASK_ACTIVE_MANUAL_INSPECTION_REQUIRED'
+            } else {
+                Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
+            }
+        }
         catch { Write-Output 'WARNING: MANUAL_TASK_CLEANUP_REQUIRED' }
     }
     # Deliberately do not delete legacy AIDM-Reader-Probe without owner review.

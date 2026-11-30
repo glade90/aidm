@@ -13,8 +13,8 @@ if (-not $task) {
     Write-Output "NOT_REGISTERED: $TaskName"
     return
 }
-if ($task.State -eq 'Running') {
-    throw 'BLOCKED: task still running; inspect and stop it deliberately before cleanup'
+if ($task.State -in @('Running','Queued')) {
+    throw 'BLOCKED: task running or queued; inspect and stop it deliberately before cleanup'
 }
 if ($PSCmdlet.ShouldProcess($TaskName,'Unregister temporary reader probe')) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
