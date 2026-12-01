@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from braider import Braider, ModelChoice, ModelRuntime, ModelTarget
 
 from aidm.combat import MOCK_COMBAT_OPERATION
+from aidm.dm.combat_queries import classify_question
 from aidm.internal_messages import (
     ContractError, ErrorCode, InternalRequest, InternalResult, ResultStatus,
     make_child_request, make_result, safe_call, safe_failure,
@@ -83,12 +84,20 @@ class DungeonMasterAgent(Braider):
                 )
             if not callable(self._combat_session_handler):
                 return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
+            # Public ACTION is the existing UI's text envelope. DM alone
+            # distinguishes information from an order before specialist routing.
+            query = (classify_question(request.payload.get("message"))
+                     if combat.get("kind") == "ACTION" else None)
+            typed_combat = dict(combat)
+            if query is not None:
+                typed_combat["kind"] = "QUERY"
+                typed_combat["query"] = query
             child = make_child_request(
                 request, caller="DM", capability="combat",
                 operation="combat_turn",
                 payload={
                     "message": request.payload.get("message", ""),
-                    "combat": dict(combat),
+                    "combat": typed_combat,
                 },
                 knowledge_scope=None,
             )

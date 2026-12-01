@@ -22,6 +22,7 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.dm.combat_queries import answer_question
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider
@@ -44,12 +45,6 @@ _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 # Additional fixtures require explicit trusted bootstrap; B1 stays blocked.
 APPROVED_TEST_FIXTURE_ID = "owner-canonical-3v3-fixture-v1"
 _TURN_LIMIT = 128
-# Questions are read-only even when the browser is awaiting a combat ACTION.
-# Interpret no general natural language here: only narrow status questions.
-_STATUS_QUESTION = re.compile(
-    r"(?:is|was)\s+(?:the\s+)?(.+?)\s+"
-    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??", re.IGNORECASE,
-)
 _NUMBERED_TARGET = re.compile(r"(?:(.+?)[ -]?)?([0-9]+)\Z")
 
 
@@ -270,7 +265,7 @@ class CombatSessionService:
             return self._start(request)
         if kind == "RESET":
             return self._reset(request)
-        if kind not in ("ACTION", "VIEW_LOG"):
+        if kind not in ("ACTION", "VIEW_LOG", "QUERY"):
             return safe_failure(request, ErrorCode.UNKNOWN_CAPABILITY, status=ResultStatus.BLOCKED)
         # Keep lookup and dispatch under the same session-map lock used by
         # RESET. A stale ACTION must never mutate a replaced encounter after
@@ -282,6 +277,8 @@ class CombatSessionService:
             with current.lock:
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
+                if kind == "QUERY":
+                    return self._query(request, current, body)
                 return self._action(request, current, body)
 
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
@@ -408,6 +405,25 @@ class CombatSessionService:
                                  else "Combat reset. A fresh encounter begins."),
                     )
 
+    def _query(self, request: InternalRequest, current: _ActiveEncounter,
+               body: Mapping[str, Any]) -> InternalResult:
+        """Strict read boundary; never advance the engine or submit an action."""
+        engine = current.engine
+        pending = engine._pending
+        if (request.caller != "DM" or engine.status() is not CombatStatus.NEEDS_PLAYER_INPUT
+                or pending is None or body.get("decision_token") != pending.token
+                or body.get("actor_id") != pending.actor_id
+                or body.get("expected_encounter_version") != engine.version):
+            return self._result(request, current, body,
+                                error_code=ErrorCode.STATE_VERSION_CONFLICT,
+                                status=ResultStatus.BLOCKED, read_only=True)
+        answer = answer_question(body.get("query"),
+            actors=engine.player_query_actors(),
+            party_side=engine.definition.party.side.side_id,
+            pending_actor=pending.actor_id)
+        return self._result(request, current, body, message=answer,
+                            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
@@ -444,29 +460,11 @@ class CombatSessionService:
         if not isinstance(player_text, str) or not player_text.strip():
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
-        # A status question is NOT an attack and consumes no decision/dice.
-        # Query only the engine's *player-visible* defeated flag (never foe HP).
         visible_foes = {
             actor["actor_id"]: actor for actor in engine.player_view()["actors"]
             if actor["side_id"] != engine.definition.party.side.side_id
         }
         visible_labels = {ident: actor["name"] for ident, actor in visible_foes.items()}
-        status_question = _STATUS_QUESTION.fullmatch(player_text.strip())
-        if status_question is not None:
-            matches = _matching_targets(status_question.group(1), tuple(visible_foes), visible_labels)
-            foe = visible_foes[matches[0]] if len(matches) == 1 else None
-            if foe is None:
-                answer = "I cannot confirm the status of that opponent."
-            elif foe.get("withdrawn"):
-                answer = f"{foe['name']} has withdrawn from the fight."
-            elif foe["defeated"]:
-                answer = f"{foe['name']} is down and out of the fight."
-            else:
-                answer = f"{foe['name']} is still in the fight."
-            return self._result(
-                request, current, body, message=answer,
-                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
-            )
         # UI promises exact target names/numbers and HOLD. Resolve those
         # deterministically for ALL modes, including LIVE_LLM: model output
         # may not reliably parse a bare "1" and must not redirect an invalid
