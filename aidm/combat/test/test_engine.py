@@ -303,7 +303,7 @@ def test_flail_owner_house_rule_only_when_explicit_overlay(with_overlay):
         assert result["damage"]==4 and result["hit"]
         detail=events(engine,"MELEE_RESOLVED")[0].details
         assert detail["weapon_rule_ref"]==FLAIL_RULE
-        assert detail["weapon_rule_version"]=="1.0"
+        assert detail["weapon_rule_version"]=="1.1"
         assert detail["damage_roll"]["face"]==4
         assert engine.snapshot()["hp"]["orc-01"]==2
         assert src.cursor==4
@@ -317,7 +317,7 @@ def test_flail_owner_house_rule_only_when_explicit_overlay(with_overlay):
 def test_unapproved_flail_no_extra_special_reach_or_armor_piercing():
     p=PrototypeReferenceProvider()
     w=p.weapon("flail",RuleProfile(house_rule_overlays=(FLAIL_RULE,)))
-    assert w.sides==6 and w.rule_id==FLAIL_RULE and w.origin=="OWNER_APPROVED_HOUSE_RULE"
+    assert w.sides==8 and w.rule_id==FLAIL_RULE and w.origin=="OWNER_APPROVED_HOUSE_RULE"
     assert not hasattr(w,"reach") and not hasattr(w,"knockdown")
 
 
@@ -529,7 +529,7 @@ def test_unavailable_dice_produces_no_fake_HP_or_success():
 def test_malformed_damage_die_descriptor_prevented_before_attack_roll():
     d=scene();kit=canonical_dice_kit(d)
     from aidm.combat.dice import Die
-    badkit=DiceKit(kit.initiative,kit.attack,{**kit.damage,"alho":Die("incorrect-die",8,"blue")})
+    badkit=DiceKit(kit.initiative,kit.attack,{**kit.damage,"alho":Die("incorrect-die",6,"blue")})
     p=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True)
     src=FixedRollSource([6,2,18,4])
     e=CombatEngine(d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","ev-1",p.profile_id),
@@ -796,3 +796,60 @@ def test_combat_retainer_danger_remains_mocked_but_quarter_hp_second_check_runs(
     following=e.next_decision()
     assert following.actor_id=="orc-02"
     assert "evro" not in following.allowed_targets
+
+
+@pytest.mark.parametrize("face",[7,8])
+def test_hr002_flail_accepts_upper_d8_faces_in_real_combat(face):
+    engine,src=make_engine([6,2,16,face])
+    _,result=act(engine,"ATTACK_MELEE","orc-01")
+    assert result["hit"] and result["damage"]==face
+    detail=events(engine,"MELEE_RESOLVED")[0].details
+    assert detail["weapon_rule_ref"]==FLAIL_RULE
+    assert detail["weapon_rule_version"]=="1.1"
+    assert detail["damage_roll"]["face"]==face
+    assert engine.snapshot()["hp"]["orc-01"]==0
+    assert src.cursor==4
+
+
+
+@pytest.mark.parametrize("morale_faces,passed,hidden", [
+    ((2,2),True,False), ((6,6),False,False), ((2,2),True,True),
+    ((6,6),False,True),
+])
+def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces, passed, hidden):
+    from aidm.combat.session import CombatSessionService
+
+    d = scene()
+    foe = d.opposing_forces[0]
+    members = (replace(foe.side.members[0], hp_current=1),
+               replace(foe.side.members[1], hp_current=1),
+               replace(foe.side.members[2], publicly_visible=not hidden))
+    d = replace(d, opposing_forces=(replace(foe, side=replace(foe.side, members=members)),))
+    profile = RuleProfile(house_rule_overlays=(FLAIL_RULE,),
+                          fixture_loadout_confirmed=True, morale_enabled=True)
+    e, source = make_engine([6,3,18,4,12,1,*morale_faces], definition=d, profile=profile)
+    act(e, "ATTACK_MELEE", "orc-01")
+    before, cursor = CombatSessionService._public_events(e, 0)
+    assert not any(x["kind"] == "MORALE_CHECK" for x in before)
+    assert any("Morale checks resolve when triggered" in x["text"] for x in before)
+    assert not any("NOT_DUE" in x["text"] for x in before)
+    act(e, "ATTACK_MELEE", "orc-02")
+    authoritative = events(e, "MORALE_CHECK")
+    assert len(authoritative) == 1 and authoritative[0].details["passed"] is passed
+    assert authoritative[0].details["trigger_id"] == "HALF_GROUP_UNAVAILABLE"
+    full, end = CombatSessionService._public_events(e, 0)
+    delta, same_end = CombatSessionService._public_events(e, cursor)
+    visible = [x for x in full if x["kind"] == "MORALE_CHECK"]
+    assert visible == [x for x in delta if x["kind"] == "MORALE_CHECK"]
+    assert len(visible) == (0 if hidden else 1)
+    if visible:
+        entry = visible[0]
+        assert entry["seq"] == authoritative[0].seq
+        assert entry["cue"] == "MORALE"
+        assert ("passed" if passed else "failed") in entry["text"]
+        assert set(entry) == {"seq", "round", "phase", "kind", "text", "cue"}
+    if hidden:
+        assert not any(x["kind"] == "ESCAPED" for x in full)
+    assert same_end == end
+    assert CombatSessionService._public_events(e, end) == ([], end)
+    assert source.cursor == 8

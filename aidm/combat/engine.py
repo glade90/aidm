@@ -736,9 +736,17 @@ class CombatEngine:
                           or self._actors[actor_id].publicly_visible
                           for actor_id in subject.actor_ids)
             msg = None
-            if visible and event.kind in ("ESCAPED", "MORALE_NO_FIGHT"):
+            if visible and event.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST",
+                                           "ESCAPED", "MORALE_NO_FIGHT"):
                 names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
-                msg = f"{names} withdraws from combat (mocked escape; no pursuit)"
+                if event.kind == "MORALE_CHECK":
+                    verdict = ("passed — stands firm" if event.details["passed"]
+                               else "failed — withdraws")
+                    msg = f"Morale check: {names} — {verdict}"
+                elif event.kind == "MORALE_AUTO_STEADFAST":
+                    msg = f"Morale: {names} — stands firm (no roll)"
+                else:
+                    msg = f"{names} withdraws from combat (mocked escape; no pursuit)"
             self._append(Phase.MORALE, event.kind,
                          self._actors[subject.actor_ids[0]].side_id,
                          subject.actor_ids[0] if len(subject.actor_ids) == 1 else None,

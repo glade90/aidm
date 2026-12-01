@@ -91,7 +91,9 @@ class PrototypeReferenceProvider:
         if weapon_id == "flail":
             if FLAIL_RULE not in profile.house_rule_overlays:
                 raise UnsupportedRule("Flail requires approved HR-WEAPON-FLAIL-001 overlay")
-            return WeaponRule("flail", 6, FLAIL_RULE, "1.0", "OWNER_APPROVED_HOUSE_RULE")
+            # HR-002: owner-approved 1d8 damage only, from the 5e 2014/2024
+            # equipment table. No other 5e properties are imported.
+            return WeaponRule("flail", 8, FLAIL_RULE, "1.1", "OWNER_APPROVED_HOUSE_RULE")
         try:
             return self._weapons[weapon_id]
         except KeyError:
