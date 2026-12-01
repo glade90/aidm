@@ -67,7 +67,8 @@ def answer_question(query: object, *, actors: tuple[dict, ...], party_side: str,
                 and not a.get("defeated") and not a.get("withdrawn")]
         if not foes:
             return "No visible opponents remain in the fight."
-        return f"{len(foes)} visible opponent{'s' if len(foes) != 1 else ''} remain in the fight: {', '.join(foes)}."
+        noun = 'opponent remains' if len(foes) == 1 else 'opponents remain'
+        return f"{len(foes)} visible {noun} in the fight: {', '.join(foes)}."
     if kind not in ("STATUS", "HP", "WEAPON"):
         return unavailable + " Please ask about party health, visible opponents or a known weapon."
     subject = query.get("subject")
