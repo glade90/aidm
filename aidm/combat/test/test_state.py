@@ -371,8 +371,8 @@ def test_f20_owner_orc_source_template_and_distinct_instances():
 def test_f21_equipment_refs_without_invented_effective_armor():
     party = {a.encounter_actor_id: a for a in canonical_three_vs_three().encounter.party.members}
     assert party["alho"].equipped_items[0].item_ref == "flail"
-    assert party["alho"].equipped_items[0].candidate_roll is None
-    assert party["alho"].equipped_items[0].verification == "UNRESOLVED_HOUSE_RULE"
+    assert party["alho"].equipped_items[0].candidate_roll == "1d8"
+    assert party["alho"].equipped_items[0].verification == "OWNER_APPROVED_HOUSE_RULE"
     assert party["alho"].armor_class_source is None
     assert [i.item_ref for i in party["evro"].equipped_items] == ["longsword", "plate", "ordinary-shield"]
     assert [i.item_ref for i in party["sho-rembo"].equipped_items] == ["handaxe", "plate", "plus-one-shield"]

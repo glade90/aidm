@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ChatApiClient } from "../static/client.mjs";
-import { mountChat } from "../static/chat.mjs";
+import { mountChat, formatRoll } from "../static/chat.mjs";
 
 function ids() {
   let count = 0;
@@ -247,4 +247,13 @@ test("keyboard Enter sends, Shift+Enter does not; UI can recover from failure", 
   await form.requestSubmit();
   assert.equal(client.count, 2);
   assert.equal(log.children[3].children[1].textContent, "Unsupported action");
+});
+
+
+test("combat roll display uses signed aggregate modifier and recorded damage floor", () => {
+  assert.equal(formatRoll(5, 1, 6), "5 + 1 = 6");
+  assert.equal(formatRoll(10, -1, 9), "10 - 1 = 9");
+  assert.equal(formatRoll(7, 3, 10), "7 + 3 = 10");
+  assert.equal(formatRoll(4, 0, 4), "4 + 0 = 4");
+  assert.equal(formatRoll(1, -3, 0, true), "max(0, 1 - 3) = 0");
 });
