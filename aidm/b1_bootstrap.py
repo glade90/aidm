@@ -284,11 +284,12 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
         definition = prepare_prototype_encounter(
             handoff, authored_template=review.template, mechanics_supported=review.mechanics_supported,
             modifiers_supported=melee.matches if melee is not None else None)
+        graph = definition.battleground.spatial_provider()
         # This authored first slice is fully visible stationary melee.
         foes = tuple(a for f in definition.opposing_forces for a in f.side.members)
         if (any(not a.publicly_visible or a.special_action_refs or a.status_tags for a in foes)
                 or any(a.status_tags or a.special_action_refs for a in definition.party.members)
-                or any(definition.battleground.melee(a.encounter_actor_id, b.encounter_actor_id) is not True
+                or any(graph.get_relation(a.encounter_actor_id, b.encounter_actor_id).melee_eligible is not True
                        for a in definition.party.members for b in foes)):
             raise NotPlayable("Unimplemented scene or special actor state")
         dice = prepare_dice(definition, review.profile, require_all_ac=True, hit_chart=hit_chart)

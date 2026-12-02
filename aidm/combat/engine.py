@@ -17,6 +17,8 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+from aidm.geometry import SpatialError
+
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
@@ -28,9 +30,10 @@ from .morale import (
 )
 from .rules_reference import (
     FLAIL_RULE, ModifierContribution, PrototypeReferenceProvider,
-    ReferenceProvider, RuleProfile, UnsupportedRule,
+    ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon,
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
+from .initiative import AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE
 
 
 class CombatError(ValueError):
@@ -154,6 +157,12 @@ class CombatEngine:
     The owner accepted separate permanent event/Bookkeeper implementations.
     """
 
+    def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
+        try:
+            return self.spatial_provider.get_relation(actor_id, target_id).melee_eligible
+        except SpatialError:
+            return False
+
     def __init__(self, definition: EncounterDefinition | FixtureDefinition, *,
                  surprise: SurpriseResult, roller: DiceRoller, dice: DiceKit,
                  profile: RuleProfile, session_id: str,
@@ -161,7 +170,8 @@ class CombatEngine:
                  morale_subjects: tuple[MoraleSubject, ...] = (),
                  condition_state: ConditionStateService | None = None,
                  modifier_required: bool = False,
-                 condition_runtime: CombatConditionRuntime | None = None) -> None:
+                 condition_runtime: CombatConditionRuntime | None = None,
+                 round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -185,6 +195,7 @@ class CombatEngine:
             if actor.encounter_actor_id not in dice.damage or not isinstance(dice.damage[actor.encounter_actor_id], Die):
                 raise CombatError("Every actor needs an explicit selected damage die")
         self.definition = definition
+        self.spatial_provider = definition.battleground.spatial_provider()
         self.surprise = surprise
         self.roller = roller
         self.dice = dice
@@ -208,6 +219,14 @@ class CombatEngine:
         self._queue_index = 0
         self._side_order: list[str] = []
         self._side_index = 0
+        # Trusted declaration adapter; the legacy UI has no pre-initiative
+        # whole-party declaration contract yet (DES-004.3.1).
+        if round_intentions is not None and not callable(round_intentions):
+            raise CombatError("Invalid round intention provider")
+        self._round_intentions = round_intentions
+        self._declared: dict[str, AttackIntent] = {}
+        self._lanes: list[InitiativeLane] = []
+        self._lane_cursor = 0
         self._processed_ids: set[str] = set()
         self._outcome: str | None = None
         self._blocked_reason: str | None = None
@@ -424,8 +443,34 @@ class CombatEngine:
     def _setup_round(self) -> None:
         if self._round_started:
             return
+        if self._round_intentions is not None:
+            try:
+                supplied = self._round_intentions(self._round)
+                if not isinstance(supplied, tuple) or any(not isinstance(x, AttackIntent) for x in supplied):
+                    raise UnsupportedRule("Typed immutable round intentions required")
+                if len(supplied) != len(self._actors) or {x.actor_id for x in supplied} != set(self._actors):
+                    raise UnsupportedRule("Exactly one declaration per roster actor required")
+                declared = {}
+                for intent in supplied:
+                    actor = self._actors[intent.actor_id]
+                    if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
+                        raise UnsupportedRule("Dead actor must hold")
+                    verified = melee_intent(self.provider, actor, self.profile, intent.action,
+                                           inherent_delay_source=intent.inherent_delay_source)
+                    if verified != intent:
+                        raise UnsupportedRule("Declared attack does not match verified actor/equipment")
+                    declared[intent.actor_id] = verified
+                self._declared = declared
+            except (UnsupportedRule, TypeError, ValueError) as exc:
+                self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
+                                        else "Invalid pre-initiative round intentions")
+                self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_REJECTED", None, None,
+                             {"status": "BLOCKED", "reason": self._blocked_reason})
+                self._round_started = True
+                return
         self._append(Phase.PRE_INITIATIVE, "ROUND_STARTED", None, None,
-                     {"surprise_opening": self._opening, "declarations": "NONE_IN_STATIONARY_FIXTURE"},
+                     {"surprise_opening": self._opening,
+                      "declarations": "VERIFIED" if self._round_intentions else "NONE_IN_STATIONARY_FIXTURE"},
                      f"Round {self._round} begins")
         if self._opening:
             order = [self.surprise.surprising_side_id]
@@ -463,9 +508,52 @@ class CombatEngine:
                 order = [sides[0].side_id, sides[1].side_id] if raw[0].face > raw[1].face else [sides[1].side_id, sides[0].side_id]
         self._side_order = order
         self._side_index = 0
+        if self._round_intentions is not None:
+            # The opening surprise exchange is outside ordinary initiative.
+            # Otherwise each lane commits independently, including ties.
+            if self._opening:
+                self._lanes = [InitiativeLane("MELEE", False, tuple(
+                    a.encounter_actor_id for a in self.definition.members
+                    if a.side_id == order[0]), False)]
+            else:
+                self._lanes = list(schedule_attack_phase(tuple(self._declared.values()), values, "MELEE"))
+                self._simultaneous = False
+            self._lane_cursor = 0
         self._round_started = True
 
     def _begin_side_turn(self) -> bool:
+        if self._round_intentions is not None:
+            # Finish the preceding lane before allowing any actor in the next
+            # lane to act. Tied ordinary attacks cannot be deferred until slow
+            # attacks; casualties from the first lane must already be visible.
+            if self._simultaneous:
+                self._resolve_simultaneous()
+                if self._blocked_reason:
+                    return False
+                self._check_outcome()
+                if self._outcome:
+                    return False
+            if self._lane_cursor >= len(self._lanes):
+                return False
+            if self._lane_cursor == 0:
+                for side_id in self._side_order:
+                    for phase in (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE, Phase.MAGIC, Phase.MELEE):
+                        self._phase(side_id, phase)
+                        if self._blocked_reason:
+                            return False
+            lane = self._lanes[self._lane_cursor]
+            self._lane_cursor += 1
+            self._queue = list(lane.actor_ids)
+            self._queue_index = 0
+            self._simultaneous = lane.simultaneous
+            self._append(Phase.MELEE, "INITIATIVE_LANE_STARTED", None, None,
+                         {"phase": lane.phase, "delayed": lane.delayed,
+                          "simultaneous": lane.simultaneous, "actor_ids": list(lane.actor_ids),
+                          "rule_id": DELAY_RULE,
+                          "base_shield_rule_id": "BASIC83-TWO-HANDED-NO-SHIELD",
+                          "delay_sources": {a: list(self._declared[a].delay_sources)
+                                            for a in lane.actor_ids}})
+            return True
         if self._side_index >= len(self._side_order):
             return False
         side_id = self._side_order[self._side_index]
@@ -574,6 +662,9 @@ class CombatEngine:
         self._side_index = 0
         self._simultaneous = False
         self._simultaneous_effects = []
+        self._declared = {}
+        self._lanes = []
+        self._lane_cursor = 0
 
     def _resolve_simultaneous(self) -> None:
         """Apply all valid tied-side actions against a single pre-effect HP state.
@@ -691,7 +782,7 @@ class CombatEngine:
                                      if target.side_id != actor.side_id and self._hp[target.encounter_actor_id] > 0
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
-                                     and self.definition.battleground.melee(actor_id, target.encounter_actor_id) is True)
+                                     and self._melee_eligible(actor_id, target.encounter_actor_id))
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
                               else CombatStatus.NEEDS_AGENT_INPUT)
                     token = f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:{actor_id}"
@@ -915,6 +1006,8 @@ class CombatEngine:
             if command.kind not in ("ATTACK_MELEE", "HOLD"):
                 raise CombatError("Unsupported/ambiguous combat action; no rule effect")
             actor = self._actors[command.actor_id]
+            if self._round_intentions is not None and self._declared[command.actor_id].action != command.kind:
+                raise CombatError("Action differs from verified round intention")
             if command.kind == "HOLD":
                 if command.target_id is not None:
                     raise CombatError("Hold has no target")
@@ -937,7 +1030,8 @@ class CombatEngine:
                                  {"command_id": command.command_id, "status": "NO_ATTACK"},
                                  f"{actor.display_name} holds position", before=before)
                 return {"kind": "HOLD", "version": self._version}
-            if command.target_id not in pending.allowed_targets:
+            if (command.target_id not in pending.allowed_targets
+                    or not self._melee_eligible(command.actor_id, command.target_id)):
                 raise CombatError("Invalid, unavailable or non-engaged target")
             target = self._actors[command.target_id]
             escaped = self._morale.escaped_actor_ids if self._morale else frozenset()
@@ -946,11 +1040,12 @@ class CombatEngine:
                 raise CombatError("Attacker or target is incapacitated or withdrawn")
             # Full legality of numeric lookups is verified BEFORE any dice are
             # consumed. Fixed queue failures also leave state and ledger alone.
-            if not actor.equipped_items:
-                raise CombatError("No equipped weapon")
-            weapon_ref = actor.equipped_items[0].item_ref
             try:
-                weapon = self.provider.weapon(weapon_ref, self.profile)
+                weapon = resolve_wielded_weapon(self.provider, actor, self.profile)
+                weapon_ref = weapon.weapon_id
+                validate_shield(actor, weapon.hands_required)
+                if weapon.hands_required == 2 and self._round_intentions is None and not self._opening:
+                    raise UnsupportedRule("Two-handed attack requires pre-initiative declaration")
                 defender_ac, ac_items = self.provider.effective_ac(target, self.profile)
                 required, table_ref = self.provider.attack_target(actor, defender_ac)
                 hit_bonus = self.provider.strength_modifier(actor, "MELEE_TO_HIT")
@@ -1136,8 +1231,8 @@ class CombatEngine:
     def player_query_actors(self) -> tuple[dict[str, Any], ...]:
         """Scoped read projection; own selected weapon only when verified.
 
-        The current stationary engine uses equipped_items[0] for melee.
-        Do not infer a weapon from carried items or reveal opponent gear.
+        Follow the same selected-weapon contract as actual melee resolution.
+        Legacy fixtures retain their first-equipped fallback. Never reveal opponent gear.
         """
         with self._lock:
             shown = self.player_view()["actors"]
@@ -1147,9 +1242,13 @@ class CombatEngine:
                 if (actor is None or not actor.equipped_items or row.get("hp_current", 0) <= 0
                         or "DEAD" in row.get("conditions", ())):
                     continue
-                item = actor.equipped_items[0]
+                selected_ref = actor.selected_weapon_ref
+                item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
+                if item is None:
+                    continue
                 try:
-                    weapon = self.provider.weapon(item.item_ref, self.profile)
+                    weapon = resolve_wielded_weapon(self.provider, actor, self.profile)
+                    validate_shield(actor, weapon.hands_required)
                 except UnsupportedRule:
                     continue
                 damage_die = self.dice.damage.get(actor.encounter_actor_id)
@@ -1187,8 +1286,8 @@ def canonical_dice_kit(definition: EncounterDefinition) -> DiceKit:
     approved = RuleProfile(house_rule_overlays=(FLAIL_RULE,))
     initiative = {s.side_id: Die(f"fixture-{s.side_id}-initiative-d6", 6, "white") for s in definition.sides}
     attack = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-attack-d20", 20, "gold") for a in definition.members}
-    damage = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-damage-d{profile.weapon(a.equipped_items[0].item_ref, approved).sides}",
-                                        profile.weapon(a.equipped_items[0].item_ref, approved).sides, "red") for a in definition.members}
+    damage = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-damage-d{resolve_wielded_weapon(profile, a, approved).sides}",
+                                        resolve_wielded_weapon(profile, a, approved).sides, "red") for a in definition.members}
     return DiceKit(initiative, attack, damage,
                    morale=(Die("fixture-morale-A-d6", 6, "white"),
                            Die("fixture-morale-B-d6", 6, "black")))

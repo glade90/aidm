@@ -853,3 +853,30 @@ def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces,
     assert same_end == end
     assert CombatSessionService._public_events(e, end) == ([], end)
     assert source.cursor == 8
+
+
+def test_shared_graph_is_authoritative_for_melee_and_revalidates_pending_target():
+    from aidm.geometry import SpatialEdge, SpatialSnapshot
+    d = scene()
+    initial = d.battleground.spatial_provider().snapshot()
+    edges = tuple(replace(e, melee_eligible=False)
+                  if e.key == ("alho", "orc-01") else e for e in initial.edges)
+    d = replace(d, battleground=replace(d.battleground,
+                spatial_snapshot=SpatialSnapshot(1, initial.nodes, edges)))
+    e, source = make_engine([6, 3], definition=d)
+    decision = e.next_decision()
+    assert decision.actor_id == "alho"
+    assert decision.allowed_targets == ("orc-02", "orc-03")
+    assert e.spatial_provider.get_relation("alho", "orc-01").has_line_of_sight
+    with pytest.raises(CombatError):
+        act(e, "ATTACK_MELEE", "orc-01")
+    node = next(n for n in initial.nodes if n.entity_id == "alho")
+    e.spatial_provider.update_nodes((node,), (SpatialEdge("alho", "orc-02", 5, True, False),),
+                                    expected_version=1)
+    with pytest.raises(CombatError):
+        act(e, "ATTACK_MELEE", "orc-02")
+    with pytest.raises(CombatError):
+        act(e, "ATTACK_MELEE", "orc-03")
+    assert source.cursor == 2 and e.version == 0
+    fresh, _ = make_engine([6, 3], definition=d)
+    assert fresh.next_decision().allowed_targets == ("orc-02", "orc-03")

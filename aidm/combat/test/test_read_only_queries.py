@@ -163,3 +163,36 @@ def test_stale_foreign_or_client_forged_query_rejected():
                                 "Evro attacks Orc 2","cast Light"])
 def test_orders_not_reclassified(text):
     assert classify_question(text) is None
+
+
+def test_query_respects_explicit_selected_weapon_after_shared_initiative_merge():
+    from aidm.combat.state import EquipmentRef
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.config import load_config
+    from aidm.web.app import create_chat_app
+
+    definition = canonical_three_vs_three().encounter
+    alho = definition.party.members[0]
+    # Same damage die as the first item, so a d8 check alone cannot
+    # detect the stale first-equipped-item projection.
+    alho = replace(alho, equipped_items=(*alho.equipped_items,
+        EquipmentRef("longsword", "Longsword", "synthetic.query-selection")),
+        wielded_weapon_ref="longsword")
+    definition = replace(definition, party=replace(definition.party,
+        side=replace(definition.party.side, members=(alho, *definition.party.members[1:]))))
+    source = FixedRollSource((6, 2, 20, 4))
+    service = CombatSessionService(prototype_encounter=definition, roll_source_factory=lambda: source)
+    app = create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(), combat_session_handler=service)
+    with TestClient(app) as client:
+        v = start(client)["combat"]
+        before = snapshot(service, source)
+        answer = act(client, v, "What weapon am I wielding?", action_id="selected-weapon-query")
+        assert "Alho is wielding Longsword" in answer["message"]
+        assert snapshot(service, source) == before
+        act(client, v, "Orc 1", action_id="selected-weapon-attack")
+        engine = service._sessions["s1"].engine
+        resolved = next(e for e in engine.journal() if e.kind == "MELEE_RESOLVED")
+        assert resolved.details["weapon_id"] == "longsword"

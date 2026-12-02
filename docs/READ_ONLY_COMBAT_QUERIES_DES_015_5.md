@@ -13,9 +13,10 @@ token and version before calling the scoped read projection. No next_decision,
 engine.submit, dice, action ledger, clock, HP, condition mutation or narration.
 Party HP is visible; opponent HP, AC, gear, hidden actors and traits remain
 private. Zero HP alone means down/out of the fight, not confirmed death.
-The current stationary engine's selected first equipped weapon is exposed
-only for party members if the existing rule provider and selected damage die
-agree; unknown facts remain unknown. No inventory/weapon switching added.
+The current engine's selected weapon reference (explicit wielded weapon, or
+legacy first-equipped fallback) is exposed only for party members if the rule
+provider, shield legality and selected damage die agree. Unknown facts remain
+unknown. No inventory/weapon switching added.
 Return the same pending prompt via the existing typed gateway; VIEW_LOG and
 normal actions remain unchanged. DES-004.3 owns future party-declaration
 prompt changes; no competing UI logic.

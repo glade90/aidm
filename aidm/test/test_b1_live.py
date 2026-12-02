@@ -129,6 +129,14 @@ def test_each_source_fixture_start_real_round_and_reset(candidate):
     assert fixture.definition.opposing_forces[0].groups[0].morale_rating==candidate.morale
     assert PrototypeReferenceProvider(chart).effective_ac(fixture.definition.party.members[0],fixture.profile)[0]==3
     assert fixture.melee_plan is not None and fixture.hit_chart is chart
+    graph = fixture.definition.battleground.spatial_provider().snapshot()
+    actor_ids = {a.encounter_actor_id for a in fixture.definition.members}
+    assert {n.entity_id for n in graph.nodes} == actor_ids
+    assert len(graph.edges) == len(actor_ids) * (len(actor_ids) - 1) // 2
+    opposing_pairs = {frozenset((a.encounter_actor_id, b.encounter_actor_id))
+                      for a in fixture.definition.party.members for b in foes}
+    assert {frozenset((e.entity_a, e.entity_b)) for e in graph.edges
+            if e.melee_eligible} == opposing_pairs
     seen=[]
     def transport(body,key,timeout):
         ctx=json.loads(json.loads(body)["input"])
@@ -155,6 +163,7 @@ def test_each_source_fixture_start_real_round_and_reset(candidate):
         last=act(client,after["combat"],"HOLD",action_id="second")
         assert last["status"]=="NEEDS_PLAYER_INPUT"
         engine=service._sessions["s1"].engine
+        assert engine.spatial_provider.snapshot() == graph
         assert last["combat"]["current_round"]==2
         assert any(e.kind=="ROUND_COMPLETED" for e in engine.journal())
         attacks=[e for e in engine.journal() if e.kind=="MELEE_RESOLVED" and e.actor_id in {a.encounter_actor_id for a in foes}]
@@ -164,6 +173,9 @@ def test_each_source_fixture_start_real_round_and_reset(candidate):
         assert len(seen)>=candidate.count_max
         reset=turn(client,fixture.fixture_id,old=start["encounter_id"])["combat"]
         assert reset["encounter_id"]!=start["encounter_id"]
+        reset_engine = service._sessions["s1"].engine
+        assert reset_engine.spatial_provider is not engine.spatial_provider
+        assert reset_engine.spatial_provider.snapshot() == graph
         assert all(service._sessions["s1"].engine.snapshot()["hp"][a.encounter_actor_id]==a.hp_current for a in foes)
         assert act(client,start,"HOLD",action_id="stale")["status"]=="BLOCKED"
         assert turn(client,"b1.stock.01",old=reset["encounter_id"])["status"]=="BLOCKED"
