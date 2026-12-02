@@ -83,6 +83,23 @@ class ReferenceProvider(Protocol):
     def strength_modifier(self, actor: Combatant, operation: str) -> ModifierContribution: ...
 
 
+def resolve_wielded_weapon(provider: ReferenceProvider, actor: Combatant,
+                           profile: RuleProfile) -> WeaponRule:
+    weapon_ref = actor.selected_weapon_ref
+    if weapon_ref is None:
+        raise UnsupportedRule("No equipped weapon")
+    rule = provider.weapon(weapon_ref, profile)
+    if rule.weapon_id != weapon_ref:
+        raise UnsupportedRule("Weapon definition identity mismatch")
+    # Monster equipment is governed by the encounter's authored definition.
+    # Legacy source-approved flail overlay supplies damage only.
+    if actor.origin is not Origin.CREATURE and rule.permitted_classes is not None:
+        parts = (actor.class_level_ref or "").split(".")
+        class_id = parts[-2] if len(parts) >= 2 else ""
+        rule.validate_class(class_id)
+    return rule
+
+
 class PrototypeReferenceProvider:
     """Monster attacks use a complete immutable chart selected at bootstrap.
     The default is explicitly TEST_ONLY for the existing synthetic harness.
