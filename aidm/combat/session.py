@@ -432,7 +432,7 @@ class CombatSessionService:
             decision = self._conversation_agent.interpret(text=player_text, facts=facts,
                 history=history, trace_id=request.correlation_id)
             if not isinstance(decision, ConversationDecision) or decision.route not in (
-                    "ACTION", "INFORMATION", "CLARIFY"):
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
                 raise ValueError("Invalid trusted semantic decision")
         except Exception:
             # A failed interpretation never falls through into combat.
@@ -485,9 +485,6 @@ class CombatSessionService:
         if not isinstance(player_text, str) or not player_text.strip():
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
-        conversational = self._conversation_route(request, current, body, pending, player_text)
-        if conversational is not None:
-            return conversational
         visible_foes = {
             actor["actor_id"]: actor for actor in engine.player_view()["actors"]
             if actor["side_id"] != engine.definition.party.side.side_id
@@ -501,6 +498,11 @@ class CombatSessionService:
         if exact is not None:
             action, target = exact
         else:
+            # Exact UI selections (including unavailable choices) never depend
+            # on the DM provider. Only free-form utterances reach semantics.
+            conversational = self._conversation_route(request, current, body, pending, player_text)
+            if conversational is not None:
+                return conversational
             try:
                 if callable(getattr(self._policy, "propose_scoped", None)):
                     # Only trusted public Engine projection enters the specialist;
