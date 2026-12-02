@@ -187,7 +187,8 @@ def canonical_spatial_three_vs_three() -> FixtureDefinition:
         (11.2, 7.1),
         (5,),
     )
-    edges = tuple(SpatialEdge(nodes[i].entity_id, nodes[j].entity_id, distance, True)
+    edges = tuple(SpatialEdge(nodes[i].entity_id, nodes[j].entity_id, distance, True,
+                              ground.melee(nodes[i].entity_id, nodes[j].entity_id) is True)
                   for i, row in enumerate(rows)
                   for j, distance in enumerate(row, start=i + 1))
     snapshot = SpatialSnapshot(1, nodes, edges)
