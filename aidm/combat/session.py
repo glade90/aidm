@@ -24,7 +24,7 @@ import re
 from aidm.battle_registry import BattleFixture
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
-from aidm.combat.rules_reference import PrototypeReferenceProvider
+from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
 from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
@@ -34,7 +34,7 @@ from aidm.combat.engine import (
 )
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
-from aidm.combat.state import Controller, EncounterDefinition
+from aidm.combat.state import Combatant, Controller, EncounterDefinition
 from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_result, safe_failure,
 )
@@ -115,6 +115,11 @@ def _exact_human_combat_choice(
     text = player_text.strip().casefold()
     if text == "hold":
         return "HOLD", None
+    # An explicit attack command is a roster lookup, not a request to
+    # substitute another actor. Other free-form prose uses the intent policy.
+    explicit = re.fullmatch(r"attack\s+(.+)", text) if visible_labels is not None else None
+    if explicit:
+        text = explicit.group(1).removeprefix("the ").strip()
     known = tuple(visible_labels) if visible_labels is not None else allowed_targets
     matches = _matching_targets(text, known, visible_labels)
     if len(matches) == 1 and matches[0] in allowed_targets:
@@ -123,8 +128,9 @@ def _exact_human_combat_choice(
     prefixes = {k[0] for t in known
                 for alias in (t, (visible_labels or {}).get(t, ""))
                 if (k := _target_key(alias)) is not None}
-    if matches or (key is not None and
-                   (not key[0] or key[0] in prefixes or " " not in key[0])):
+    if (explicit or matches or (key is not None and
+            (not key[0] or key[0] in prefixes or " " not in key[0]))
+            or re.fullmatch(r"[a-z0-9]+(?:[._:-][a-z0-9]+)+", text)):
         return "NEEDS_CLARIFICATION", None
     return None
 
@@ -534,6 +540,26 @@ class CombatSessionService:
                      else "Combat action accepted."),
         )
 
+    @staticmethod
+    def _automatic_target(engine: CombatEngine, actor: Combatant, allowed_targets: tuple[str, ...]) -> str | None:
+        """First engine-eligible target with a supported defender/attack reference.
+
+        No source interpretation, dice or state changes. The engine still
+        validates the entire chosen action, including its modifier decision.
+        """
+        roster = {member.encounter_actor_id: member for member in engine.definition.members}
+        for ident in allowed_targets:
+            defender = roster.get(ident)
+            if defender is None or defender.side_id == actor.side_id:
+                continue
+            try:
+                ac, _ = engine.provider.effective_ac(defender, engine.profile)
+                engine.provider.attack_target(actor, ac)
+            except UnsupportedRule:
+                continue
+            return ident
+        return None
+
     def _advance(self, active: _ActiveEncounter) -> None:
         """Resolve scripted retainer/monsters until next human or terminal.
 
@@ -548,21 +574,12 @@ class CombatSessionService:
             if decision.status is not CombatStatus.NEEDS_AGENT_INPUT:
                 return
             actor = next(a for a in engine.definition.members if a.encounter_actor_id == decision.actor_id)
-            # Deterministic and limited NPC/retainer *intention*, NOT an
-            # autonomous rules agent. Prefer Evro for opponents; if unavailable,
-            # choose Sho (Alho's armour is deliberately unverified).
+            # One deterministic intention policy for either side and every
+            # fixture. Engine eligibility is authoritative; skip unsupported
+            # defender references without fabricating AC or consuming dice.
             if actor.controller is Controller.HUMAN:
                 return
-            targets = list(decision.allowed_targets)
-            if decision.side_id == engine.definition.party.side.side_id:
-                target = targets[0] if targets else None
-            else:
-                if self._fixture_status(active.fixture_id) == "READY":
-                    # Reviewed B1 fixtures have validated effective AC for
-                    # every actor; ordinary targeting uses the roster.
-                    target = targets[0] if targets else None
-                else:
-                    target = next((a for a in ("evro", "sho-rembo") if a in targets), None)
+            target = self._automatic_target(engine, actor, decision.allowed_targets)
             kind = "ATTACK_MELEE" if target is not None else "HOLD"
             try:
                 command = CombatCommand(
@@ -836,11 +853,16 @@ class CombatSessionService:
                 a["actor_id"]: a for a in engine.player_view()["actors"]
                 if a["side_id"] != engine.definition.party.side.side_id
             }
-            matches = _matching_targets(str(request.payload.get("message", "")),
-                                        tuple(visible),
+            requested = str(request.payload.get("message", "")).strip().casefold()
+            explicit = re.fullmatch(r"attack\s+(.+)", requested)
+            if explicit:
+                requested = explicit.group(1).removeprefix("the ").strip()
+            matches = _matching_targets(requested, tuple(visible),
                                         {ident: a["name"] for ident, a in visible.items()})
             target_id = matches[0] if len(matches) == 1 else None
-            if target_id in visible and visible[target_id]["defeated"]:
+            if target_id in visible and visible[target_id].get("withdrawn"):
+                summary = f"{visible[target_id]['name']} has withdrawn and cannot be targeted."
+            elif target_id in visible and visible[target_id]["defeated"]:
                 summary = f"{visible[target_id]['name']} is already down and cannot be targeted."
             else:
                 summary = "I couldn't identify a single legal target."
