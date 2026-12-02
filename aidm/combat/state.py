@@ -15,6 +15,8 @@ from enum import Enum
 from threading import RLock
 from typing import Any, Sequence
 
+from aidm.geometry import MockSpatialProvider, SpatialSnapshot
+
 
 class FixtureErrorCode(str, Enum):
     INVALID_DEFINITION = "INVALID_DEFINITION"
@@ -311,6 +313,7 @@ class BattlegroundDefinition:
     initial_placements: tuple[ActorPlacement, ...]
     zone_relations: tuple[ZoneRelation, ...] = ()
     melee_relations: tuple[MeleeEligibility, ...] = ()
+    spatial_snapshot: SpatialSnapshot | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.area, AreaRef) and isinstance(self.initial_placements, tuple), "Invalid battleground")
@@ -320,6 +323,17 @@ class BattlegroundDefinition:
         _require(all(z.origin_zone in self.area.zones and z.target_zone in self.area.zones for z in self.zone_relations), "Unknown relation zone")
         _unique([f"{z.origin_zone}:{z.target_zone}" for z in self.zone_relations], "authored zone relation")
         _unique([":".join(sorted((m.actor_a, m.actor_b))) for m in self.melee_relations], "authored melee pair")
+        if self.spatial_snapshot is not None:
+            _require(isinstance(self.spatial_snapshot, SpatialSnapshot), "Invalid spatial snapshot")
+            _require({n.entity_id for n in self.spatial_snapshot.nodes if n.kind == "actor"}
+                     == set(ids), "Spatial actors must match fixture placements")
+            _require(all(n.area_id == self.area.area_id for n in self.spatial_snapshot.nodes),
+                     "Spatial nodes must belong to fixture area")
+
+    def spatial_provider(self) -> MockSpatialProvider | None:
+        """Create an isolated provider for a fixture session; absent means unknown."""
+        return (MockSpatialProvider(self.spatial_snapshot)
+                if self.spatial_snapshot is not None else None)
 
     def relation(self, origin_zone: str, target_zone: str) -> ZoneRelation:
         _require(origin_zone in self.area.zones and target_zone in self.area.zones, "Unknown query zone")
