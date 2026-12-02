@@ -6,7 +6,7 @@ Swap ReferenceProvider for a governed repository in a later Story.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from .state import Combatant, Origin
@@ -27,6 +27,16 @@ class WeaponRule:
     rule_id: str
     rule_version: str
     origin: str
+    # Temporary fixture metadata only; None means the property is not approved.
+    hands_required: int | None = None
+    shield_compatible: bool | None = None
+    permitted_classes: tuple[str, ...] | None = None
+    attack_mode: str = "melee"
+    source_reference: str = "Mentzer Basic Players Manual, pp. 58–61"
+
+    def validate_class(self, class_id: str) -> None:
+        if self.permitted_classes is not None and class_id not in self.permitted_classes:
+            raise UnsupportedRule("Weapon not approved for character class/size in this profile")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +61,13 @@ class RuleProfile:
     # Provisional equipment is used only when the owner explicitly authorises
     # the fixture loadout, never as a correction to persistent character data.
     fixture_loadout_confirmed: bool = False
+    damage_mode: str = "VARIABLE_DAMAGE"
 
     def __post_init__(self) -> None:
         if self.base_rules != BASE_RULES or not self.profile_id or self.profile_id.startswith(" "):
             raise UnsupportedRule("Unsupported rules profile")
+        if self.damage_mode not in ("VARIABLE_DAMAGE", "STANDARD_DAMAGE"):
+            raise UnsupportedRule("Unsupported weapon damage mode")
         if len(self.house_rule_overlays) != len(set(self.house_rule_overlays)):
             raise UnsupportedRule("Duplicate house-rule overlay")
         if any(type(v) is not bool for v in (self.morale_enabled, self.missile_enabled,
@@ -70,6 +83,23 @@ class ReferenceProvider(Protocol):
     def strength_modifier(self, actor: Combatant, operation: str) -> ModifierContribution: ...
 
 
+def resolve_wielded_weapon(provider: ReferenceProvider, actor: Combatant,
+                           profile: RuleProfile) -> WeaponRule:
+    weapon_ref = actor.selected_weapon_ref
+    if weapon_ref is None:
+        raise UnsupportedRule("No equipped weapon")
+    rule = provider.weapon(weapon_ref, profile)
+    if rule.weapon_id != weapon_ref:
+        raise UnsupportedRule("Weapon definition identity mismatch")
+    # Monster equipment is governed by the encounter's authored definition.
+    # Legacy source-approved flail overlay supplies damage only.
+    if actor.origin is not Origin.CREATURE and rule.permitted_classes is not None:
+        parts = (actor.class_level_ref or "").split(".")
+        class_id = parts[-2] if len(parts) >= 2 else ""
+        rule.validate_class(class_id)
+    return rule
+
+
 class PrototypeReferenceProvider:
     """Monster attacks use a complete immutable chart selected at bootstrap.
     The default is explicitly TEST_ONLY for the existing synthetic harness.
@@ -77,9 +107,20 @@ class PrototypeReferenceProvider:
     """
 
     _weapons = {
-        "longsword": WeaponRule("longsword", 8, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
-        "handaxe": WeaponRule("handaxe", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
-        "shortsword": WeaponRule("shortsword", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES"),
+        "longsword": WeaponRule("longsword", 8, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                               1, True, ("fighter", "elf", "dwarf", "thief")),
+        "handaxe": WeaponRule("handaxe", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                             1, True, ("fighter", "elf", "dwarf", "halfling", "thief")),
+        "shortsword": WeaponRule("shortsword", 6, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                                1, True, ("fighter", "elf", "dwarf", "halfling", "thief")),
+        # Only the explicitly bounded prototype class combinations are approved
+        # here; other class/size cases need a source-backed extension.
+        "battleaxe": WeaponRule("battleaxe", 8, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                               2, False, ("fighter", "elf")),
+        "polearm": WeaponRule("polearm", 10, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                             2, False, ("fighter", "elf")),
+        "two-handed-sword": WeaponRule("two-handed-sword", 10, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
+                                      2, False, ("fighter", "elf")),
     }
     _supported_classes = frozenset(("human.fighter.1", "halfling.1"))
     def __init__(self, hit_chart: MonsterHitChart | None = None):
@@ -93,9 +134,13 @@ class PrototypeReferenceProvider:
                 raise UnsupportedRule("Flail requires approved HR-WEAPON-FLAIL-001 overlay")
             # HR-002: owner-approved 1d8 damage only, from the 5e 2014/2024
             # equipment table. No other 5e properties are imported.
-            return WeaponRule("flail", 8, FLAIL_RULE, "1.1", "OWNER_APPROVED_HOUSE_RULE")
+            return WeaponRule("flail", 8, FLAIL_RULE, "1.1", "OWNER_APPROVED_HOUSE_RULE",
+                              source_reference="HR-002; D&D 5e 2014/2024 equipment table, damage only")
         try:
-            return self._weapons[weapon_id]
+            rule = self._weapons[weapon_id]
+            if profile.damage_mode == "STANDARD_DAMAGE":
+                return replace(rule, sides=6, rule_id="BASIC83-WEAPON-STANDARD")
+            return rule
         except KeyError:
             raise UnsupportedRule("Weapon profile not implemented") from None
 

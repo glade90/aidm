@@ -30,7 +30,7 @@ from .morale import (
 )
 from .rules_reference import (
     FLAIL_RULE, ModifierContribution, PrototypeReferenceProvider,
-    ReferenceProvider, RuleProfile, UnsupportedRule,
+    ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon,
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
 
@@ -956,11 +956,9 @@ class CombatEngine:
                 raise CombatError("Attacker or target is incapacitated or withdrawn")
             # Full legality of numeric lookups is verified BEFORE any dice are
             # consumed. Fixed queue failures also leave state and ledger alone.
-            if not actor.equipped_items:
-                raise CombatError("No equipped weapon")
-            weapon_ref = actor.equipped_items[0].item_ref
             try:
-                weapon = self.provider.weapon(weapon_ref, self.profile)
+                weapon = resolve_wielded_weapon(self.provider, actor, self.profile)
+                weapon_ref = weapon.weapon_id
                 defender_ac, ac_items = self.provider.effective_ac(target, self.profile)
                 required, table_ref = self.provider.attack_target(actor, defender_ac)
                 hit_bonus = self.provider.strength_modifier(actor, "MELEE_TO_HIT")
@@ -1172,8 +1170,8 @@ def canonical_dice_kit(definition: EncounterDefinition) -> DiceKit:
     approved = RuleProfile(house_rule_overlays=(FLAIL_RULE,))
     initiative = {s.side_id: Die(f"fixture-{s.side_id}-initiative-d6", 6, "white") for s in definition.sides}
     attack = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-attack-d20", 20, "gold") for a in definition.members}
-    damage = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-damage-d{profile.weapon(a.equipped_items[0].item_ref, approved).sides}",
-                                        profile.weapon(a.equipped_items[0].item_ref, approved).sides, "red") for a in definition.members}
+    damage = {a.encounter_actor_id: Die(f"fixture-{a.encounter_actor_id}-damage-d{resolve_wielded_weapon(profile, a, approved).sides}",
+                                        resolve_wielded_weapon(profile, a, approved).sides, "red") for a in definition.members}
     return DiceKit(initiative, attack, damage,
                    morale=(Die("fixture-morale-A-d6", 6, "white"),
                            Die("fixture-morale-B-d6", 6, "black")))
