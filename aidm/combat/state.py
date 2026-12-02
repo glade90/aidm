@@ -154,6 +154,15 @@ class Combatant:
     status_tags: tuple[str, ...] = ()
     hidden_traits: tuple[str, ...] = ()
     publicly_visible: bool = False  # Fail-closed for undiscovered opponents.
+    # Explicit wielded reference for newly authored fixtures. Legacy fixtures
+    # retain their first-equipment convention until the Bookkeeper handoff.
+    wielded_weapon_ref: str | None = None
+
+    @property
+    def selected_weapon_ref(self) -> str | None:
+        if self.wielded_weapon_ref is not None:
+            return self.wielded_weapon_ref
+        return self.equipped_items[0].item_ref if self.equipped_items else None
 
     def __post_init__(self) -> None:
         for key in ("encounter_actor_id", "display_name", "side_id", "source_ref"):
@@ -168,6 +177,10 @@ class Combatant:
             _int(self.armor_class_source, -100, 100, "source AC")
         for field_name in ("ability_scores", "scenario_overrides", "equipped_items", "attack_profiles", "special_action_refs", "status_tags", "hidden_traits"):
             _require(isinstance(getattr(self, field_name), tuple), f"{field_name} must be immutable tuple")
+        if self.wielded_weapon_ref is not None:
+            _label(self.wielded_weapon_ref, "wielded weapon")
+            _require(sum(x.item_ref == self.wielded_weapon_ref for x in self.equipped_items) == 1,
+                     "Wielded weapon must identify exactly one equipped item")
         _unique([x.name for x in self.ability_scores], "ability score")
         _unique([x.field_name for x in self.scenario_overrides], "scenario override")
         for override in self.scenario_overrides:
