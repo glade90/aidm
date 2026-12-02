@@ -45,6 +45,9 @@ export function mountChat({
   const combatStatus = documentRef.getElementById("combat-status");
   const combatBoard = documentRef.getElementById("combat-board");
   const combatEvents = documentRef.getElementById("combat-events");
+  const journalToggle = documentRef.getElementById("journal-toggle");
+  const journalDetails = documentRef.getElementById("journal-details");
+  let journalExpanded = false;
   const partyOutcome = documentRef.getElementById("party-outcome");
   const partyStatus = documentRef.getElementById("party-status");
   const shownEvents = new Set();
@@ -82,13 +85,29 @@ export function mountChat({
     transcriptScroller.scrollTop = transcriptScroller.scrollHeight;
   }
 
-  function showCombat(view) {
+  function setJournalExpanded(expanded) {
+    journalExpanded = expanded;
+    if (journalDetails) journalDetails.hidden = !expanded;
+    if (journalToggle) {
+      journalToggle.setAttribute("aria-expanded", String(expanded));
+      journalToggle.textContent = expanded ? "Hide combat journal" : "Show combat journal";
+    }
+  }
+
+  function showCombat(view, { fullLog = false } = {}) {
     if (!view || !combatBoard || !combatEvents) return;
     if (visibleEncounterId !== view.encounter_id) {
       shownEvents.clear();
       combatEvents.replaceChildren();
       if (partyOutcome) partyOutcome.textContent = "";
       visibleEncounterId = view.encounter_id;
+      setJournalExpanded(false);
+    }
+    // A successful cursor-zero VIEW_LOG is authoritative and ordered.
+    // Rebuild to recover any previously missed older events without duplicates.
+    if (fullLog) {
+      shownEvents.clear();
+      combatEvents.replaceChildren();
     }
     combatBoard.hidden = false;
     if (partyStatus && Array.isArray(view.party_status)) {
@@ -134,8 +153,11 @@ export function mountChat({
       item.textContent = text; // No private HTML/raw journal insertion.
       combatEvents.appendChild(item);
     }
-    // .combat-board is the overflow container, not its inner <ol>.
-    combatBoard.scrollTop = combatBoard.scrollHeight;
+    // Only follow new entries in an open journal. The summary stays visible
+    // and the outer page never moves just because a journal entry arrives.
+    if (journalExpanded && journalDetails) {
+      journalDetails.scrollTop = journalDetails.scrollHeight;
+    }
     if (partyOutcome && view.terminal) {
       const party = (view.surviving_party_summary ?? [])
         .map((actor) => `${actor.name}: ${actor.hp_current}/${actor.hp_max} HP`)
@@ -221,7 +243,15 @@ export function mountChat({
         if (partyOutcome) partyOutcome.textContent = "";
         visibleEncounterId = null;
       }
-      if (result.combat) showCombat(result.combat);
+      const viewingLog = label === "Retrieving combat journal…";
+      if (result.combat) {
+        const fullLog = viewingLog && result.status !== "ERROR" && result.status !== "BLOCKED";
+        showCombat(result.combat, { fullLog });
+        if (fullLog) {
+          setJournalExpanded(true);
+          if (journalDetails) journalDetails.scrollTop = 0;
+        }
+      }
       // Do not make a VIEW_LOG response look like a new combat action.
       if (label !== "Retrieving combat journal…") {
         addMessage("dm", combatReplyText(result), {
@@ -238,7 +268,11 @@ export function mountChat({
       setStatus("Outcome uncertain — read combat log before retrying", "error");
     } finally {
       setPending(false);
-      input.focus();
+      // Opening a journal must not launch the phone keyboard or pull the
+      // viewport to the composer. Focus its native disclosure button instead.
+      if (label === "Retrieving combat journal…" && journalExpanded) {
+        journalToggle?.focus();
+      }
     }
   }
   function selectedFixture() {
@@ -273,9 +307,19 @@ export function mountChat({
       );
     });
   }
+  if (journalToggle && journalDetails) {
+    setJournalExpanded(false);
+    journalToggle.addEventListener("click", () => {
+      setJournalExpanded(!journalExpanded);
+      if (journalExpanded) journalDetails.scrollTop = journalDetails.scrollHeight;
+    });
+  }
   if (logButton) {
-    logButton.addEventListener("click", () =>
-      runCombatControl(() => client.viewCombatLog(), "Retrieving combat journal…"));
+    logButton.addEventListener("click", () => {
+      if (pending) return;
+      setJournalExpanded(true); // Existing retained events are immediately available.
+      return runCombatControl(() => client.viewCombatLog(), "Retrieving combat journal…");
+    });
   }
   if (resetButton) {
     resetButton.addEventListener("click", () => {
