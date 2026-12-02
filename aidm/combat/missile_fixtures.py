@@ -78,7 +78,10 @@ def test_intentions(definition, profile, round_index, *, switch=False):
         else:
             intent = AttackIntent(ident,actor.side_id,"HOLD")
         intents.append(replace(intent, provenance="AGENT" if actor.controller is not Controller.HUMAN
-                               else "INHERITED" if round_index > 1 and not switch else "EXPLICIT"))
+                               else "INHERITED" if round_index > 1 and not switch
+                               and ((ident == "sho-rembo" and round_index <= 4) or
+                                    (ident == "ralt" and round_index <= 2) or
+                                    ident not in ("sho-rembo", "ralt")) else "EXPLICIT"))
     return tuple(intents)
 
 

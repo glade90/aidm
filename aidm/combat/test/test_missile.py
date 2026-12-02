@@ -194,3 +194,120 @@ def test_existing_http_gateway_fixture_and_reset():
             "fixture_id":f.fixture_id,"encounter_id":initial["encounter_id"]}}).json()
         assert result["combat"]["phase_label"]=="MISSILE"
         assert service._sessions["s1"].engine.ammunition_snapshot()[("sho-rembo","shortbow")]==4
+
+
+@pytest.mark.parametrize("rolls,order",[
+    ((5,3),("sho-rembo","orc-01")),
+    ((3,5),("orc-01","sho-rembo")),
+    ((4,4),("sho-rembo","orc-01")),
+])
+def test_opposed_devices_same_delayed_lane_and_original_d6(rolls,order):
+    from aidm.battle_registry import prepare_dice
+    from aidm.combat.state import EquipmentRef
+    def edit(f,scene):
+        d=f.definition
+        force=d.opposing_forces[0]
+        foe=replace(force.side.members[0],hp_current=1,
+                    equipped_items=(EquipmentRef("crossbow","Crossbow","synthetic.opposed"),),
+                    wielded_weapon_ref="crossbow")
+        party=replace(d.party,side=replace(d.party.side,members=tuple(
+            replace(a,hp_current=1) if a.encounter_actor_id=="sho-rembo" else a for a in d.party.members)))
+        d=replace(d,party=party,opposing_forces=(replace(force,side=replace(
+            force.side,members=(foe,*force.side.members[1:]))),))
+        return replace(f,definition=d,dice=prepare_dice(d,f.profile)),replace(
+            scene,ammunition=(*scene.ammunition,("orc-01","crossbow",2)))
+    f,scene=edit(*missile_test_battle())
+    def intentions(rnd):
+        base=plans(f.definition,f.profile,rnd)
+        actor=f.definition.opposing_forces[0].side.members[0]
+        return tuple(replace(missile_intent(PrototypeReferenceProvider(),actor,f.profile,"crossbow"),provenance="AGENT")
+                     if i.actor_id=="orc-01" else i for i in base)
+    e,src=make((*rolls,20,6,20,6),edit=edit,plan=intentions)
+    first=e.next_decision()
+    assert first.actor_id==order[0] and src.cursor==2
+    targets={"sho-rembo":"orc-01","orc-01":"sho-rembo"}
+    if rolls[0]==rolls[1]:
+        assert e.submit(cmd(e,first,targets[first.actor_id]))["pending_simultaneous_resolution"]
+        assert e.snapshot()["hp"]["orc-01"]==1 and e.snapshot()["hp"]["sho-rembo"]==1
+        second=e.next_decision()
+        assert second.actor_id==order[1]
+        e.submit(cmd(e,second,targets[second.actor_id]))
+        assert e.snapshot()["hp"]["orc-01"]==1 and e.snapshot()["hp"]["sho-rembo"]==1
+        e.next_decision()
+        assert e.snapshot()["hp"]["orc-01"]==0 and e.snapshot()["hp"]["sho-rembo"]==0
+        assert [x.actor_id for x in journal(e,"MISSILE_RESOLVED")]==list(order)
+        assert src.cursor==6 and len(journal(e,"SIMULTANEOUS_EXCHANGE_COMMITTED"))==1
+    else:
+        e.submit(cmd(e,first,targets[first.actor_id]))
+        nxt=e.next_decision()
+        assert nxt.actor_id!=order[1]  # casualty cannot shoot in non-tie
+        assert e.snapshot()["hp"][targets[first.actor_id]]==0
+        assert len(journal(e,"MISSILE_RESOLVED"))==1 and src.cursor==4
+    assert len(journal(e,"SIDE_INITIATIVE"))==1
+    lane=journal(e,"INITIATIVE_LANE_STARTED")[0]
+    assert lane.phase=="MISSILE" and lane.details["delayed"]
+
+
+def test_no_legal_target_skips_without_spending():
+    def edit(f,scene):
+        bg=f.definition.battleground
+        graph=bg.spatial_snapshot
+        edges=tuple(replace(x,has_line_of_sight=False) if "sho-rembo" in x.key else x
+                    for x in graph.edges)
+        return replace(f,definition=replace(f.definition,battleground=replace(bg,
+            spatial_snapshot=replace(graph,edges=edges)))),scene
+    e,src=make((6,2),edit=edit)
+    d=e.next_decision()
+    assert d.actor_id=="alho" and e._active_phase.value=="MELEE"
+    assert src.cursor==2 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==4
+    assert len(journal(e,"NO_LEGAL_MISSILE_TARGET"))==1
+    assert not journal(e,"MISSILE_RESOLVED")
+
+
+def test_cover_dex_and_no_strength_in_damage():
+    from aidm.combat.state import AbilityValue
+    def edit(f,scene):
+        d=f.definition
+        members=tuple(replace(a,ability_scores=tuple(
+            replace(v,source_value=18) if v.name in ("DEX","STR") else v for v in a.ability_scores))
+            if a.encounter_actor_id=="sho-rembo" else a for a in d.party.members)
+        scene=replace(scene,cover=tuple(replace(c,penalty=-2) if (c.attacker,c.target)==("sho-rembo","orc-03")
+                                        else c for c in scene.cover))
+        return replace(f,definition=replace(d,party=replace(d.party,side=replace(d.party.side,members=members)))),scene
+    e,src=make((6,2,14,2),edit=edit)
+    d=e.next_decision()
+    result=e.submit(cmd(e,d,"orc-03"))
+    assert result["hit"] and result["damage"]==2
+    details=journal(e,"MISSILE_RESOLVED")[0].details
+    assert [x["amount"] for x in details["hit_components"]]==[3,-1,-2]
+    assert details["modified_hit"]==14 and src.cursor==4
+
+
+def test_exhausted_damage_roll_pauses_without_ammunition_or_hp_commit():
+    e,src=make((6,2,20))
+    d=e.next_decision()
+    before=e.ammunition_snapshot()
+    with pytest.raises(CombatError,match="inspect source"):
+        e.submit(cmd(e,d,"orc-01"))
+    assert e.status().value=="NEEDS_RULING" and e.version==0 and src.cursor==3
+    assert e.ammunition_snapshot()==before and e.snapshot()["hp"]["orc-01"]==6
+    assert not journal(e,"MISSILE_RESOLVED")
+    with pytest.raises(CombatError):
+        e.submit(cmd(e,d,"orc-01"))
+    assert src.cursor==3
+
+
+@pytest.mark.parametrize("distance,immobile,weapon,allowed",[
+    (4,False,"shortbow",False),(4,True,"shortbow",True),(5,False,"shortbow",True),
+    (4,True,"dagger",False),(5,False,"dagger",True),
+])
+def test_close_range_device_exception(distance,immobile,weapon,allowed):
+    from aidm.geometry import MockSpatialProvider,SpatialSnapshot,SpatialNode
+    scene=MissileScene((("a",weapon,1),),(CoverFact("a","b",0,target_immobile=immobile),))
+    graph=MockSpatialProvider(SpatialSnapshot(1,(SpatialNode("a","actor","room","test",0,0,0),
+        SpatialNode("b","actor","room","test",distance,0,0)),(SpatialEdge("a","b",distance,True,False),)))
+    if allowed:
+        assert shot_facts(scene,graph,"a","b",weapon)[2]=="SHORT"
+    else:
+        with pytest.raises(UnsupportedRule):
+            shot_facts(scene,graph,"a","b",weapon)

@@ -228,7 +228,8 @@ class CombatEngine:
         self._round_intentions = round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
                 or not profile.missile_enabled or round_intentions is None
-                or modifier_required or profile.magic_enabled or not profile.stationary_fixture):
+                or modifier_required or profile.magic_enabled or not profile.stationary_fixture
+                or definition.battleground.spatial_snapshot is None):
             raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
         self._missile_scene = missile_scene
         self._ammo = {(a, w): n for a, w, n in missile_scene.ammunition} if missile_scene else {}
@@ -240,6 +241,7 @@ class CombatEngine:
                 raise CombatError("Missile scene references unknown actor or equipment")
         self._active_phase = Phase.MELEE
         self._declared: dict[str, AttackIntent] = {}
+        self._previous_declared: dict[str, AttackIntent] = {}
         self._lanes: list[InitiativeLane] = []
         self._lane_cursor = 0
         self._processed_ids: set[str] = set()
@@ -487,6 +489,13 @@ class CombatEngine:
                 declared = {}
                 for intent in supplied:
                     actor = self._actors[intent.actor_id]
+                    if self._missile_scene is not None:
+                        if (intent.provenance == "AGENT") != (actor.controller is not Controller.HUMAN):
+                            raise UnsupportedRule("Intent provenance does not match actor controller")
+                        if intent.provenance == "INHERITED":
+                            previous = self._previous_declared.get(intent.actor_id)
+                            if previous is None or replace(previous, provenance="INHERITED") != intent:
+                                raise UnsupportedRule("Inherited intent differs from previous round")
                     if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
                         raise UnsupportedRule("Dead actor must hold")
                     if intent.action == "ATTACK_MISSILE":
@@ -502,6 +511,8 @@ class CombatEngine:
                         verified = melee_intent(self.provider, selected, self.profile, intent.action,
                                                inherent_delay_source=intent.inherent_delay_source)
                     verified = replace(verified, provenance=intent.provenance)
+                    if intent.action == "ATTACK_MELEE" and intent.weapon_ref == "dagger" and self._ammo.get((intent.actor_id, "dagger"), 1) <= 0:
+                        raise UnsupportedRule("Thrown dagger no longer available")
                     if intent.action != "HOLD":
                         weapon = self.provider.weapon(verified.weapon_ref, self.profile)
                         if self.dice.damage[intent.actor_id].sides != weapon.sides:
@@ -512,7 +523,8 @@ class CombatEngine:
                 self._declared = declared
                 if self._missile_scene is not None:
                     self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_ACCEPTED", None, None,
-                                 {"intents": [asdict(i) for i in declared.values()], "player_visible": False})
+                                 {"intents": [dict(asdict(i), controller=self._actors[i.actor_id].controller.value)
+                                              for i in declared.values()], "player_visible": False})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
@@ -733,6 +745,7 @@ class CombatEngine:
         self._side_index = 0
         self._simultaneous = False
         self._simultaneous_effects = []
+        self._previous_declared = self._declared
         self._declared = {}
         self._lanes = []
         self._lane_cursor = 0

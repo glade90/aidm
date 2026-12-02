@@ -3,6 +3,7 @@ Explicit fixture facts, not world inventory or geometry.
 """
 from dataclasses import dataclass, replace
 from types import MappingProxyType
+from math import isfinite
 
 from aidm.geometry import SpatialError
 from .initiative import AttackIntent, validate_shield
@@ -84,6 +85,8 @@ def dexterity(actor):
 
 
 def range_band(weapon_ref, distance):
+    if weapon_ref not in RANGES or type(distance) not in (int, float) or not isfinite(distance) or distance < 0:
+        raise UnsupportedRule("Invalid missile range fact")
     short, medium, long = RANGES[weapon_ref]
     if distance > long:
         raise UnsupportedRule("Missile target outside range")
