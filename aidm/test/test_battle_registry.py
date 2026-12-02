@@ -68,6 +68,12 @@ def test_two_prepared_fixtures_select_play_switch_reset_and_isolate_without_sql(
     fake, _, template = prepared_pair()
     first = prepare(fake, template)
     second = prepare(fake, two_foes(fake, template), "ORC-T001-B")
+    for battle in (first, second):
+        graph = battle.definition.battleground.spatial_provider()
+        assert len(graph.snapshot().nodes) == len(battle.definition.members)
+        assert all(graph.get_relation(a.encounter_actor_id, b.encounter_actor_id).melee_eligible
+                   for a in battle.definition.party.members
+                   for b in battle.definition.opposing_forces[0].side.members)
     fake.disconnected = True
     sources = []
 
