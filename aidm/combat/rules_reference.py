@@ -122,7 +122,17 @@ class PrototypeReferenceProvider:
         "two-handed-sword": WeaponRule("two-handed-sword", 10, "BASIC83-WEAPON-VARIABLE", "1983", "BASE_RULES",
                                       2, False, ("fighter", "elf")),
     }
-    _supported_classes = frozenset(("human.fighter.1", "halfling.1"))
+    _supported_classes = frozenset(("human.fighter.1", "halfling.1", "human.magic-user.1"))
+    _weapons.update({
+        "shortbow": WeaponRule("shortbow", 6, "BASIC83-PM60-ARROW", "1983", "BASE_RULES",
+                               2, False, ("fighter", "elf", "dwarf", "halfling", "thief"), "missile"),
+        "longbow": WeaponRule("longbow", 6, "BASIC83-PM60-ARROW", "1983", "BASE_RULES",
+                              2, False, ("fighter", "elf"), "missile"),
+        "crossbow": WeaponRule("crossbow", 6, "BASIC83-PM60-QUARREL", "1983", "BASE_RULES",
+                               2, False, ("fighter", "elf", "dwarf", "thief"), "missile"),
+        "dagger": WeaponRule("dagger", 4, "BASIC83-PM60-DAGGER", "1983", "BASE_RULES",
+                             1, True, ("fighter", "elf", "dwarf", "halfling", "thief", "magic-user"), "both"),
+    })
     def __init__(self, hit_chart: MonsterHitChart | None = None):
         if hit_chart is not None and not isinstance(hit_chart, MonsterHitChart):
             raise UnsupportedRule("Invalid monster attack reference")

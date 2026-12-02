@@ -204,6 +204,7 @@ class CombatSessionService:
         fixture_modifier_policy: ModifierPolicy | None = None,
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
         conversation_agent=None,
+        missile_context_factory: Callable | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -244,6 +245,9 @@ class CombatSessionService:
         if condition_runtime_factory is not None and not callable(condition_runtime_factory):
             raise ValueError("Condition runtime factory must be server-controlled")
         self._condition_runtime_factory = condition_runtime_factory
+        if missile_context_factory is not None and not callable(missile_context_factory):
+            raise ValueError("Missile context factory must be trusted")
+        self._missile_context_factory = missile_context_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         self._conversation_agent = (conversation_agent if conversation_agent is not None
@@ -337,8 +341,11 @@ class CombatSessionService:
         resolver = self._fixture_resolvers.get(fixture_id, self._modifier_resolver)
         runtime = (self._condition_runtime_factory(definition,self._policy)
                    if self._condition_runtime_factory is not None else None)
+        intentions, scene = (self._missile_context_factory(definition, fixture_id)
+                             if profile.missile_enabled and self._missile_context_factory else (None, None))
         engine = CombatEngine(
             definition, surprise=surprise,
+            round_intentions=intentions, missile_scene=scene,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             modifier_required=resolver is not None,
@@ -497,6 +504,8 @@ class CombatSessionService:
         exact = _exact_human_combat_choice(player_text, pending.allowed_targets, visible_labels)
         if exact is not None:
             action, target = exact
+            if action == "ATTACK_MELEE" and engine.declared_action(pending.actor_id) == "ATTACK_MISSILE":
+                action = "ATTACK_MISSILE"  # target choice for the already declared action
         else:
             # Exact UI selections (including unavailable choices) never depend
             # on the DM provider. Only free-form utterances reach semantics.
@@ -533,7 +542,7 @@ class CombatSessionService:
         if action == "UNSUPPORTED_RULE":
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
-        if action not in ("HOLD", "ATTACK_MELEE"):
+        if action not in ("HOLD", "ATTACK_MELEE", "ATTACK_MISSILE"):
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         # The model/parser is NOT trusted for legality. The deterministic
@@ -604,7 +613,9 @@ class CombatSessionService:
             if actor.controller is Controller.HUMAN:
                 return
             target = self._automatic_target(engine, actor, decision.allowed_targets)
-            kind = "ATTACK_MELEE" if target is not None else "HOLD"
+            kind = engine.declared_action(decision.actor_id) or ("ATTACK_MELEE" if target is not None else "HOLD")
+            if kind == "HOLD":
+                target = None
             try:
                 command = CombatCommand(
                     f"auto-{active.encounter_id}-{number}-{uuid4().hex[:12]}",
@@ -646,7 +657,7 @@ class CombatSessionService:
         simultaneous_falls: set[str] = set()
         for e in events:
             d = e.details
-            if e.kind == "MELEE_RESOLVED" and d.get("simultaneous") is True:
+            if e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and d.get("simultaneous") is True:
                 target_id = d.get("target_id")
                 if (d.get("hit") is True and type(d.get("damage")) is int
                         and d["damage"] > 0 and d.get("hp_before", 0) > 0
@@ -722,7 +733,7 @@ class CombatSessionService:
             if e.kind == "PHASE_CHECKPOINT":
                 label = e.details.get("status")
                 if label in ("SCENARIO_RULE_DISABLED", "STATIONARY_SCENARIO", "NOT_DUE",
-                             "BLOCKED_UNIMPLEMENTED", "READY_MELEE"):
+                             "BLOCKED_UNIMPLEMENTED", "READY_MELEE", "READY_MISSILE"):
                     text = ("Morale checks resolve when triggered"
                             if label == "NOT_DUE" and e.phase == "MONSTER_NPC_MORALE"
                             else f"{e.phase}: {label}")
@@ -730,7 +741,7 @@ class CombatSessionService:
                 # Do not reveal hidden NPC plans as the log grows.
                 if e.details.get("controller") == Controller.HUMAN.value:
                     text = f"{player_ids.get(e.actor_id, e.actor_id)} awaits a decision"
-            elif e.kind == "MELEE_RESOLVED" and text is not None:
+            elif e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and text is not None:
                 d = e.details
                 raw_attack, raw_damage = d.get("hit_roll"), d.get("damage_roll")
                 # Own party casualties are player-observable, including when
@@ -798,7 +809,7 @@ class CombatSessionService:
         modifier_paused = (engine.status() is CombatStatus.NEEDS_RULING
                            and exhausted_attempts is not None)
         phase = ("PAUSED_FOR_INVESTIGATION" if modifier_paused else
-                 "MELEE" if pending else "TERMINAL" if engine.outcome else snap["status"])
+                 engine._active_phase.value if pending else "TERMINAL" if engine.outcome else snap["status"])
         cursor = body.get("log_since_sequence", 0)
         if type(cursor) is not int or cursor < 0:
             cursor = 0
@@ -821,11 +832,12 @@ class CombatSessionService:
                 and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
+            attack_label = "missile" if engine.declared_action(pending.actor_id) == "ATTACK_MISSILE" else "melee"
             next_prompt = {
                 "actor_id": pending.actor_id, "prompt": (
                     f"{visible.get(pending.actor_id, pending.actor_id)}: "
-                    f"choose a melee attack target ({', '.join(target_labels)}) "
-                    "by name or number, or say HOLD."
+                    f"choose a {attack_label} attack target ({', '.join(target_labels)}) " +
+                    ("by name or number." if attack_label == "missile" else "by name or number, or say HOLD.")
                 ),
                 "decision_token": pending.token,
                 "allowed_targets": list(pending.allowed_targets),
@@ -854,7 +866,7 @@ class CombatSessionService:
             "log_next_cursor": last_seq,
             "party_status": party,  # Owner-visible HP during the encounter.
             "surviving_party_summary": party if engine.outcome else None,
-            "deferred_labels": ["Missile and magic not resolved",
+            "deferred_labels": ["Magic not resolved" if engine._missile_scene else "Missile and magic not resolved",
                                 "Movement limited to stationary scenario",
                                 *([] if engine.profile.morale_enabled else
                                   ["Morale deliberately disabled in scenario"])],
