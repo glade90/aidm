@@ -27,6 +27,7 @@ export function mountChat({
 } = {}) {
   const form = documentRef.getElementById("chat-form");
   const input = documentRef.getElementById("player-message");
+  const inputLabel = documentRef.getElementById("player-message-label");
   const button = documentRef.getElementById("send-button");
   const transcript = documentRef.getElementById("transcript");
   const status = documentRef.getElementById("service-status");
@@ -95,7 +96,13 @@ export function mountChat({
   }
 
   function showCombat(view, { fullLog = false } = {}) {
-    if (!view || !combatBoard || !combatEvents) return;
+    if (!view) return;
+    if (inputLabel) {
+      const next = view.next_decision;
+      inputLabel.textContent = view.awaiting_player && typeof next?.input_label === "string"
+        ? next.input_label : "Your message";
+    }
+    if (!combatBoard || !combatEvents) return;
     if (visibleEncounterId !== view.encounter_id) {
       shownEvents.clear();
       combatEvents.replaceChildren();

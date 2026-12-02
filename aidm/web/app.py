@@ -60,6 +60,7 @@ def create_chat_app(
     hit_chart_version: str | None = None,
     fixture_modifier_policy: ModifierPolicy | None = None,
     condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
+    whole_party: bool | None = None,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -117,9 +118,20 @@ def create_chat_app(
                     if isinstance(existing_policy, _combat_live_policy_module.OpenAIResponsesPolicy)
                     else existing_policy
                 )
+        # Live configured Combat specialist uses the whole-party interface.
+        # Offline/injected legacy regression adapters retain their explicit seam.
+        managed = isinstance(intent_policy, CombatRoundAgent) if whole_party is None else whole_party
+        missile_context_factory = None
+        if managed:
+            from aidm.combat.missile_fixtures import missile_test_battle, missile_test_context
+            existing = {f.fixture_id for f in battle_fixtures}
+            extra = tuple(missile_test_battle(extended=x)[0] for x in (False, True))
+            battle_fixtures = (*battle_fixtures, *(f for f in extra if f.fixture_id not in existing))
+            missile_context_factory = missile_test_context
         service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
-                                       condition_runtime_factory=condition_runtime_factory)
+                                       condition_runtime_factory=condition_runtime_factory,
+                                       whole_party=managed, missile_context_factory=missile_context_factory)
         fixture_options = service.public_fixture_options()
         combat_session_handler = service.handle
     elif isinstance(combat_session_handler, CombatSessionService):

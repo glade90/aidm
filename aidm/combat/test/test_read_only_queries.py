@@ -279,7 +279,7 @@ def test_actual_default_web_factory_uses_configured_dm_transport(monkeypatch, ca
     settings=load_config(environ={"AIDM_MODE":"test","AIDM_LIVE_LLM":"1",
         "AIDM_LLM_MODEL":"configured-test-model","OPENAI_API_KEY":"fixture-key-not-live"},
         required_secrets=("OPENAI_API_KEY",))
-    app=module.create_chat_app(settings=settings,logger=FakeLogger())
+    app=module.create_chat_app(settings=settings,logger=FakeLogger(),whole_party=False)
     with TestClient(app) as client:
         v=start(client)["combat"]
         before=snapshot(captured["service"],source)

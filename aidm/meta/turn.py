@@ -34,7 +34,7 @@ class CombatTurnIntent(BaseModel):
     """Additive, player-supplied CLAIMS only; server verifies every token/ID."""
 
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["START", "ACTION", "VIEW_LOG", "RESET"]
+    kind: Literal["START", "ACTION", "DECLARE", "VIEW_LOG", "RESET"]
     fixture_id: str | None = None  # Authoritative server registry verifies eligibility.
     encounter_id: str | None = None
     actor_id: str | None = None
@@ -59,9 +59,13 @@ class CombatTurnIntent(BaseModel):
             )
         ):
             raise ValueError("Combat ACTION requires current decision metadata")
+        if self.kind == "DECLARE" and any(value is None for value in (
+                self.encounter_id, self.decision_token,
+                self.expected_encounter_version, self.client_action_id)):
+            raise ValueError("Combat DECLARE requires current round metadata")
         if self.kind in ("VIEW_LOG", "RESET") and self.encounter_id is None:
             raise ValueError("Combat VIEW_LOG or RESET requires encounter identifier")
-        if self.kind in ("ACTION", "VIEW_LOG") and self.fixture_id is not None:
+        if self.kind in ("ACTION", "DECLARE", "VIEW_LOG") and self.fixture_id is not None:
             raise ValueError("Fixture selection is allowed only for START or RESET")
         return self
 
@@ -91,7 +95,7 @@ class TurnRequest(BaseModel):
     def require_text_at_action_time(self):
         # Preserve strict legacy request validation. START/VIEW_LOG are the
         # only permitted typed control turns without player prose.
-        if (self.combat is None or self.combat.kind == "ACTION") and not self.message:
+        if (self.combat is None or self.combat.kind in ("ACTION", "DECLARE")) and not self.message:
             raise ValueError("Player message required")
         return self
 
@@ -124,10 +128,12 @@ class CombatLogView(BaseModel):
 
 class CombatDecisionView(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    actor_id: str
+    actor_id: str | None
     prompt: str = Field(max_length=1000)
     decision_token: str
     allowed_targets: list[str]
+    input_kind: Literal["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION"] | None = None
+    input_label: str | None = Field(default=None, max_length=160)
 
 
 class PartyMemberView(BaseModel):
