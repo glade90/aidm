@@ -9,8 +9,8 @@ Change Log: 2026-11-20 DAVOS — AIDM-DES-015.2 initial non-LLM gateway.
             2026-11-20 DAVOS — AIDM-DES-014.1 accept the approved period fixture.
             2026-11-20 DAVOS — AIDM-DES-025.2 optional typed combat delegation.
 
-The DM inherits programme-wide Braider but deliberately never calls invoke().
-Real DM intent selection, narration, context memory and game state are deferred.
+The legacy message-only demo remains scripted. Live combat conversation is
+handled by the scoped DM CombatConversationAgent at the validated session boundary.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from collections.abc import Callable, Mapping
 from braider import Braider, ModelChoice, ModelRuntime, ModelTarget
 
 from aidm.combat import MOCK_COMBAT_OPERATION
-from aidm.dm.combat_queries import classify_question
 from aidm.internal_messages import (
     ContractError, ErrorCode, InternalRequest, InternalResult, ResultStatus,
     make_child_request, make_result, safe_call, safe_failure,
@@ -32,7 +31,7 @@ _SCRIPTED_COMBAT_TEXT = "i swing my sword at the orc"
 
 
 class DungeonMasterAgent(Braider):
-    """Non-LLM gateway: one trusted synthetic encounter, one combat call.
+    """Trusted DM gateway: one encounter, one specialist call.
 
     The Combat specialist owns its own Braider model invocation and produces
     the only narration. This DM simply correlates and safely projects it.
@@ -84,14 +83,10 @@ class DungeonMasterAgent(Braider):
                 )
             if not callable(self._combat_session_handler):
                 return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
-            # Public ACTION is the existing UI's text envelope. DM alone
-            # distinguishes information from an order before specialist routing.
-            query = (classify_question(request.payload.get("message"))
-                     if combat.get("kind") == "ACTION" else None)
+            # DM semantic interpreter is invoked by the trusted session
+            # orchestrator after it validates the pending encounter boundary.
+            # This avoids leaking stale facts or racing RESET.
             typed_combat = dict(combat)
-            if query is not None:
-                typed_combat["kind"] = "QUERY"
-                typed_combat["query"] = query
             child = make_child_request(
                 request, caller="DM", capability="combat",
                 operation="combat_turn",

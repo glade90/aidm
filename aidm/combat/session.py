@@ -15,14 +15,14 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any, Protocol
 from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
-from aidm.dm.combat_queries import answer_question
+from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
@@ -177,6 +177,8 @@ class _ActiveEncounter:
     fixture_id: str
     modifier_resolver: CombatAgentModifierResolver | None = None
     last_narrated_seq: int = 0  # once per verified completed round for specialist only
+    conversation_token: str | None = None
+    conversation: list[dict[str, str]] = field(default_factory=list)
 
 
 class CombatSessionService:
@@ -201,6 +203,7 @@ class CombatSessionService:
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
         fixture_modifier_policy: ModifierPolicy | None = None,
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
+        conversation_agent=None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -243,6 +246,10 @@ class CombatSessionService:
         self._condition_runtime_factory = condition_runtime_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
+        self._conversation_agent = (conversation_agent if conversation_agent is not None
+                                    else CombatConversationAgent.for_intent_policy(self._policy))
+        if self._conversation_agent is not None and not callable(getattr(self._conversation_agent, "interpret", None)):
+            raise ValueError("Trusted DM semantic interpreter required")
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
         self._intent_mode = (
             declared_mode if declared_mode in ("OFFLINE_SCRIPTED", "LIVE_LLM")
@@ -271,7 +278,7 @@ class CombatSessionService:
             return self._start(request)
         if kind == "RESET":
             return self._reset(request)
-        if kind not in ("ACTION", "VIEW_LOG", "QUERY"):
+        if kind not in ("ACTION", "VIEW_LOG"):
             return safe_failure(request, ErrorCode.UNKNOWN_CAPABILITY, status=ResultStatus.BLOCKED)
         # Keep lookup and dispatch under the same session-map lock used by
         # RESET. A stale ACTION must never mutate a replaced encounter after
@@ -283,8 +290,6 @@ class CombatSessionService:
             with current.lock:
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
-                if kind == "QUERY":
-                    return self._query(request, current, body)
                 return self._action(request, current, body)
 
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
@@ -411,23 +416,37 @@ class CombatSessionService:
                                  else "Combat reset. A fresh encounter begins."),
                     )
 
-    def _query(self, request: InternalRequest, current: _ActiveEncounter,
-               body: Mapping[str, Any]) -> InternalResult:
-        """Strict read boundary; never advance the engine or submit an action."""
+    def _conversation_route(self, request, current, body, pending, player_text):
+        """Call the DM only under validated session lock, before any action."""
         engine = current.engine
-        pending = engine._pending
-        if (request.caller != "DM" or engine.status() is not CombatStatus.NEEDS_PLAYER_INPUT
-                or pending is None or body.get("decision_token") != pending.token
-                or body.get("actor_id") != pending.actor_id
-                or body.get("expected_encounter_version") != engine.version):
+        if self._conversation_agent is None:
+            return None  # Explicit offline/action-only fixture mode.
+        if request.caller != "DM":
             return self._result(request, current, body,
-                                error_code=ErrorCode.STATE_VERSION_CONFLICT,
-                                status=ResultStatus.BLOCKED, read_only=True)
-        answer = answer_question(body.get("query"),
-            actors=engine.player_query_actors(),
-            party_side=engine.definition.party.side.side_id,
-            pending_actor=pending.actor_id)
-        return self._result(request, current, body, message=answer,
+                error_code=ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED, read_only=True)
+        history = tuple(current.conversation) if current.conversation_token == pending.token else ()
+        facts = facts_for(engine.player_query_actors(),
+            party_side=engine.definition.party.side.side_id, pending_actor=pending.actor_id,
+            allowed_targets=pending.allowed_targets, round_index=pending.round_index)
+        try:
+            decision = self._conversation_agent.interpret(text=player_text, facts=facts,
+                history=history, trace_id=request.correlation_id)
+            if not isinstance(decision, ConversationDecision) or decision.route not in (
+                    "ACTION", "INFORMATION", "CLARIFY"):
+                raise ValueError("Invalid trusted semantic decision")
+        except Exception:
+            # A failed interpretation never falls through into combat.
+            return self._result(request, current, body,
+                message="I couldn't interpret that reliably. Please try again; no action was taken.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if decision.route == "ACTION":
+            return None
+        # Session-local conversational context is NOT game state, not a
+        # journal event, and never used as authority for current facts.
+        current.conversation_token = pending.token
+        current.conversation = [*history, {"utterance": player_text[:4000],
+                                            "answer": decision.answer}][-4:]
+        return self._result(request, current, body, message=decision.answer,
                             status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
 
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
@@ -439,7 +458,7 @@ class CombatSessionService:
                 error_code=(ErrorCode.UNSUPPORTED_RULE
                              if engine._blocked_reason == "Verified condition/clock integration needs investigation"
                              else ErrorCode.DEPENDENCY_UNAVAILABLE),read_only=True)
-        pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
+        pending = engine._pending  # No implicit advancement before DM semantic routing.
         if engine.status() is CombatStatus.NEEDS_RULING:
             return self._result(request,current,body,error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING,read_only=True)
@@ -466,6 +485,9 @@ class CombatSessionService:
         if not isinstance(player_text, str) or not player_text.strip():
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        conversational = self._conversation_route(request, current, body, pending, player_text)
+        if conversational is not None:
+            return conversational
         visible_foes = {
             actor["actor_id"]: actor for actor in engine.player_view()["actors"]
             if actor["side_id"] != engine.definition.party.side.side_id
@@ -531,6 +553,8 @@ class CombatSessionService:
             return self._result(request, current, body, error_code=ErrorCode.INTERNAL_ERROR,
                                 status=ResultStatus.ERROR, read_only=True)
         current.seen_actions.add(action_id)
+        current.conversation_token = None
+        current.conversation.clear()
         self._advance(current)
         return self._result(
             request, current, body,
