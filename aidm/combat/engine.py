@@ -34,6 +34,7 @@ from .rules_reference import (
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
 from .initiative import AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE
+from .missile import MissileScene, missile_intent, declared_actor, dexterity, shot_facts, SOURCE
 
 
 class CombatError(ValueError):
@@ -171,7 +172,8 @@ class CombatEngine:
                  condition_state: ConditionStateService | None = None,
                  modifier_required: bool = False,
                  condition_runtime: CombatConditionRuntime | None = None,
-                 round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None) -> None:
+                 round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None,
+                 missile_scene: MissileScene | None = None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -224,6 +226,19 @@ class CombatEngine:
         if round_intentions is not None and not callable(round_intentions):
             raise CombatError("Invalid round intention provider")
         self._round_intentions = round_intentions
+        if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
+                or not profile.missile_enabled or round_intentions is None
+                or modifier_required or profile.magic_enabled or not profile.stationary_fixture):
+            raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
+        self._missile_scene = missile_scene
+        self._ammo = {(a, w): n for a, w, n in missile_scene.ammunition} if missile_scene else {}
+        if missile_scene is not None:
+            if (any(a not in self._actors or not any(i.item_ref == w for i in self._actors[a].equipped_items)
+                    for a, w in self._ammo)
+                    or any(c.attacker not in self._actors or c.target not in self._actors
+                           for c in missile_scene.cover)):
+                raise CombatError("Missile scene references unknown actor or equipment")
+        self._active_phase = Phase.MELEE
         self._declared: dict[str, AttackIntent] = {}
         self._lanes: list[InitiativeLane] = []
         self._lane_cursor = 0
@@ -422,8 +437,27 @@ class CombatEngine:
         # An initial caller must drive next_decision(); no automatic writes.
         return CombatStatus.READY
 
+    def declared_action(self, actor_id: str) -> str | None:
+        intent = self._declared.get(actor_id)
+        return intent.action if intent else None
+
+    def ammunition_snapshot(self) -> dict[tuple[str, str], int]:
+        with self._lock:
+            return dict(self._ammo)
+
+    def _missile_eligible(self, actor_id: str, target_id: str) -> bool:
+        intent = self._declared.get(actor_id)
+        if self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
+            return False
+        try:
+            shot_facts(self._missile_scene, self.spatial_provider, actor_id, target_id, intent.weapon_ref)
+            return True
+        except UnsupportedRule:
+            return False
+
     def _phase(self, side: str, phase: Phase) -> None:
-        if phase in (Phase.MISSILE, Phase.MAGIC) and getattr(self.profile, phase.value.lower() + "_enabled", False):
+        if ((phase is Phase.MISSILE and self.profile.missile_enabled and self._missile_scene is None)
+                or (phase is Phase.MAGIC and self.profile.magic_enabled)):
             self._blocked_reason = f"{phase.value} enabled but its mechanics are not implemented"
             self._append(phase, "PHASE_CHECKPOINT", side, None,
                          {"status": "BLOCKED_UNIMPLEMENTED", "reason": self._blocked_reason})
@@ -431,7 +465,7 @@ class CombatEngine:
         if phase is Phase.MORALE:
             label = "SCENARIO_RULE_DISABLED" if not self.profile.morale_enabled else "NOT_DUE"
         elif phase in (Phase.MISSILE, Phase.MAGIC):
-            label = "SCENARIO_RULE_DISABLED"
+            label = "READY_MISSILE" if phase is Phase.MISSILE and self._missile_scene else "SCENARIO_RULE_DISABLED"
         elif phase is Phase.MOVEMENT:
             label = "STATIONARY_SCENARIO" if self.profile.stationary_fixture else "BLOCKED_UNIMPLEMENTED"
             if not self.profile.stationary_fixture:
@@ -455,12 +489,30 @@ class CombatEngine:
                     actor = self._actors[intent.actor_id]
                     if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
                         raise UnsupportedRule("Dead actor must hold")
-                    verified = melee_intent(self.provider, actor, self.profile, intent.action,
-                                           inherent_delay_source=intent.inherent_delay_source)
+                    if intent.action == "ATTACK_MISSILE":
+                        if self._missile_scene is None:
+                            raise UnsupportedRule("Missile scene not configured")
+                        verified = missile_intent(self.provider, actor, self.profile, intent.weapon_ref,
+                                                  inherent_delay_source=intent.inherent_delay_source)
+                        if self._ammo.get((intent.actor_id, intent.weapon_ref), 0) <= 0:
+                            raise UnsupportedRule("No mock ammunition available")
+                    else:
+                        selected = (declared_actor(actor, intent.weapon_ref)
+                                    if self._missile_scene is not None and intent.action == "ATTACK_MELEE" else actor)
+                        verified = melee_intent(self.provider, selected, self.profile, intent.action,
+                                               inherent_delay_source=intent.inherent_delay_source)
+                    verified = replace(verified, provenance=intent.provenance)
+                    if intent.action != "HOLD":
+                        weapon = self.provider.weapon(verified.weapon_ref, self.profile)
+                        if self.dice.damage[intent.actor_id].sides != weapon.sides:
+                            raise UnsupportedRule("Selected damage die does not match declared weapon")
                     if verified != intent:
                         raise UnsupportedRule("Declared attack does not match verified actor/equipment")
                     declared[intent.actor_id] = verified
                 self._declared = declared
+                if self._missile_scene is not None:
+                    self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_ACCEPTED", None, None,
+                                 {"intents": [asdict(i) for i in declared.values()], "player_visible": False})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
@@ -512,11 +564,16 @@ class CombatEngine:
             # The opening surprise exchange is outside ordinary initiative.
             # Otherwise each lane commits independently, including ties.
             if self._opening:
-                self._lanes = [InitiativeLane("MELEE", False, tuple(
-                    a.encounter_actor_id for a in self.definition.members
-                    if a.side_id == order[0]), False)]
+                self._lanes = []
+                for phase in ("MISSILE", "MELEE"):
+                    actors = tuple(i.actor_id for i in self._declared.values()
+                                   if i.side_id == order[0] and (i.action == "ATTACK_" + phase
+                                       or (phase == "MELEE" and i.action == "HOLD")))
+                    if actors:
+                        self._lanes.append(InitiativeLane(phase, False, actors, False))
             else:
-                self._lanes = list(schedule_attack_phase(tuple(self._declared.values()), values, "MELEE"))
+                self._lanes = [lane for phase in ("MISSILE", "MELEE")
+                               for lane in schedule_attack_phase(tuple(self._declared.values()), values, phase)]
                 self._simultaneous = False
             self._lane_cursor = 0
         self._round_started = True
@@ -535,18 +592,32 @@ class CombatEngine:
                     return False
             if self._lane_cursor >= len(self._lanes):
                 return False
-            if self._lane_cursor == 0:
+            lane = self._lanes[self._lane_cursor]
+            if self._missile_scene is not None:
+                # Shared phase-local scheduler: finish missile lanes before
+                # entering magic (disabled) and melee lanes.
+                phases = ()
+                if self._lane_cursor == 0:
+                    phases = (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE)
+                if lane.phase == "MELEE" and (self._lane_cursor == 0 or self._active_phase is Phase.MISSILE):
+                    phases += (Phase.MAGIC, Phase.MELEE)
+                for phase in phases:
+                    for side_id in self._side_order:
+                        self._phase(side_id, phase)
+                        if self._blocked_reason:
+                            return False
+            elif self._lane_cursor == 0:
                 for side_id in self._side_order:
                     for phase in (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE, Phase.MAGIC, Phase.MELEE):
                         self._phase(side_id, phase)
                         if self._blocked_reason:
                             return False
-            lane = self._lanes[self._lane_cursor]
+            self._active_phase = Phase(lane.phase)
             self._lane_cursor += 1
             self._queue = list(lane.actor_ids)
             self._queue_index = 0
             self._simultaneous = lane.simultaneous
-            self._append(Phase.MELEE, "INITIATIVE_LANE_STARTED", None, None,
+            self._append(self._active_phase, "INITIATIVE_LANE_STARTED", None, None,
                          {"phase": lane.phase, "delayed": lane.delayed,
                           "simultaneous": lane.simultaneous, "actor_ids": list(lane.actor_ids),
                           "rule_id": DELAY_RULE,
@@ -665,6 +736,7 @@ class CombatEngine:
         self._declared = {}
         self._lanes = []
         self._lane_cursor = 0
+        self._active_phase = Phase.MELEE
 
     def _resolve_simultaneous(self) -> None:
         """Apply all valid tied-side actions against a single pre-effect HP state.
@@ -680,7 +752,7 @@ class CombatEngine:
         start_hp = dict(self._hp)
         totals: dict[str, int] = {}
         for effect in effects:
-            if effect["kind"] == "ATTACK_MELEE":
+            if effect["kind"] in ("ATTACK_MELEE", "ATTACK_MISSILE"):
                 target = effect["target_id"]
                 totals[target] = totals.get(target, 0) + effect["damage"]
         after_hp = dict(start_hp)
@@ -693,21 +765,23 @@ class CombatEngine:
         for effect in effects:
             actor_id = effect["actor_id"]
             actor = self._actors[actor_id]
-            if effect["kind"] == "ATTACK_MELEE":
+            if effect["kind"] in ("ATTACK_MELEE", "ATTACK_MISSILE"):
                 target = effect["target_id"]
                 details = dict(effect["details"])
                 details.update(hp_before=start_hp[target], hp_after=after_hp[target],
                                simultaneous=True, aggregate_damage=totals[target],
                                resolution="ONE_SIMULTANEOUS_HP_COMMIT")
-                self._append(Phase.MELEE, "MELEE_RESOLVED", actor.side_id, actor_id,
+                phase = Phase.MISSILE if effect["kind"] == "ATTACK_MISSILE" else Phase.MELEE
+                self._append(phase, phase.value + "_RESOLVED", actor.side_id, actor_id,
                              details, effect["public_message"], before=before_version)
-                committed_attacks.append(self._events[-1])
+                if phase is Phase.MELEE:
+                    committed_attacks.append(self._events[-1])
             else:
                 self._append(Phase.MELEE, "ACTION_HELD", actor.side_id, actor_id,
                              {"command_id": effect["command_id"], "status": "NO_ATTACK",
                               "simultaneous": True}, effect["public_message"],
                              before=before_version)
-        self._append(Phase.MELEE, "SIMULTANEOUS_EXCHANGE_COMMITTED", None, None,
+        self._append(self._active_phase, "SIMULTANEOUS_EXCHANGE_COMMITTED", None, None,
                      {"simultaneous": True, "action_count": len(effects),
                       "state_version_before": before_version,
                       "state_version_after": self._version,
@@ -772,7 +846,7 @@ class CombatEngine:
                         reason = ("MORALE_ESCAPED" if actor_id in fled else
                                   "HP_ZERO" if self._hp[actor_id] <= 0 else
                                   "VERIFIED_CONDITION_UNABLE_TO_ACT")
-                        self._append(Phase.MELEE, "INCAPACITATED_SKIP",
+                        self._append(self._active_phase, "INCAPACITATED_SKIP",
                                      self._actors[actor_id].side_id, actor_id,
                                      {"reason": reason,
                                       "verified_conditions": list(verified_incap)})
@@ -782,14 +856,20 @@ class CombatEngine:
                                      if target.side_id != actor.side_id and self._hp[target.encounter_actor_id] > 0
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
-                                     and self._melee_eligible(actor_id, target.encounter_actor_id))
+                                     and (self._missile_eligible(actor_id, target.encounter_actor_id)
+                                          if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
+                    if self._active_phase is Phase.MISSILE and not eligible:
+                        self._append(Phase.MISSILE, "NO_LEGAL_MISSILE_TARGET", actor.side_id, actor_id,
+                                     {"dice_consumed": False, "ammo_spent": False},
+                                     f"{actor.display_name} has no legal missile target" if actor.side_id == self._party or actor.publicly_visible else None)
+                        continue
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
                               else CombatStatus.NEEDS_AGENT_INPUT)
                     token = f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:{actor_id}"
                     self._pending = Decision(self.session_id, self.definition.encounter_id,
                                              actor_id, actor.side_id, self._round, self._version,
                                              token, eligible, status)
-                    self._append(Phase.MELEE, "INTENT_REQUIRED", actor.side_id, actor_id,
+                    self._append(self._active_phase, "INTENT_REQUIRED", actor.side_id, actor_id,
                                  {"controller": actor.controller.value, "status": status.value,
                                   "target_ids": eligible})
                     return self._pending
@@ -1003,11 +1083,15 @@ class CombatEngine:
                 raise CombatError("Foreign session or stale state version")
             if command.decision_token != pending.token or command.actor_id != pending.actor_id:
                 raise CombatError("Wrong actor or stale decision token")
-            if command.kind not in ("ATTACK_MELEE", "HOLD"):
+            if command.kind not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD"):
                 raise CombatError("Unsupported/ambiguous combat action; no rule effect")
             actor = self._actors[command.actor_id]
             if self._round_intentions is not None and self._declared[command.actor_id].action != command.kind:
                 raise CombatError("Action differs from verified round intention")
+            if command.kind == "ATTACK_MISSILE":
+                if self._active_phase is not Phase.MISSILE or self._missile_scene is None:
+                    raise CombatError("No verified missile intention")
+                return self._submit_missile(command, pending, actor)
             if command.kind == "HOLD":
                 if command.target_id is not None:
                     raise CombatError("Hold has no target")
@@ -1041,7 +1125,11 @@ class CombatEngine:
             # Full legality of numeric lookups is verified BEFORE any dice are
             # consumed. Fixed queue failures also leave state and ledger alone.
             try:
-                weapon = resolve_wielded_weapon(self.provider, actor, self.profile)
+                selected = (declared_actor(actor, self._declared[command.actor_id].weapon_ref)
+                            if self._missile_scene is not None else actor)
+                weapon = resolve_wielded_weapon(self.provider, selected, self.profile)
+                if weapon.attack_mode == "missile":
+                    raise UnsupportedRule("Missile device cannot be used as melee weapon")
                 weapon_ref = weapon.weapon_id
                 validate_shield(actor, weapon.hands_required)
                 if weapon.hands_required == 2 and self._round_intentions is None and not self._opening:
@@ -1197,6 +1285,101 @@ class CombatEngine:
             return {"kind": "ATTACK_MELEE", "hit": hit, "damage": damage,
                     "target_id": target.encounter_actor_id, "version": self._version,
                     "outcome": self._outcome}
+
+    def _submit_missile(self, command: CombatCommand, pending: Decision, actor: Combatant) -> dict[str, Any]:
+        """Same command/session/decision gate as melee; no persistent resource writes."""
+        if command.modifier_decision is not None or command.target_id not in pending.allowed_targets:
+            raise CombatError("Invalid missile target or unsupported modifier")
+        target = self._actors[command.target_id]
+        if not self._missile_eligible(command.actor_id, command.target_id):
+            raise CombatError("Missile target no longer eligible")
+        escaped = self._morale.escaped_actor_ids if self._morale else frozenset()
+        if (self._hp[command.actor_id] <= 0 or self._hp[command.target_id] <= 0
+                or command.actor_id in escaped or command.target_id in escaped):
+            raise CombatError("Attacker or target unavailable")
+        intent = self._declared[command.actor_id]
+        key = (command.actor_id, intent.weapon_ref)
+        try:
+            weapon = resolve_wielded_weapon(self.provider, declared_actor(actor, intent.weapon_ref), self.profile)
+            validate_shield(actor, weapon.hands_required)
+            fact, cover, band, range_modifier = shot_facts(
+                self._missile_scene, self.spatial_provider, command.actor_id, command.target_id, intent.weapon_ref)
+            dex = dexterity(actor)
+            ac, ac_items = self.provider.effective_ac(target, self.profile)
+            required, table_ref = self.provider.attack_target(actor, ac)
+            damage_die = self.dice.damage[command.actor_id]
+            if damage_die.sides != weapon.sides or self._ammo.get(key, 0) <= 0:
+                raise UnsupportedRule("Missing selected missile die or ammunition")
+        except UnsupportedRule as exc:
+            raise CombatError(str(exc)) from None
+        total_modifier = dex.amount + range_modifier + cover.penalty
+        before = self._version
+        try:
+            raw_hit = self.roller.roll(self.dice.attack[command.actor_id],
+                roll_id=f"{self.session_id}:r{self._round}:hit:{command.command_id}", correlation_id=command.command_id)
+            modified = raw_hit.face + total_modifier
+            hit = modified >= required
+            raw_damage = self.roller.roll(damage_die,
+                roll_id=f"{self.session_id}:r{self._round}:damage:{command.command_id}", correlation_id=command.command_id) if hit else None
+        except (FixedRollsExhausted, FixedRollOutOfRange, InvalidRollSource):
+            self._blocked_reason = "Missile dice unavailable; inspect source before retry"
+            self._append(Phase.MISSILE, "MISSILE_SOURCE_UNAVAILABLE", actor.side_id, command.actor_id,
+                         {"player_visible": False, "command_id": command.command_id})
+            raise CombatError(self._blocked_reason) from None
+        damage = raw_damage.face if raw_damage else 0
+        hp_before = self._hp[command.target_id]
+        hp_after = max(0, hp_before - damage)
+        ammo_before = self._ammo[key]
+        self._ammo[key] -= 1
+        self._version += 1
+        self._processed_ids.add(command.command_id)
+        self._pending = None
+        details = {
+            "command_id": command.command_id, "target_id": command.target_id,
+            "weapon_id": weapon.weapon_id, "weapon_rule_ref": weapon.rule_id,
+            "weapon_rule_version": weapon.rule_version, "weapon_origin": weapon.origin,
+            "hit_table_rule_ref": table_ref, "defender_ac": ac,
+            "ac_components": [asdict(x) for x in ac_items],
+            "hit_roll": self._raw(raw_hit), "modified_hit": modified,
+            "needed_hit": required, "hit": hit, "damage": damage,
+            "damage_roll": self._raw(raw_damage) if raw_damage else None,
+            "hit_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_TO_HIT", total_modifier, SOURCE)),
+            "hit_components": [asdict(dex),
+                asdict(ModifierContribution(SOURCE, "MISSILE_RANGE", range_modifier, "BASIC83-PM59-RANGE")),
+                asdict(ModifierContribution(self._missile_scene.source_ref, "MISSILE_COVER", cover.penalty, "BASIC83-PM60-COVER"))],
+            "damage_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_DAMAGE", 0, SOURCE)) if hit else None,
+            "distance_ft": fact.distance_ft, "range_band": band, "graph_snapshot_version": fact.graph_snapshot_version,
+            "hp_before": hp_before, "hp_after": hp_after,
+            "ammunition": {"before": ammo_before, "after": self._ammo[key],
+                           "scope": "MOCK_ENCOUNTER_ONLY", "source_ref": self._missile_scene.source_ref},
+            "rules_profile_ref": self.profile.profile_id, "delay_sources": list(intent.delay_sources),
+            "private_correlation_id": command.correlation_id or command.command_id,
+            "private_original_player_text": command.original_player_text,
+        }
+        msg = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name} with {weapon.weapon_id}"
+        if hit:
+            msg += f" for {damage} damage"
+        if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
+            msg = None
+        if self._simultaneous:
+            self._simultaneous_effects.append({"kind": "ATTACK_MISSILE", "command_id": command.command_id,
+                "actor_id": command.actor_id, "target_id": command.target_id, "damage": damage,
+                "details": details, "public_message": msg})
+            self._append(Phase.MISSILE, "SIMULTANEOUS_ACTION_STAGED", actor.side_id, command.actor_id,
+                         {"command_id": command.command_id, "kind": command.kind,
+                          "target_id": command.target_id, "pending_round_resolution": True}, before=before)
+        else:
+            self._hp[command.target_id] = hp_after
+            self._append(Phase.MISSILE, "MISSILE_RESOLVED", actor.side_id, command.actor_id, details, msg, before=before)
+            if hp_after != hp_before:
+                self._observe_morale(f"combat{len(self._events)}")
+            if not self._blocked_reason:
+                self._check_outcome()
+        result = {"kind": command.kind, "hit": hit, "damage": damage,
+                  "target_id": command.target_id, "version": self._version, "outcome": self._outcome}
+        if self._simultaneous:
+            result["pending_simultaneous_resolution"] = True
+        return result
 
     def public_transcript(self) -> tuple[str, ...]:
         with self._lock:
