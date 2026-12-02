@@ -107,11 +107,15 @@
     </section>
 
     <section id="combat-board" class="combat-board" aria-label="Player-safe combat journal" hidden>
-      <h2>Combat journal</h2>
-      <p class="combat-legend">⚔️ Hit · 💨 Miss · 💀 Down/out of the fight · ✋ Hold · 🏆 Victory</p>
+      <h2 class="journal-heading">
+        <button id="journal-toggle" type="button" aria-expanded="false" aria-controls="journal-details">Show combat journal</button>
+      </h2>
       <p id="party-status" class="party-status" role="status"></p>
-      <ol id="combat-events" aria-live="polite" aria-relevant="additions"></ol>
       <p id="party-outcome" class="party-outcome"></p>
+      <div id="journal-details" class="journal-details" hidden>
+        <p class="combat-legend">⚔️ Hit · 💨 Miss · 💀 Down/out of the fight · ✋ Hold · 🏆 Victory</p>
+        <ol id="combat-events" aria-label="Public combat events"></ol>
+      </div>
     </section>
 
     <form id="chat-form" class="chat-composer">

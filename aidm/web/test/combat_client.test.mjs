@@ -164,6 +164,7 @@ function makeDom({ withSelector = false } = {}) {
     "chat-form", "player-message", "send-button", "transcript", "chat-panel",
     "service-status", "combat-start", "combat-reset", "combat-log", "combat-status",
     "combat-board", "combat-events", "party-outcome", "party-status",
+    "journal-toggle", "journal-details",
   ];
   if (withSelector) ids.push(
     "battle-select", "battle-selector", "battle-fixture", "battle-selection-status"
@@ -180,7 +181,10 @@ function makeDom({ withSelector = false } = {}) {
   }
   controls["service-status"].parentElement = new FakeElement();
   controls["transcript"].parentElement = controls["chat-panel"];
-  controls["combat-events"].parentElement = controls["combat-board"];
+  controls["combat-events"].parentElement = controls["journal-details"];
+  controls["journal-details"].parentElement = controls["combat-board"];
+  controls["journal-details"].hidden = true;
+  controls["combat-board"].hidden = true;
   return {
     controls,
     getElementById: (key) => controls[key],
@@ -292,12 +296,15 @@ test("DM multiline events keep carriage returns and auto-tail the real scroll co
   mountChat({ documentRef: dom, client: fake });
   const transcript = dom.controls["transcript"];
   const panel = dom.controls["chat-panel"];
-  const board = dom.controls["combat-board"];
+  const board = dom.controls["journal-details"];
   assert.equal(panel.scrollTop, 0);
   assert.equal(board.scrollTop, 0);
   await dom.controls["combat-start"].listeners.click();
   assert.equal(panel.scrollTop, panel.scrollHeight, "Chat panel follows new DM reply");
-  assert.equal(board.scrollTop, board.scrollHeight, "Combat board follows new journal item");
+  assert.equal(board.hidden, true, "New encounter stays collapsed");
+  assert.equal(board.scrollTop, 0, "Collapsed journal does not auto-scroll");
+  dom.controls["journal-toggle"].listeners.click();
+  assert.equal(board.scrollTop, board.scrollHeight, "Explicit expansion follows latest journal item");
   assert.equal(transcript.scrollTop, 0, "Non-scrolling <ol> is not used");
   assert.ok(transcript.children.at(-1).children[1].textContent.startsWith(message));
   assert.match(transcript.children.at(-1).children[1].textContent, /Next decision:/);
@@ -426,7 +433,8 @@ test("Reset combat button clears the prior transcript and journal only on confir
   assert.equal(dom.controls["party-outcome"].textContent, "");
   assert.equal(dom.controls["combat-reset"].disabled, false);
   assert.equal(dom.controls["chat-panel"].scrollTop, dom.controls["chat-panel"].scrollHeight);
-  assert.equal(dom.controls["combat-board"].scrollTop, dom.controls["combat-board"].scrollHeight);
+  assert.equal(dom.controls["journal-details"].hidden, true);
+  assert.equal(dom.controls["journal-toggle"].attributes["aria-expanded"], "false");
 });
 
 
@@ -544,4 +552,71 @@ test("server-rendered second fixture is selectable while disabled options remain
   dom.controls["battle-fixture"].value = "b1.upper.wandering.01";
   await dom.controls["combat-start"].listeners.click();
   assert.deepEqual(selected, ["ORC-T001-A"]);
+});
+
+
+test("journal collapse persists through turns, full-log recovery is ordered and reset collapses", async () => {
+  const dom = makeDom();
+  const controls = dom.controls;
+  const event = seq => ({seq, round: 1, phase: "MELEE", kind: "MELEE_RESOLVED", text: "event " + seq});
+  const network = [];
+  let failLog = false;
+  const client = new ChatApiClient({idFactory: ids(), fetcher: async (url, options) => {
+    const data = JSON.parse(options.body);
+    network.push({url, data});
+    const kind = data.combat.kind;
+    if (kind === "VIEW_LOG" && failLog) throw Error("private outage");
+    const events = kind === "START" ? [event(2)] : kind === "ACTION" ? [event(3)]
+      : kind === "VIEW_LOG" ? [event(1),event(2),event(3)] : [event(1)];
+    return fakeReply(data, view(kind === "START" || kind === "RESET" ? 0 : 1, {
+      encounterId: kind === "RESET" ? "enc-fresh" : "enc-original",
+      events, cursor: events.at(-1).seq,
+    }), "NEEDS_PLAYER_INPUT");
+  }});
+  mountChat({documentRef: dom, client});
+  const details = controls["journal-details"], toggle = controls["journal-toggle"];
+  const journal = controls["combat-events"];
+  assert.equal(details.hidden,true);
+  assert.equal(toggle.attributes["aria-expanded"],"false");
+  await controls["combat-start"].listeners.click();
+  assert.equal(controls["combat-board"].hidden,false);
+  assert.equal(details.hidden,true);
+  assert.match(controls["party-status"].textContent,/Alho: 8\/8 HP/);
+  assert.equal(journal.children.length,1);
+  controls["player-message"].value = "HOLD";
+  await controls["chat-form"].requestSubmit();
+  assert.equal(details.hidden,true);
+  assert.equal(journal.children.length,2);
+  toggle.listeners.click();
+  assert.equal(details.hidden,false);
+  assert.equal(toggle.attributes["aria-expanded"],"true");
+  assert.equal(network.length,2,"local disclosure never sends an action");
+  toggle.listeners.click();
+  assert.equal(details.hidden,true);
+  let inputFocus = 0, toggleFocus = 0;
+  controls["player-message"].focus = () => inputFocus++;
+  toggle.focus = () => toggleFocus++;
+  const beforeVersion = client.combatState.state_version;
+  await controls["combat-log"].listeners.click();
+  assert.equal(details.hidden,false);
+  assert.equal(toggle.attributes["aria-expanded"],"true");
+  assert.equal(inputFocus,0,"read-only log does not summon keyboard");
+  assert.equal(toggleFocus,1);
+  assert.equal(details.scrollTop,0);
+  assert.equal(client.combatState.state_version,beforeVersion);
+  assert.deepEqual(journal.children.map(x => x.textContent),[1,2,3].map(n => "R1 · MELEE: event "+n));
+  assert.equal(network.at(-1).url,"/api/turn");
+  assert.equal(network.at(-1).data.combat.kind,"VIEW_LOG");
+  assert.equal(network.at(-1).data.combat.log_since_sequence,0);
+  failLog = true;
+  await controls["combat-log"].listeners.click();
+  assert.equal(journal.children.length,3,"failed read never erases retained events");
+  assert.equal(details.hidden,false);
+  toggle.listeners.click();
+  assert.equal(details.hidden,true);
+  toggle.listeners.click();
+  await controls["combat-reset"].listeners.click();
+  assert.equal(details.hidden,true);
+  assert.equal(toggle.attributes["aria-expanded"],"false");
+  assert.deepEqual(journal.children.map(x => x.textContent),["R1 · MELEE: event 1"]);
 });
