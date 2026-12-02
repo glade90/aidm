@@ -262,9 +262,11 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 
 
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
-             human=True, trace_id=None):
+             human=True, trace_id=None, clarification=None):
     """At most three attempts; partial rows are not committed intentions."""
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
+    if human and clarification is not None:
+        context["clarification"] = clarification
     reason = None
     existing = {o.actor_id: o for o in draft}
     for attempt in range(1, 4):

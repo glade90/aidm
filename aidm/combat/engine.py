@@ -234,6 +234,7 @@ class CombatEngine:
         self._accepted_text: str | None = None
         self._accepted_correlation: str | None = None
         self._fixture_dice = dice
+        self._wielded_refs = {a.encounter_actor_id: a.selected_weapon_ref for a in definition.members}
         self._round_intentions = (lambda _: self._accepted_intentions) if managed_rounds else round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
                 or not profile.missile_enabled or self._round_intentions is None
@@ -602,7 +603,8 @@ class CombatEngine:
             declared = self.validate_round_intentions(supplied)
             if set(targets) != set(declared):
                 raise UnsupportedRule("Complete target preferences required")
-            selected = dict(self._fixture_dice.damage)
+            selected = dict(self.dice.damage)
+            wielded = dict(self._wielded_refs)
             for ident, intent in declared.items():
                 if not self.can_declare(ident) and intent.action != "HOLD":
                     raise UnsupportedRule("Actor is not entitled to act")
@@ -614,8 +616,13 @@ class CombatEngine:
                         delay_source=intent.inherent_delay_source, provenance=intent.provenance):
                     raise UnsupportedRule("Intent changed during preflight")
                 legal = self.legal_intent_targets(intent)
-                if not legal or (targets[ident] is not None and targets[ident] not in legal):
+                preference = targets[ident]
+                if not legal or (preference is not None and preference not in legal and not (
+                        intent.provenance == "INHERITED" and preference in self._actors
+                        and self._actors[preference].side_id != intent.side_id
+                        and self._hp[preference] == 0)):
                     raise UnsupportedRule("No legal declared attack target")
+                wielded[ident] = intent.weapon_ref
                 rule = self.provider.weapon(intent.weapon_ref, self.profile)
                 if selected[ident].sides != rule.sides:
                     # Authorised virtual fixture die, derived only from the
@@ -623,6 +630,7 @@ class CombatEngine:
                     selected[ident] = Die(f"fixture-{ident}-{intent.weapon_ref}-d{rule.sides}",
                                           rule.sides, selected[ident].colour)
             self.dice = replace(self._fixture_dice, damage=selected)
+            self._wielded_refs = wielded
             self._accepted_intentions = tuple(declared.values())
             self._accepted_targets = dict(targets)
             self._accepted_text = original_text
@@ -1582,7 +1590,8 @@ class CombatEngine:
                 intent = self._declared.get(actor.encounter_actor_id)
                 if intent is None and self._managed_rounds:
                     intent = self._previous_declared.get(actor.encounter_actor_id)
-                selected_ref = (intent.weapon_ref if (self._missile_scene is not None or self._managed_rounds)
+                selected_ref = (self._wielded_refs[actor.encounter_actor_id] if self._managed_rounds
+                                else intent.weapon_ref if self._missile_scene is not None
                                 and intent is not None and intent.action in ("ATTACK_MELEE", "ATTACK_MISSILE")
                                 else actor.selected_weapon_ref)
                 item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
