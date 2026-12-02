@@ -63,7 +63,7 @@ def _actor(a, role, species=None):
     return {"actor_id":a.encounter_actor_id,"name":a.display_name,"origin":a.origin.value,
             "species":species,"role":role,"source_id":a.source_ref,
             "equipment":[{"item_id":i.item_ref,"name":i.label} for i in a.equipped_items],
-            "selected_weapon":a.equipped_items[0].item_ref if a.equipped_items else None,
+            "selected_weapon":a.selected_weapon_ref,
             "characteristics":{"class_level":a.class_level_ref,"attack_table_band":a.monster_hd_ref,
                                "armor_class":a.armor_class_source,"status_tags":list(a.status_tags),
                                "ability_scores":[asdict(v) for v in a.ability_scores],
