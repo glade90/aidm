@@ -461,8 +461,9 @@ class CombatEngine:
                         raise UnsupportedRule("Declared attack does not match verified actor/equipment")
                     declared[intent.actor_id] = verified
                 self._declared = declared
-            except (UnsupportedRule, TypeError, ValueError):
-                self._blocked_reason = "Invalid pre-initiative round intentions"
+            except (UnsupportedRule, TypeError, ValueError) as exc:
+                self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
+                                        else "Invalid pre-initiative round intentions")
                 self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_REJECTED", None, None,
                              {"status": "BLOCKED", "reason": self._blocked_reason})
                 self._round_started = True
@@ -549,6 +550,7 @@ class CombatEngine:
                          {"phase": lane.phase, "delayed": lane.delayed,
                           "simultaneous": lane.simultaneous, "actor_ids": list(lane.actor_ids),
                           "rule_id": DELAY_RULE,
+                          "base_shield_rule_id": "BASIC83-TWO-HANDED-NO-SHIELD",
                           "delay_sources": {a: list(self._declared[a].delay_sources)
                                             for a in lane.actor_ids}})
             return True
