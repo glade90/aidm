@@ -33,3 +33,5 @@ and ammunition facts; original canonical and B1 fixtures remain separate.
 Actual configured provider smoke/acceptance remains separate from mocked
 structured transport regressions. Use normal configured model/key environment,
 start the browser, and issue an unrestricted whole-party declaration.
+
+Initial Windows run exposed missing armour-class authorisation in the synthetic two-handed actor test; corrected only that fixture fact. Added coverage for switching damage dice, earlier-kill retargeting, missing graph pause, tie and actual configured web-factory transport composition (injected provider response doubles).

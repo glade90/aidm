@@ -49,7 +49,9 @@ orders. For humans, only explicitly intended actions or clear continuations
 are allowed. Do not infer HOLD, weapon substitution or a new attack for an
 omission. Use INHERITED only when the player's wording clearly supports
 continuing the exact action, weapon and target from the cited accepted round.
-If an explicit change is clear, use EXPLICIT and specify the full resulting
+If an inherited target is already down, preserve the previous target preference;
+the host may use a verified legal fallback. If an explicit change is clear,
+use EXPLICIT and specify the full resulting
 action, weapon and target. Use null target only when the player leaves target
 selection open. An unavailable explicit target or weapon must not be silently
 substituted. Preserve validated draft rows during actor-specific clarification;

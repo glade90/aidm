@@ -499,6 +499,10 @@ class CombatSessionService:
                 round_index=engine.round_index)
             facts["scope"].update(input_kind=prompt["input_kind"],
                 required_actor_ids=list(required), clarification_question=active.round_question)
+            facts["previous_party_intentions"] = [
+                {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
+                    "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
+                for n, orders in active.round_history]
             history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
@@ -644,7 +648,7 @@ class CombatSessionService:
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
                 target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
                 if target is None:
-                    engine._blocked_reason = "Declared action has no verified current target"
+                    engine.pause_managed_round("NO_VERIFIED_CURRENT_TARGET", decision.actor_id)
                     return
             try:
                 command = CombatCommand("round-" + uuid4().hex, engine.session_id,
@@ -656,7 +660,7 @@ class CombatSessionService:
                 engine.submit(command)
             except (CombatError, ModifierError):
                 if not engine._blocked_reason:
-                    engine._blocked_reason = "Declared action requires a ruling; committed effects retained"
+                    engine.pause_managed_round("DECLARED_ACTION_REQUIRES_RULING", decision.actor_id)
                 return
         engine._blocked_reason = "Managed round execution limit reached"
 

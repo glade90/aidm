@@ -223,7 +223,7 @@ def test_generic_creature_delay_and_two_handed_attack_in_one_lane():
     from aidm.combat.modifiers import RuleBundle
     d=canonical_three_vs_three().encounter
     a=d.party.members[0]; a=replace(a,equipped_items=(EquipmentRef("battleaxe","Battleaxe","synthetic"),),
-                                  wielded_weapon_ref="battleaxe")
+                                  wielded_weapon_ref="battleaxe",armor_class_source=3)
     force=d.opposing_forces[0]; enemy=force.side.members[0]
     enemy=replace(enemy,equipped_items=(EquipmentRef("battleaxe","Battleaxe","synthetic"),),
                   wielded_weapon_ref="battleaxe")
@@ -262,3 +262,101 @@ def test_reset_invalidates_declaration_history_and_tokens():
         assert result["combat"]["next_decision"]["input_label"]=="Party:"
         assert svc._sessions["s1"].round_history==[]
         assert declare(client,completed,"stale after reset",ident="stale")["status"]=="BLOCKED"
+
+
+def test_weapon_switch_with_different_damage_die_and_read_only_query():
+    from aidm.combat.state import EquipmentRef
+    d=canonical_three_vs_three().encounter
+    a=d.party.members[0]
+    a=replace(a,equipped_items=(*a.equipped_items,EquipmentRef("handaxe","Handaxe","synthetic")),
+              armor_class_source=3)
+    d=replace(d,party=replace(d.party,side=replace(d.party.side,members=(a,*d.party.members[1:]))))
+    app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="handaxe"),SHO)],prototype=d)
+    with TestClient(app) as client:
+        v=start(client); active=svc._sessions["s1"]; engine=active.engine
+        assert engine.dice.damage["alho"].sides==8
+        result=declare(client,v,"Alho switches to his handaxe and Sho attacks.")
+        assert result["combat"]["current_round"]==2
+        assert engine.dice.damage["alho"].sides==6
+        assert next(x for x in engine.player_query_actors() if x["actor_id"]=="alho")["wielded_weapon"]=="Handaxe"
+
+
+def test_earlier_kill_retargets_nearest_legal_and_preserves_declared_preference():
+    app,svc,t,source,policy,_=make([plan(ALHO,replace(SHO,target_id="orc-01"))],
+        faces=(6,2,20,6,1,1,1,1))
+    with TestClient(app) as client:
+        v=start(client); active=svc._sessions["s1"]; e=active.engine
+        result=declare(client,v,"Both attack Orc 1")
+        assert result["combat"]["current_round"]==2 and e._hp["orc-01"]==0
+        shot=next(x for x in events(e,"MELEE_RESOLVED") if x.actor_id=="sho-rembo")
+        assert shot.details["target_id"]=="orc-02"
+        assert next(x for x in active.round_history[0][1] if x.actor_id=="sho-rembo").target_id=="orc-01"
+        assert source.cursor==8
+
+
+def test_missing_graph_during_round_pauses_without_implicit_hold(monkeypatch):
+    app,svc,t,source,policy,_=make([plan(ALHO,replace(SHO,target_id="orc-01"))],
+        faces=(6,2,20,6,1,1,1,1))
+    with TestClient(app) as client:
+        v=start(client); active=svc._sessions["s1"]; e=active.engine
+        original=e.submit
+        def submit(command):
+            result=original(command)
+            if command.actor_id=="alho":
+                graph=e.spatial_provider.snapshot()
+                node=next(n for n in graph.nodes if n.entity_id=="sho-rembo")
+                e.spatial_provider.update_nodes((node,),(),expected_version=graph.graph_snapshot_version)
+            return result
+        monkeypatch.setattr(e,"submit",submit)
+        result=declare(client,v,"Both attack Orc 1")
+        assert result["status"]=="NEEDS_RULING"
+        assert e._hp["orc-01"]==0 and e._pending.actor_id=="sho-rembo"
+        assert not events(e,"ROUND_COMPLETED") and not policy.calls
+        assert not any(x.actor_id=="sho-rembo" for x in events(e,"ACTION_HELD"))
+        assert source.cursor==5
+
+
+def test_tied_initiative_completes_exactly_one_round():
+    app,svc,t,source,policy,_=make([plan(ALHO,SHO)],faces=(4,4,*([1]*6)))
+    with TestClient(app) as client:
+        v=start(client); e=svc._sessions["s1"].engine
+        result=declare(client,v,"Both attack")
+        assert result["combat"]["current_round"]==2
+        assert len(events(e,"SIMULTANEOUS_EXCHANGE_COMMITTED"))==1
+        assert len(events(e,"MELEE_RESOLVED"))==6 and source.cursor==8
+
+
+def test_live_web_factory_defaults_to_round_boundary(monkeypatch):
+    import importlib
+    module=importlib.import_module("aidm.web.app")
+    requests=[]
+    responses=[
+        {"route":"ACTION","answer":None,"evidence":[]},
+        plan(ALHO,SHO),
+        {"narration":"The combat continues."},
+    ]
+    def transport(body,key,timeout):
+        request=json.loads(body); requests.append(request)
+        assert request["model"]=="configured-test-model" and request["store"] is False
+        return {"status":"completed","output":[{"type":"message","content":[
+            {"type":"output_text","text":json.dumps(responses.pop(0))}]}]}
+    def provider(*,api_key,model):
+        return OpenAIResponsesPolicy(api_key=api_key,model=model,transport=transport)
+    source=FixedRollSource((6,2,*([1]*6)))
+    def service(**kwargs):
+        return CombatSessionService(roll_source_factory=lambda:source,**kwargs)
+    monkeypatch.setattr(module,"OpenAIResponsesPolicy",provider)
+    monkeypatch.setattr(module,"CombatSessionService",service)
+    config=load_config(environ={"AIDM_MODE":"test","AIDM_LIVE_LLM":"1",
+        "AIDM_LLM_MODEL":"configured-test-model","OPENAI_API_KEY":"test-only"},
+        required_secrets=("OPENAI_API_KEY",))
+    with TestClient(module.create_chat_app(settings=config,logger=FakeLogger())) as client:
+        page=client.get("/chat").text
+        assert "synthetic-missile-shortbow" in page
+        v=start(client); assert not requests and source.cursor==0
+        assert v["intent_mode"]=="LIVE_LLM" and v["next_decision"]["input_kind"]=="PARTY_DECLARATION"
+        result=declare(client,v,"Both attack")
+        assert result["combat"]["current_round"]==2
+        assert [x.get("text",{}).get("format",{}).get("name") for x in requests[:2]]==[
+            "dm_combat_conversation","combat_round_plan"]
+        assert len(requests)==3

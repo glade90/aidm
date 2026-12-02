@@ -528,6 +528,15 @@ class CombatEngine:
             declared[intent.actor_id] = verified
         return declared
 
+    def pause_managed_round(self, reason: str, actor_id: str | None = None):
+        """Retain the current checkpoint; never undo committed effects."""
+        with self._lock:
+            if not self._managed_rounds or self._blocked_reason:
+                return
+            self._blocked_reason = "Managed declaration requires a ruling"
+            self._append(self._active_phase, "MANAGED_ROUND_PAUSED", None, actor_id,
+                         {"reason": reason, "player_visible": False})
+
     def awaiting_round_declaration(self) -> bool:
         return (self._managed_rounds and not self._round_started and self._accepted_intentions is None
                 and self._blocked_reason is None and self._outcome is None)
@@ -1005,7 +1014,7 @@ class CombatEngine:
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._managed_rounds:
-                            self._blocked_reason = "Declared missile action has no current legal target"
+                            self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
                             return None
                         self._append(Phase.MISSILE, "NO_LEGAL_MISSILE_TARGET", actor.side_id, actor_id,
                                      {"dice_consumed": False, "ammo_spent": False},
