@@ -22,6 +22,9 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.geometry import SpatialError
+from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
+                                    independent_orders, validate_order, options_for)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -179,6 +182,14 @@ class _ActiveEncounter:
     last_narrated_seq: int = 0  # once per verified completed round for specialist only
     conversation_token: str | None = None
     conversation: list[dict[str, str]] = field(default_factory=list)
+    round_token: str | None = None
+    round_token_index: int | None = None
+    round_focus: str | None = None
+    round_question: str | None = None
+    round_draft: tuple[Order, ...] = ()
+    round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
+    round_inputs: list[str] = field(default_factory=list)
+    round_bundles: tuple = ()
 
 
 class CombatSessionService:
@@ -205,6 +216,8 @@ class CombatSessionService:
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
         conversation_agent=None,
         missile_context_factory: Callable | None = None,
+        whole_party: bool = False,
+        party_plan_agent=None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -254,6 +267,13 @@ class CombatSessionService:
                                     else CombatConversationAgent.for_intent_policy(self._policy))
         if self._conversation_agent is not None and not callable(getattr(self._conversation_agent, "interpret", None)):
             raise ValueError("Trusted DM semantic interpreter required")
+        if type(whole_party) is not bool:
+            raise ValueError("Invalid whole-party mode")
+        self._whole_party = whole_party
+        self._party_agent = party_plan_agent if party_plan_agent is not None else (
+            PartyPlanAgent.from_specialist(self._policy) if whole_party else None)
+        if whole_party and not callable(getattr(self._party_agent, "propose_plan", None)):
+            raise ValueError("Whole-party mode requires the configured Combat specialist")
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
         self._intent_mode = (
             declared_mode if declared_mode in ("OFFLINE_SCRIPTED", "LIVE_LLM")
@@ -282,7 +302,7 @@ class CombatSessionService:
             return self._start(request)
         if kind == "RESET":
             return self._reset(request)
-        if kind not in ("ACTION", "VIEW_LOG"):
+        if kind not in ("ACTION", "DECLARE", "VIEW_LOG"):
             return safe_failure(request, ErrorCode.UNKNOWN_CAPABILITY, status=ResultStatus.BLOCKED)
         # Keep lookup and dispatch under the same session-map lock used by
         # RESET. A stale ACTION must never mutate a replaced encounter after
@@ -294,6 +314,13 @@ class CombatSessionService:
             with current.lock:
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
+                if self._whole_party:
+                    if kind != "DECLARE":
+                        return self._result(request, current, body, message="Use the current party declaration.",
+                            error_code=ErrorCode.INVALID_INPUT, status=ResultStatus.BLOCKED, read_only=True)
+                    return self._declare(request, current, body)
+                if kind == "DECLARE":
+                    return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 return self._action(request, current, body)
 
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
@@ -345,7 +372,8 @@ class CombatSessionService:
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
         engine = CombatEngine(
             definition, surprise=surprise,
-            round_intentions=intentions, missile_scene=scene,
+            round_intentions=None if self._whole_party else intentions, missile_scene=scene,
+            managed_rounds=self._whole_party,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             modifier_required=resolver is not None,
@@ -353,7 +381,10 @@ class CombatSessionService:
                 selected.hit_chart if selected is not None and selected.hit_chart is not None
                 else self._hit_chart),
         )
-        return _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
+        active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
+        if selected is not None and selected.melee_plan is not None:
+            active.round_bundles = selected.melee_plan.bundles
+        return active
 
     def _start(self, request: InternalRequest) -> InternalResult:
         body = request.payload["combat"]
@@ -422,6 +453,216 @@ class CombatSessionService:
                                  if self._prototype_encounter is not None
                                  else "Combat reset. A fresh encounter begins."),
                     )
+
+    @staticmethod
+    def _round_prompt(active):
+        engine = active.engine
+        if not engine.awaiting_round_declaration() or not required_ids(engine, human=True):
+            return None
+        if active.round_token_index != engine.round_index or active.round_token is None:
+            active.round_token = "declare-" + uuid4().hex
+            active.round_token_index = engine.round_index
+        focus = active.round_focus
+        name = engine._actors[focus].display_name if focus is not None else None
+        kind = ("ACTOR_CLARIFICATION" if focus is not None else
+                "PARTY_CLARIFICATION" if active.round_question else "PARTY_DECLARATION")
+        required = required_ids(engine, human=True)
+        names = ", ".join(engine._actors[i].display_name for i in required)
+        prompt = active.round_question or f"Party: declare round {engine.round_index} intentions for {names}."
+        targets = list(dict.fromkeys(t for ident in required for o in options_for(engine, ident)
+                                     for t in o["targets"]))
+        return {"actor_id": focus, "prompt": prompt, "decision_token": active.round_token,
+                "allowed_targets": targets, "input_kind": kind,
+                "input_label": f"{name}:" if name else "Party:"}
+
+    def _declare(self, request, active, body):
+        engine = active.engine
+        prompt = self._round_prompt(active)
+        action_id = body.get("client_action_id")
+        text = request.payload.get("message")
+        if (request.caller != "DM" or not prompt or body.get("actor_id") != prompt["actor_id"]
+                or body.get("decision_token") != prompt["decision_token"]
+                or body.get("expected_encounter_version") != engine.version
+                or not isinstance(action_id, str) or not _IDENT.fullmatch(action_id)
+                or action_id in active.seen_actions):
+            return self._result(request, active, body, error_code=ErrorCode.STATE_VERSION_CONFLICT,
+                                status=ResultStatus.BLOCKED, read_only=True)
+        if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+            return self._result(request, active, body, message="Enter a party declaration.",
+                                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        required = required_ids(engine, human=True)
+        # Existing DM semantic read-only route, at the round boundary instead
+        # of a fake actor turn. Do not invoke the Combat plan model on queries.
+        if self._conversation_agent is not None:
+            facts = facts_for(engine.player_query_actors(), party_side=engine.definition.party.side.side_id,
+                pending_actor=active.round_focus, allowed_targets=prompt["allowed_targets"],
+                round_index=engine.round_index)
+            facts["scope"].update(input_kind=prompt["input_kind"],
+                required_actor_ids=list(required), clarification_question=active.round_question)
+            facts["previous_party_intentions"] = [
+                {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
+                    "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
+                for n, orders in active.round_history]
+            history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
+            try:
+                decision = self._conversation_agent.interpret(text=text, facts=facts,
+                    history=history, trace_id=request.correlation_id)
+                if not isinstance(decision, ConversationDecision) or decision.route not in (
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
+                    raise ValueError("Invalid DM route")
+            except Exception:
+                return self._result(request, active, body,
+                    message="I couldn't interpret that reliably. No action was taken.",
+                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+            if decision.route != "ACTION":
+                active.conversation_token = active.round_token
+                active.conversation = [*history, {"utterance": text, "answer": decision.answer}][-4:]
+                return self._result(request, active, body, message=decision.answer,
+                                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        budget = ProposalBudget()
+        try:
+            proposal = ask_plan(self._party_agent, engine, text=text, required=required,
+                history=tuple(active.round_history), draft=active.round_draft,
+                clarification={"actor_id": active.round_focus, "question": active.round_question,
+                               "earlier_player_text": active.round_inputs[-4:]},
+                trace_id=request.correlation_id, budget=budget)
+        except PlanError as exc:
+            return self._result(request, active, body,
+                message=f"The round was not accepted ({exc.code}). No initiative was rolled.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if proposal.status == "UNSUPPORTED":
+            return self._result(request, active, body, message=proposal.message,
+                                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if proposal.status == "CLARIFY":
+            active.round_draft = proposal.orders
+            active.round_focus = proposal.clarify_actor
+            active.round_question = proposal.message
+            active.round_inputs = [*active.round_inputs, text][-4:]
+            # A stale clarification request cannot alter a newer draft.
+            active.round_token = "declare-" + uuid4().hex
+            active.conversation.clear()
+            active.conversation_token = None
+            return self._result(request, active, body, message="The round has not started.",
+                                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        original = "\n".join([*active.round_inputs, text])[:16000]
+        try:
+            self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget)
+        except (PlanError, UnsupportedRule, CombatError):
+            return self._result(request, active, body,
+                message="The complete round plan could not be verified. No initiative was rolled.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        active.seen_actions.add(action_id)
+        self._advance(active)
+        return self._result(request, active, body, message="Combat action accepted.")
+
+    def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None):
+        engine = active.engine
+        required_h = required_ids(engine, human=True)
+        required_a = required_ids(engine, human=False)
+        if {o.actor_id for o in humans} != set(required_h):
+            raise PlanError("INCOMPLETE_HUMAN_PLAN")
+        autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
+            agent=self._party_agent, trace_id=correlation_id, budget=budget)
+        all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
+        intents, targets = [], {}
+        for actor in engine.definition.members:
+            ident = actor.encounter_actor_id
+            if ident not in all_orders:
+                # Only verified ineligible actors receive internal HOLD rows;
+                # these are skipped by Engine, not inferred player intentions.
+                if engine.can_declare(ident):
+                    raise PlanError("MISSING_ELIGIBLE_ACTOR")
+                intent = engine.preflight_attack(ident, "HOLD", None,
+                    provenance="EXPLICIT" if actor.controller is Controller.HUMAN else "AGENT")
+                preference = None
+            else:
+                order = all_orders[ident]
+                human = actor.controller is Controller.HUMAN
+                intent = validate_order(engine, order, allowed=required_h if human else required_a,
+                    history=tuple(active.round_history), human=human, bundles=active.round_bundles)
+                preference = order.target_id
+                if intent.action != "HOLD":
+                    legal = engine.legal_intent_targets(intent)
+                    if preference not in legal and self._nearest_target(engine, ident, legal) is None:
+                        raise PlanError("NO_VERIFIED_TARGET", ident)
+            intents.append(intent)
+            targets[ident] = preference
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id)
+        active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
+        active.round_token = None
+        active.round_token_index = None
+        active.round_focus = None
+        active.round_question = None
+        active.round_draft = ()
+        active.round_inputs.clear()
+        active.conversation.clear()
+        active.conversation_token = None
+
+    @staticmethod
+    def _nearest_target(engine, actor_id, eligible):
+        """Current graph distances only; stable roster order for equal range."""
+        if not eligible:
+            return None
+        try:
+            version = engine.spatial_provider.snapshot().graph_snapshot_version
+            ranked = []
+            for ident in eligible:
+                relation = engine.spatial_provider.get_relation(actor_id, ident, expected_version=version)
+                if relation.has_line_of_sight:
+                    ranked.append((relation.distance_ft, ident))
+            if engine.spatial_provider.snapshot().graph_snapshot_version != version:
+                return None
+            return min(ranked, key=lambda x: x[0])[1] if ranked else None
+        except SpatialError:
+            return None
+
+    def _advance_managed(self, active):
+        engine = active.engine
+        # Surprise with no entitled human, or all humans incapacitated,
+        # remains an authorised independent exchange. Never prompt a fake PC.
+        autonomous_round_started = False
+        for number in range(_TURN_LIMIT):
+            if engine.awaiting_round_declaration():
+                if required_ids(engine, human=True):
+                    return
+                if autonomous_round_started:
+                    engine._blocked_reason = "No entitled human at next declaration boundary"
+                    return
+                autonomous_round_started = True
+                try:
+                    self._accept_party_plan(active, (), "", "independent-" + uuid4().hex)
+                except (PlanError, UnsupportedRule, CombatError):
+                    engine._blocked_reason = "Independent round intention unavailable"
+                    return
+            decision = engine.next_decision()
+            if decision is None:
+                if engine.awaiting_round_declaration() and not required_ids(engine, human=True):
+                    continue
+                return
+            actor = engine._actors[decision.actor_id]
+            kind = engine.declared_action(decision.actor_id)
+            target = None
+            if kind != "HOLD":
+                preference = engine._accepted_targets.get(decision.actor_id)
+                legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
+                eligible = tuple(t for t in decision.allowed_targets if t in legal)
+                target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
+                if target is None:
+                    engine.pause_managed_round("NO_VERIFIED_CURRENT_TARGET", decision.actor_id)
+                    return
+            try:
+                command = CombatCommand("round-" + uuid4().hex, engine.session_id,
+                    decision.actor_id, decision.version, decision.token, kind, target,
+                    original_player_text=engine._accepted_text if actor.controller is Controller.HUMAN else None,
+                    correlation_id=engine._accepted_correlation)
+                if kind == "ATTACK_MELEE" and active.modifier_resolver is not None:
+                    command = replace(command, modifier_decision=active.modifier_resolver.for_attack(command, engine))
+                engine.submit(command)
+            except (CombatError, ModifierError):
+                if not engine._blocked_reason:
+                    engine.pause_managed_round("DECLARED_ACTION_REQUIRES_RULING", decision.actor_id)
+                return
+        engine._blocked_reason = "Managed round execution limit reached"
 
     def _conversation_route(self, request, current, body, pending, player_text):
         """Call the DM only under validated session lock, before any action."""
@@ -599,6 +840,8 @@ class CombatSessionService:
         Never execute source-unverified mechanics. Engine exceptions leave
         its own blocker/pending in place for a truthful NEEDS_RULING view.
         """
+        if self._whole_party:
+            return self._advance_managed(active)
         engine = active.engine
         for number in range(_TURN_LIMIT):
             decision = engine.next_decision()
@@ -827,8 +1070,10 @@ class CombatSessionService:
                 a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
-        next_prompt = None
-        if (pending is not None and pending.actor_id in humans and not engine.outcome
+        next_prompt = self._round_prompt(active) if self._whole_party else None
+        if next_prompt is not None:
+            phase = "PRE_INITIATIVE"
+        if (not self._whole_party and pending is not None and pending.actor_id in humans and not engine.outcome
                 and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
@@ -883,6 +1128,8 @@ class CombatSessionService:
             error_code = ErrorCode.DEPENDENCY_UNAVAILABLE
         elif status is ResultStatus.ERROR:
             summary = "Combat result is uncertain; inspect the current log before any retry."
+        elif self._whole_party and error_code is ErrorCode.INVALID_INPUT:
+            summary = message or "Enter a declaration for the current party round."
         elif error_code is ErrorCode.INVALID_INPUT:
             allowed = pending.allowed_targets if pending else ()
             visible = {
@@ -910,7 +1157,9 @@ class CombatSessionService:
         elif error_code is ErrorCode.STATE_VERSION_CONFLICT:
             summary = "That combat decision is no longer current; inspect the combat log."
         elif error_code is ErrorCode.UNSUPPORTED_RULE and status is ResultStatus.NEEDS_RULING:
-            if engine.condition_runtime is not None and engine._blocked_reason == "Verified condition/clock integration needs investigation":
+            if self._whole_party and engine._blocked_reason and engine.condition_runtime is None:
+                summary = "Combat paused for a ruling. Committed results remain in the journal."
+            elif engine.condition_runtime is not None and engine._blocked_reason == "Verified condition/clock integration needs investigation":
                 summary = "Combat paused for condition or timekeeping investigation. Committed combat results remain in the log."
             else:
                 summary = "That action needs a rules ruling; I cannot resolve it as written."
@@ -932,7 +1181,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED",
+                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED",
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
@@ -973,7 +1222,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "ACTION_HELD",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "ACTION_HELD",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",

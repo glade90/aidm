@@ -113,10 +113,11 @@ export class ChatApiClient {
         combat: this.combatState, simulated: false,
       };
     }
+    const declaration = ["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION"].includes(decision.input_kind);
     const result = await this._send(message, {
-      kind: "ACTION",
+      kind: declaration ? "DECLARE" : "ACTION",
       encounter_id: this.combatState.encounter_id,
-      actor_id: decision.actor_id,
+      ...(decision.actor_id !== null && decision.actor_id !== undefined ? { actor_id: decision.actor_id } : {}),
       decision_token: decision.decision_token,
       expected_encounter_version: this.combatState.state_version,
       client_action_id: this.idFactory("action"),
@@ -128,7 +129,7 @@ export class ChatApiClient {
 
   async _send(message, combat) {
     const correlationId = this.idFactory("turn");
-    if ((combat === null || combat.kind === "ACTION")
+    if ((combat === null || ["ACTION", "DECLARE"].includes(combat.kind))
         && (typeof message !== "string" || !message.trim())) {
       return {
         status: "NEEDS_PLAYER_INPUT", message: "Please enter a message.",
@@ -142,7 +143,7 @@ export class ChatApiClient {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...((combat === null || combat.kind === "ACTION") ? { message } : {}),
+          ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
           session_id: this.sessionId, correlation_id: correlationId,
           ...(combat !== null ? { combat } : {}),
         }),

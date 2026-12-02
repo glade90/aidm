@@ -173,7 +173,8 @@ class CombatEngine:
                  modifier_required: bool = False,
                  condition_runtime: CombatConditionRuntime | None = None,
                  round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None,
-                 missile_scene: MissileScene | None = None) -> None:
+                 missile_scene: MissileScene | None = None,
+                 managed_rounds: bool = False) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -225,9 +226,18 @@ class CombatEngine:
         # whole-party declaration contract yet (DES-004.3.1).
         if round_intentions is not None and not callable(round_intentions):
             raise CombatError("Invalid round intention provider")
-        self._round_intentions = round_intentions
+        if type(managed_rounds) is not bool or (managed_rounds and round_intentions is not None):
+            raise CombatError("Managed declarations require exclusive round ownership")
+        self._managed_rounds = managed_rounds
+        self._accepted_intentions: tuple[AttackIntent, ...] | None = None
+        self._accepted_targets: dict[str, str | None] = {}
+        self._accepted_text: str | None = None
+        self._accepted_correlation: str | None = None
+        self._fixture_dice = dice
+        self._wielded_refs = {a.encounter_actor_id: a.selected_weapon_ref for a in definition.members}
+        self._round_intentions = (lambda _: self._accepted_intentions) if managed_rounds else round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
-                or not profile.missile_enabled or round_intentions is None
+                or not profile.missile_enabled or self._round_intentions is None
                 or modifier_required or profile.magic_enabled or not profile.stationary_fixture
                 or definition.battleground.spatial_snapshot is None):
             raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
@@ -476,55 +486,180 @@ class CombatEngine:
             label = "READY_MELEE"
         self._append(phase, "PHASE_CHECKPOINT", side, None, {"status": label})
 
+    def validate_round_intentions(self, supplied: tuple[AttackIntent, ...]) -> dict[str, AttackIntent]:
+        """Shared non-mutating preflight, also used again by the scheduler."""
+        if not isinstance(supplied, tuple) or any(not isinstance(x, AttackIntent) for x in supplied):
+            raise UnsupportedRule("Typed immutable round intentions required")
+        if len(supplied) != len(self._actors) or {x.actor_id for x in supplied} != set(self._actors):
+            raise UnsupportedRule("Exactly one declaration per roster actor required")
+        declared = {}
+        for intent in supplied:
+            actor = self._actors[intent.actor_id]
+            if self._missile_scene is not None or self._managed_rounds:
+                if (intent.provenance == "AGENT") != (actor.controller is not Controller.HUMAN):
+                    raise UnsupportedRule("Intent provenance does not match actor controller")
+                if intent.provenance == "INHERITED" and not self._managed_rounds:
+                    previous = self._previous_declared.get(intent.actor_id)
+                    if previous is None or replace(previous, provenance="INHERITED") != intent:
+                        raise UnsupportedRule("Inherited intent differs from previous round")
+            if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
+                raise UnsupportedRule("Dead actor must hold")
+            if intent.action == "ATTACK_MISSILE":
+                if self._missile_scene is None:
+                    raise UnsupportedRule("Missile scene not configured")
+                verified = missile_intent(self.provider, actor, self.profile, intent.weapon_ref,
+                                          inherent_delay_source=intent.inherent_delay_source)
+                if self._ammo.get((intent.actor_id, intent.weapon_ref), 0) <= 0:
+                    raise UnsupportedRule("No mock ammunition available")
+            else:
+                selected = (declared_actor(actor, intent.weapon_ref)
+                            if (self._missile_scene is not None or self._managed_rounds) and intent.action == "ATTACK_MELEE" else actor)
+                verified = melee_intent(self.provider, selected, self.profile, intent.action,
+                                       inherent_delay_source=intent.inherent_delay_source)
+            verified = replace(verified, provenance=intent.provenance)
+            if intent.action == "ATTACK_MELEE" and intent.weapon_ref == "dagger" and self._ammo.get((intent.actor_id, "dagger"), 1) <= 0:
+                raise UnsupportedRule("Thrown dagger no longer available")
+            if intent.action != "HOLD":
+                weapon = self.provider.weapon(verified.weapon_ref, self.profile)
+                if not self._managed_rounds and self.dice.damage[intent.actor_id].sides != weapon.sides:
+                    raise UnsupportedRule("Selected damage die does not match declared weapon")
+            if verified != intent:
+                raise UnsupportedRule("Declared attack does not match verified actor/equipment")
+            declared[intent.actor_id] = verified
+        return declared
+
+    def pause_managed_round(self, reason: str, actor_id: str | None = None):
+        """Retain the current checkpoint; never undo committed effects."""
+        with self._lock:
+            if not self._managed_rounds or self._blocked_reason:
+                return
+            self._blocked_reason = "Managed declaration requires a ruling"
+            self._append(self._active_phase, "MANAGED_ROUND_PAUSED", None, actor_id,
+                         {"reason": reason, "player_visible": False})
+
+    def awaiting_round_declaration(self) -> bool:
+        return (self._managed_rounds and not self._round_started and self._accepted_intentions is None
+                and self._blocked_reason is None and self._outcome is None)
+
+    def can_declare(self, actor_id: str) -> bool:
+        actor = self._actors[actor_id]
+        if (self._hp[actor_id] <= 0 or
+                (self._morale and actor_id in self._morale.escaped_actor_ids) or
+                (self._opening and actor.side_id != self.surprise.surprising_side_id)):
+            return False
+        return not (self._condition_state and any(c.code in ("ASLEEP", "CONTROLLED", "DEAD")
+                    for c in self._condition_state.get_active(actor_id).active))
+
+    def preflight_attack(self, actor_id: str, action: str, weapon_ref: str | None,
+                         *, delay_source: str | None = None, provenance: str = "EXPLICIT"):
+        """Resolve exact fixture equipment and rules, not model-supplied dice."""
+        actor = self._actors[actor_id]
+        if action == "HOLD":
+            if weapon_ref is not None or delay_source is not None:
+                raise UnsupportedRule("Hold cannot specify weapon or delay")
+            return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
+        if not self.can_declare(actor_id):
+            raise UnsupportedRule("Actor cannot declare an attack")
+        if self._modifier_required and weapon_ref != actor.selected_weapon_ref:
+            raise UnsupportedRule("Reviewed modifier fixture does not yet support weapon switching")
+        if action == "ATTACK_MISSILE":
+            if self._missile_scene is None:
+                raise UnsupportedRule("No authored missile scene")
+            intent = missile_intent(self.provider, actor, self.profile, weapon_ref,
+                                   inherent_delay_source=delay_source)
+            if self._ammo.get((actor_id, weapon_ref), 0) <= 0:
+                raise UnsupportedRule("No mock ammunition available")
+        elif action == "ATTACK_MELEE":
+            if weapon_ref == "dagger" and self._ammo.get((actor_id, "dagger"), 1) <= 0:
+                raise UnsupportedRule("Thrown dagger no longer available")
+            intent = melee_intent(self.provider, declared_actor(actor, weapon_ref), self.profile, action,
+                                  inherent_delay_source=delay_source)
+            self.provider.strength_modifier(actor, "MELEE_TO_HIT")
+            self.provider.strength_modifier(actor, "MELEE_DAMAGE")
+        else:
+            raise UnsupportedRule("Unsupported declared action")
+        return replace(intent, provenance=provenance)
+
+    def legal_intent_targets(self, intent: AttackIntent) -> tuple[str, ...]:
+        if intent.action == "HOLD":
+            return ()
+        actor = self._actors[intent.actor_id]
+        result = []
+        for target in self.definition.members:
+            ident = target.encounter_actor_id
+            if (target.side_id == actor.side_id or self._hp[ident] <= 0
+                    or (self._morale and ident in self._morale.escaped_actor_ids)
+                    or (actor.controller is Controller.HUMAN and not target.publicly_visible)):
+                continue
+            try:
+                if intent.action == "ATTACK_MELEE":
+                    if not self._melee_eligible(intent.actor_id, ident):
+                        continue
+                else:
+                    shot_facts(self._missile_scene, self.spatial_provider, intent.actor_id, ident, intent.weapon_ref)
+                ac, _ = self.provider.effective_ac(target, self.profile)
+                self.provider.attack_target(actor, ac)
+            except UnsupportedRule:
+                continue
+            result.append(ident)
+        return tuple(result)
+
+    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id):
+        """Freeze complete validated plan. No initiative or mechanics here."""
+        with self._lock:
+            if not self.awaiting_round_declaration():
+                raise CombatError("Not at a fresh declaration boundary")
+            declared = self.validate_round_intentions(supplied)
+            if set(targets) != set(declared):
+                raise UnsupportedRule("Complete target preferences required")
+            selected = dict(self.dice.damage)
+            wielded = dict(self._wielded_refs)
+            for ident, intent in declared.items():
+                if not self.can_declare(ident) and intent.action != "HOLD":
+                    raise UnsupportedRule("Actor is not entitled to act")
+                if intent.action == "HOLD":
+                    if targets[ident] is not None:
+                        raise UnsupportedRule("Hold cannot have target")
+                    continue
+                if intent != self.preflight_attack(ident, intent.action, intent.weapon_ref,
+                        delay_source=intent.inherent_delay_source, provenance=intent.provenance):
+                    raise UnsupportedRule("Intent changed during preflight")
+                legal = self.legal_intent_targets(intent)
+                preference = targets[ident]
+                if not legal or (preference is not None and preference not in legal and not (
+                        intent.provenance == "INHERITED" and preference in self._actors
+                        and self._actors[preference].side_id != intent.side_id
+                        and self._hp[preference] == 0)):
+                    raise UnsupportedRule("No legal declared attack target")
+                wielded[ident] = intent.weapon_ref
+                rule = self.provider.weapon(intent.weapon_ref, self.profile)
+                if selected[ident].sides != rule.sides:
+                    # Authorised virtual fixture die, derived only from the
+                    # validated weapon definition, never a model-supplied die.
+                    selected[ident] = Die(f"fixture-{ident}-{intent.weapon_ref}-d{rule.sides}",
+                                          rule.sides, selected[ident].colour)
+            self.dice = replace(self._fixture_dice, damage=selected)
+            self._wielded_refs = wielded
+            self._accepted_intentions = tuple(declared.values())
+            self._accepted_targets = dict(targets)
+            self._accepted_text = original_text
+            self._accepted_correlation = correlation_id
+
     def _setup_round(self) -> None:
         if self._round_started:
             return
         if self._round_intentions is not None:
             try:
                 supplied = self._round_intentions(self._round)
-                if not isinstance(supplied, tuple) or any(not isinstance(x, AttackIntent) for x in supplied):
-                    raise UnsupportedRule("Typed immutable round intentions required")
-                if len(supplied) != len(self._actors) or {x.actor_id for x in supplied} != set(self._actors):
-                    raise UnsupportedRule("Exactly one declaration per roster actor required")
-                declared = {}
-                for intent in supplied:
-                    actor = self._actors[intent.actor_id]
-                    if self._missile_scene is not None:
-                        if (intent.provenance == "AGENT") != (actor.controller is not Controller.HUMAN):
-                            raise UnsupportedRule("Intent provenance does not match actor controller")
-                        if intent.provenance == "INHERITED":
-                            previous = self._previous_declared.get(intent.actor_id)
-                            if previous is None or replace(previous, provenance="INHERITED") != intent:
-                                raise UnsupportedRule("Inherited intent differs from previous round")
-                    if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
-                        raise UnsupportedRule("Dead actor must hold")
-                    if intent.action == "ATTACK_MISSILE":
-                        if self._missile_scene is None:
-                            raise UnsupportedRule("Missile scene not configured")
-                        verified = missile_intent(self.provider, actor, self.profile, intent.weapon_ref,
-                                                  inherent_delay_source=intent.inherent_delay_source)
-                        if self._ammo.get((intent.actor_id, intent.weapon_ref), 0) <= 0:
-                            raise UnsupportedRule("No mock ammunition available")
-                    else:
-                        selected = (declared_actor(actor, intent.weapon_ref)
-                                    if self._missile_scene is not None and intent.action == "ATTACK_MELEE" else actor)
-                        verified = melee_intent(self.provider, selected, self.profile, intent.action,
-                                               inherent_delay_source=intent.inherent_delay_source)
-                    verified = replace(verified, provenance=intent.provenance)
-                    if intent.action == "ATTACK_MELEE" and intent.weapon_ref == "dagger" and self._ammo.get((intent.actor_id, "dagger"), 1) <= 0:
-                        raise UnsupportedRule("Thrown dagger no longer available")
-                    if intent.action != "HOLD":
-                        weapon = self.provider.weapon(verified.weapon_ref, self.profile)
-                        if self.dice.damage[intent.actor_id].sides != weapon.sides:
-                            raise UnsupportedRule("Selected damage die does not match declared weapon")
-                    if verified != intent:
-                        raise UnsupportedRule("Declared attack does not match verified actor/equipment")
-                    declared[intent.actor_id] = verified
+                declared = self.validate_round_intentions(supplied)
                 self._declared = declared
-                if self._missile_scene is not None:
+                if self._missile_scene is not None or self._managed_rounds:
                     self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_ACCEPTED", None, None,
-                                 {"intents": [dict(asdict(i), controller=self._actors[i.actor_id].controller.value)
-                                              for i in declared.values()], "player_visible": False})
+                                 {"intents": [dict(asdict(i), controller=self._actors[i.actor_id].controller.value,
+                                                   target_preference=self._accepted_targets.get(i.actor_id))
+                                              for i in declared.values()], "player_visible": False,
+                                  "private_original_player_text": self._accepted_text,
+                                  "private_correlation_id": self._accepted_correlation})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
@@ -747,6 +882,10 @@ class CombatEngine:
         self._simultaneous_effects = []
         self._previous_declared = self._declared
         self._declared = {}
+        self._accepted_intentions = None
+        self._accepted_targets = {}
+        self._accepted_text = None
+        self._accepted_correlation = None
         self._lanes = []
         self._lane_cursor = 0
         self._active_phase = Phase.MELEE
@@ -828,6 +967,8 @@ class CombatEngine:
                 return None
             while True:
                 if not self._round_started:
+                    if self.awaiting_round_declaration():
+                        return None
                     self._setup_round()
                     if self._blocked_reason:
                         return None
@@ -872,6 +1013,9 @@ class CombatEngine:
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
                     if self._active_phase is Phase.MISSILE and not eligible:
+                        if self._managed_rounds:
+                            self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
+                            return None
                         self._append(Phase.MISSILE, "NO_LEGAL_MISSILE_TARGET", actor.side_id, actor_id,
                                      {"dice_consumed": False, "ammo_spent": False},
                                      f"{actor.display_name} has no legal missile target" if actor.side_id == self._party or actor.publicly_visible else None)
@@ -1139,7 +1283,7 @@ class CombatEngine:
             # consumed. Fixed queue failures also leave state and ledger alone.
             try:
                 selected = (declared_actor(actor, self._declared[command.actor_id].weapon_ref)
-                            if self._missile_scene is not None else actor)
+                            if self._missile_scene is not None or self._managed_rounds else actor)
                 weapon = resolve_wielded_weapon(self.provider, selected, self.profile)
                 if weapon.attack_mode == "missile":
                     raise UnsupportedRule("Missile device cannot be used as melee weapon")
@@ -1453,7 +1597,10 @@ class CombatEngine:
                 # In the missile fixture the verified round declaration can
                 # change the weapon without changing the immutable loadout.
                 intent = self._declared.get(actor.encounter_actor_id)
-                selected_ref = (intent.weapon_ref if self._missile_scene is not None
+                if intent is None and self._managed_rounds:
+                    intent = self._previous_declared.get(actor.encounter_actor_id)
+                selected_ref = (self._wielded_refs[actor.encounter_actor_id] if self._managed_rounds
+                                else intent.weapon_ref if self._missile_scene is not None
                                 and intent is not None and intent.action in ("ATTACK_MELEE", "ATTACK_MISSILE")
                                 else actor.selected_weapon_ref)
                 item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
@@ -1461,7 +1608,7 @@ class CombatEngine:
                     continue
                 try:
                     selected = (declared_actor(actor, selected_ref)
-                                if self._missile_scene is not None else actor)
+                                if self._missile_scene is not None or self._managed_rounds else actor)
                     weapon = resolve_wielded_weapon(self.provider, selected, self.profile)
                     validate_shield(actor, weapon.hands_required)
                 except UnsupportedRule:
