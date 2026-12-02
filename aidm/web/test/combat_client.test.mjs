@@ -161,7 +161,7 @@ class FakeElement {
 function makeDom({ withSelector = false } = {}) {
   const controls = {};
   const ids = [
-    "chat-form", "player-message", "send-button", "transcript", "chat-panel",
+    "chat-form", "player-message", "player-message-label", "send-button", "transcript", "chat-panel",
     "service-status", "combat-start", "combat-reset", "combat-log", "combat-status",
     "combat-board", "combat-events", "party-outcome", "party-status",
     "journal-toggle", "journal-details",
@@ -619,4 +619,40 @@ test("journal collapse persists through turns, full-log recovery is ordered and 
   assert.equal(details.hidden,true);
   assert.equal(toggle.attributes["aria-expanded"],"false");
   assert.deepEqual(journal.children.map(x => x.textContent),["R1 · MELEE: event 1"]);
+});
+
+
+test("round declaration sends no fake actor; focused clarification uses current actor and token", async () => {
+  const network = [];
+  const party = {...view(), phase_label: "PRE_INITIATIVE", next_decision: {
+    actor_id: null, prompt: "Declare party actions", decision_token: "declare-one",
+    allowed_targets: ["orc-01"], input_kind: "PARTY_DECLARATION", input_label: "Party:"
+  }};
+  const clarify = {...party, next_decision: {...party.next_decision,
+    actor_id: "alho", decision_token: "declare-two", input_kind: "ACTOR_CLARIFICATION",
+    input_label: "Alho:", prompt: "Which weapon?"}};
+  const dom = makeDom();
+  const client = new ChatApiClient({ idFactory: ids(), fetcher: async (_url, options) => {
+    const data = JSON.parse(options.body);
+    network.push(data);
+    return fakeReply(data, network.length === 1 ? party : network.length === 2 ? clarify :
+      {...party, state_version: 6, current_round: 2,
+        next_decision: {...party.next_decision, decision_token:"declare-three"}},
+      "NEEDS_PLAYER_INPUT");
+  }});
+  mountChat({documentRef:dom, client});
+  await dom.controls["combat-start"].listeners.click();
+  assert.equal(dom.controls["player-message-label"].textContent,"Party:");
+  dom.controls["player-message"].value="Alho attacks and Sho holds";
+  await dom.controls["chat-form"].requestSubmit();
+  assert.equal(network[1].combat.kind,"DECLARE");
+  assert.equal(Object.hasOwn(network[1].combat,"actor_id"),false);
+  assert.equal(network[1].combat.decision_token,"declare-one");
+  assert.equal(network[1].message,"Alho attacks and Sho holds");
+  assert.equal(dom.controls["player-message-label"].textContent,"Alho:");
+  dom.controls["player-message"].value="flail";
+  await dom.controls["chat-form"].requestSubmit();
+  assert.equal(network[2].combat.actor_id,"alho");
+  assert.equal(network[2].combat.decision_token,"declare-two");
+  assert.equal(dom.controls["player-message-label"].textContent,"Party:");
 });

@@ -23,7 +23,7 @@ import re
 
 from aidm.battle_registry import BattleFixture
 from aidm.geometry import SpatialError
-from aidm.combat.party_plan import (PartyPlanAgent, PlanError, Order, ask_plan, required_ids,
+from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatConditionRuntime
@@ -515,12 +515,13 @@ class CombatSessionService:
                 active.conversation = [*history, {"utterance": text, "answer": decision.answer}][-4:]
                 return self._result(request, active, body, message=decision.answer,
                                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        budget = ProposalBudget()
         try:
             proposal = ask_plan(self._party_agent, engine, text=text, required=required,
                 history=tuple(active.round_history), draft=active.round_draft,
                 clarification={"actor_id": active.round_focus, "question": active.round_question,
                                "earlier_player_text": active.round_inputs[-4:]},
-                trace_id=request.correlation_id)
+                trace_id=request.correlation_id, budget=budget)
         except PlanError as exc:
             return self._result(request, active, body,
                 message=f"The round was not accepted ({exc.code}). No initiative was rolled.",
@@ -541,7 +542,7 @@ class CombatSessionService:
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         original = "\n".join([*active.round_inputs, text])[:16000]
         try:
-            self._accept_party_plan(active, proposal.orders, original, request.correlation_id)
+            self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget)
         except (PlanError, UnsupportedRule, CombatError):
             return self._result(request, active, body,
                 message="The complete round plan could not be verified. No initiative was rolled.",
@@ -550,14 +551,14 @@ class CombatSessionService:
         self._advance(active)
         return self._result(request, active, body, message="Combat action accepted.")
 
-    def _accept_party_plan(self, active, humans, text, correlation_id):
+    def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None):
         engine = active.engine
         required_h = required_ids(engine, human=True)
         required_a = required_ids(engine, human=False)
         if {o.actor_id for o in humans} != set(required_h):
             raise PlanError("INCOMPLETE_HUMAN_PLAN")
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
-            agent=self._party_agent, trace_id=correlation_id)
+            agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
         intents, targets = [], {}
         for actor in engine.definition.members:

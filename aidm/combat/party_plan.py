@@ -74,6 +74,16 @@ class PlanError(ValueError):
         super().__init__(code)
 
 
+@dataclass(slots=True)
+class ProposalBudget:
+    remaining: int = 3
+
+    def consume(self):
+        if self.remaining <= 0:
+            raise PlanError("PROPOSAL_BUDGET_EXHAUSTED")
+        self.remaining -= 1
+
+
 @dataclass(frozen=True, slots=True)
 class Order:
     actor_id: str
@@ -211,6 +221,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     actors = []
     for ident in required:
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
+               "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
         if not human:
             row["source_guidance"] = source_guidance(engine, bundles, ident)
@@ -262,14 +273,16 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 
 
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
-             human=True, trace_id=None, clarification=None):
+             human=True, trace_id=None, clarification=None, budget=None):
     """At most three attempts; partial rows are not committed intentions."""
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
     if human and clarification is not None:
         context["clarification"] = clarification
     reason = None
     existing = {o.actor_id: o for o in draft}
+    budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
+        budget.consume()
         try:
             p = agent.propose_plan(operation="HUMAN" if human else "INDEPENDENT", text=text,
                                    context=context, repair_reason=reason, trace_id=trace_id)
@@ -297,10 +310,17 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             reason = {"code": exc.code, "actor_id": exc.actor_id}
             LOG.warning("round_plan operation=%s attempt=%d validation=%s",
                         "HUMAN" if human else "INDEPENDENT", attempt, exc.code)
+            # An explicit illegal weapon/target must not be silently replaced
+            # by a different legal choice during model repair.
+            if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
+                    "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "DRAFT_ACTOR_CHANGED"):
+                raise
+            if budget.remaining <= 0:
+                break
     raise PlanError(reason["code"], reason["actor_id"])
 
 
-def independent_orders(engine, required, *, bundles, agent, trace_id):
+def independent_orders(engine, required, *, bundles, agent, trace_id, budget=None):
     # Existing deterministic controller policy remains independent of human
     # orders. Source guidance requiring interpretation goes through the
     # Combat specialist, with only that actor's approved source packet.
@@ -308,7 +328,7 @@ def independent_orders(engine, required, *, bundles, agent, trace_id):
     result = []
     if guided:
         p = ask_plan(agent, engine, text="", required=guided, bundles=bundles,
-                     human=False, trace_id=trace_id)
+                     human=False, trace_id=trace_id, budget=budget)
         if p.status != "PLAN":
             raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
         result.extend(p.orders)
@@ -318,7 +338,7 @@ def independent_orders(engine, required, *, bundles, agent, trace_id):
         actor = engine._actors[ident]
         # Do not invent a new weapon for an autonomous actor.
         candidates = [o for o in options_for(engine, ident)
-                      if o["weapon_ref"] == actor.selected_weapon_ref and o["targets"]]
+                      if o["weapon_ref"] == engine._wielded_refs[ident] and o["targets"]]
         if not candidates:
             raise PlanError("INDEPENDENT_ACTION_UNAVAILABLE")
         opt = candidates[0]
