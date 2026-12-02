@@ -315,7 +315,6 @@ def test_close_range_device_exception(distance,immobile,weapon,allowed):
 
 def test_merged_dm_query_and_missile_exact_choice_share_pending_state():
     from aidm.combat.test.test_read_only_queries import Transport, reply
-    from aidm.dm.combat_queries import ConversationDecision
     f,scene=missile_test_battle()
     transport=Transport([reply("INFORMATION","Sho-Rembo is wielding Shortbow.",("actor:sho-rembo",))])
     source=FixedRollSource((6,2,13,4,6,2,1))

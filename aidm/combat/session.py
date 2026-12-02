@@ -504,6 +504,8 @@ class CombatSessionService:
         exact = _exact_human_combat_choice(player_text, pending.allowed_targets, visible_labels)
         if exact is not None:
             action, target = exact
+            if action == "ATTACK_MELEE" and engine.declared_action(pending.actor_id) == "ATTACK_MISSILE":
+                action = "ATTACK_MISSILE"  # target choice for the already declared action
         else:
             # Exact UI selections (including unavailable choices) never depend
             # on the DM provider. Only free-form utterances reach semantics.
@@ -537,10 +539,6 @@ class CombatSessionService:
             except Exception:
                 return self._result(request, current, body, error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,
                                     status=ResultStatus.ERROR, read_only=True)
-        if action == "ATTACK_MELEE" and engine.declared_action(pending.actor_id) == "ATTACK_MISSILE":
-            # The existing specialist proposes target selections as ATTACK_MELEE;
-            # execution remains bound to the pre-initiative missile intention.
-            action = "ATTACK_MISSILE"
         if action == "UNSUPPORTED_RULE":
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
