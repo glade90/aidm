@@ -82,7 +82,10 @@ def test_two_prepared_fixtures_select_play_switch_reset_and_isolate_without_sql(
         sources.append(source)
         return source
 
-    service = CombatSessionService(battle_fixtures=(first, second), roll_source_factory=rolls)
+    from aidm.combat.test.conversation_fixture import FixtureConversation
+    dm = FixtureConversation({"Is Raider 2 alive?": "Raider 2 is still in the fight."})
+    service = CombatSessionService(battle_fixtures=(first, second), roll_source_factory=rolls,
+                                   conversation_agent=dm)
     app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}),
                           logger=FakeLogger(), combat_session_handler=service)
     with TestClient(app) as client:

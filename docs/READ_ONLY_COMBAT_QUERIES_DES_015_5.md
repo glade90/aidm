@@ -1,25 +1,36 @@
-# DES-015.5 Read-only conversational queries during combat
+# DES-015.5 — live semantic DM combat conversation
 
-DM classifies bounded status, party HP, visible opponent count/list and own
-known selected weapon questions before forwarding any combat action. Existing
-browser ACTION envelope and pending-decision labels are unchanged. QUERY is
-an internal DM-to-combat operation kind, not a public endpoint or client-
-supplied intent. Unknown interrogatives and compound questions fail closed
-without submitting an action. This is a narrow deterministic information
-router, not a general natural-language combat parser or new LLM.
+Owner hard-failed the previous regex classifier and static answer templates.
+They have been removed from the production query path. At a validated paused
+player input the session orchestrator invokes the DM CombatConversationAgent,
+a Braider using the same configured OpenAIResponsesPolicy/ResponsesBraiderRuntime
+as the existing Combat specialist. No new credentials, hardcoded model, phrase
+tables or natural-language attack parser. All live utterances enter semantic
+classification, including ordinary orders, before the existing action route.
+Only an explicit ACTION result can reach the existing specialist.
 
-CombatSessionService validates session/encounter and existing pending actor,
-token and version before calling the scoped read projection. No next_decision,
-engine.submit, dice, action ledger, clock, HP, condition mutation or narration.
-Party HP is visible; opponent HP, AC, gear, hidden actors and traits remain
-private. Zero HP alone means down/out of the fight, not confirmed death.
-The current engine's selected weapon reference (explicit wielded weapon, or
-legacy first-equipped fallback) is exposed only for party members if the rule
-provider, shield legality and selected damage die agree. Unknown facts remain
-unknown. No inventory/weapon switching added.
-Return the same pending prompt via the existing typed gateway; VIEW_LOG and
-normal actions remain unchanged. DES-004.3 owns future party-declaration
-prompt changes; no competing UI logic.
+The trusted reader projects current party roster/HP/status, confirmed selected
+weapon, recorded known equipment and partial counts, current visible opponents
+and allowed targets. No complete inventory is assumed, and no hidden roster,
+opponent HP/AC/equipment, source rules or private ledger enters the model.
+Context is bounded to four accepted information/clarification exchanges scoped
+to the same pending decision, discarded after an action or reset. It cannot
+grant facts or permissions. The model writes a natural answer with fact keys;
+Python validates the schema and exact evidence keys, and a separate model
+verification call checks semantic entailment and ambiguity. This is not a
+formal proof of natural-language truth; the verifier is probabilistic.
+Model failures, unsupported citations and rejection fail closed. Maximum three
+DM provider attempts total (including verification); no silent fallback into
+combat. No journal/HP/initiative/clock/dice/resources/action-ID mutation on
+questions. Conversation context alone may be updated. Existing UI prompt and
+VIEW_LOG remain unchanged. Offline test/action-only mode does not emulate
+natural conversation; tests explicitly inject response doubles.
 
-Developer regression and independent BON live UAT required. Live model
-mode uses this same deterministic route, not a new inference call.
+Log marker dm_conversation records configured model, attempt, operation,
+hashed trace, returned/error status and response digest, never the API key or
+raw private payload. Stub transport tests are not real live evidence.
+Run with existing configured AIDM_LIVE_LLM=1 and model/key from environment;
+BON/owner ask fresh open-ended questions, follow-ups, typos, equipment counts,
+unknown/absent actors and protected foe info; verify preserved pending state
+and subsequent legal action. Inspect sanitised invocation logs. No merge
+until independent live UAT. No claim of live inference from automated stubs.
