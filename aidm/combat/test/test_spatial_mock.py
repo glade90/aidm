@@ -105,7 +105,7 @@ def test_invalid_edge_identity(a, b):
 
 def test_invalid_definitions():
     for invalid in (lambda: node(""), lambda: node("a", "wrong"),
-                    lambda: node("a", frame=""), lambda: SpatialEdge("a", "b", -1, True, False, False),
+                    lambda: node("a", frame=""), lambda: SpatialEdge("a", "b", -1, True, False),
                     lambda: SpatialSnapshot(0, (), ()),
                     lambda: SpatialSnapshot(True, (), ()),
                     lambda: SpatialSnapshot(1, [], ()),
@@ -115,12 +115,12 @@ def test_invalid_definitions():
                     lambda: MockSpatialProvider(None),
                     lambda: SpatialSnapshot(1, (node("a"), node("a", x=4)), ()),
                     lambda: SpatialSnapshot(1, (node("a"), node("b")), (
-                        SpatialEdge("a", "b", 2, True, False, False), SpatialEdge("b", "a", 3, False, False)))):
+                        SpatialEdge("a", "b", 2, True, False), SpatialEdge("b", "a", 3, False, False)))):
         error(SpatialErrorCode.INVALID, invalid)
     error(SpatialErrorCode.UNKNOWN_ENTITY, lambda: SpatialSnapshot(
-        1, (node("a"),), (SpatialEdge("a", "b", 2, True, False, False),)))
+        1, (node("a"),), (SpatialEdge("a", "b", 2, True, False),)))
     error(SpatialErrorCode.FRAME_MISMATCH, lambda: SpatialSnapshot(
-        1, (node("a"), node("b", frame="other")), (SpatialEdge("a", "b", 2, True, False, False),)))
+        1, (node("a"), node("b", frame="other")), (SpatialEdge("a", "b", 2, True, False),)))
 
 
 def test_unknown_and_explicit_false():
@@ -153,11 +153,11 @@ def test_t03_atomic_update_stale_invalidated_and_read_only():
                 lambda: g.update_nodes((ralt,), [], expected_version=2),
                 lambda: g.update_nodes((ralt, ralt), (), expected_version=2),
                 lambda: g.update_nodes((replace(ralt, kind="object"),), (), expected_version=2),
-                lambda: g.update_nodes((ralt,), (SpatialEdge("Sho", "Orc1", 5, True, False, False),), expected_version=2)):
+                lambda: g.update_nodes((ralt,), (SpatialEdge("Sho", "Orc1", 5, True, False),), expected_version=2)):
         error(SpatialErrorCode.INVALID, bad)
         assert g.snapshot() is new
     error(SpatialErrorCode.UNKNOWN_ENTITY, lambda: g.update_nodes(
-        (ralt,), (SpatialEdge("Ralt", "missing", 1, True, False, False),), expected_version=2))
+        (ralt,), (SpatialEdge("Ralt", "missing", 1, True, False),), expected_version=2))
     assert g.snapshot() is new
     assert before.graph_snapshot_version == 1 and before.nodes[0].x_ft == 0
     assert g.get_relation("Ralt", "Orc1").distance_ft == 4
@@ -181,10 +181,10 @@ def test_t05_area_origin_and_inclusive_boundaries():
     g = scenario()
     origin = node("temporary", "area_origin", x=100)
     new = g.update_nodes((origin,), (
-        SpatialEdge("Ralt", "temporary", 240, True, False, False),
-        SpatialEdge("Sho", "temporary", 22.5, True, False, False),
-        SpatialEdge("Orc1", "temporary", 22.5, True, False, False),
-        SpatialEdge("Orc2", "temporary", 22.6, True, False, False),
+        SpatialEdge("Ralt", "temporary", 240, True, False),
+        SpatialEdge("Sho", "temporary", 22.5, True, False),
+        SpatialEdge("Orc1", "temporary", 22.5, True, False),
+        SpatialEdge("Orc2", "temporary", 22.6, True, False),
     ), expected_version=1)
     assert g.get_relation("Ralt", "temporary").distance_ft <= 240
     inside = [a for a in ("Sho", "Orc1", "Orc2")
@@ -192,7 +192,7 @@ def test_t05_area_origin_and_inclusive_boundaries():
     assert inside == ["Sho", "Orc1"]
     error(SpatialErrorCode.UNKNOWN_RELATION, lambda: g.get_relation("temporary", "chest"))
     g.update_nodes((replace(origin, x_ft=101),),
-                   (SpatialEdge("Ralt", "temporary", 240.1, True, False, False),),
+                   (SpatialEdge("Ralt", "temporary", 240.1, True, False),),
                    expected_version=new.graph_snapshot_version)
     assert g.get_relation("Ralt", "temporary").distance_ft > 240
     error(SpatialErrorCode.UNKNOWN_RELATION, lambda: g.get_relation("temporary", "Sho"))
