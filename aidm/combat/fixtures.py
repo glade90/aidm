@@ -157,3 +157,40 @@ def variable_three_vs_four() -> FixtureDefinition:
     encounter = EncounterDefinition("variable-3x4-encounter", party, (opposing,), area,
                                    _RULES_REF, monster_definitions=source.monster_definitions)
     return FixtureDefinition("variable-3x4-fixture", encounter)
+
+def canonical_spatial_three_vs_three() -> FixtureDefinition:
+    """Original synthetic spatial fixture; no inference from zones or melee flags.
+
+    Explicit facts are for tests, not B1 map data or live movement.
+    """
+    from dataclasses import replace
+    from aidm.geometry import SpatialEdge, SpatialNode, SpatialSnapshot
+
+    base = canonical_three_vs_three()
+    ground = base.encounter.battleground
+    area = ground.area.area_id
+    nodes = tuple(SpatialNode(entity, kind, area, "local-test", x, y, 0)
+                  for entity, kind, x, y in (
+                      ("alho", "actor", 0, 0), ("evro", "actor", 0, 5),
+                      ("sho-rembo", "actor", 0, 10), ("orc-01", "actor", 5, 0),
+                      ("orc-02", "actor", 5, 5), ("orc-03", "actor", 5, 10),
+                      ("test-object", "object", 10, 0),
+                      ("test-origin", "area_origin", 10, 5),
+                  ))
+    # Explicit distances; deliberately not calculated from node coordinates.
+    rows = (
+        (5, 10, 5, 7.1, 11.2, 10, 11.2),
+        (5, 7.1, 5, 7.1, 11.2, 10),
+        (11.2, 7.1, 5, 14.1, 11.2),
+        (5, 10, 5, 7.1),
+        (5, 7.1, 5),
+        (11.2, 7.1),
+        (5,),
+    )
+    edges = tuple(SpatialEdge(nodes[i].entity_id, nodes[j].entity_id, distance, True)
+                  for i, row in enumerate(rows)
+                  for j, distance in enumerate(row, start=i + 1))
+    snapshot = SpatialSnapshot(1, nodes, edges)
+    return replace(base, fixture_id="owner-canonical-3v3-spatial-synthetic-v1",
+                   encounter=replace(base.encounter,
+                                     battleground=replace(ground, spatial_snapshot=snapshot)))
