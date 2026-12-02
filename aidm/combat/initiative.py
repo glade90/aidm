@@ -22,10 +22,13 @@ class AttackIntent:
     weapon_ref: str | None = None
     hands_required: int | None = None
     inherent_delay_source: str | None = None
+    provenance: str = "EXPLICIT"
 
     def __post_init__(self):
         if not self.actor_id or not self.side_id:
             raise UnsupportedRule("Missing actor or side")
+        if self.provenance not in ("EXPLICIT", "INHERITED", "AGENT"):
+            raise UnsupportedRule("Invalid intention provenance")
         if self.action not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD"):
             raise UnsupportedRule("Unsupported initiative declaration")
         if self.hands_required is not None and (
@@ -72,6 +75,8 @@ def melee_intent(provider: ReferenceProvider, actor: Combatant, profile: RulePro
     if action != "ATTACK_MELEE":
         raise UnsupportedRule("This adapter accepts melee or hold only")
     weapon = resolve_wielded_weapon(provider, actor, profile)
+    if weapon.attack_mode == "missile":
+        raise UnsupportedRule("Missile device cannot be used as melee weapon")
     if weapon.hands_required == 2 and actor.wielded_weapon_ref is None:
         raise UnsupportedRule("Two-handed attack requires explicit wielded weapon")
     validate_shield(actor, weapon.hands_required)
