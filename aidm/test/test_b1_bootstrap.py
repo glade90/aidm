@@ -180,6 +180,11 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
     assert fixture.profile.morale_enabled and fixture.scenario_code == "B1-S20"
     assert [a.hp_current for a in fixture.definition.opposing_forces[0].side.members] == list(BANDIT.source_hp)
     assert fixture.approval_refs == ("mock.bon", "mock.owner", "mock.rules")
+    graph = fixture.definition.battleground.spatial_provider()
+    assert len(graph.snapshot().nodes) == len(fixture.definition.members)
+    assert all(graph.get_relation(a.encounter_actor_id, b.encounter_actor_id).melee_eligible
+               for a in fixture.definition.party.members
+               for b in fixture.definition.opposing_forces[0].side.members)
     calls = tuple(fake.calls)
     # Deterministic party wins initiative, everyone misses, next round begins.
     faces = (6, 2, 1, 1, 1, 1, 1, 1, 6, 2)
@@ -206,6 +211,7 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
         assert last["status"] == "NEEDS_PLAYER_INPUT"
         assert last["combat"]["current_round"] == 2
         engine = service._sessions["s1"].engine
+        assert engine.spatial_provider.snapshot() == graph.snapshot()
         assert any(e.kind == "MELEE_RESOLVED" for e in engine.journal())
         assert any(e.kind == "ROUND_COMPLETED" for e in engine.journal())
         reset = request("RESET", fixture.fixture_id, encounter_id=start["encounter_id"])["combat"]
@@ -292,6 +298,11 @@ def test_two_b1_mock_reviewed_battles_use_selected_private_modifier_source_and_r
     for fixture, candidate in zip(fixtures,choices,strict=True):
         assert [a.hp_current for a in fixture.definition.opposing_forces[0].side.members] == list(candidate.source_hp)
         assert fixture.melee_plan is not None
+        graph = fixture.definition.battleground.spatial_provider()
+        assert len(graph.snapshot().nodes) == len(fixture.definition.members)
+        assert all(graph.get_relation(a.encounter_actor_id, b.encounter_actor_id).melee_eligible
+                   for a in fixture.definition.party.members
+                   for b in fixture.definition.opposing_forces[0].side.members)
     with pytest.raises(ValueError,match="explicit modifier interpreter"):
         CombatSessionService(battle_fixtures=fixtures)
     with pytest.raises(ValueError,match="explicit modifier interpreter"):
