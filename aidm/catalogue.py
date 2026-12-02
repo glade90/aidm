@@ -50,6 +50,33 @@ _CASE_COLS = (
 )
 
 
+_SPELL_COLS = (
+    "RecordDate", "RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "Active",
+    "SpellName", "ListPosition", "RangeText", "RangeFeet", "DurationText",
+    "DurationTurns", "DurationRounds", "EffectText", "DamageHealingText",
+    "SavingThrowText", "ReversibleInExpert", "RulesMarkdown", "SourceReference",
+)
+_BOOK_COLS = (
+    "RecordDate", "CharacterName", "RulesetCode", "SpellClass", "SpellLevel",
+    "SpellCode", "Active", "CharacterRecordDate", "SpellRecordDate",
+    "AcquisitionMethod", "LearnedOn", "AcquisitionAdventureCode",
+    "AcquisitionExpeditionNumber", "SpellbookDescription", "NotesMarkdown",
+)
+_CHARACTER_NAME = re.compile(r"[\w][\w .'-]{0,59}\Z")
+
+
+def _character_name(value: object) -> str:
+    if not isinstance(value, str) or value != value.strip() or not _CHARACTER_NAME.fullmatch(value):
+        raise CatalogueError("Invalid CharacterName")
+    return value
+
+
+def _spell_class(value: object) -> str:
+    if value not in ("Magic-User", "Cleric"):
+        raise CatalogueError("Invalid SpellClass")
+    return value
+
+
 class CatalogueError(ValueError):
     """Safe public error: no SQL, DB connection strings, or source prose."""
 
@@ -144,12 +171,25 @@ def _select(columns: tuple[str, ...], table: str, tail: str) -> str:
     return f"SELECT {', '.join('[' + c + ']' for c in columns)} FROM {table} WHERE {tail}"
 
 
+SPELL_GROUP_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
+                          "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [Active] = 1")
+SPELL_VERSION_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
+                            "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [SpellCode] = ? AND [RecordDate] = ? AND [Active] = 1")
+SPELL_CHARACTER_SQL = _select(("RecordDate", "CharacterName", "Active"),
+                              "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
+SPELL_BOOK_SQL = ("SELECT " + ", ".join("b.[" + c + "]" for c in _BOOK_COLS)
+                  + ", c.[CharacterName] AS [VerifiedCharacterName], c.[RecordDate] AS [VerifiedCharacterRecordDate]"
+                  + " FROM [characters].[CharacterSpell] AS b LEFT JOIN [characters].[Character] AS c"
+                  + " ON c.[CharacterName] = b.[CharacterName] AND c.[RecordDate] = b.[CharacterRecordDate]"
+                  + " WHERE b.[CharacterName] = ? AND b.[Active] = 1")
+
+
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly SEVEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly ELEVEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
-    table/columns, joins, hints or extra predicates to the DB-API adapter.
+    table/columns, unreviewed joins, hints or extra predicates to the DB-API adapter.
     The SQL text itself is NOT parameterised by the requesting player or LLM.
     """
     contracts: dict[str, tuple[str, ...]] = {}
@@ -173,7 +213,11 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
                       "[RulesetCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")] = (
         "RulesetCode", "RecordDate",
     )
-    assert len(contracts) == 7, "Reviewed read-only contract must remain explicit"
+    contracts[SPELL_GROUP_SQL] = ("RulesetCode", "SpellClass", "SpellLevel")
+    contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
+    contracts[SPELL_CHARACTER_SQL] = ("CharacterName",)
+    contracts[SPELL_BOOK_SQL] = ("CharacterName",)
+    assert len(contracts) == 11, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -200,6 +244,12 @@ def _check_reviewed_read(sql: object, parameters: object) -> None:
         if name == "RecordDate":
             if type(value) is not str or _date(value) != value:
                 raise CatalogueError("Invalid query parameter")
+        elif name == "SpellClass":
+            _spell_class(value)
+        elif name == "SpellLevel":
+            _int(value, "SpellLevel", minimum=1, maximum=9)
+        elif name == "CharacterName":
+            _character_name(value)
         else:
             _id(value, "query parameter")
 
