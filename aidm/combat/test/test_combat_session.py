@@ -35,7 +35,7 @@ class FakeLogger:
 WIN_FACES = (6, 2, 12, 5, 1, 1, 6, 2, 17, 4, 12, 3)
 
 
-def make_app(*, faces=WIN_FACES, policy=None, rule_profile=None):
+def make_app(*, faces=WIN_FACES, policy=None, rule_profile=None, conversation_agent=None):
     sources = []
 
     def dice_source():
@@ -44,7 +44,7 @@ def make_app(*, faces=WIN_FACES, policy=None, rule_profile=None):
         return result
 
     service = CombatSessionService(
-        roll_source_factory=dice_source, intent_policy=policy,
+        roll_source_factory=dice_source, intent_policy=policy, conversation_agent=conversation_agent,
         rule_profile_factory=(lambda: rule_profile) if rule_profile is not None else None,
     )
     settings = load_config(
@@ -599,7 +599,10 @@ def test_visible_orc_falls_at_zero_hp_and_dm_announces_knockout():
 
 
 def test_player_can_ask_if_orc_is_down_without_consuming_turn_or_dice():
-    app, service, sources = make_app()
+    from aidm.combat.test.conversation_fixture import FixtureConversation
+    dm = FixtureConversation({"IS orc 1 dead?": "Orc 1 is down and out of the fight.",
+                              "Is Orc 2 still alive?": "Orc 2 is still in the fight."})
+    app, service, sources = make_app(conversation_agent=dm)
     with TestClient(app) as client:
         first = start(client)["combat"]
         # Evro's 12+3 hit and 5+3 damage eliminates Orc 1 while
@@ -638,7 +641,7 @@ def test_player_can_ask_if_orc_is_down_without_consuming_turn_or_dice():
         assert sources[0].cursor == cursor
 
 
-def test_status_question_never_invokes_even_an_injected_llm():
+def test_status_question_never_invokes_combat_specialist():
     class SpyLlm:
         mode = "LIVE_LLM"
 
@@ -654,8 +657,10 @@ def test_status_question_never_invokes_even_an_injected_llm():
             self.narrations += 1
             return None
 
+    from aidm.combat.test.conversation_fixture import FixtureConversation
+    dm = FixtureConversation({"Is Orc 1 dead?": "Orc 1 is still in the fight."})
     policy = SpyLlm()
-    app, service, sources = make_app(policy=policy)
+    app, service, sources = make_app(policy=policy, conversation_agent=dm)
     with TestClient(app) as client:
         first = start(client)
         assert first["combat"]["intent_mode"] == "LIVE_LLM"

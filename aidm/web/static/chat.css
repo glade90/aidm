@@ -91,10 +91,38 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 #combat-status { color: #536069; font-size: .79rem; }
 .combat-board {
   background: #fff; border: 1px solid #d4d9db; border-radius: 12px;
-  margin-top: 12px; padding: 12px; max-height: 230px; overflow-y: auto;
+  margin-top: 12px; padding: 12px; min-width: 0;
 }
 .combat-board[hidden] { display: none; }
 .combat-board h2 { font-size: .95rem; margin: 0 0 8px; }
+.journal-heading button { width: 100%; text-align: left; min-height: 44px; padding: 8px 12px; }
+.journal-heading button::before { content: "▸ "; }
+.journal-heading button[aria-expanded="true"]::before { content: "▾ "; }
+.journal-details { max-height: 230px; overflow-y: auto; min-width: 0; }
+.journal-details[hidden] { display: none; }
+.combat-legend { font-size: .78rem; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.party-outcome:empty { display: none; }
+
+/* DES-014.2: document remains the outer scroll container. The continuous
+   unoccupied left margin is outside the nested chat/journal scrollers;
+   native touch panning works without custom touch listeners or overlays. */
+@media (max-width: 600px) {
+  .chat-app {
+    padding: 12px 12px 16px max(28px, env(safe-area-inset-left, 0px));
+    min-width: 0;
+  }
+  .chat-app > * { min-width: 0; max-width: 100%; }
+  .chat-panel {
+    flex: 0 0 auto;
+    height: clamp(220px, 52vh, 420px);
+    height: clamp(220px, 52dvh, 420px);
+    min-height: 220px;
+  }
+  .chat-header, .combat-actions, .battle-selector { overflow-wrap: anywhere; }
+  .combat-actions button { min-height: 44px; max-width: 100%; }
+  .journal-details { max-height: min(230px, 45vh); }
+  textarea { font-size: max(16px, 1rem); }
+}
 .combat-board ol { margin: 0; padding-left: 20px; font-size: .83rem; }
 .combat-board li { padding: 3px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .party-outcome { font-size: .83rem; font-weight: 650; margin: 8px 0 0; white-space: pre-wrap; }

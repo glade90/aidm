@@ -43,3 +43,6 @@ is owner supplied; his DEX/STR/AC/equipment are synthetic. No B1 map claims.
 
 Run python -m pytest aidm/combat/test/test_missile.py -q, then canonical
 Windows regression. BON functional UAT remains independent.
+
+
+Integration with DES-015.5 preserves deterministic exact target selection before the DM semantic router, read-only pending state and verified declared weapon projection. The new cross-story HTTP regression checks question followed by a real missile shot, unchanged ammunition during the query and single spend on execution.

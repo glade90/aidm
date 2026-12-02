@@ -73,7 +73,7 @@ class Model:
         return json.dumps({"narration":"The verified combat continues."})
 
 
-def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None, prototype=None):
+def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None, prototype=None, conversation_agent=None):
     clock_authority = ClockEventAuthority()
     clock = GameClock.create_clock("campaign-0065",MENTZER_BASIC_1983,clock_authority)
     rules = SyntheticHitRules(enabled,wrong_target)
@@ -90,7 +90,8 @@ def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=N
         return runtime
 
     service = CombatSessionService(roll_source_factory=lambda:dice,
-        intent_policy=agent,condition_runtime_factory=factory,prototype_encounter=prototype)
+        intent_policy=agent,condition_runtime_factory=factory,prototype_encounter=prototype,
+        conversation_agent=conversation_agent)
     app = create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"},
         dotenv_path="/unavailable/.env"),logger=FakeLogger(),
         combat_session_handler=service)

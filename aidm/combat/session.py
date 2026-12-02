@@ -15,13 +15,14 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any, Protocol
 from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
@@ -44,12 +45,6 @@ _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 # Additional fixtures require explicit trusted bootstrap; B1 stays blocked.
 APPROVED_TEST_FIXTURE_ID = "owner-canonical-3v3-fixture-v1"
 _TURN_LIMIT = 128
-# Questions are read-only even when the browser is awaiting a combat ACTION.
-# Interpret no general natural language here: only narrow status questions.
-_STATUS_QUESTION = re.compile(
-    r"(?:is|was)\s+(?:the\s+)?(.+?)\s+"
-    r"(?:dead|down|defeated|alive|still\s+alive)\s*\??", re.IGNORECASE,
-)
 _NUMBERED_TARGET = re.compile(r"(?:(.+?)[ -]?)?([0-9]+)\Z")
 
 
@@ -182,6 +177,8 @@ class _ActiveEncounter:
     fixture_id: str
     modifier_resolver: CombatAgentModifierResolver | None = None
     last_narrated_seq: int = 0  # once per verified completed round for specialist only
+    conversation_token: str | None = None
+    conversation: list[dict[str, str]] = field(default_factory=list)
 
 
 class CombatSessionService:
@@ -206,6 +203,7 @@ class CombatSessionService:
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
         fixture_modifier_policy: ModifierPolicy | None = None,
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
+        conversation_agent=None,
         missile_context_factory: Callable | None = None,
     ) -> None:
         if not callable(roll_source_factory):
@@ -252,6 +250,10 @@ class CombatSessionService:
         self._missile_context_factory = missile_context_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
+        self._conversation_agent = (conversation_agent if conversation_agent is not None
+                                    else CombatConversationAgent.for_intent_policy(self._policy))
+        if self._conversation_agent is not None and not callable(getattr(self._conversation_agent, "interpret", None)):
+            raise ValueError("Trusted DM semantic interpreter required")
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
         self._intent_mode = (
             declared_mode if declared_mode in ("OFFLINE_SCRIPTED", "LIVE_LLM")
@@ -421,6 +423,39 @@ class CombatSessionService:
                                  else "Combat reset. A fresh encounter begins."),
                     )
 
+    def _conversation_route(self, request, current, body, pending, player_text):
+        """Call the DM only under validated session lock, before any action."""
+        engine = current.engine
+        if self._conversation_agent is None:
+            return None  # Explicit offline/action-only fixture mode.
+        if request.caller != "DM":
+            return self._result(request, current, body,
+                error_code=ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED, read_only=True)
+        history = tuple(current.conversation) if current.conversation_token == pending.token else ()
+        facts = facts_for(engine.player_query_actors(),
+            party_side=engine.definition.party.side.side_id, pending_actor=pending.actor_id,
+            allowed_targets=pending.allowed_targets, round_index=pending.round_index)
+        try:
+            decision = self._conversation_agent.interpret(text=player_text, facts=facts,
+                history=history, trace_id=request.correlation_id)
+            if not isinstance(decision, ConversationDecision) or decision.route not in (
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
+                raise ValueError("Invalid trusted semantic decision")
+        except Exception:
+            # A failed interpretation never falls through into combat.
+            return self._result(request, current, body,
+                message="I couldn't interpret that reliably. Please try again; no action was taken.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if decision.route == "ACTION":
+            return None
+        # Session-local conversational context is NOT game state, not a
+        # journal event, and never used as authority for current facts.
+        current.conversation_token = pending.token
+        current.conversation = [*history, {"utterance": player_text[:4000],
+                                            "answer": decision.answer}][-4:]
+        return self._result(request, current, body, message=decision.answer,
+                            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
         engine = current.engine
@@ -430,7 +465,7 @@ class CombatSessionService:
                 error_code=(ErrorCode.UNSUPPORTED_RULE
                              if engine._blocked_reason == "Verified condition/clock integration needs investigation"
                              else ErrorCode.DEPENDENCY_UNAVAILABLE),read_only=True)
-        pending = engine.next_decision() if engine.status() is CombatStatus.READY else engine._pending
+        pending = engine._pending  # No implicit advancement before DM semantic routing.
         if engine.status() is CombatStatus.NEEDS_RULING:
             return self._result(request,current,body,error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING,read_only=True)
@@ -457,29 +492,11 @@ class CombatSessionService:
         if not isinstance(player_text, str) or not player_text.strip():
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
-        # A status question is NOT an attack and consumes no decision/dice.
-        # Query only the engine's *player-visible* defeated flag (never foe HP).
         visible_foes = {
             actor["actor_id"]: actor for actor in engine.player_view()["actors"]
             if actor["side_id"] != engine.definition.party.side.side_id
         }
         visible_labels = {ident: actor["name"] for ident, actor in visible_foes.items()}
-        status_question = _STATUS_QUESTION.fullmatch(player_text.strip())
-        if status_question is not None:
-            matches = _matching_targets(status_question.group(1), tuple(visible_foes), visible_labels)
-            foe = visible_foes[matches[0]] if len(matches) == 1 else None
-            if foe is None:
-                answer = "I cannot confirm the status of that opponent."
-            elif foe.get("withdrawn"):
-                answer = f"{foe['name']} has withdrawn from the fight."
-            elif foe["defeated"]:
-                answer = f"{foe['name']} is down and out of the fight."
-            else:
-                answer = f"{foe['name']} is still in the fight."
-            return self._result(
-                request, current, body, message=answer,
-                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
-            )
         # UI promises exact target names/numbers and HOLD. Resolve those
         # deterministically for ALL modes, including LIVE_LLM: model output
         # may not reliably parse a bare "1" and must not redirect an invalid
@@ -487,9 +504,12 @@ class CombatSessionService:
         exact = _exact_human_combat_choice(player_text, pending.allowed_targets, visible_labels)
         if exact is not None:
             action, target = exact
-            if action == "ATTACK_MELEE" and engine.declared_action(pending.actor_id) == "ATTACK_MISSILE":
-                action = "ATTACK_MISSILE"  # target choice for the already declared action
         else:
+            # Exact UI selections (including unavailable choices) never depend
+            # on the DM provider. Only free-form utterances reach semantics.
+            conversational = self._conversation_route(request, current, body, pending, player_text)
+            if conversational is not None:
+                return conversational
             try:
                 if callable(getattr(self._policy, "propose_scoped", None)):
                     # Only trusted public Engine projection enters the specialist;
@@ -517,6 +537,10 @@ class CombatSessionService:
             except Exception:
                 return self._result(request, current, body, error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,
                                     status=ResultStatus.ERROR, read_only=True)
+        if action == "ATTACK_MELEE" and engine.declared_action(pending.actor_id) == "ATTACK_MISSILE":
+            # The existing specialist proposes target selections as ATTACK_MELEE;
+            # execution remains bound to the pre-initiative missile intention.
+            action = "ATTACK_MISSILE"
         if action == "UNSUPPORTED_RULE":
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
@@ -542,6 +566,8 @@ class CombatSessionService:
             return self._result(request, current, body, error_code=ErrorCode.INTERNAL_ERROR,
                                 status=ResultStatus.ERROR, read_only=True)
         current.seen_actions.add(action_id)
+        current.conversation_token = None
+        current.conversation.clear()
         self._advance(current)
         return self._result(
             request, current, body,

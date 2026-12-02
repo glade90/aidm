@@ -136,8 +136,8 @@ melee event and DM summary to say `Orc 1 falls`; a narrow query such as
 `Is Orc 1 dead?` or `Is Orc 2 still alive?` returns the engine's
 player-visible `defeated` flag as `down and out of the fight` or
 `still in the fight`. These questions **never** consume the pending
-human action, dice, version or journal events, and do not call the optional
-LLM. An attack against Orc 1 after defeat gives an explicit `already down`
+human action, dice, version or journal events, and in configured live mode are interpreted and answered by the DM LLM
+(see DES-015.5). Offline test adapters are not semantic UAT. An attack against Orc 1 after defeat gives an explicit `already down`
 response listing **only currently valid targets**, never an obsolete
 suggestion. The engine currently records `defeated`/zero HP, not a distinct
 authoritative `dead versus unconscious` state; the UI therefore does not

@@ -311,3 +311,37 @@ def test_close_range_device_exception(distance,immobile,weapon,allowed):
     else:
         with pytest.raises(UnsupportedRule):
             shot_facts(scene,graph,"a","b",weapon)
+
+
+def test_merged_dm_query_and_missile_exact_choice_share_pending_state():
+    from aidm.combat.test.test_read_only_queries import Transport, reply
+    from aidm.dm.combat_queries import ConversationDecision
+    f,scene=missile_test_battle()
+    transport=Transport([reply("INFORMATION","Sho-Rembo is wielding Shortbow.",("actor:sho-rembo",))])
+    source=FixedRollSource((6,2,13,4,6,2,1))
+    service=CombatSessionService(battle_fixtures=(f,),missile_context_factory=missile_test_context,
+        roll_source_factory=lambda:source,conversation_agent=transport.agent())
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),
+                        combat_session_handler=service)
+    with TestClient(app) as client:
+        v=client.post("/api/turn",json={"session_id":"s1","combat":{"kind":"START","fixture_id":f.fixture_id}}).json()["combat"]
+        active=service._sessions["s1"]
+        engine=active.engine
+        before=(engine.snapshot(),engine.journal(),engine._pending,source.cursor,
+                engine.ammunition_snapshot(),set(active.seen_actions))
+        answer=act(client,v,"what is our archer wielding?",action_id="read-shot")
+        assert "Shortbow" in answer["message"]
+        assert answer["combat"]["phase_label"]=="MISSILE"
+        assert answer["combat"]["next_decision"]==v["next_decision"]
+        assert (engine.snapshot(),engine.journal(),engine._pending,source.cursor,
+                engine.ammunition_snapshot(),set(active.seen_actions))==before
+        facts=json.loads(transport.calls[0]["input"])["facts"]
+        assert facts["actor:sho-rembo"]["selected_weapon"]=="Shortbow"
+        assert "hp" not in facts["actor:orc-01"]
+        # No further model responses exist. Exact UI choice must still shoot,
+        # and may reuse the query's action ID without consuming it.
+        after=act(client,v,"1",action_id="read-shot")
+        assert any(x["kind"]=="MISSILE_RESOLVED" for x in after["combat"]["new_log_entries"])
+        assert engine.ammunition_snapshot()[("sho-rembo","shortbow")]==3
+        assert len(transport.calls)==1
+        assert active.conversation==[]
