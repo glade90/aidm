@@ -106,8 +106,10 @@ def create_chat_app(
                 if fixture_modifier_policy is None and any(f.melee_plan is not None for f in battle_fixtures):
                     fixture_modifier_policy = ModelModifierAgent.from_live_policy(
                         existing_policy, max_attempts=configured.modifier_max_attempts)
-                # DES-004.2: reuse this exact configured provider via Braider's
-                # specialist CombatAgent; no competing DM/Combat LLM parser.
+                # Reuse this exact configured provider via Braider's
+                # Combat specialist. CombatSessionService also composes the
+                # DES-015.5 DM semantic agent from that same policy; no second
+                # credential/client or natural-language combat action parser.
                 # An explicitly monkeypatched/alternate policy in older tests
                 # is still injectable through the pre-existing seam.
                 intent_policy = (
@@ -125,7 +127,7 @@ def create_chat_app(
 
     if dm_handler is None:
         dm_handler = DungeonMasterAgent(
-            runtime=FakeModelRuntime("DM model must not run"),
+            runtime=FakeModelRuntime("Legacy DM gateway runtime unused; live conversation uses scoped DM Braider"),
             model_targets=targets,
             combat_handler=combat_handler,
             combat_session_handler=combat_session_handler,

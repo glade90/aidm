@@ -49,10 +49,10 @@ def fixture(*, down=False, hidden=True, all_ac=False, morale=False):
     return BattleFixture("mixed-roster-test", definition, prepare_dice(definition, profile), profile)
 
 
-def app_for(f, faces, policy=None):
+def app_for(f, faces, policy=None, conversation_agent=None):
     source = FixedRollSource(faces)
     service = CombatSessionService(battle_fixtures=(f,), roll_source_factory=lambda: source,
-                                   intent_policy=policy)
+                                   intent_policy=policy, conversation_agent=conversation_agent)
     app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}),
                           logger=FakeLogger(), combat_session_handler=service)
     return app, service, source
@@ -97,7 +97,12 @@ def test_mixed_visible_roster_exact_choices_fail_closed_without_model(entry, exp
 def test_down_and_hidden_status_are_read_only_and_number_not_reassigned():
     f = fixture(down=True)
     policy = _LivePolicyThatMisreadsDigits()
-    app, service, source = app_for(f, (6,2), policy)
+    from aidm.combat.test.conversation_fixture import FixtureConversation
+    dm = FixtureConversation({"Is Glass Wyrm 1 dead?": "Glass Wyrm 1 is down.",
+        "Is Veiled Shade 3 alive?": "I cannot confirm that.",
+        "Is Goblin 1 alive?": "Goblin 1 is still in the fight.",
+        "Is 1 alive?": "I cannot confirm that."})
+    app, service, source = app_for(f, (6,2), policy, conversation_agent=dm)
     with TestClient(app) as client:
         initial = start(client, f)
         engine = service._sessions["s1"].engine

@@ -1228,6 +1228,47 @@ class CombatEngine:
                     "actors": shown, "transcript": list(self.public_transcript()),
                     "status": self.status().value}
 
+    def player_query_actors(self) -> tuple[dict[str, Any], ...]:
+        """Scoped read projection; own selected weapon only when verified.
+
+        Follow the same selected-weapon contract as actual melee resolution.
+        Legacy fixtures retain their first-equipped fallback. Never reveal opponent gear.
+        """
+        with self._lock:
+            shown = self.player_view()["actors"]
+            own = {a.encounter_actor_id: a for a in self.definition.party.members}
+            for row in shown:
+                actor = own.get(row["actor_id"])
+                if actor is None:
+                    continue
+                # Recorded party equipment only, never a complete inventory.
+                # A confirmed fixture loadout authorizes its listed equipment;
+                # otherwise expose only explicitly owner-approved item records.
+                known = {}
+                for item in actor.equipped_items:
+                    if (self.profile.fixture_loadout_confirmed
+                            or item.verification.startswith("OWNER_APPROVED")):
+                        known[item.label] = known.get(item.label, 0) + 1
+                row["known_equipped_items"] = [
+                    {"label": label, "count": count} for label, count in known.items()]
+                if (not actor.equipped_items or row.get("hp_current", 0) <= 0
+                        or "DEAD" in row.get("conditions", ())):
+                    continue
+                selected_ref = actor.selected_weapon_ref
+                item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
+                if item is None:
+                    continue
+                try:
+                    weapon = resolve_wielded_weapon(self.provider, actor, self.profile)
+                    validate_shield(actor, weapon.hands_required)
+                except UnsupportedRule:
+                    continue
+                damage_die = self.dice.damage.get(actor.encounter_actor_id)
+                if (weapon.weapon_id == item.item_ref and damage_die is not None
+                        and damage_die.sides == weapon.sides):
+                    row["wielded_weapon"] = item.label
+            return tuple(shown)
+
     def export_jsonl(self, root: Path, *, name: str) -> Path:
         """Produce a deterministic local JSONL journal under a Git-ignored reports root.
 
