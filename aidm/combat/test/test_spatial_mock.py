@@ -9,7 +9,7 @@ from aidm.geometry import (
     SpatialNode, SpatialRelation, SpatialSnapshot,
 )
 from aidm.combat.fixtures import (
-    canonical_spatial_three_vs_three, canonical_three_vs_three, variable_three_vs_four,
+    canonical_spatial_three_vs_three, canonical_three_vs_three, variable_three_vs_four, two_by_two,
 )
 
 
@@ -21,15 +21,15 @@ def scenario(blocked=False):
     nodes = (node("Ralt"), node("Sho", x=1), node("Orc1", x=2),
              node("Orc2", x=3), node("chest", "object"), node("origin", "area_origin"))
     values = {
-        ("Ralt", "Orc1"): (20, True),
-        ("Ralt", "Orc2"): (21, not blocked),
-        ("Ralt", "origin"): (240, True),
-        ("Sho", "origin"): (22.5, True),
-        ("Orc1", "origin"): (22.5, True),
-        ("Orc2", "origin"): (22.6, True),
+        ("Ralt", "Orc1"): (20, True, True),
+        ("Ralt", "Orc2"): (21, not blocked, False),
+        ("Ralt", "origin"): (240, True, False),
+        ("Sho", "origin"): (22.5, True, False),
+        ("Orc1", "origin"): (22.5, True, False),
+        ("Orc2", "origin"): (22.6, True, False),
     }
     edges = tuple(SpatialEdge(a.entity_id, b.entity_id,
-                              *values.get((a.entity_id, b.entity_id), (10, True)))
+                              *values.get((a.entity_id, b.entity_id), (10, True, False)))
                   for a, b in combinations(nodes, 2))
     return MockSpatialProvider(SpatialSnapshot(1, nodes, edges))
 
@@ -42,13 +42,20 @@ def error(code, operation):
 
 def test_t01_explicit_symmetric_facts_and_fixture_seam():
     g = scenario()
-    assert g.get_relation("Ralt", "Orc1") == SpatialRelation(20, True, 1)
-    assert g.get_relation("Orc1", "Ralt") == SpatialRelation(20, True, 1)
+    assert g.get_relation("Ralt", "Orc1") == SpatialRelation(20, True, True, 1)
+    assert g.get_relation("Orc1", "Ralt") == SpatialRelation(20, True, True, 1)
     assert g.snapshot().nodes[2].x_ft == 2  # NOT the authored distance
     assert len(g.snapshot().edges) == 15
     assert g.get_relation("chest", "Sho").distance_ft == 10
-    for factory in (canonical_three_vs_three, variable_three_vs_four):
-        assert factory().encounter.battleground.spatial_provider() is None
+    for factory in (canonical_three_vs_three, variable_three_vs_four, two_by_two):
+        bg = factory().encounter.battleground
+        migrated = bg.spatial_provider()
+        count = len(bg.initial_placements)
+        assert len(migrated.snapshot().nodes) == count
+        assert len(migrated.snapshot().edges) == count * (count - 1) // 2
+        assert migrated.snapshot().provenance == "SYNTHETIC_LEGACY_COMBAT_FIXTURE"
+        for e in migrated.snapshot().edges:
+            assert e.melee_eligible is (bg.melee(e.entity_a, e.entity_b) is True)
     ground = canonical_spatial_three_vs_three().encounter.battleground
     a, b = ground.spatial_provider(), ground.spatial_provider()
     assert a is not b
@@ -68,7 +75,7 @@ def test_t01_explicit_symmetric_facts_and_fixture_seam():
 @pytest.mark.parametrize("count", (1, 2, 7, 12))
 def test_arbitrary_roster(count):
     nodes = tuple(node(str(i), x=i) for i in range(count))
-    edges = tuple(SpatialEdge(a.entity_id, b.entity_id, 42, True)
+    edges = tuple(SpatialEdge(a.entity_id, b.entity_id, 42, True, False)
                   for a, b in combinations(nodes, 2))
     g = MockSpatialProvider(SpatialSnapshot(1, nodes, edges))
     assert len(g.snapshot().edges) == count * (count - 1) // 2
@@ -81,24 +88,24 @@ def test_t02_invalid_coordinates_and_distance(bad):
     with pytest.raises(SpatialError):
         node("a", x=bad)
     with pytest.raises(SpatialError):
-        SpatialEdge("a", "b", bad, True)
+        SpatialEdge("a", "b", bad, True, False)
 
 
 @pytest.mark.parametrize("bad", (None, 0, 1, "true"))
 def test_invalid_los(bad):
     with pytest.raises(SpatialError):
-        SpatialEdge("a", "b", 1, bad)
+        SpatialEdge("a", "b", 1, bad, False)
 
 
 @pytest.mark.parametrize("a,b", (("", "b"), ("a", "a"), (None, "b")))
 def test_invalid_edge_identity(a, b):
     with pytest.raises(SpatialError):
-        SpatialEdge(a, b, 1, True)
+        SpatialEdge(a, b, 1, True, False)
 
 
 def test_invalid_definitions():
     for invalid in (lambda: node(""), lambda: node("a", "wrong"),
-                    lambda: node("a", frame=""), lambda: SpatialEdge("a", "b", -1, True),
+                    lambda: node("a", frame=""), lambda: SpatialEdge("a", "b", -1, True, False),
                     lambda: SpatialSnapshot(0, (), ()),
                     lambda: SpatialSnapshot(True, (), ()),
                     lambda: SpatialSnapshot(1, [], ()),
@@ -108,12 +115,12 @@ def test_invalid_definitions():
                     lambda: MockSpatialProvider(None),
                     lambda: SpatialSnapshot(1, (node("a"), node("a", x=4)), ()),
                     lambda: SpatialSnapshot(1, (node("a"), node("b")), (
-                        SpatialEdge("a", "b", 2, True), SpatialEdge("b", "a", 3, False)))):
+                        SpatialEdge("a", "b", 2, True, False), SpatialEdge("b", "a", 3, False, False)))):
         error(SpatialErrorCode.INVALID, invalid)
     error(SpatialErrorCode.UNKNOWN_ENTITY, lambda: SpatialSnapshot(
-        1, (node("a"),), (SpatialEdge("a", "b", 2, True),)))
+        1, (node("a"),), (SpatialEdge("a", "b", 2, True, False),)))
     error(SpatialErrorCode.FRAME_MISMATCH, lambda: SpatialSnapshot(
-        1, (node("a"), node("b", frame="other")), (SpatialEdge("a", "b", 2, True),)))
+        1, (node("a"), node("b", frame="other")), (SpatialEdge("a", "b", 2, True, False),)))
 
 
 def test_unknown_and_explicit_false():
@@ -132,10 +139,10 @@ def test_t03_atomic_update_stale_invalidated_and_read_only():
     g = scenario()
     before = g.snapshot()
     ralt = replace(before.nodes[0], x_ft=30)
-    new = g.update_nodes((ralt,), (SpatialEdge("Ralt", "Orc1", 4, False),),
+    new = g.update_nodes((ralt,), (SpatialEdge("Ralt", "Orc1", 4, False, True),),
                          expected_version=1)
     assert new.graph_snapshot_version == 2 and new.nodes[0].x_ft == 30
-    assert g.get_relation("Ralt", "Orc1", expected_version=2) == SpatialRelation(4, False, 2)
+    assert g.get_relation("Ralt", "Orc1", expected_version=2) == SpatialRelation(4, False, True, 2)
     assert g.get_relation("Sho", "Orc1").distance_ft == 10
     error(SpatialErrorCode.UNKNOWN_RELATION, lambda: g.get_relation("Ralt", "Orc2"))
     error(SpatialErrorCode.STALE_VERSION, lambda: g.get_relation("Ralt", "Orc1", expected_version=1))
@@ -146,11 +153,11 @@ def test_t03_atomic_update_stale_invalidated_and_read_only():
                 lambda: g.update_nodes((ralt,), [], expected_version=2),
                 lambda: g.update_nodes((ralt, ralt), (), expected_version=2),
                 lambda: g.update_nodes((replace(ralt, kind="object"),), (), expected_version=2),
-                lambda: g.update_nodes((ralt,), (SpatialEdge("Sho", "Orc1", 5, True),), expected_version=2)):
+                lambda: g.update_nodes((ralt,), (SpatialEdge("Sho", "Orc1", 5, True, False),), expected_version=2)):
         error(SpatialErrorCode.INVALID, bad)
         assert g.snapshot() is new
     error(SpatialErrorCode.UNKNOWN_ENTITY, lambda: g.update_nodes(
-        (ralt,), (SpatialEdge("Ralt", "missing", 1, True),), expected_version=2))
+        (ralt,), (SpatialEdge("Ralt", "missing", 1, True, False),), expected_version=2))
     assert g.snapshot() is new
     assert before.graph_snapshot_version == 1 and before.nodes[0].x_ft == 0
     assert g.get_relation("Ralt", "Orc1").distance_ft == 4
@@ -174,10 +181,10 @@ def test_t05_area_origin_and_inclusive_boundaries():
     g = scenario()
     origin = node("temporary", "area_origin", x=100)
     new = g.update_nodes((origin,), (
-        SpatialEdge("Ralt", "temporary", 240, True),
-        SpatialEdge("Sho", "temporary", 22.5, True),
-        SpatialEdge("Orc1", "temporary", 22.5, True),
-        SpatialEdge("Orc2", "temporary", 22.6, True),
+        SpatialEdge("Ralt", "temporary", 240, True, False),
+        SpatialEdge("Sho", "temporary", 22.5, True, False),
+        SpatialEdge("Orc1", "temporary", 22.5, True, False),
+        SpatialEdge("Orc2", "temporary", 22.6, True, False),
     ), expected_version=1)
     assert g.get_relation("Ralt", "temporary").distance_ft <= 240
     inside = [a for a in ("Sho", "Orc1", "Orc2")
@@ -185,7 +192,25 @@ def test_t05_area_origin_and_inclusive_boundaries():
     assert inside == ["Sho", "Orc1"]
     error(SpatialErrorCode.UNKNOWN_RELATION, lambda: g.get_relation("temporary", "chest"))
     g.update_nodes((replace(origin, x_ft=101),),
-                   (SpatialEdge("Ralt", "temporary", 240.1, True),),
+                   (SpatialEdge("Ralt", "temporary", 240.1, True, False),),
                    expected_version=new.graph_snapshot_version)
     assert g.get_relation("Ralt", "temporary").distance_ft > 240
     error(SpatialErrorCode.UNKNOWN_RELATION, lambda: g.get_relation("temporary", "Sho"))
+
+@pytest.mark.parametrize("bad", (None, 0, 1, "true"))
+def test_melee_requires_actual_boolean(bad):
+    with pytest.raises(SpatialError):
+        SpatialEdge("a", "b", 5, True, bad)
+
+
+def test_independent_melee_fact_and_legacy_session_graph():
+    g = scenario()
+    assert g.get_relation("Ralt", "Orc1").melee_eligible is True
+    assert g.get_relation("Ralt", "Orc2").melee_eligible is False
+    assert g.get_relation("Ralt", "Orc2").has_line_of_sight is True
+    assert g.get_relation("Ralt", "Orc1").distance_ft == 20
+    from aidm.combat.state import MockEncounterState
+    f = canonical_three_vs_three()
+    state = MockEncounterState.start(f, session_id="graph", trusted_token=object())
+    assert state.spatial_provider.get_relation("alho", "orc-01").melee_eligible is True
+    assert state.spatial_provider.get_relation("alho", "evro").melee_eligible is False

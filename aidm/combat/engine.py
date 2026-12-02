@@ -17,6 +17,8 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+from aidm.geometry import SpatialError
+
 from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
                    FixedRollOutOfRange, InvalidRollSource)
 from .conditions import ConditionStateService
@@ -154,6 +156,12 @@ class CombatEngine:
     The owner accepted separate permanent event/Bookkeeper implementations.
     """
 
+    def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
+        try:
+            return self.spatial_provider.get_relation(actor_id, target_id).melee_eligible
+        except SpatialError:
+            return False
+
     def __init__(self, definition: EncounterDefinition | FixtureDefinition, *,
                  surprise: SurpriseResult, roller: DiceRoller, dice: DiceKit,
                  profile: RuleProfile, session_id: str,
@@ -185,6 +193,7 @@ class CombatEngine:
             if actor.encounter_actor_id not in dice.damage or not isinstance(dice.damage[actor.encounter_actor_id], Die):
                 raise CombatError("Every actor needs an explicit selected damage die")
         self.definition = definition
+        self.spatial_provider = definition.battleground.spatial_provider()
         self.surprise = surprise
         self.roller = roller
         self.dice = dice
@@ -691,7 +700,7 @@ class CombatEngine:
                                      if target.side_id != actor.side_id and self._hp[target.encounter_actor_id] > 0
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
-                                     and self.definition.battleground.melee(actor_id, target.encounter_actor_id) is True)
+                                     and self._melee_eligible(actor_id, target.encounter_actor_id))
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
                               else CombatStatus.NEEDS_AGENT_INPUT)
                     token = f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:{actor_id}"
@@ -937,7 +946,8 @@ class CombatEngine:
                                  {"command_id": command.command_id, "status": "NO_ATTACK"},
                                  f"{actor.display_name} holds position", before=before)
                 return {"kind": "HOLD", "version": self._version}
-            if command.target_id not in pending.allowed_targets:
+            if (command.target_id not in pending.allowed_targets
+                    or not self._melee_eligible(command.actor_id, command.target_id)):
                 raise CombatError("Invalid, unavailable or non-engaged target")
             target = self._actors[command.target_id]
             escaped = self._morale.escaped_actor_ids if self._morale else frozenset()

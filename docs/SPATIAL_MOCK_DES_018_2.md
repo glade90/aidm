@@ -3,6 +3,8 @@
 Technical Build; synthetic fixture facts only. Not a map, movement engine, LOS
 calculator or rule engine. No LLM, DB, UI, spell or missile execution.
 
+Updated by [DES-018.2.1](SPATIAL_MELEE_DES_018_2_1.md): all combat fixture families now use the shared mock, with explicit melee eligibility on each edge.
+
 ## Consumer contract
 
 ```python
@@ -17,12 +19,13 @@ try:
 except SpatialError:
     # Consumer blocks/clarifies; never assumes a distance or clear LOS.
     raise
-assert (fact.distance_ft, fact.has_line_of_sight, fact.graph_snapshot_version) == (5, True, 1)
+assert (fact.distance_ft, fact.has_line_of_sight, fact.melee_eligible, fact.graph_snapshot_version) == (5, True, True, 1)
 ```
 
 Each node has an explicit stable entity ID, kind (actor/object/area_origin),
 area and local frame, and finite x/y/z coordinates in feet. The edge carries
-an independently authored direct distance in feet and a required Boolean LOS.
+an independently authored direct distance in feet, a required Boolean LOS,
+and a separate required Boolean melee eligibility.
 This mock stores symmetric edges once; duplicate or contradictory pairs are
 invalid. There is no directional inference contract for a future directional
 provider. Lookup uses an indexed unordered pair, not coordinate math or paths.
@@ -34,8 +37,9 @@ internal interface, not a player-facing visibility projection.
 BattlegroundDefinition accepts an optional immutable SpatialSnapshot and
 validates actor IDs against the existing fixture placements and all node areas
 against the fixture area. spatial_provider() constructs an isolated provider
-for each session; callers retain it for that session. Legacy fixtures without
-explicit facts return None (unknown), never synthesized geometry. The new
+for each session; callers retain it for that session. Legacy fixture inputs now
+produce a complete, explicitly synthetic graph under DES-018.2.1; genuinely
+missing edges in an explicit snapshot remain unknown. The new
 original 3v3 fixture has six actors, an object and an area origin, 28 authored
 edges and all LOS true. No legacy combat behaviour is modified.
 
@@ -48,7 +52,7 @@ before = graph.snapshot()
 alho = next(n for n in before.nodes if n.entity_id == "alho")
 after = graph.update_nodes(
     (replace(alho, x_ft=1),),
-    (SpatialEdge("alho", "orc-01", 4, False),),
+    (SpatialEdge("alho", "orc-01", 4, False, False),),
     expected_version=before.graph_snapshot_version,
 )
 assert graph.get_relation("alho", "orc-01", expected_version=2).distance_ft == 4

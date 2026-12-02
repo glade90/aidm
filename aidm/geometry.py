@@ -72,6 +72,7 @@ class SpatialEdge:
     entity_b: str
     distance_ft: float
     has_line_of_sight: bool
+    melee_eligible: bool
 
     def __post_init__(self) -> None:
         _require(_label(self.entity_a) and _label(self.entity_b)
@@ -79,6 +80,7 @@ class SpatialEdge:
         _require(_finite(self.distance_ft) and self.distance_ft >= 0,
                  "Distance must be finite and nonnegative")
         _require(type(self.has_line_of_sight) is bool, "Explicit Boolean LOS required")
+        _require(type(self.melee_eligible) is bool, "Explicit Boolean melee eligibility required")
 
     @property
     def key(self) -> tuple[str, str]:
@@ -89,6 +91,7 @@ class SpatialEdge:
 class SpatialRelation:
     distance_ft: float
     has_line_of_sight: bool
+    melee_eligible: bool
     graph_snapshot_version: int
 
 
@@ -97,9 +100,11 @@ class SpatialSnapshot:
     graph_snapshot_version: int
     nodes: tuple[SpatialNode, ...]
     edges: tuple[SpatialEdge, ...]
+    provenance: str = "AUTHORED_TEST"
 
     def __post_init__(self) -> None:
         _require(_version(self.graph_snapshot_version), "Invalid snapshot version")
+        _require(_label(self.provenance), "Snapshot provenance required")
         _require(isinstance(self.nodes, tuple) and all(isinstance(n, SpatialNode) for n in self.nodes),
                  "Immutable typed nodes required")
         _require(isinstance(self.edges, tuple) and all(isinstance(e, SpatialEdge) for e in self.edges),
@@ -160,7 +165,7 @@ class MockSpatialProvider:
                      "Incompatible frames", SpatialErrorCode.FRAME_MISMATCH)
             edge = self._edges.get(tuple(sorted((a, b))))
             _require(edge is not None, "Missing authored relation", SpatialErrorCode.UNKNOWN_RELATION)
-            return SpatialRelation(edge.distance_ft, edge.has_line_of_sight,
+            return SpatialRelation(edge.distance_ft, edge.has_line_of_sight, edge.melee_eligible,
                                    self._snapshot.graph_snapshot_version)
 
     def update_nodes(self, nodes: tuple[SpatialNode, ...], edges: tuple[SpatialEdge, ...],
@@ -188,7 +193,7 @@ class MockSpatialProvider:
             retained = tuple(e for e in self._edges.values()
                              if e.entity_a not in changes and e.entity_b not in changes)
             candidate = SpatialSnapshot(expected_version + 1, tuple(next_nodes.values()),
-                                        retained + edges)
+                                        retained + edges, self._snapshot.provenance)
             next_index, next_edges = _indexes(candidate)
             self._snapshot, self._nodes, self._edges = candidate, next_index, next_edges
             return candidate

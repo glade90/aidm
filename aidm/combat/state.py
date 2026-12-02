@@ -12,10 +12,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from enum import Enum
+from itertools import combinations
 from threading import RLock
 from typing import Any, Sequence
 
-from aidm.geometry import MockSpatialProvider, SpatialSnapshot
+from aidm.geometry import MockSpatialProvider, SpatialEdge, SpatialNode, SpatialSnapshot
 
 
 class FixtureErrorCode(str, Enum):
@@ -330,10 +331,40 @@ class BattlegroundDefinition:
             _require(all(n.area_id == self.area.area_id for n in self.spatial_snapshot.nodes),
                      "Spatial nodes must belong to fixture area")
 
-    def spatial_provider(self) -> MockSpatialProvider | None:
-        """Create an isolated provider for a fixture session; absent means unknown."""
-        return (MockSpatialProvider(self.spatial_snapshot)
-                if self.spatial_snapshot is not None else None)
+    def spatial_provider(self) -> MockSpatialProvider:
+        """Create the isolated fixture graph, never a production geometry estimate.
+
+        Legacy stationary/scripted fixtures author melee as pair rows. Translate
+        those rows at the fixture boundary, so roster/eligibility replacements
+        in old tests cannot retain stale generated snapshots. Coordinates and
+        unspecified distances/LOS are explicit synthetic test conventions, not
+        facts from the adventure map. Unapproved melee pairs are false.
+        """
+        if self.spatial_snapshot is not None:
+            return MockSpatialProvider(self.spatial_snapshot)
+        placements = self.initial_placements
+        nodes = tuple(SpatialNode(p.actor_id, "actor", self.area.area_id,
+                                  "synthetic-fixture", 0, 5 * i, 0)
+                      for i, p in enumerate(placements))
+        melee = {frozenset((r.actor_a, r.actor_b)): r.authored_eligible
+                 for r in self.melee_relations}
+        # Authored synthetic fixture policy: same zone 5 ft, other zone 20 ft;
+        # reuse explicitly supplied zone facts where consistent in both directions.
+        edges = []
+        for a, b in combinations(placements, 2):
+            za, zb = a.position.zone_id, b.position.zone_id
+            facts = [r for r in self.zone_relations
+                     if (r.origin_zone, r.target_zone) in ((za, zb), (zb, za))]
+            distances = {r.distance_ft for r in facts if r.distance_ft is not None}
+            visibilities = {r.visibility for r in facts if r.visibility is not Visibility.UNKNOWN}
+            _require(len(distances) <= 1 and len(visibilities) <= 1,
+                     "Contradictory symmetric fixture relation")
+            distance = next(iter(distances), 5 if za == zb else 20)
+            los = next(iter(visibilities), Visibility.CLEAR) is Visibility.CLEAR
+            edges.append(SpatialEdge(a.actor_id, b.actor_id, distance, los,
+                                     melee.get(frozenset((a.actor_id, b.actor_id)), False)))
+        return MockSpatialProvider(SpatialSnapshot(
+            1, nodes, tuple(edges), "SYNTHETIC_LEGACY_COMBAT_FIXTURE"))
 
     def relation(self, origin_zone: str, target_zone: str) -> ZoneRelation:
         _require(origin_zone in self.area.zones and target_zone in self.area.zones, "Unknown query zone")
@@ -548,6 +579,7 @@ class MockEncounterState:
         self._lock = RLock()
         self._hp = {a.encounter_actor_id: a.hp_current for a in fixture.encounter.members}
         self._status = {a.encounter_actor_id: a.status_tags for a in fixture.encounter.members}
+        self.spatial_provider = fixture.encounter.battleground.spatial_provider()
         self._placement = {p.actor_id: p.position for p in fixture.encounter.battleground.initial_placements}
         self._version = 0
         self._round = 1
