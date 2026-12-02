@@ -21,7 +21,7 @@ from aidm.fixture_modifiers import FixtureMeleePlan
 from aidm.combat.dice import Die
 from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.engine import DiceKit
-from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile, UnsupportedRule
+from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon
 from aidm.combat.state import EncounterDefinition
 
 _TEST_ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
@@ -111,7 +111,7 @@ def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
             ident = actor.encounter_actor_id
             if not actor.equipped_items:
                 raise UnsupportedRule("Missing authored weapon")
-            weapon = rules.weapon(actor.equipped_items[0].item_ref, profile)
+            weapon = resolve_wielded_weapon(rules, actor, profile)
             rules.attack_target(actor, 9)
             if require_all_ac:
                 ac, _ = rules.effective_ac(actor, profile)
