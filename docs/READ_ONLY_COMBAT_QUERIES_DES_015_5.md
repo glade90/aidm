@@ -19,6 +19,8 @@ grant facts or permissions. The model writes a natural answer with fact keys;
 Python validates the schema and exact evidence keys, and a separate model
 verification call checks semantic entailment and ambiguity. This is not a
 formal proof of natural-language truth; the verifier is probabilistic.
+The verifier sees only cited facts (plus scope) for information answers.
+A failed, invalid or rejected interpretation can never be repaired into ACTION.
 Model failures, unsupported citations and rejection fail closed. Maximum three
 DM provider attempts total (including verification); no silent fallback into
 combat. No journal/HP/initiative/clock/dice/resources/action-ID mutation on
@@ -27,10 +29,29 @@ VIEW_LOG remain unchanged. Offline test/action-only mode does not emulate
 natural conversation; tests explicitly inject response doubles.
 
 Log marker dm_conversation records configured model, attempt, operation,
-hashed trace, returned/error status and response digest, never the API key or
-raw private payload. Stub transport tests are not real live evidence.
+hashed trace, returned/error status, transport kind and request/response digests,
+plus accepted route; never the API key or raw private payload. Stub transport tests are not real live evidence.
 Run with existing configured AIDM_LIVE_LLM=1 and model/key from environment;
 BON/owner ask fresh open-ended questions, follow-ups, typos, equipment counts,
 unknown/absent actors and protected foe info; verify preserved pending state
 and subsequent legal action. Inspect sanitised invocation logs. No merge
 until independent live UAT. No claim of live inference from automated stubs.
+
+
+## Open-ended actual provider diagnostic (PEQUOD or configured host)
+
+From the exact candidate checkout, use the already configured key/model and
+live opt-in:
+
+```bash
+export AIDM_LIVE_LLM=1
+python -m aidm.combat.test.live_dm_conversation
+```
+
+The diagnostic uses the actual HTTPS Responses transport, the real Meta/DM/
+Combat HTTP route, fixed encounter dice for reproducibility and unrestricted
+owner-entered utterances. No prewritten questions or model response doubles.
+Enter any question or order; it reports the answer, state/cursor invariance,
+and sanitised model metadata. Ctrl-D/Ctrl-C ends the session. A changed state
+is only appropriate when the owner actually intended an order. This is a
+developer smoke tool, not an automatic BON semantic acceptance oracle.

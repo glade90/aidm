@@ -12,7 +12,7 @@ import logging
 from typing import Any
 
 from braider import Braider, ContextItem, ModelChoice, ModelTarget
-from aidm.combat.live_policy import OpenAIResponsesPolicy
+from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
 
 LOG = logging.getLogger("aidm.dm.combat_conversation")
@@ -169,9 +169,11 @@ class CombatConversationAgent(Braider):
     def interpret(self, *, text, facts, history=(), trace_id=None):
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError("Invalid player utterance")
-        context = json.dumps({"facts": facts, "conversation": list(history)[-4:]},
-                             ensure_ascii=True, separators=(",", ":"))
         candidate = None
+        runtime = self._runtime
+        transport_kind = ("configured_responses_https"
+            if isinstance(runtime, ResponsesBraiderRuntime)
+            and runtime._policy._transport is _post_json else "injected_runtime")
         for attempt in range(1, 4):
             verifying = candidate is not None
             request = {"operation": "VERIFY" if verifying else "INTERPRET",
@@ -181,14 +183,23 @@ class CombatConversationAgent(Braider):
                                        "evidence": list(candidate.evidence)}
             if attempt > 1:
                 request["repair_attempt"] = attempt
-            result = self.invoke(json.dumps(request, ensure_ascii=True),
+            # The verifier must support the answer with its actual cited facts,
+            # rather than silently grounding an uncited claim in another row.
+            evidence_facts = (facts if not verifying or candidate.route == "CLARIFY"
+                              else {key: facts[key] for key in
+                                    dict.fromkeys(("scope", *candidate.evidence)) if key in facts})
+            context = json.dumps({"facts": evidence_facts, "conversation": list(history)[-4:]},
+                                 ensure_ascii=True, separators=(",", ":"))
+            request_text = json.dumps(request, ensure_ascii=True)
+            result = self.invoke(request_text,
                 approved_context={ContextItem.TASK_CONTEXT: context}, trace_id=trace_id)
             # Sanitised metadata outside the combat journal. A test transport
             # can prove the contract, but is never claimed as actual provider UAT.
-            LOG.warning("dm_conversation model=%s attempt=%d operation=%s trace=%s status=%s response_sha256=%s",
-                self._model_targets[self.model_choice].model, attempt, request["operation"],
+            LOG.warning("dm_conversation model=%s transport=%s attempt=%d operation=%s trace=%s status=%s request_sha256=%s response_sha256=%s",
+                self._model_targets[self.model_choice].model, transport_kind, attempt, request["operation"],
                 hashlib.sha256((trace_id or "").encode()).hexdigest()[:16],
                 "returned" if result.error_code is None else "model_error",
+                hashlib.sha256((request_text + context).encode()).hexdigest(),
                 hashlib.sha256((result.text or "").encode()).hexdigest())
             if result.error_code is not None:
                 continue
@@ -198,9 +209,19 @@ class CombatConversationAgent(Braider):
                 continue
             if verifying:
                 if decision.route == "VERIFIED":
+                    LOG.warning("dm_conversation accepted_route=%s transport=%s trace=%s",
+                                candidate.route, transport_kind,
+                                hashlib.sha256((trace_id or "").encode()).hexdigest()[:16])
                     return candidate
                 candidate = None
             elif decision.route == "ACTION":
+                # Repair is for safe information/clarification only. Neither
+                # an invalid response, provider error, nor a rejected answer
+                # may turn an initially uncertain utterance into a command.
+                if attempt != 1:
+                    raise ValueError("Action after uncertain semantic interpretation")
+                LOG.warning("dm_conversation accepted_route=ACTION transport=%s trace=%s",
+                            transport_kind, hashlib.sha256((trace_id or "").encode()).hexdigest()[:16])
                 return decision
             else:
                 candidate = decision

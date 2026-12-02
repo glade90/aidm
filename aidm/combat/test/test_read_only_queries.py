@@ -88,6 +88,7 @@ def test_semantic_model_proposal_grounding_and_read_only_gateway(question, answe
         assert "hp" not in facts["actor:orc-01"] and "selected_weapon" not in facts["actor:orc-01"]
         assert "hidden_traits" not in json.dumps(facts) and "armor_class" not in json.dumps(facts)
         assert sent[1]["request"]["proposal"]["evidence"] == list(evidence)
+        assert set(sent[1]["facts"]) == {"scope", *evidence}
         result = act(client, v, "HOLD", action_id="read")
         assert result["combat"]["state_version"] > v["state_version"]
 
@@ -237,3 +238,55 @@ def test_fact_builder_never_copies_extra_private_fields():
     ),party_side="party",pending_actor="pc",allowed_targets=("foe",),round_index=1)
     assert "secret" not in json.dumps(facts) and "999" not in json.dumps(facts)
     assert facts["actor:foe"]=={"name":"Foe","side":"opponent","status":"still in the fight"}
+
+
+@pytest.mark.parametrize("proposals", [
+    [RuntimeError("transport unavailable"), reply("ACTION")],
+    [reply("INFORMATION","Unverified",("scope",)), reply("REJECTED"), reply("ACTION")],
+])
+def test_uncertain_interpretation_cannot_be_repaired_into_action(proposals):
+    t = Transport(proposals)
+    app, service, sources = make_app(conversation_agent=t.agent())
+    with TestClient(app) as client:
+        v = start(client)["combat"]
+        before = snapshot(service, sources[0])
+        result = act(client, v, "Can we do something about that orc?", action_id="uncertain")
+        assert result["status"] == "NEEDS_PLAYER_INPUT"
+        assert "no action was taken" in result["message"]
+        assert snapshot(service, sources[0]) == before
+        assert len(t.calls) == len(proposals)
+
+
+def test_actual_default_web_factory_uses_configured_dm_transport(monkeypatch, caplog):
+    import importlib
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.config import load_config
+    module = importlib.import_module("aidm.web.app")
+    t = Transport([reply("INFORMATION","Three party members.",("party",)),reply("VERIFIED")])
+    source = FixedRollSource((6,2))
+    captured = {}
+    def provider(*, api_key, model):
+        assert api_key == "fixture-key-not-live" and model == "configured-test-model"
+        return OpenAIResponsesPolicy(api_key=api_key,model=model,transport=t)
+    def service(**kwargs):
+        obj = CombatSessionService(**kwargs,roll_source_factory=lambda:source)
+        captured["service"] = obj
+        return obj
+    monkeypatch.setattr(module,"OpenAIResponsesPolicy",provider)
+    monkeypatch.setattr(module,"CombatSessionService",service)
+    settings=load_config(environ={"AIDM_MODE":"test","AIDM_LIVE_LLM":"1",
+        "AIDM_LLM_MODEL":"configured-test-model","OPENAI_API_KEY":"fixture-key-not-live"},
+        required_secrets=("OPENAI_API_KEY",))
+    app=module.create_chat_app(settings=settings,logger=FakeLogger())
+    with TestClient(app) as client:
+        v=start(client)["combat"]
+        before=snapshot(captured["service"],source)
+        result=act(client,v,"how big is our expedition",action_id="configured-model")
+        assert "Three party members" in result["message"]
+        assert snapshot(captured["service"],source)==before
+        assert len(t.calls)==2
+        assert "transport=injected_runtime" in caplog.text
+        assert "accepted_route=INFORMATION" in caplog.text
+        assert "fixture-key-not-live" not in caplog.text
