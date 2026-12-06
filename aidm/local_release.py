@@ -30,7 +30,8 @@ class Blocked(RuntimeError):
 
 def command(args, cwd, timeout, reason):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never",
-           "PIP_NO_INPUT": "1", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+           "PIP_NO_INPUT": "1"}
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
     try:
         p = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, text=True, timeout=timeout, check=True)
@@ -99,6 +100,9 @@ def provenance(repo, target, fetch=False):
         if git(repo, "diff", "--name-only", f"{sha}^1", sha) != "VERSION":
             raise Blocked("CHECKPOINT_MUST_BE_VERSION_ONLY")
     else:
+        if fetch:
+            tag = f"refs/tags/v{target['version']}"
+            git(repo, "fetch", "origin", f"{tag}:{tag}")
         if git(repo, "rev-parse", f"refs/tags/v{target['version']}^{{commit}}") != sha:
             raise Blocked("FORMAL_TAG_MISMATCH")
 
@@ -137,12 +141,16 @@ def stage(repo, root, target):
             "runtime": str(runtime)}
 
 
-def runtime_args(spec, port, review, driver):
+def runtime_args(spec, port, review=None, driver=None):
+    review = spec.get("review", review)
+    driver = spec.get("driver", driver or "ODBC Driver 17 for SQL Server")
     args = [spec["python"], "-B", "-m", "aidm.local_runtime",
             "--expected-sha", spec["sha"], "--expected-version", spec["version"],
             "--runtime-dir", spec["runtime"], "--port", str(port), "--driver", driver]
     if review:
         args += ["--review", str(review)]
+    if spec.get("kind") == "internal":
+        args += ["--internal-checkpoint"]
     return args
 
 
@@ -221,13 +229,13 @@ def launch(root, spec, port, review, driver):
             raise Blocked("BROWSER_SMOKE_FAILED")
         if b"formatBuildIdentity" not in get_http(port, "/static/build-identity.mjs", False):
             raise Blocked("BROWSER_ASSET_SMOKE_FAILED")
-        return {"spec": spec, "run": str(run)}
+        return {"spec": spec, "run": str(run), "port": port}
     except Exception:
         # Stop only the newly created process via its own marker; never
         # terminate unrelated listeners. Parent Popen handle is not persisted.
         (run / "stop").touch()
-        if process.poll() is None:
-            wait_for(lambda: process.poll() is not None, 15)
+        if process.poll() is None and not wait_for(lambda: process.poll() is not None, 15):
+            raise Blocked("CANDIDATE_STOP_NOT_CONFIRMED") from None
         raise Blocked("CANDIDATE_START_OR_SMOKE_FAILED") from None
 
 
@@ -248,29 +256,41 @@ def locked(root):
 
 def activate(root, state, spec, port, review, driver, confirm_idle):
     old = state.get("current")
+    if old and old.get("port", port) != port:
+        raise Blocked("USE_CONFIGURED_MANAGED_PORT")
     active = old and heartbeat(old["run"]) and health(old["spec"], port)
     if active and old["spec"]["sha"] == spec["sha"]:
-        return "ALREADY_ACTIVE", "NOT_NEEDED"
+        return "ALREADY_ACTIVE", "NOT_NEEDED", None
     if not port_free(port):
         if not active:
             raise Blocked("PORT_OCCUPIED_UNMANAGED")
         if not confirm_idle:
             raise Blocked("CONFIRM_IDLE_BEFORE_STOP")
-        stop_run(old["run"], port)
+        try:
+            stop_run(old["run"], port)
+        except Blocked as exc:
+            return "DEGRADED", "RECOVERY_NOT_CONFIRMED", str(exc)
+    current = None
     try:
         current = launch(root, spec, port, review, driver)
         save_json(root / "current.json", {"current": current,
                   "previous": old["spec"] if old else state.get("previous")})
-        return "READY", "NOT_NEEDED"
-    except Exception:
-        if active and port_free(port):
+        return "READY", "NOT_NEEDED", None
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, Blocked) else type(exc).__name__
+        if current:
             try:
-                recovered = launch(root, old["spec"], port, review, driver)
+                stop_run(current["run"], port)
+            except Exception:
+                return "DEGRADED", "RECOVERY_NOT_CONFIRMED", "CANDIDATE_STOP_NOT_CONFIRMED"
+        if active and reason != "CANDIDATE_STOP_NOT_CONFIRMED" and port_free(port):
+            try:
+                recovered = launch(root, old["spec"], port, None, None)
                 save_json(root / "current.json", {**state, "current": recovered})
-                return "FAILED", "PREVIOUS_RESTORED"
+                return "FAILED", "PREVIOUS_RESTORED", reason
             except Exception:
                 pass
-        return "DEGRADED", "RECOVERY_NOT_CONFIRMED"
+        return "DEGRADED", "RECOVERY_NOT_CONFIRMED", reason
 
 
 def main(argv=None):
@@ -286,6 +306,7 @@ def main(argv=None):
     repo = Path(__file__).resolve().parents[1]
     root = args.root.resolve()
     receipt = {"action": args.action, "timestamp": datetime.now(timezone.utc).isoformat(),
+               "receipt_id": uuid4().hex,
                "local_url": f"http://127.0.0.1:{args.port}/chat", "rollback": "NOT_NEEDED"}
     def state():
         p = root / "current.json"
@@ -296,7 +317,7 @@ def main(argv=None):
         item = current["spec"]
         return {"sha": item["sha"], "version": item["version"],
                 "ci_run": item["ci_run"], "log": str(Path(item["runtime"]) / "logs" / "technical.log"),
-                "ready": bool(heartbeat(current["run"]) and health(item, args.port))}
+                "ready": bool(heartbeat(current["run"]) and health(item, current.get("port", args.port)))}
     try:
         if not 1 <= args.port <= 65535 or root == repo or repo in root.parents:
             raise Blocked("INVALID_PORT_OR_DATA_ROOT_INSIDE_SOURCE")
@@ -317,20 +338,32 @@ def main(argv=None):
                 if args.action == "deploy":
                     provenance(repo, target, fetch=True)
                     spec = stage(repo, root, target)
+                    spec.update(review=str(args.review.resolve()) if args.review else None, driver=args.driver)
                 else:
                     spec = (old.get("previous") if args.action == "rollback"
                             else (old.get("current") or {}).get("spec"))
                     if not spec:
                         raise Blocked("NO_KNOWN_GOOD_BUILD")
-                preflight(spec, args.port, args.review, args.driver)
-                status, rollback = activate(root, old, spec, args.port, args.review,
-                                            args.driver, args.confirm_idle)
-                receipt.update(status=status, rollback=rollback, active=details(state().get("current")))
-                save_json(root / "last-receipt.json", receipt)
+                current = old.get("current")
+                if not (current and current.get("port", args.port) == args.port
+                        and current["spec"]["sha"] == spec["sha"]
+                        and heartbeat(current["run"]) and health(current["spec"], args.port)):
+                    preflight(spec, args.port, args.review, args.driver)
+                status, rollback, reason = activate(root, old, spec, args.port, args.review,
+                                                    args.driver, args.confirm_idle)
+                receipt.update(status=status, rollback=rollback, reason=reason,
+                               active=details(state().get("current")))
     except Blocked as exc:
         receipt.update(status="BLOCKED", reason=str(exc))
     except Exception as exc:
         receipt.update(status="BLOCKED", reason=type(exc).__name__)
+    if args.action in ("deploy", "start", "rollback") and root != repo and repo not in root.parents:
+        try:
+            receipts = root / "receipts"
+            receipts.mkdir(parents=True, exist_ok=True)
+            save_json(receipts / (receipt["receipt_id"] + ".json"), receipt)
+        except OSError:
+            receipt["receipt_write"] = "FAILED"
     print(json.dumps(receipt, indent=2))
     return 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS") else 2
 
