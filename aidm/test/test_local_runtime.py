@@ -52,7 +52,7 @@ def test_offline_preflight_and_secret_redaction(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("AIDM_LIVE_LLM", "1")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert runtime.main(args) == 2
-    assert "ConfigError" in capsys.readouterr().err
+    assert "CONFIG_OPENAI_API_KEY" in capsys.readouterr().err
 
 
 def test_invalid_port_and_inside_source(monkeypatch, tmp_path, capsys):
