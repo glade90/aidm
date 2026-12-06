@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from urllib.request import build_opener, ProxyHandler
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from aidm.versioning import parse_version
@@ -31,11 +32,17 @@ class Blocked(RuntimeError):
 def command(args, cwd, timeout, reason):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never",
            "PIP_NO_INPUT": "1"}
-    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
     try:
-        p = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, text=True, timeout=timeout, check=True)
+        p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           errors="replace", timeout=timeout, check=True)
         return p.stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        if reason.startswith("PREFLIGHT_FAILED"):
+            match = re.search(r"(?m)^BLOCKED (CONFIG_(?:OPENAI_API_KEY|CI|AIDM_[A-Z0-9_]+)|MISSING_LLM_MODEL|REVIEWED_FIXTURES_NOT_READY|LOCAL_SQL_SERVER_UNAVAILABLE|SOURCE_OR_VERSION_MISMATCH|ModuleNotFoundError|PermissionError|ProbeBlocked)\s*$", exc.stderr or "")
+            if match:
+                raise Blocked(match.group(1)) from None
+        raise Blocked(reason) from None
     except (OSError, subprocess.SubprocessError):
         raise Blocked(reason) from None
 
@@ -103,7 +110,8 @@ def provenance(repo, target, fetch=False):
         if fetch:
             tag = f"refs/tags/v{target['version']}"
             git(repo, "fetch", "origin", f"{tag}:{tag}")
-        if git(repo, "rev-parse", f"refs/tags/v{target['version']}^{{commit}}") != sha:
+        if (git(repo, "cat-file", "-t", f"refs/tags/v{target['version']}") != "tag"
+                or git(repo, "rev-parse", f"refs/tags/v{target['version']}^{{commit}}") != sha):
             raise Blocked("FORMAL_TAG_MISMATCH")
 
 
@@ -167,8 +175,10 @@ def port_free(port):
 
 def get_http(port, path, as_json=True):
     # Ignore system proxy settings: local health must remain local.
-    with build_opener(ProxyHandler({})).open(
-            f"http://127.0.0.1:{port}{path}", timeout=2) as response:
+    url = f"http://127.0.0.1:{port}{path}"
+    with build_opener(ProxyHandler({})).open(url, timeout=2) as response:
+        if response.geturl() != url:
+            raise ValueError("Unexpected health redirect")
         data = response.read(1024 * 1024)
         return json.loads(data) if as_json else data
 
@@ -180,7 +190,8 @@ def health(spec, port):
         return (h.get("ready") is True and b.get("ready") is True
                 and b["build"]["version"] == spec["version"]
                 and b["build"]["source_sha"] == spec["sha"]
-                and b["build"]["dirty"] is False)
+                and b["build"]["dirty"] is False
+                and (spec.get("kind") != "internal" or b["build"]["build_type"] == "internal"))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -254,12 +265,12 @@ def locked(root):
         lock.unlink(missing_ok=True)
 
 
-def activate(root, state, spec, port, review, driver, confirm_idle):
+def activate(root, state, spec, port, review, driver, confirm_idle, restart=False):
     old = state.get("current")
     if old and old.get("port", port) != port:
         raise Blocked("USE_CONFIGURED_MANAGED_PORT")
     active = old and heartbeat(old["run"]) and health(old["spec"], port)
-    if active and old["spec"]["sha"] == spec["sha"]:
+    if active and old["spec"]["sha"] == spec["sha"] and not restart:
         return "ALREADY_ACTIVE", "NOT_NEEDED", None
     if not port_free(port):
         if not active:
@@ -274,7 +285,8 @@ def activate(root, state, spec, port, review, driver, confirm_idle):
     try:
         current = launch(root, spec, port, review, driver)
         save_json(root / "current.json", {"current": current,
-                  "previous": old["spec"] if old else state.get("previous")})
+                  "previous": (old["spec"] if old and old["spec"]["sha"] != spec["sha"]
+                               else state.get("previous"))})
         return "READY", "NOT_NEEDED", None
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Blocked) else type(exc).__name__
@@ -295,7 +307,7 @@ def activate(root, state, spec, port, review, driver, confirm_idle):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("deploy", "dry-run", "start", "status", "rollback"))
+    parser.add_argument("action", choices=("deploy", "dry-run", "start", "restart", "stop", "status", "rollback"))
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--root", type=Path, default=Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AIDM")
     parser.add_argument("--port", type=int, default=8000)
@@ -308,6 +320,12 @@ def main(argv=None):
     receipt = {"action": args.action, "timestamp": datetime.now(timezone.utc).isoformat(),
                "receipt_id": uuid4().hex,
                "local_url": f"http://127.0.0.1:{args.port}/chat", "rollback": "NOT_NEEDED"}
+    private_url = os.environ.get("AIDM_PRIVATE_URL")
+    if private_url:
+        parsed = urlsplit(private_url)
+        if (parsed.scheme == "https" and parsed.hostname and parsed.hostname.endswith(".ts.net")
+                and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment):
+            receipt["private_url"] = private_url
     def state():
         p = root / "current.json"
         return read_json(p) if p.exists() else {}
@@ -339,25 +357,39 @@ def main(argv=None):
                     provenance(repo, target, fetch=True)
                     spec = stage(repo, root, target)
                     spec.update(review=str(args.review.resolve()) if args.review else None, driver=args.driver)
+                elif args.action == "stop":
+                    current = old.get("current")
+                    if not current or current.get("port", args.port) != args.port:
+                        raise Blocked("NO_MANAGED_BUILD_ON_CONFIGURED_PORT")
+                    if not heartbeat(current["run"]) or not health(current["spec"], args.port):
+                        raise Blocked("MANAGED_IDENTITY_UNCONFIRMED")
+                    if not args.confirm_idle:
+                        raise Blocked("CONFIRM_IDLE_BEFORE_STOP")
+                    stop_run(current["run"], args.port)
+                    receipt.update(status="STOPPED", active=details(current))
+                    spec = None
                 else:
                     spec = (old.get("previous") if args.action == "rollback"
                             else (old.get("current") or {}).get("spec"))
                     if not spec:
                         raise Blocked("NO_KNOWN_GOOD_BUILD")
-                current = old.get("current")
-                if not (current and current.get("port", args.port) == args.port
-                        and current["spec"]["sha"] == spec["sha"]
-                        and heartbeat(current["run"]) and health(current["spec"], args.port)):
-                    preflight(spec, args.port, args.review, args.driver)
-                status, rollback, reason = activate(root, old, spec, args.port, args.review,
-                                                    args.driver, args.confirm_idle)
-                receipt.update(status=status, rollback=rollback, reason=reason,
-                               active=details(state().get("current")))
+                if spec is not None:
+                    current = old.get("current")
+                    if (args.action == "restart" or not (current
+                            and current.get("port", args.port) == args.port
+                            and current["spec"]["sha"] == spec["sha"]
+                            and heartbeat(current["run"]) and health(current["spec"], args.port))):
+                        preflight(spec, args.port, args.review, args.driver)
+                    status, rollback, reason = activate(
+                        root, old, spec, args.port, args.review, args.driver,
+                        args.confirm_idle, restart=args.action == "restart")
+                    receipt.update(status=status, rollback=rollback, reason=reason,
+                                   active=details(state().get("current")))
     except Blocked as exc:
         receipt.update(status="BLOCKED", reason=str(exc))
     except Exception as exc:
         receipt.update(status="BLOCKED", reason=type(exc).__name__)
-    if args.action in ("deploy", "start", "rollback") and root != repo and repo not in root.parents:
+    if args.action in ("deploy", "start", "restart", "stop", "rollback") and root != repo and repo not in root.parents:
         try:
             receipts = root / "receipts"
             receipts.mkdir(parents=True, exist_ok=True)
@@ -365,7 +397,7 @@ def main(argv=None):
         except OSError:
             receipt["receipt_write"] = "FAILED"
     print(json.dumps(receipt, indent=2))
-    return 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS") else 2
+    return 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS", "STOPPED") else 2
 
 
 if __name__ == "__main__":
