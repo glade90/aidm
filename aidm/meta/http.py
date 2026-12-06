@@ -83,6 +83,7 @@ def create_app(
     @app.get("/status", response_model=StatusResponse)
     async def status():
         response = runtime.status()
-        return JSONResponse(status_code=200 if runtime.ready else 503, content=response)
+        return JSONResponse(status_code=200 if runtime.ready else 503, content=response,
+                            headers={"Cache-Control": "no-store"})
 
     return app
