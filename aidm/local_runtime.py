@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 
 from aidm.config import load_config
 from aidm.meta.runtime import SharedTechnicalLogger
@@ -77,23 +78,35 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str):
                            logger=RuntimeFileLogger(runtime_dir))
 
 
-def serve(app, port: int, stop_file: Path | None):
+def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None):
     import uvicorn
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
                                           access_log=False, timeout_graceful_shutdown=10))
     finished = threading.Event()
     if stop_file is not None:
+        if stop_file.exists():
+            return 2
         def watch():
             while not finished.wait(0.25):
                 if stop_file.is_file():
                     server.should_exit = True
                     return
+                if ready_file is not None and server.started:
+                    # Unique, private per-launch heartbeat. Never an HTTP
+                    # shutdown endpoint or a broad PID-based kill operation.
+                    temporary = ready_file.with_suffix(".tmp")
+                    temporary.write_text(json.dumps({"pid": os.getpid(),
+                                                     "time": time.time()}),
+                                         encoding="utf-8")
+                    temporary.replace(ready_file)
         threading.Thread(target=watch, daemon=True).start()
     try:
         server.run()
         return 0 if server.started else 2
     finally:
         finished.set()
+        if ready_file is not None:
+            ready_file.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -105,6 +118,7 @@ def main(argv=None):
     parser.add_argument("--driver", default="ODBC Driver 17 for SQL Server")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--ready-file", type=Path)
     parser.add_argument("--preflight", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -126,7 +140,7 @@ def main(argv=None):
                 logger.close()
             print("PREFLIGHT PASS")
             return 0
-        return serve(app, args.port, args.stop_file)
+        return serve(app, args.port, args.stop_file, args.ready_file)
     except RuntimeBlocked as exc:
         print("BLOCKED", str(exc), file=sys.stderr)
     except Exception as exc:
