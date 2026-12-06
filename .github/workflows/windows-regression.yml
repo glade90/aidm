@@ -110,7 +110,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force reports | Out-Null
-          node --test aidm/web/test/chat_client.test.mjs aidm/web/test/combat_client.test.mjs 2>&1 | Tee-Object -FilePath reports/node-tap.txt
+          node --test aidm/web/test/chat_client.test.mjs aidm/web/test/combat_client.test.mjs aidm/web/test/build_identity.test.mjs 2>&1 | Tee-Object -FilePath reports/node-tap.txt
           if ($LASTEXITCODE -ne 0) { throw "Node browser tests failed" }
 
       - name: Emit auditable source and test receipt

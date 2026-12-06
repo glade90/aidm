@@ -3,6 +3,7 @@
  * AIDM-DES-025.2 adds source-verified combat log and start/view controls.
  */
 import { ChatApiClient } from "./client.mjs";
+import { monitorBuildIdentity } from "./build-identity.mjs";
 
 // These symbols are presentation-only. The server supplies a validated cue
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
@@ -357,4 +358,5 @@ export function mountChat({
 
 if (typeof document !== "undefined") {
   mountChat();
+  monitorBuildIdentity(document.getElementById("build-identity"));
 }

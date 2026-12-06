@@ -147,3 +147,6 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 }
 #battle-fixture option:disabled { color: #6a757b; }
 #battle-selection-status { font-weight: 700; overflow-wrap: anywhere; }
+
+/* DES-030.4: visible in the responsive header on desktop and phone. */
+.build-identity { margin: 4px 0; font-size: .84rem; font-weight: 650; color: #354e50; overflow-wrap: anywhere; }
