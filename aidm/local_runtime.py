@@ -18,7 +18,7 @@ import time
 
 from aidm.config import ConfigError, load_config
 from aidm.meta.runtime import SharedTechnicalLogger
-from aidm.logging import configure_logging
+from aidm.logging import configure_logging, set_identity_provider
 from aidm.versioning import get_build_identity, parse_version
 
 
@@ -41,10 +41,13 @@ def verify_identity(expected_sha, expected_version):
 
 
 class RuntimeFileLogger(SharedTechnicalLogger):
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, identity=None):
         self.directory = directory
+        self.identity = identity
 
     def start(self, settings):
+        if self.identity is not None:
+            set_identity_provider(self.identity.for_logging)
         configure_logging(path=self.directory / "logs" / "technical.log",
                           level=settings.log_level)
 
@@ -58,6 +61,18 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
                                required_secrets=("OPENAI_API_KEY",))
         if not settings.llm_model:
             raise RuntimeBlocked("MISSING_LLM_MODEL")
+    logger = RuntimeFileLogger(runtime_dir, identity)
+    # Configure before fixture preparation: no lazy logger may fall back
+    # to the source checkout during SQL reads or application construction.
+    logger.start(settings)
+    try:
+        return _compose_app(settings, logger, review, driver, identity)
+    except BaseException:
+        logger.close()
+        raise
+
+
+def _compose_app(settings, logger, review, driver, identity):
     from aidm.web.app import create_chat_app
     fixtures = ()
     if review is not None:
@@ -77,7 +92,7 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
-                           logger=RuntimeFileLogger(runtime_dir), **options)
+                           logger=logger, **options)
 
 
 def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None):
@@ -147,16 +162,13 @@ def main(argv=None):
         runtime.mkdir(parents=True, exist_ok=True)
         app = prepare_app(runtime, args.review, args.driver,
                           verified if args.internal_checkpoint else None)
-        if args.preflight:
-            # Verify write access without logging secrets or starting an LLM.
-            logger = app.state.meta_runtime.logger
-            try:
-                logger.start(app.state.meta_runtime.settings)
-            finally:
-                logger.close()
-            print("PREFLIGHT PASS")
-            return 0
-        return serve(app, args.port, args.stop_file, args.ready_file)
+        try:
+            if args.preflight:
+                print("PREFLIGHT PASS")
+                return 0
+            return serve(app, args.port, args.stop_file, args.ready_file)
+        finally:
+            app.state.meta_runtime.logger.close()
     except ConfigError as exc:
         print("BLOCKED CONFIG_" + exc.key, file=sys.stderr)
     except RuntimeBlocked as exc:
