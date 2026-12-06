@@ -322,10 +322,13 @@ def main(argv=None):
                "local_url": f"http://127.0.0.1:{args.port}/chat", "rollback": "NOT_NEEDED"}
     private_url = os.environ.get("AIDM_PRIVATE_URL")
     if private_url:
-        parsed = urlsplit(private_url)
-        if (parsed.scheme == "https" and parsed.hostname and parsed.hostname.endswith(".ts.net")
-                and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment):
-            receipt["private_url"] = private_url
+        try:
+            parsed = urlsplit(private_url)
+            if (parsed.scheme == "https" and parsed.hostname and parsed.hostname.endswith(".ts.net")
+                    and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment):
+                receipt["private_url"] = private_url
+        except ValueError:
+            pass
     def state():
         p = root / "current.json"
         return read_json(p) if p.exists() else {}
@@ -389,6 +392,8 @@ def main(argv=None):
         receipt.update(status="BLOCKED", reason=str(exc))
     except Exception as exc:
         receipt.update(status="BLOCKED", reason=type(exc).__name__)
+    exit_status = 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS", "STOPPED") else 2
+    receipt["exit_status"] = exit_status
     if args.action in ("deploy", "start", "restart", "stop", "rollback") and root != repo and repo not in root.parents:
         try:
             receipts = root / "receipts"
@@ -397,7 +402,7 @@ def main(argv=None):
         except OSError:
             receipt["receipt_write"] = "FAILED"
     print(json.dumps(receipt, indent=2))
-    return 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS", "STOPPED") else 2
+    return exit_status
 
 
 if __name__ == "__main__":
