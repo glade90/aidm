@@ -65,6 +65,10 @@ python -m unittest discover -s aidm/test -p 'test_*.py' -v
 
 See [Configuration and secure settings](docs/CONFIGURATION.md) for Windows setup, supported keys, protected CI/deployment injection, error redaction, and integrating the loader with the future Meta Service (`AIDM-DES-013`). If any credential is exposed, revoke/rotate it immediately.
 
+## Normal-user deployment
+
+See [Local release and runtime workflow (DES-030.4)](docs/LOCAL_RELEASE_DES_030_4.md) for the approved-checkpoint controller, normal-user startup, status, restart and rollback. Protected Reader staging is optional for local development.
+
 ## Automated tests
 
 Install the pinned development dependencies with `python -m pip install -r requirements-dev.txt`, then run the complete offline unit-test suite from the repository root:
