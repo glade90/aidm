@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from aidm.config import load_config
+from aidm.config import ConfigError, load_config
 from aidm.meta.runtime import SharedTechnicalLogger
 from aidm.logging import configure_logging
 from aidm.versioning import get_build_identity, parse_version
@@ -157,6 +157,8 @@ def main(argv=None):
             print("PREFLIGHT PASS")
             return 0
         return serve(app, args.port, args.stop_file, args.ready_file)
+    except ConfigError as exc:
+        print("BLOCKED CONFIG_" + exc.key, file=sys.stderr)
     except RuntimeBlocked as exc:
         print("BLOCKED", str(exc), file=sys.stderr)
     except Exception as exc:
