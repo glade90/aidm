@@ -7,6 +7,7 @@ owns configuration, clean source validation, writable logs and graceful exit.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,7 @@ class RuntimeFileLogger(SharedTechnicalLogger):
                           level=settings.log_level)
 
 
-def prepare_app(runtime_dir: Path, review: Path | None, driver: str):
+def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=None):
     # Never source secrets from the staged checkout. The optional normal-user
     # settings file is outside source; process environment takes precedence.
     settings = load_config(dotenv_path=runtime_dir / "settings.env")
@@ -74,8 +75,9 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str):
         fixtures = tuple(r.fixture for r in results if r.status == "READY")
         if len(fixtures) != 5:
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
+    options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
-                           logger=RuntimeFileLogger(runtime_dir))
+                           logger=RuntimeFileLogger(runtime_dir), **options)
 
 
 def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None):
@@ -95,16 +97,24 @@ def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None
                     # Unique, private per-launch heartbeat. Never an HTTP
                     # shutdown endpoint or a broad PID-based kill operation.
                     temporary = ready_file.with_suffix(".tmp")
-                    temporary.write_text(json.dumps({"pid": os.getpid(),
-                                                     "time": time.time()}),
-                                         encoding="utf-8")
-                    temporary.replace(ready_file)
-        threading.Thread(target=watch, daemon=True).start()
+                    try:
+                        temporary.write_text(json.dumps({"pid": os.getpid(),
+                                                         "time": time.time()}),
+                                             encoding="utf-8")
+                        temporary.replace(ready_file)
+                    except OSError:
+                        # Windows may briefly lock a file being read. Retry;
+                        # the controller treats a stale heartbeat as unknown.
+                        pass
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
     try:
         server.run()
         return 0 if server.started else 2
     finally:
         finished.set()
+        if stop_file is not None:
+            watcher.join(timeout=1)
         if ready_file is not None:
             ready_file.unlink(missing_ok=True)
 
@@ -120,9 +130,14 @@ def main(argv=None):
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--ready-file", type=Path)
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--internal-checkpoint", action="store_true")
     args = parser.parse_args(argv)
     try:
-        verify_identity(args.expected_sha, args.expected_version)
+        verified = verify_identity(args.expected_sha, args.expected_version)
+        if args.internal_checkpoint:
+            if not re.fullmatch(r"0\.3\.(?:[1-9]|1[0-2])", verified.version):
+                raise RuntimeBlocked("INVALID_INTERNAL_CHECKPOINT_VERSION")
+            verified = replace(verified, build_type="internal")
         root = Path(__file__).resolve().parents[1]
         runtime = args.runtime_dir.resolve()
         if runtime == root or root in runtime.parents:
@@ -130,7 +145,8 @@ def main(argv=None):
         if not 1 <= args.port <= 65535:
             raise RuntimeBlocked("INVALID_PORT")
         runtime.mkdir(parents=True, exist_ok=True)
-        app = prepare_app(runtime, args.review, args.driver)
+        app = prepare_app(runtime, args.review, args.driver,
+                          verified if args.internal_checkpoint else None)
         if args.preflight:
             # Verify write access without logging secrets or starting an LLM.
             logger = app.state.meta_runtime.logger
