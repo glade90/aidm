@@ -11,6 +11,8 @@ Importing this module does not start a server, load .env or call an LLM.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from typing import Callable
+from aidm.versioning import BuildIdentity, get_build_identity
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -38,6 +40,7 @@ def create_app(
     settings: Settings | None = None, *,
     registry: ServiceRegistry | None = None,
     logger: RuntimeLogger | None = None,
+    identity_provider: Callable[[], BuildIdentity] = get_build_identity,
 ) -> FastAPI:
     """Build one app without starting Uvicorn or invoking any model.
 
@@ -48,7 +51,7 @@ def create_app(
     if registry is None:
         registry = ServiceRegistry(required=("mock_tool",))
         registry.register("mock_tool", MockTool())
-    runtime = MetaRuntime(effective, registry, logger=logger)
+    runtime = MetaRuntime(effective, registry, logger=logger, identity_provider=identity_provider)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
