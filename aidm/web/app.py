@@ -40,6 +40,7 @@ from aidm.dm import DungeonMasterAgent
 from aidm.internal_messages import InternalRequest, InternalResult
 from aidm.meta.http import create_app
 from aidm.meta.runtime import RuntimeLogger, ServiceRegistry
+from aidm.versioning import BuildIdentity, get_build_identity
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _CSP = (
@@ -61,6 +62,7 @@ def create_chat_app(
     fixture_modifier_policy: ModifierPolicy | None = None,
     condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
     whole_party: bool | None = None,
+    identity_provider: Callable[[], BuildIdentity] = get_build_identity,
 ) -> FastAPI:
     """Compose *one* Meta app with injectable stub agents and a local chat page.
 
@@ -151,7 +153,8 @@ def create_chat_app(
     registry.register("combat_session", combat_session_handler)
     registry.register("dm", dm_handler)
 
-    app = create_app(settings=settings, registry=registry, logger=logger)
+    app = create_app(settings=settings, registry=registry, logger=logger,
+                     identity_provider=identity_provider)
     # Windows MIME registries may incorrectly classify ES modules as text/plain.
     # Browsers require a JavaScript MIME type for .mjs module scripts.
     mimetypes.add_type("text/javascript", ".mjs", strict=True)
