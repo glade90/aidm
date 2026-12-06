@@ -1,0 +1,138 @@
+"""DES-030.4 normal-user runtime entry point for staged, approved builds.
+
+No elevation, permission changes, arbitrary SQL, or credentials in arguments.
+The deployment controller owns staging, activation and rollback; this module
+owns configuration, clean source validation, writable logs and graceful exit.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+
+from aidm.config import load_config
+from aidm.meta.runtime import SharedTechnicalLogger
+from aidm.logging import configure_logging
+from aidm.versioning import get_build_identity, parse_version
+
+
+class RuntimeBlocked(RuntimeError):
+    """Safe diagnostic code; never include raw exception or private inputs."""
+
+
+def verify_identity(expected_sha, expected_version):
+    if not re.fullmatch(r"[a-f0-9]{40}", expected_sha):
+        raise RuntimeBlocked("INVALID_TARGET_SHA")
+    try:
+        parse_version(expected_version)
+    except ValueError:
+        raise RuntimeBlocked("INVALID_TARGET_VERSION") from None
+    identity = get_build_identity()
+    if (identity.source_sha != expected_sha or identity.version != expected_version
+            or identity.dirty is not False):
+        raise RuntimeBlocked("SOURCE_OR_VERSION_MISMATCH")
+    return identity
+
+
+class RuntimeFileLogger(SharedTechnicalLogger):
+    def __init__(self, directory: Path):
+        self.directory = directory
+
+    def start(self, settings):
+        configure_logging(path=self.directory / "logs" / "technical.log",
+                          level=settings.log_level)
+
+
+def prepare_app(runtime_dir: Path, review: Path | None, driver: str):
+    # Never source secrets from the staged checkout. The optional normal-user
+    # settings file is outside source; process environment takes precedence.
+    settings = load_config(dotenv_path=runtime_dir / "settings.env")
+    if settings.live_llm:
+        settings = load_config(dotenv_path=runtime_dir / "settings.env",
+                               required_secrets=("OPENAI_API_KEY",))
+        if not settings.llm_model:
+            raise RuntimeBlocked("MISSING_LLM_MODEL")
+    from aidm.web.app import create_chat_app
+    fixtures = ()
+    if review is not None:
+        from aidm.b1_live import prepare_reviewed_battles
+        from aidm.catalogue import SqlServerReader
+        from aidm.reader_probe import _connect_integrated
+        # Explicit local integrated-auth connection only. Catalogue adapter
+        # checks the reviewed parameterised read contract before opening it.
+        server = os.environ.get("COMPUTERNAME", "")
+        if not server or not re.fullmatch(r"[A-Za-z0-9_-]+", server):
+            raise RuntimeBlocked("LOCAL_SQL_SERVER_UNAVAILABLE")
+        reader = SqlServerReader(lambda: _connect_integrated(server, driver))
+        _, results = prepare_reviewed_battles(
+            reader, json.loads(review.read_text(encoding="utf-8")))
+        fixtures = tuple(r.fixture for r in results if r.status == "READY")
+        if len(fixtures) != 5:
+            raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
+    return create_chat_app(settings=settings, battle_fixtures=fixtures,
+                           logger=RuntimeFileLogger(runtime_dir))
+
+
+def serve(app, port: int, stop_file: Path | None):
+    import uvicorn
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+                                          access_log=False, timeout_graceful_shutdown=10))
+    finished = threading.Event()
+    if stop_file is not None:
+        def watch():
+            while not finished.wait(0.25):
+                if stop_file.is_file():
+                    server.should_exit = True
+                    return
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        server.run()
+        return 0 if server.started else 2
+    finally:
+        finished.set()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expected-sha", required=True)
+    parser.add_argument("--expected-version", required=True)
+    parser.add_argument("--runtime-dir", type=Path, required=True)
+    parser.add_argument("--review", type=Path)
+    parser.add_argument("--driver", default="ODBC Driver 17 for SQL Server")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--preflight", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        verify_identity(args.expected_sha, args.expected_version)
+        root = Path(__file__).resolve().parents[1]
+        runtime = args.runtime_dir.resolve()
+        if runtime == root or root in runtime.parents:
+            raise RuntimeBlocked("RUNTIME_MUST_BE_OUTSIDE_SOURCE")
+        if not 1 <= args.port <= 65535:
+            raise RuntimeBlocked("INVALID_PORT")
+        runtime.mkdir(parents=True, exist_ok=True)
+        app = prepare_app(runtime, args.review, args.driver)
+        if args.preflight:
+            # Verify write access without logging secrets or starting an LLM.
+            logger = app.state.meta_runtime.logger
+            try:
+                logger.start(app.state.meta_runtime.settings)
+            finally:
+                logger.close()
+            print("PREFLIGHT PASS")
+            return 0
+        return serve(app, args.port, args.stop_file)
+    except RuntimeBlocked as exc:
+        print("BLOCKED", str(exc), file=sys.stderr)
+    except Exception as exc:
+        print("BLOCKED", type(exc).__name__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
