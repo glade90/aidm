@@ -1,0 +1,13 @@
+{
+  "sha": "dce8e3bf2542193f2c85ed327a86ed2f72d59667",
+  "version": "0.3.1",
+  "kind": "internal",
+  "accepted_stories": [
+    "PLAN-025",
+    "AIDM-DES-030.3",
+    "AIDM-DES-030.4",
+    "AIDM-DES-037",
+    "PEQUOD-BLD-001"
+  ],
+  "ci_receipt": "ci-receipt.md"
+}
