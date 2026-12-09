@@ -184,8 +184,27 @@ SPELL_BOOK_SQL = ("SELECT " + ", ".join("b.[" + c + "]" for c in _BOOK_COLS)
                   + " WHERE b.[CharacterName] = ? AND b.[Active] = 1")
 
 
+_RULE_PROFILE_COLS = (
+    "RulesetCode", "ProfileCode", "ProfileRevision", "BaseEditionCode",
+    "SourcePrecedenceCode", "DamageMode", "SelectedCount", "ApprovalReference", "ApprovalStatus",
+)
+_RULE_DECISION_COLS = (
+    "RulesetCode", "RuleId", "Revision", "RuleKind", "TargetCode",
+    "PropertyCode", "BaseValueJson", "SelectedValueJson", "SourceReference",
+    "ApprovalReference", "ApprovedOn", "RecordDate", "LegacyRef", "ApprovalStatus",
+)
+RULE_PROFILE_SQL = _select(_RULE_PROFILE_COLS, "[Rules].[RuleProfile]",
+                           "[RulesetCode] = ? AND [ProfileCode] = ? AND [ProfileRevision] = ?")
+RULE_SELECTION_SQL = (
+    "SELECT " + ", ".join("d.[" + c + "]" for c in _RULE_DECISION_COLS)
+    + " FROM [Rules].[RuleProfileDecision] AS p JOIN [Rules].[RuleDecision] AS d"
+    + " ON d.[RulesetCode] = p.[RulesetCode] AND d.[RuleId] = p.[RuleId] AND d.[Revision] = p.[Revision]"
+    + " WHERE p.[RulesetCode] = ? AND p.[ProfileCode] = ? AND p.[ProfileRevision] = ?"
+)
+
+
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly ELEVEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly THIRTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -217,7 +236,9 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
     contracts[SPELL_CHARACTER_SQL] = ("CharacterName",)
     contracts[SPELL_BOOK_SQL] = ("CharacterName",)
-    assert len(contracts) == 11, "Reviewed read-only contract must remain explicit"
+    contracts[RULE_PROFILE_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
+    contracts[RULE_SELECTION_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
+    assert len(contracts) == 13, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -244,6 +265,9 @@ def _check_reviewed_read(sql: object, parameters: object) -> None:
         if name == "RecordDate":
             if type(value) is not str or _date(value) != value:
                 raise CatalogueError("Invalid query parameter")
+        elif name == "ProfileRevision":
+            if not isinstance(value, str) or re.fullmatch(r"v[1-9][0-9]{0,3}\.[0-9]{1,4}", value) is None:
+                raise CatalogueError("Invalid profile revision")
         elif name == "SpellClass":
             _spell_class(value)
         elif name == "SpellLevel":
