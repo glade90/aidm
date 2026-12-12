@@ -9,7 +9,7 @@ import pytest
 
 from aidm.logging import close_logging, configure_logging, log, set_identity_provider
 from aidm.telemetry import (
-    ModelRequest, ModelResult, TaskIdentity, TraceConfig, Usage,
+    ModelRequest, ModelResult, ResourceIdentity, TaskIdentity, TraceConfig, Usage,
     ValidationRejected, WorkflowTelemetry, UNAVAILABLE,
 )
 
@@ -89,13 +89,14 @@ def test_opt_in_trace_exact_workflow_order_and_redaction(tmp_path, logs):
                             lambda _: {"result":7,"cookie":"SECRET-COOKIE"},request_id="tool-1")=={"result":7,"cookie":"SECRET-COOKIE"}
     assert len(list(directory.glob("*.jsonl")))==1
     rows=events(wf.trace_path)
-    assert [r["event"] for r in rows]==["llm.request","llm.response","llm.completed",
+    assert [r["event"] for r in rows]==["llm.request","llm.response","llm.validation","llm.completed",
                                       "tool.request","tool.response","tool.completed","workflow.summary"]
-    assert [r["sequence"] for r in rows]==list(range(1,8))
+    assert [r["sequence"] for r in rows]==list(range(1,9))
     assert all(r["correlation_id"]=="selected" for r in rows)
     assert rows[0]["payload"]=={"kind":"ATTACK","data":{"count":2,"result":"[REDACTED]"}}
     assert rows[1]["payload"]=={"status":"OK"}
-    assert rows[4]["payload"]=={"result":7}
+    assert rows[2]["validation"]=="PASSED"
+    assert rows[5]["payload"]=={"result":7}
     for p in (*logs,wf.trace_path):
         raw=p.read_text(encoding="utf-8")
         for forbidden in ("INSTRUCTION-SECRET","BEARER-SECRET","UNLISTED-SECRET",
@@ -157,3 +158,34 @@ def test_scoping_and_sensitive_fields(tmp_path, logs):
             pass
     log.info("outside")
     assert events(logs[1])[-1]["correlation_id"] is None
+
+
+def test_explicit_resource_refs_are_versioned_and_not_inferred(logs):
+    ref=ResourceIdentity("SK-01","v1.2","f"*64)
+    with pytest.raises(ValueError):
+        ResourceIdentity("SK-01","v1","wrong")
+    ident=task(agent="CombatAgent",skills=(ref,),resource_set=ref,persona=ref,
+               instruction_origin="RESOURCE",rule_refs=("rule-1",),tool_refs=("tool-1",))
+    wf=WorkflowTelemetry("versioned")
+    with wf.scope():
+        wf.model_call(ident,ModelRequest("instructions",{}),lambda _:ModelResult({}))
+    row=events(logs[1])[0]["telemetry"]
+    assert row["agent"]=="CombatAgent" and row["instruction_origin"]=="RESOURCE"
+    assert row["resource_set"]==row["persona"]==row["skills"][0]==ref.fields()
+    assert row["rule_refs"]==["rule-1"] and row["tool_refs"]==["tool-1"]
+
+
+def test_validation_exception_and_trace_without_response(tmp_path,logs):
+    wf=WorkflowTelemetry("x",trace=TraceConfig("x",tmp_path/"traces"))
+    def fail(_):
+        raise ValueError("SECRET VALIDATION DETAILS")
+    with wf.scope():
+        with pytest.raises(ValueError):
+            wf.model_call(task(),ModelRequest("private",{}),lambda _:ModelResult({}),validate=fail)
+        with pytest.raises(ValueError):
+            wf.model_call(task(2),ModelRequest("private",{}),fail)
+    rows=events(wf.trace_path)
+    assert [r["event"] for r in rows]==["llm.request","llm.response","llm.validation","llm.completed",
+                                      "llm.request","llm.completed","workflow.summary"]
+    assert rows[2]["validation"]=="ERROR"
+    assert "SECRET VALIDATION DETAILS" not in wf.trace_path.read_text(encoding="utf-8")
