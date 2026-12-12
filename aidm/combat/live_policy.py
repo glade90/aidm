@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from urllib.request import Request, urlopen
 from typing import Any, Callable
+from aidm.provider_audit import ProviderAudit, ProviderResponse, ProviderResponseError, provider_task, domain_validation
 
 _RESPONSE_URL = "https://api.openai.com/v1/responses"
 
@@ -26,13 +27,18 @@ def _post_json(body: bytes, api_key: str, timeout: float) -> dict[str, Any]:
         method="POST",
     )
     with urlopen(req, timeout=timeout) as result:
+        request_id = result.headers.get("x-request-id")
+        status = result.status
         response = result.read(262_145)
-    if len(response) > 262_144:
-        raise ValueError("Model response too large")
-    decoded = json.loads(response)
-    if not isinstance(decoded, dict):
-        raise ValueError("Invalid model response")
-    return decoded
+    try:
+        if len(response) > 262_144:
+            raise ValueError()
+        decoded = json.loads(response)
+        if not isinstance(decoded, dict):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        raise ProviderResponseError(request_id, status) from None
+    return ProviderResponse(decoded, request_id, status)
 
 
 class OpenAIResponsesPolicy:
@@ -45,7 +51,8 @@ class OpenAIResponsesPolicy:
     mode = "LIVE_LLM"
 
     def __init__(self, *, api_key: str, model: str, timeout_seconds: float = 10,
-                 transport: Callable[[bytes, str, float], dict[str, Any]] = _post_json) -> None:
+                 transport: Callable[[bytes, str, float], dict[str, Any]] = _post_json,
+                 trace_directory=None) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Missing live model credential")
         if not isinstance(model, str) or not model.strip():
@@ -56,6 +63,7 @@ class OpenAIResponsesPolicy:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        self._audit = ProviderAudit(trace_directory)
 
     def __repr__(self) -> str:
         return f"OpenAIResponsesPolicy(model={self.model!r}, api_key=<redacted>)"
@@ -78,7 +86,14 @@ class OpenAIResponsesPolicy:
             body["text"] = {"format":{"type":"json_schema","name":response_schema_name,
                                        "strict":True,"schema":response_schema}}
         payload = json.dumps(body,separators=(",",":")).encode("utf-8")
-        response = self._transport(payload, self._api_key, self.timeout_seconds)
+        def parse(response):
+            return self._parse_response(response, response_schema, max_text_chars)
+        return self._audit.call(model=self.model, body=body,
+            send=lambda: self._transport(payload, self._api_key, self.timeout_seconds),
+            parse=parse, live=self._transport is _post_json)
+
+    @staticmethod
+    def _parse_response(response, response_schema, max_text_chars):
         if response_schema is not None and response.get("status") != "completed":
             raise ValueError("Structured model response incomplete")
         chunks = []
@@ -112,7 +127,8 @@ class OpenAIResponsesPolicy:
             "allowed_target_ids": allowed_targets,
             "player_statement": player_text,
         }, separators=(",", ":"))
-        answer = json.loads(self._invoke(instructions=instructions, input_text=user))
+        with provider_task("DIRECT_INTENT"):
+            answer = json.loads(self._invoke(instructions=instructions, input_text=user))
         if not isinstance(answer, dict) or set(answer) != {"kind", "target_id"}:
             return "NEEDS_CLARIFICATION", None
         kind = answer["kind"]
@@ -134,7 +150,8 @@ class OpenAIResponsesPolicy:
             "characters, equipment, hidden facts, spells, outcomes or mechanics. "
             "You are NOT the source of the combat result."
         )
-        return self._invoke(
-            instructions=instructions,
-            input_text=json.dumps({"verified_public_events": verified_events}),
-        )[:500]
+        with provider_task("DIRECT_NARRATION"):
+            value = self._invoke(instructions=instructions,
+                input_text=json.dumps({"verified_public_events": verified_events}))[:500]
+        domain_validation("PASSED", "NARRATION")
+        return value
