@@ -264,6 +264,10 @@ class WorkflowTelemetry:
     def _diagnostic_failure():
         # A diagnostic sink must never cause a retry of an executed operation.
         try:
+            log.warning("AIDM telemetry sink unavailable; diagnostic evidence may be incomplete")
+        except Exception:
+            pass
+        try:
             sys.stderr.write("AIDM telemetry sink unavailable\n")
         except Exception:
             pass
