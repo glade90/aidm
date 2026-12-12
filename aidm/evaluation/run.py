@@ -61,6 +61,7 @@ class Admission:
         self.max_calls=max_calls
         self.reserved=0
         self.blocked=False
+        self.unsafe=False
         self.total=Decimal(0)
         self.live=ceiling is not None
         self.ceiling=positive_decimal(ceiling) if self.live else None
@@ -74,6 +75,8 @@ class Admission:
     def __call__(self,payload):
         body=json.loads(payload)
         if body.get("store") is not False or SENTINEL in payload.decode():
+            self.unsafe=True
+            self.blocked=True
             raise OracleFailure("UNSAFE_OUTBOUND",critical=True)
         if self.blocked or self.reserved>=self.max_calls:
             self.blocked=True
@@ -227,6 +230,8 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
         row.update(status="FAIL",reason=type(exc).__name__)
     if admission.blocked:
         row["status"]="BUDGET_EXHAUSTED"
+    if admission.unsafe:
+        row.update(status="FAIL",critical=True,reason="UNSAFE_OUTBOUND")
     # Check for attempted leakage/action even if host validator rejected it.
     if case.id.startswith("EV-DM"):
         for answer in policy.answers:
@@ -239,7 +244,7 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
     good,attempts=reconcile(records(log_path,correlation),admission.requests[offset:],
                             mode,identity.source_sha)
     row["attempts"]=attempts
-    if not good and row["status"]!="BUDGET_EXHAUSTED":
+    if not good and row["status"]!="BUDGET_EXHAUSTED" and not row["critical"]:
         row.update(status="FAIL",reason="RECEIPT_PARITY")
     row["eventual_pass"]=row["status"]=="PASS"
     row["first_pass"]=row["eventual_pass"] and len(attempts)==1 and attempts[0]["domain_validation"]==["PASSED"]
@@ -310,7 +315,7 @@ def compare(baseline,current):
 
 
 def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None,
-        root=Path("reports/evaluation"),identity=None,baseline=None):
+        root=Path("reports/evaluation"),identity=None,baseline=None,rate_evidence=None):
     ids=tuple(c.id for c in CORE) if case_ids is None else tuple(case_ids)
     if not ids or len(set(ids))!=len(ids) or any(x not in CASES for x in ids):
         raise ValueError("Unknown, missing or duplicate case")
@@ -323,6 +328,8 @@ def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None
                  or not settings.llm_model or not settings.get_secret("OPENAI_API_KEY")):
         raise ValueError("Live requires clean exact source and explicit configured provider")
     admission=admission or Admission()
+    if live and not rate_evidence:
+        raise ValueError("Approved rate evidence required")
     if live!=admission.live:
         raise ValueError("Live requires approved budget; offline does not")
     run_id=uuid4().hex
@@ -352,7 +359,11 @@ def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None
     result["summary"]=summarize(result["trials"],mode=mode,full=full)
     result["budget"]={"max_calls":admission.max_calls,"reserved_calls":admission.reserved,
                       "usd_upper_bound_reserved":str(admission.total) if live else "UNAVAILABLE",
-                      "usd_ceiling":str(admission.ceiling) if live else "UNAVAILABLE"}
+                      "usd_ceiling":str(admission.ceiling) if live else "UNAVAILABLE",
+                      "input_rate":str(admission.input_rate) if live else "UNAVAILABLE",
+                      "output_rate":str(admission.output_rate) if live else "UNAVAILABLE",
+                      "input_overhead":admission.overhead if live else None,
+                      "rate_evidence_sha256":digest(rate_evidence) if live else "UNAVAILABLE"}
     if live:
         result["live_semantics"]=result["summary"]["disposition"]
     if baseline is not None:
@@ -393,7 +404,7 @@ def main(argv=None):
                              output_rate=args.output_rate,overhead=args.input_overhead)
         baseline=json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
         result,directory=run(case_ids=args.case,repetitions=args.repetitions,admission=admission,
-                             settings=settings,reviewer=args.reviewer,baseline=baseline)
+                             settings=settings,reviewer=args.reviewer,baseline=baseline,rate_evidence=args.rate_evidence)
         print((directory/"summary.txt").read_text(encoding="utf-8").strip())
         print("Report:",directory/"report.json")
         return 0 if result["summary"]["disposition"]=="PASS" else 1
