@@ -5,6 +5,7 @@ category and contextual modifiers from server-approved rule prose. Python
 validates the contract and rolls; no automatic spell or condition effects.
 """
 from __future__ import annotations
+from aidm.provider_audit import domain_validation
 
 from dataclasses import asdict, dataclass
 import json
@@ -135,8 +136,15 @@ class SavingThrowAgent(Braider):
             approved_context={ContextItem.TASK_CONTEXT: json.dumps(asdict(context))},
             trace_id=context.correlation_id)
         if not result.succeeded or result.text is None:
+            domain_validation("ERROR", "SAVING_THROW")
             raise SaveError("Saving throw interpretation unavailable")
-        return parse_save(result.text, context)
+        try:
+            decision = parse_save(result.text, context)
+        except Exception:
+            domain_validation("REJECTED", "SAVING_THROW")
+            raise
+        domain_validation("PASSED", "SAVING_THROW")
+        return decision
 
 
 def save_actor(actor: Combatant) -> SaveActor:
