@@ -192,7 +192,7 @@ class ProviderAudit:
         if directory is None:
             return None
         return TraceConfig(correlation_id, directory,
-            allowed_fields=frozenset(("store", "max_output_tokens", "status", "type")),
+            allowed_fields=frozenset(("store", "status", "type")),
             allowed_text=frozenset(("completed", "incomplete", "failed", "message", "output_text")))
 
     def call(self, *, model, body, send, parse, live):
