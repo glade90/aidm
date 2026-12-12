@@ -1,0 +1,253 @@
+"""DES-042.3 trusted immutable package-relative compatibility registry.
+
+No network, user-controlled resource paths, templates, dynamic dispatch or model
+tools. A binding describes existing host contracts, never grants authority.
+Compatibility composition deliberately does not activate persona/skill text.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
+from importlib.resources import files
+import json
+from pathlib import Path, PurePosixPath
+import re
+from types import MappingProxyType
+
+MAX_BYTES = 128 * 1024
+TASK_IDS = frozenset(("DM-01","CB-01","CB-02","CB-03","CB-04","CB-05","CB-06",
+                      "CB-07","CB-08","CB-09","LG-01","LG-02"))
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_REV = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
+_HASH = re.compile(r"[0-9a-f]{64}\Z")
+_RESOURCE_FIELDS = frozenset(("id","type","revision","path","sha256","owner","status",
+                              "purpose","allowed_tasks","role","dependencies","approval"))
+_BIND_FIELDS = frozenset(("task_id","revision","prompt","persona","skills","repair_skills",
+                          "model_tools","context_contract","response_contract","host_operations",
+                          "composition","compatibility_fragments"))
+
+
+class PromptResourceError(ValueError):
+    """Stable diagnostic only: never echo path, bytes, prompts or provider data."""
+
+
+def _require(condition, code):
+    if not condition:
+        raise PromptResourceError(code)
+
+
+def _matches(regex, value):
+    return isinstance(value, str) and regex.fullmatch(value) is not None
+
+
+def _pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        _require(key not in result, "DUPLICATE_JSON_KEY")
+        result[key] = value
+    return result
+
+
+def _json(raw):
+    try:
+        return json.loads(raw, object_pairs_hook=_pairs)
+    except (ValueError, UnicodeError):
+        raise PromptResourceError("INVALID_RESOURCE_JSON") from None
+
+
+def _read(root, path):
+    _require(isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_./-]+", path)
+             and not path.startswith("/") and not any(p in ("", ".", "..") for p in path.split("/")),
+             "UNSAFE_RESOURCE_PATH")
+    segments = PurePosixPath(path).parts
+    child = root.joinpath(*segments)
+    if isinstance(root, Path):
+        _require(child.resolve().is_relative_to(root.resolve()), "RESOURCE_PATH_ESCAPE")
+        # Protected source packages do not depend on symlink targets.
+        _require(not any(root.joinpath(*segments[:i]).is_symlink()
+                         for i in range(1, len(segments)+1)), "RESOURCE_SYMLINK")
+    try:
+        with child.open("rb") as handle:
+            raw = handle.read(MAX_BYTES+1)
+        _require(0 < len(raw) <= MAX_BYTES, "RESOURCE_SIZE")
+        raw.decode("utf-8", errors="strict")
+        return raw
+    except (OSError, UnicodeError):
+        raise PromptResourceError("RESOURCE_UNAVAILABLE") from None
+
+
+def _ids(value, *, unique=True):
+    return (isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+            and (not unique or len(value) == len(set(value))))
+
+
+@dataclass(frozen=True)
+class Resource:
+    id: str
+    revision: str
+    sha256: str
+    kind: str
+    text: str
+    tasks: tuple[str, ...]
+    role: str
+    dependencies: tuple[str, ...]
+
+    @property
+    def ref(self):
+        return self.id + "@" + self.revision
+
+    def identity(self):
+        from aidm.telemetry import ResourceIdentity
+        return ResourceIdentity(self.id, self.revision, self.sha256)
+
+
+@dataclass(frozen=True)
+class Binding:
+    task_id: str
+    revision: str
+    resource: Resource
+    prompt: Resource
+    persona: Resource
+    skills: tuple[Resource, ...]
+    repair_skills: tuple[Resource, ...]
+    context_contract: str
+    response_contract: str
+    host_operations: tuple[str, ...]
+    fragments: MappingProxyType
+
+
+@dataclass(frozen=True)
+class PromptRegistry:
+    resource_set: object
+    resources: MappingProxyType
+    tasks: MappingProxyType
+
+    def require_task(self, task_id):
+        _require(isinstance(task_id, str) and task_id in self.tasks, "UNKNOWN_TASK")
+        return self.tasks[task_id]
+
+    def instructions(self, task_id):
+        # Exact compatibility resource; proposed persona/skill bodies inactive.
+        return self.require_task(task_id).prompt.text
+
+    def fragment(self, task_id, name):
+        binding = self.require_task(task_id)
+        _require(isinstance(name, str) and name in binding.fragments, "UNKNOWN_FRAGMENT")
+        return binding.fragments[name].text
+
+    def telemetry(self, task_id, instructions, contract):
+        binding = self.require_task(task_id)
+        _require(contract == binding.response_contract, "RESPONSE_CONTRACT_MISMATCH")
+        _require(isinstance(instructions, str) and instructions == binding.prompt.text,
+                 "INSTRUCTION_MISMATCH")
+        # Active resource identity only. Do not claim inactive design personas
+        # or skills actually contributed bytes to the compatibility prompt.
+        return dict(resource_set=self.resource_set, instruction_origin="RESOURCE",
+                    task_binding=binding.resource.identity(), task_prompt=binding.prompt.identity(),
+                    fragments=tuple(r.identity() for r in binding.fragments.values()))
+
+
+def load_registry(root):
+    """Trusted test injection or packaged resources only; never request paths."""
+    from aidm.telemetry import ResourceIdentity
+    raw = _read(root, "manifest.json")
+    manifest = _json(raw)
+    _require(isinstance(manifest, dict) and set(manifest) ==
+             {"schema_revision","resource_set_id","revision","source_sha","resources"},
+             "MANIFEST_SHAPE")
+    _require(type(manifest["schema_revision"]) is int and manifest["schema_revision"] == 1
+             and _matches(_ID, manifest["resource_set_id"]) and _matches(_REV, manifest["revision"])
+             and isinstance(manifest["source_sha"], str)
+             and re.fullmatch(r"[0-9a-f]{40}", manifest["source_sha"]) is not None,
+             "MANIFEST_VERSION")
+    rows = manifest["resources"]
+    _require(isinstance(rows, list) and 0 < len(rows) <= 128, "MANIFEST_RESOURCES")
+    resources = {}
+    seen_ids, seen_paths = set(), set()
+    for row in rows:
+        _require(isinstance(row, dict) and set(row) == _RESOURCE_FIELDS, "RESOURCE_SHAPE")
+        _require(_matches(_ID,row["id"]) and _matches(_REV,row["revision"])
+                 and _matches(_HASH,row["sha256"]) and row["type"] in
+                 ("task","binding","persona","skill","fragment")
+                 and row["status"] == "approved"
+                 and all(isinstance(row[k], str) and row[k] for k in ("owner","purpose","role","approval"))
+                 and _ids(row["allowed_tasks"]) and set(row["allowed_tasks"]) <= TASK_IDS
+                 and _ids(row["dependencies"]), "RESOURCE_METADATA")
+        _require(isinstance(row["path"], str) and row["id"] not in seen_ids
+                 and row["path"].casefold() not in seen_paths, "DUPLICATE_RESOURCE")
+        seen_ids.add(row["id"])
+        seen_paths.add(row["path"].casefold())
+        body = _read(root, row["path"])
+        _require(sha256(body).hexdigest() == row["sha256"], "RESOURCE_HASH_MISMATCH")
+        r = Resource(row["id"],row["revision"],row["sha256"],row["type"],body.decode("utf-8"),
+                     tuple(row["allowed_tasks"]),row["role"],tuple(row["dependencies"]))
+        resources[r.ref] = r
+
+    def resolve(ref, kind=None, task=None):
+        _require(isinstance(ref, str) and ref in resources, "UNRESOLVED_RESOURCE")
+        r = resources[ref]
+        _require(kind is None or r.kind == kind, "RESOURCE_TYPE_MISMATCH")
+        _require(task is None or task in r.tasks, "RESOURCE_TASK_MISMATCH")
+        return r
+
+    done, visiting = set(), set()
+    def visit(ref):
+        _require(ref not in visiting, "RESOURCE_DEPENDENCY_CYCLE")
+        if ref in done:
+            return
+        visiting.add(ref)
+        for dep in resolve(ref).dependencies:
+            visit(dep)
+        visiting.remove(ref)
+        done.add(ref)
+    for ref in resources:
+        visit(ref)
+
+    tasks = {}
+    for r in resources.values():
+        if r.kind != "binding":
+            continue
+        b = _json(r.text)
+        _require(isinstance(b, dict) and set(b) == _BIND_FIELDS, "BINDING_SHAPE")
+        task = b["task_id"]
+        _require(isinstance(task, str) and task in TASK_IDS and task not in tasks
+                 and r.id == "BIND-"+task and b["revision"] == r.revision
+                 and r.tasks == (task,) and b["composition"] == "COMPATIBILITY_EXACT"
+                 and b["model_tools"] == []
+                 and b["context_contract"] == task+"-CONTEXT@1"
+                 and _matches(_ID,b["response_contract"]) and _ids(b["host_operations"])
+                 and all(_matches(_ID,x) for x in b["host_operations"])
+                 and _ids(b["skills"]) and _ids(b["repair_skills"])
+                 and isinstance(b["compatibility_fragments"],dict),
+                 "BINDING_CONTRACT")
+        prompt = resolve(b["prompt"],"task",task)
+        persona = resolve(b["persona"],"persona",task)
+        _require(prompt.role == persona.id == r.role and prompt.id == "TASK-"+task,
+                 "BINDING_ROLE_MISMATCH")
+        skills = tuple(resolve(ref,"skill",task) for ref in b["skills"])
+        repair = tuple(resolve(ref,"skill",task) for ref in b["repair_skills"])
+        fragments = {k:resolve(ref,"fragment",task) for k,ref in b["compatibility_fragments"].items()}
+        _require(all(_matches(_ID,k) and fr.role == persona.id for k,fr in fragments.items()),
+                 "BINDING_FRAGMENT")
+        expected = (prompt.ref, persona.ref, *(s.ref for s in skills), *(s.ref for s in repair),
+                    *(fr.ref for fr in fragments.values()))
+        _require(r.dependencies == expected, "BINDING_DEPENDENCY_MISMATCH")
+        tasks[task] = Binding(task,r.revision,r,prompt,persona,skills,repair,b["context_contract"],
+                              b["response_contract"],tuple(b["host_operations"]),MappingProxyType(fragments))
+    _require(set(tasks) == TASK_IDS, "INCOMPLETE_TASK_SET")
+    return PromptRegistry(ResourceIdentity(manifest["resource_set_id"],manifest["revision"],
+                         sha256(raw).hexdigest()),MappingProxyType(resources),MappingProxyType(tasks))
+
+
+@lru_cache(maxsize=1)
+def registry():
+    return load_registry(files("aidm").joinpath("resources"))
+
+
+def instructions_for(task_id):
+    return registry().instructions(task_id)
+
+
+def fragment_for(task_id, name):
+    return registry().fragment(task_id, name)
