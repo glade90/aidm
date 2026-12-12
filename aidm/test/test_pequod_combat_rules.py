@@ -255,6 +255,9 @@ def test_authoritative_b1_admission_and_session_agent_share_one_snapshot():
     _, results=prepare_reviewed_battles(reader,config)
     assert all(r.status=="READY" for r in results), [(r.source_id,r.blockers) for r in results]
     fixtures=tuple(r.fixture for r in results)
+    from aidm.b1_fixtures import read_candidates
+    assert {f.fixture_id for f in fixtures} == {c.fixture_id for c in read_candidates()}
+    assert {f.label for f in fixtures} == {f"B1 {c.source_id} — {c.count_max} {c.label}" for c in read_candidates()}
     # No SQL after bootstrap, including session creation, engine and context.
     reader.closed=True
     old.disconnected=True
@@ -307,3 +310,23 @@ def test_authoritative_engine_executes_changed_damage_and_corrected_hit_threshol
     receipt=next(e.details for e in engine.journal() if e.kind=="MELEE_RESOLVED")
     assert receipt["needed_hit"]==13 and receipt["weapon_rule_ref"]==FLAIL_RULE
     assert p.agent_weapon_context(actors[0],profile)[0]["damage"]=="1d10"
+
+
+def test_release_reference_pin_preserves_owner_review_and_rejects_version_override():
+    from copy import deepcopy
+    from aidm.b1_live import reviewed_reference_config
+    _, review=b1_setup()
+    original=deepcopy(review)
+    composed=reviewed_reference_config(review)
+    assert review == original
+    assert composed["party"] == original["party"]
+    assert composed["reviews"] == original["reviews"]
+    assert composed["chart_version"] == original["chart_version"]
+    assert composed["combat_reference"] == {
+        "record_date": VERSION, "class_level_record_date": CLASS_VERSION,
+        "profile_code": "AIDM_BASIC_APPROVED", "profile_revision": "v1.0"}
+    assert reviewed_reference_config(composed)==composed
+    with pytest.raises(CatalogueError):
+        reviewed_reference_config({**composed,"combat_reference":{"record_date":"latest"}})
+    with pytest.raises(CatalogueError):
+        reviewed_reference_config([])

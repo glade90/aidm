@@ -73,3 +73,37 @@ def test_server_exit_status(monkeypatch):
             self.started = True
     monkeypatch.setattr(uvicorn, "Server", Fake)
     assert runtime.serve(object(), 8000, None) == 0
+
+
+def test_reviewed_runtime_requires_explicit_live_mode(tmp_path):
+    with pytest.raises(runtime.RuntimeBlocked, match="REVIEWED_FIXTURES_REQUIRE_LIVE_LLM"):
+        runtime._compose_app(SimpleNamespace(live_llm=False), None, tmp_path/"review.json", "driver", None)
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "substitute", "invalid_json", "missing_file", None])
+def test_reviewed_runtime_checks_exact_fixture_identity(monkeypatch, tmp_path, fault):
+    from aidm.b1_fixtures import read_candidates
+    from aidm import b1_live, catalogue, web
+    from aidm.web import app
+    candidates = read_candidates()
+    results = [SimpleNamespace(status="READY", fixture=SimpleNamespace(fixture_id=c.fixture_id))
+               for c in candidates]
+    if fault == "missing":
+        results.pop()
+    elif fault == "duplicate":
+        results[-1] = results[0]
+    elif fault == "substitute":
+        results[-1] = SimpleNamespace(status="READY", fixture=SimpleNamespace(fixture_id="unexpected"))
+    monkeypatch.setenv("COMPUTERNAME", "PEQUOD")
+    monkeypatch.setattr(catalogue, "SqlServerReader", lambda factory: object())
+    monkeypatch.setattr(b1_live, "prepare_reviewed_battles", lambda reader, config: (None, results))
+    monkeypatch.setattr(app, "create_chat_app", lambda **kw: kw["battle_fixtures"])
+    review = tmp_path/"review.json"
+    if fault != "missing_file":
+        review.write_text("invalid json" if fault == "invalid_json" else "{}", encoding="utf-8")
+    if fault:
+        reason = "REVIEWED_FIXTURE_CONFIG_INVALID" if fault in ("missing_file", "invalid_json") else "REVIEWED_FIXTURES_NOT_READY"
+        with pytest.raises(runtime.RuntimeBlocked, match=reason):
+            runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
+    else:
+        assert len(runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)) == 5

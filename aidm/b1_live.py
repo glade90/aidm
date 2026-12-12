@@ -141,6 +141,27 @@ def _review(candidate, entry, party, profile, roles, bundles, catalogue):
     return B1Review(candidate.source_id,entry["revision"],date,*refs[:3],template,profile,m.matches,melee=m)
 
 
+def reviewed_reference_config(config):
+    """Compose exact release-pinned mechanical versions without editing the owner review.
+
+    This release selects the approved SQL reference versions introduced by
+    DES-001.6.4. The existing private B1 review retains its original path and
+    bytes, including original chart, scene, roster and approval receipts.
+    No database lookup or prototype fallback is performed here.
+    """
+    if not isinstance(config, dict):
+        raise NotPlayable("Explicit review configuration required")
+    pinned = {
+        "record_date": "2026-12-12",
+        "class_level_record_date": "2026-10-18",
+        "profile_code": "AIDM_BASIC_APPROVED",
+        "profile_revision": "v1.0",
+    }
+    if "combat_reference" in config and config["combat_reference"] != pinned:
+        raise NotPlayable("Reviewed mechanical reference version differs from release")
+    return {**config, "combat_reference": pinned}
+
+
 def prepare_reviewed_battles(reader, config):
     """Load chart, validate private reviews and return all five assessments.
 
@@ -273,9 +294,7 @@ def main(argv=None):
             return 0
         if args.review is None:
             raise NotPlayable("Private reviewed JSON required")
-        config=json.loads(args.review.read_text(encoding="utf-8"))
-        if args.mode == "serve" and "combat_reference" not in config:
-            raise NotPlayable("Authoritative combat reference configuration required for serving")
+        config=reviewed_reference_config(json.loads(args.review.read_text(encoding="utf-8")))
         chart,results=prepare_reviewed_battles(reader,config)
         fixtures=tuple(r.fixture for r in results if r.status=="READY")
         for r in results:

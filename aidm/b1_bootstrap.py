@@ -79,6 +79,7 @@ class ReviewedB1Battle(BattleFixture):
     scenario_code: str
     revision: int
     approval_refs: tuple[str, str, str]
+    scenario_name: str = field(kw_only=True)
 
     def __post_init__(self) -> None:
         self._validate_snapshot()
@@ -98,8 +99,9 @@ class ReviewedB1Battle(BattleFixture):
 
     @property
     def label(self) -> str:
-        # No roster or hidden source text in the public selector.
-        return f"B1 {self.source_id} — reviewed stock test"
+        # This is a test selector, not a player-facing adventure description.
+        # The approved scenario's display name is already loaded from SQL.
+        return self.scenario_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,7 +320,7 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
             (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
-            hit_chart=hit_chart, melee_plan=plan, rules_snapshot=snapshot)
+            hit_chart=hit_chart, melee_plan=plan, rules_snapshot=snapshot, scenario_name=scenario.name)
     except (CatalogueError, ValueError):
         return B1Readiness(candidate.source_id, candidate.fixture_id,
                            ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))

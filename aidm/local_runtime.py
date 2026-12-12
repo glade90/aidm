@@ -75,11 +75,14 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
 def _compose_app(settings, logger, review, driver, identity):
     from aidm.web.app import create_chat_app
     fixtures = ()
-    authoritative = review is not None or settings.live_llm
-    if authoritative and review is None:
+    authoritative = review is not None
+    if getattr(settings, "mode", None) == "production" and not authoritative:
         raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
     if review is not None:
-        from aidm.b1_live import prepare_reviewed_battles
+        from aidm.b1_live import prepare_reviewed_battles, reviewed_reference_config
+        from aidm.b1_fixtures import read_candidates
+        if not settings.live_llm:
+            raise RuntimeBlocked("REVIEWED_FIXTURES_REQUIRE_LIVE_LLM")
         from aidm.catalogue import SqlServerReader
         from aidm.reader_probe import _connect_integrated
         # Explicit local integrated-auth connection only. Catalogue adapter
@@ -88,12 +91,15 @@ def _compose_app(settings, logger, review, driver, identity):
         if not server or not re.fullmatch(r"[A-Za-z0-9_-]+", server):
             raise RuntimeBlocked("LOCAL_SQL_SERVER_UNAVAILABLE")
         reader = SqlServerReader(lambda: _connect_integrated(server, driver))
-        config = json.loads(review.read_text(encoding="utf-8"))
-        if not isinstance(config, dict) or "combat_reference" not in config:
-            raise RuntimeBlocked("AUTHORITATIVE_COMBAT_REFERENCE_REQUIRED")
+        try:
+            config = reviewed_reference_config(json.loads(review.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            raise RuntimeBlocked("REVIEWED_FIXTURE_CONFIG_INVALID") from None
         _, results = prepare_reviewed_battles(reader, config)
         fixtures = tuple(r.fixture for r in results if r.status == "READY")
-        if len(fixtures) != 5:
+        expected = {c.fixture_id for c in read_candidates()}
+        if (len(fixtures) != len(expected)
+                or {f.fixture_id for f in fixtures if f is not None} != expected):
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
