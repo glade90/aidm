@@ -169,24 +169,51 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     # Canonical CI fetches history, and the baseline is an immutable ancestor.
     # The checked-out comparison code runs in both source packages, with
     # identical fixed transport responses. No network/model calls are made.
-    archive=tmp_path/"baseline.zip"
-    subprocess.run(["git","archive","--format=zip","-o",str(archive),BASE],
-                   cwd=ROOT,check=True,capture_output=True)
-    original=tmp_path/"original"
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(original)
+    def package(revision, name):
+        archive=tmp_path/(name+".zip")
+        subprocess.run(["git","archive","--format=zip","-o",str(archive),revision],
+                       cwd=ROOT,check=True,capture_output=True)
+        target=tmp_path/name
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(target)
+        return target
+    original=package(BASE,"original")
+    candidate=package("HEAD","candidate")
     script=ROOT/"scripts/capture_prompt_parity.py"
     def capture(source):
         env={**os.environ,"PYTHONHASHSEED":"0","AIDM_MODE":"test","AIDM_LIVE_LLM":"0"}
         p=subprocess.run([sys.executable,"-B",str(script),str(source)],cwd=source,
                          env=env,check=True,capture_output=True,text=True,encoding="utf-8")
         return json.loads(p.stdout)
-    before, after=capture(original),capture(ROOT)
+    before, after=capture(original),capture(candidate)
     assert set(before)==set(after) and len(before)==19
     # Full raw wire hashes (model, instructions, dynamic input, schema, store,
     # limits), request count/order and safe typed result must match.
     assert before==after
     assert sum(len(r["calls"]) for r in after.values())==26
+    # Compare the actual source package with the current loaded set; then
+    # prove a missing resource blocks the real legacy invocation before
+    # transport, rather than falling back to inline instructions.
+    packed=load_registry(candidate/"aidm/resources")
+    assert packed.resource_set==registry().resource_set
+    (candidate/"aidm/resources/tasks/dm/combat-conversation.md").unlink()
+    code = """
+from aidm.combat.live_policy import OpenAIResponsesPolicy
+from aidm.prompt_registry import PromptResourceError
+def forbidden(*args):
+    raise AssertionError("TRANSPORT_MUST_NOT_RUN")
+policy=OpenAIResponsesPolicy(api_key="offline",model="offline",transport=forbidden)
+try:
+    policy.propose(player_text="hold",actor_id="alho",allowed_targets=("orc-01",))
+except PromptResourceError:
+    print("MISSING_RESOURCE_BLOCKED")
+else:
+    raise AssertionError("Missing resource accepted")
+"""
+    p=subprocess.run([sys.executable,"-B","-c",code],cwd=candidate,
+                     env={**os.environ,"AIDM_MODE":"test","AIDM_LIVE_LLM":"0"},
+                     check=True,capture_output=True,text=True,encoding="utf-8")
+    assert "MISSING_RESOURCE_BLOCKED" in p.stdout
 
 
 def test_actual_provider_telemetry_identity(monkeypatch):
