@@ -39,7 +39,7 @@ def command(args, cwd, timeout, reason):
         return p.stdout.strip()
     except subprocess.CalledProcessError as exc:
         if reason.startswith("PREFLIGHT_FAILED"):
-            match = re.search(r"(?m)^BLOCKED (CONFIG_(?:OPENAI_API_KEY|CI|AIDM_[A-Z0-9_]+)|MISSING_LLM_MODEL|REVIEWED_FIXTURES_NOT_READY|LOCAL_SQL_SERVER_UNAVAILABLE|SOURCE_OR_VERSION_MISMATCH|ModuleNotFoundError|PermissionError|ProbeBlocked)\s*$", exc.stderr or "")
+            match = re.search(r"(?m)^BLOCKED (CONFIG_(?:OPENAI_API_KEY|CI|AIDM_[A-Z0-9_]+)|MISSING_LLM_MODEL|REVIEWED_FIXTURES_NOT_READY|REVIEWED_FIXTURES_REQUIRE_LIVE_LLM|REVIEWED_FIXTURE_CONFIG_INVALID|LOCAL_SQL_SERVER_UNAVAILABLE|SOURCE_OR_VERSION_MISMATCH|ModuleNotFoundError|PermissionError|ProbeBlocked)\s*$", exc.stderr or "")
             if match:
                 raise Blocked(match.group(1)) from None
         raise Blocked(reason) from None
@@ -149,8 +149,26 @@ def stage(repo, root, target):
             "runtime": str(runtime)}
 
 
+def reviewed_spec(spec, review, driver, *, required=False):
+    """Preserve the existing owner-reviewed configuration across releases."""
+    resolved = spec.get("review") or review
+    if required and not resolved:
+        raise Blocked("REVIEWED_FIXTURE_CONFIG_REQUIRED")
+    if not resolved:
+        return spec
+    path = Path(resolved).resolve()
+    try:
+        config = read_json(path)
+        if not isinstance(config, dict) or set(config["reviews"]) != {"S12", "S15", "S16", "S20", "S25"}:
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Blocked("REVIEWED_FIXTURE_CONFIG_INVALID") from None
+    return {**spec, "review": str(path),
+            "driver": spec.get("driver") or driver or "ODBC Driver 17 for SQL Server"}
+
+
 def runtime_args(spec, port, review=None, driver=None):
-    review = spec.get("review", review)
+    review = spec.get("review") or review
     driver = spec.get("driver", driver or "ODBC Driver 17 for SQL Server")
     args = [spec["python"], "-B", "-m", "aidm.local_runtime",
             "--expected-sha", spec["sha"], "--expected-version", spec["version"],
@@ -359,7 +377,9 @@ def main(argv=None):
                 if args.action == "deploy":
                     provenance(repo, target, fetch=True)
                     spec = stage(repo, root, target)
-                    spec.update(review=str(args.review.resolve()) if args.review else None, driver=args.driver)
+                    existing = (old.get("current") or {}).get("spec") or {}
+                    spec.update(review=str(args.review.resolve()) if args.review else existing.get("review"),
+                                driver=existing.get("driver") or args.driver)
                 elif args.action == "stop":
                     current = old.get("current")
                     if not current or current.get("port", args.port) != args.port:
@@ -378,6 +398,14 @@ def main(argv=None):
                         raise Blocked("NO_KNOWN_GOOD_BUILD")
                 if spec is not None:
                     current = old.get("current")
+                    prior = (current or {}).get("spec") or {}
+                    spec = reviewed_spec(spec, args.review or prior.get("review"),
+                                         prior.get("driver") or args.driver,
+                                         required=bool(prior.get("review") or args.review))
+                    if prior.get("review") and spec.get("review") != prior.get("review"):
+                        raise Blocked("REVIEWED_FIXTURE_CONFIG_CHANGED")
+                    if spec.get("review") and args.action == "rollback" and not (old.get("previous") or {}).get("review"):
+                        raise Blocked("PREVIOUS_REVIEWED_FIXTURE_CONFIG_UNVERIFIED")
                     if (args.action == "restart" or not (current
                             and current.get("port", args.port) == args.port
                             and current["spec"]["sha"] == spec["sha"]
