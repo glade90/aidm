@@ -150,7 +150,7 @@ def provider_receipt(response=None, error=None):
     if not isinstance(status, str) or status not in ("completed", "incomplete", "failed", "cancelled", "queued", "in_progress"):
         status = UNAVAILABLE
     created = data.get("created_at")
-    if type(created) not in (int, float) or not math.isfinite(created) or created < 0:
+    if type(created) not in (int, float) or created < 0 or created > 253402300799 or (type(created) is float and not math.isfinite(created)):
         created = UNAVAILABLE
     usage = data.get("usage")
     usage = usage if isinstance(usage, dict) else {}
@@ -192,7 +192,7 @@ class ProviderAudit:
         workflow = turn.get_workflow(self)
         task_name, path, symbol, agent, contract = _TASK.get()
         # Configured model IDs are host-owned; no provider text is used here.
-        safe_model = _id(model, r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}")
+        safe_model = _provider_model(model) if live else _id(model, r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}")
         task = TaskIdentity(task_name, "openai", safe_model, path, symbol,
                             contract=contract, agent=agent, attempt=turn.attempt)
         turn.attempt = 1
