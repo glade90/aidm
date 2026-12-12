@@ -66,7 +66,7 @@ def test_real_transport_header_seam_no_store_and_redaction(monkeypatch,logs,tmp_
     receipt=rows(logs,"llm.call")[0]
     d=receipt["telemetry"]
     assert receipt["source_sha"]=="a"*40 and receipt["correlation_id"]=="corr-1"
-    assert d["transport_mode"]=="LIVE_RESPONSES_HTTPS" # configured path, fake network in this test
+    assert d["transport_mode"]=="INJECTED_TRANSPORT" # patched HTTPS seam is not live proof
     assert d["provider_request_id"]=="req_fixture123" and d["provider_response_id"]=="resp_fixture123"
     assert d["provider_status"]=="completed" and d["http_status"]==200
     assert d["returned_model"]=="gpt-4.1-mini-2025-04-14"
