@@ -273,3 +273,37 @@ def test_authoritative_b1_admission_and_session_agent_share_one_snapshot():
     assert engine.provider.attack_target(engine._actors["alho"],9)[0]==10
     with pytest.raises(ValueError):
         CombatSessionService(require_authoritative_rules=True)
+
+
+def test_authoritative_engine_executes_changed_damage_and_corrected_hit_threshold():
+    from aidm.battle_registry import prepare_dice
+    from aidm.combat.dice import DiceRoller, FixedRollSource
+    from aidm.combat.engine import CombatEngine, CombatCommand, SurpriseResult, SurpriseKind
+    from aidm.combat.rules_reference import RuleProfile
+    from aidm.combat.state import EncounterDefinition
+    r=Reader()
+    for row in r.profile.rows:
+        if row["RuleId"]=="HR-002":
+            row["SelectedValueJson"]=json.dumps({"allowed":True,"attack_damage":"1d10"})
+    actors=roster()
+    base=canonical_three_vs_three().encounter
+    definition=replace(base,party=replace(base.party,side=replace(base.party.side,members=actors[:3])))
+    p=load(r,actors=definition.members)
+    profile=replace(PROFILE,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.0")
+    kit=prepare_dice(definition,profile,require_all_ac=True,hit_chart=p.hit_chart,rules_snapshot=p)
+    assert kit.damage["alho"].sides==10
+    r.closed=True
+    dice=FixedRollSource((6,1,13,9))
+    engine=CombatEngine(definition,surprise=SurpriseResult(SurpriseKind.NONE,definition.encounter_id,
+        "ENCOUNTER_AGENT","test-source",profile.profile_id),roller=DiceRoller(dice),
+        dice=kit,profile=profile,session_id="pequod-actual-engine",provider=p)
+    pending=engine.next_decision()
+    assert pending.actor_id=="alho"
+    result=engine.submit(CombatCommand("hit",engine.session_id,pending.actor_id,pending.version,
+                       pending.token,"ATTACK_MELEE","orc-01"))
+    # AC6 previously required 14; the owner-approved PM51 chart needs 13.
+    # A d10 face 9 would be illegal on the former d8.
+    assert result["hit"] and result["damage"]==9 and dice.cursor==4
+    receipt=next(e.details for e in engine.journal() if e.kind=="MELEE_RESOLVED")
+    assert receipt["needed_hit"]==13 and receipt["weapon_rule_ref"]==FLAIL_RULE
+    assert p.agent_weapon_context(actors[0],profile)[0]["damage"]=="1d10"
