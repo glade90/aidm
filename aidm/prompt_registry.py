@@ -28,6 +28,10 @@ _BIND_FIELDS = frozenset(("task_id","revision","prompt","persona","skills","repa
                           "composition","compatibility_fragments"))
 
 
+class ResourceInstruction(str):
+    """Marker for host-loaded text; byte-identical to the old plain string."""
+
+
 class PromptResourceError(ValueError):
     """Stable diagnostic only: never echo path, bytes, prompts or provider data."""
 
@@ -246,7 +250,7 @@ def registry():
 
 
 def instructions_for(task_id):
-    return registry().instructions(task_id)
+    return ResourceInstruction(registry().instructions(task_id))
 
 
 def fragment_for(task_id, name):
