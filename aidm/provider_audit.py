@@ -204,8 +204,12 @@ class ProviderAudit:
         task_name, path, symbol, agent, contract = _TASK.get()
         # Configured model IDs are host-owned; no provider text is used here.
         safe_model = _provider_model(model) if live else _id(model, r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}")
+        from aidm.prompt_registry import ResourceInstruction, registry
+        origin = {}
+        if isinstance(body["instructions"], ResourceInstruction):
+            origin = registry().telemetry(task_name, body["instructions"], contract)
         task = TaskIdentity(task_name, "openai", safe_model, path, symbol,
-                            contract=contract, agent=agent, attempt=turn.attempt)
+                            contract=contract, agent=agent, attempt=turn.attempt, **origin)
         turn.attempt = 1
         fields = {**turn.fields(), "task": task.task, "task_operation": _OPERATION.get(), "request_id": task.request_id,
                   "attempt": task.attempt}
