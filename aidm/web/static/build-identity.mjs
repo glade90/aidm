@@ -2,7 +2,7 @@
 export function formatBuildIdentity(status) {
   const b = status?.build;
   if (status?.ready !== true || !b ||
-      !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(b.version ?? "") ||
+      !/^(?:(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)|0\.3\.(?:[1-9]|1[0-2])\.[1-9]\d*)$/.test(b.version ?? "") ||
       !/^[a-f0-9]{40}$/i.test(b.source_sha ?? "") ||
       !["development", "release", "internal"].includes(b.build_type) ||
       typeof b.dirty !== "boolean") return "Version UNKNOWN";

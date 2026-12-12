@@ -22,7 +22,7 @@ from urllib.request import build_opener, ProxyHandler
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from aidm.versioning import parse_version
+from aidm.versioning import parse_version, is_internal_version
 
 
 class Blocked(RuntimeError):
@@ -75,7 +75,7 @@ def approval(path):
         ):
             raise ValueError()
         if kind == "internal":
-            if not re.fullmatch(r"0\.3\.(?:[1-9]|1[0-2])", version):
+            if not is_internal_version(version):
                 raise ValueError()
         elif kind == "formal":
             if version != "0.4.0" or value.get("owner_go") is not True:

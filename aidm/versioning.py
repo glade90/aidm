@@ -23,7 +23,10 @@ from uuid import uuid4
 
 UNKNOWN = "UNKNOWN"
 MANIFEST_NAME = "_build_manifest.json"
-_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+# Internal corrective releases may carry a positive fourth revision component.
+_INTERNAL_VERSION_PATTERN = r"0\.3\.(?:[1-9]|1[0-2])(?:\.[1-9][0-9]*)?"
+_INTERNAL_VERSION_RE = re.compile(_INTERNAL_VERSION_PATTERN)
+_VERSION_RE = re.compile(r"(?:(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|" + _INTERNAL_VERSION_PATTERN + r")\Z")
 _SHA_RE = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\Z")
 BuildType = Literal["development", "release"]
 
@@ -60,10 +63,15 @@ class BuildIdentity:
 
 
 def parse_version(value: str) -> str:
-    """Validate the exact MAJOR.MINOR.PATCH format, no leading v/zeros."""
+    """Validate MAJOR.MINOR.PATCH or an internal corrective revision."""
     if not isinstance(value, str) or _VERSION_RE.fullmatch(value) is None:
-        raise VersionError("Invalid VERSION: expected MAJOR.MINOR.PATCH")
+        raise VersionError("Invalid VERSION: expected MAJOR.MINOR.PATCH or internal corrective revision")
     return value
+
+
+def is_internal_version(value: str) -> bool:
+    """Recognise only approved internal checkpoint version forms."""
+    return isinstance(value, str) and _INTERNAL_VERSION_RE.fullmatch(value) is not None
 
 
 def read_version(root: Path) -> str:

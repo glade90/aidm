@@ -370,7 +370,7 @@ def test_fixed_aidm_prefix_reuses_single_app_and_contract():
         for prefix in ("/aidm", ""):
             result = client.post(prefix + "/api/turn", json={
                 "message": "I swing my sword at the orc.",
-                "session_id": "prefix-session", "correlation_id": "test-" + (prefix or "bare"),
+                "session_id": "prefix-session", "correlation_id": "test-" + (prefix.strip("/") or "bare"),
             })
             assert result.status_code == 200
             assert result.json()["status"] == "COMPLETED"

@@ -7,10 +7,11 @@ const status = (build = {}) => ({ready:true, build:{version:"0.3.1",source_sha:s
 test("build label uses runtime identity and classification", () => {
   assert.equal(formatBuildIdentity(status()), "v0.3.1 · aaaaaaa · development");
   assert.equal(formatBuildIdentity(status({version:"0.3.2",build_type:"internal"})), "v0.3.2 · aaaaaaa · internal");
+  assert.equal(formatBuildIdentity(status({version:"0.3.3.1",build_type:"internal"})), "v0.3.3.1 · aaaaaaa · internal");
   assert.match(formatBuildIdentity(status({dirty:true})), /dirty/);
 });
 test("unknown or unready build cannot look like a release", () => {
-  for (const value of [null, {}, { ...status(), ready:false }, status({source_sha:"UNKNOWN"}), status({version:"invalid"}), status({build_type:"UNKNOWN"}), status({dirty:null})]) {
+  for (const value of [null, {}, { ...status(), ready:false }, status({source_sha:"UNKNOWN"}), status({version:"invalid"}), status({version:"0.3.3.0"}), status({version:"0.4.0.1"}), status({build_type:"UNKNOWN"}), status({dirty:null})]) {
     assert.equal(formatBuildIdentity(value), "Version UNKNOWN");
   }
 });

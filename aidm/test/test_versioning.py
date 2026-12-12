@@ -44,12 +44,12 @@ def checkout(tmp_path: Path) -> tuple[Path, str]:
     return root, _git(root, "rev-parse", "HEAD")
 
 
-@pytest.mark.parametrize("version", ["0.1.0", "1.2.34", "10.0.100"])
+@pytest.mark.parametrize("version", ["0.1.0", "1.2.34", "10.0.100", "0.3.3.1", "0.3.12.2"])
 def test_exact_semver(version: str) -> None:
     assert parse_version(version) == version
 
 
-@pytest.mark.parametrize("bad", ["", "v0.1.0", "01.2.3", "1.02.3", "1.2.3-alpha", "1.2", "1.2.3\n", "sensitive-content"])
+@pytest.mark.parametrize("bad", ["", "v0.1.0", "01.2.3", "1.02.3", "1.2.3-alpha", "0.3.3.0", "0.3.3.01", "0.3.13.1", "0.4.0.1", "1.2.3.4", "1.2", "1.2.3\n", "sensitive-content"])
 def test_invalid_version_does_not_echo_value(bad: str) -> None:
     with pytest.raises(VersionError) as failure:
         parse_version(bad)
