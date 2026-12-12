@@ -126,7 +126,11 @@ def create_chat_app(
                 model = configured.llm_model
                 if not secret or not model:
                     raise ValueError("Live model requires explicitly configured key and model")
-                existing_policy = OpenAIResponsesPolicy(api_key=secret, model=model)
+                options = {}
+                if configured.trace_next_turn:
+                    directory = getattr(logger, 'directory', None)
+                    options['trace_directory'] = (Path(directory) if directory else Path('.')) / 'logs' / 'provider-traces'
+                existing_policy = OpenAIResponsesPolicy(api_key=secret, model=model, **options)
                 if fixture_modifier_policy is None and any(f.melee_plan is not None for f in battle_fixtures):
                     fixture_modifier_policy = ModelModifierAgent.from_live_policy(
                         existing_policy, max_attempts=configured.modifier_max_attempts)
