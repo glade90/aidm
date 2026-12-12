@@ -152,3 +152,63 @@ canonical event replay, production retention/security integration,
 real provider billing extraction or player-safe exports. Follow-up
 integration should use the same existing task bindings and logger
 without changing prompt behavior.
+
+
+## DES-035.4 — real Responses API audit receipts
+
+The existing ResponsesBraiderRuntime and OpenAIResponsesPolicy now use
+DES-035.2 WorkflowTelemetry, without any second provider request or change to
+the submitted prompt/JSON, store:false, validation rules, retry limits or
+combat authority. Braider remains project-neutral. The provider bridge is
+AIDM-owned, synchronous, and lazily scoped to the existing combat turn.
+Each attempted HTTPS request produces one server-only llm.call receipt
+with exact build identity (from the existing logger), correlation, parent
+turn request ID, encounter/round when known, local request ID, attempt,
+host-owned task/source/contract, actual instruction SHA256 and character
+length. Provider-returned request header x-request-id, response ID, returned
+model, status, created_at, HTTP status and reported input/output/total usage
+are retained when available. Provider elapsed milliseconds measure the actual
+transport; wrapper elapsed also includes existing response extraction.
+Cost remains UNAVAILABLE unless independently reported. The receipt distinguishes
+LIVE_RESPONSES_HTTPS (configured unpatched HTTPS path) from INJECTED_TRANSPORT;
+neither a mock test nor a transport label alone proves a paid provider call.
+A transport error, incomplete response and domain rejection are distinct.
+The existing domain validators emit llm.domain_validation keyed to the same
+local request ID, without exception messages or private rule/model text.
+Retries have their own receipts; no automatic retry added. VIEW_LOG and
+already accepted action replay execute no provider call and produce no receipt
+or trace. One workflow summary aggregates reported usage, including failed
+validation attempts. Missing fields remain UNAVAILABLE (build UNKNOWN per
+DES-030.1). Diagnostic sink failures are reported in sanitized stderr and
+must not turn completed provider/committed operations into retries; incomplete
+diagnostics are not evidence of absence.
+
+### Owner release smoke (PEQUOD)
+
+After ALEK's approved release is deployed, use the managed runtime's existing
+private logs directory. The exact active runtime path is in
+%LOCALAPPDATA%/AIDM/current.json current.spec.runtime. Normal logs:
+logs/technical.log and logs/technical.jsonl (rotating, no player HTTP route).
+For one **explicitly authorized** paid battle test, set process/user
+AIDM_TRACE_NEXT_TURN=1 before starting the approved AIDM service in live mode.
+Use the existing environment mechanism, not a key in source or chat.
+The first provider-bearing combat turn in that process consumes the one-shot
+switch; START without provider activity, VIEW_LOG and replay do not consume it.
+Finish/save current work before restarting. Ensure runtime directory and logs
+have restrictive owner ACLs (Windows) or private permissions (POSIX).
+The restricted JSONL file is under logs/provider-traces; it contains metadata
+and allowlisted fields only, never raw prompts, private context, full output,
+credentials or provider error bodies. Clear the environment switch after
+the smoke so future process starts do not re-arm it.
+
+Play one reviewed B1 round. Inspect the local technical JSONL receipt(s) and
+the trace file for the same correlation: expected LIVE_RESPONSES_HTTPS,
+completed, returned model, request/response ID, usage, UTC, elapsed, source
+SHA and instruction hash; domain validation/retry and ordered events where
+applicable. Compare available provider-side request ID/usage evidence if
+the provider dashboard permits it. No invented individual billing match.
+Opening the existing combat log must not add llm.call receipts. Record
+actual source/receipt IDs and limitations in ALEK acceptance (not raw payloads).
+This is diagnostic evidence, not a deterministic state replay, production
+retention system or new tool execution path. No changes to architecture:
+same Braider, Responses API, shared logger and DES-035.2 trace boundary.
