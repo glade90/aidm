@@ -37,6 +37,7 @@ def test_exact_build(monkeypatch):
 def test_logger_uses_runtime_directory(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(runtime, "configure_logging", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(runtime.RuntimeFileLogger, "verify_receipt_sinks", staticmethod(lambda *paths: None))
     runtime.RuntimeFileLogger(tmp_path).start(SimpleNamespace(log_level="INFO"))
     assert calls == [{"path": tmp_path/"logs"/"technical.log", "json_path": tmp_path/"logs"/"technical.jsonl", "level": "INFO"}]
 
@@ -48,7 +49,8 @@ def test_offline_preflight_and_secret_redaction(monkeypatch, tmp_path, capsys):
     args = ["--expected-sha", SHA, "--expected-version", VERSION,
             "--runtime-dir", str(tmp_path), "--preflight"]
     assert runtime.main(args) == 0
-    assert (tmp_path/"logs"/"technical.log").is_file()
+    assert "runtime.audit_ready" in (tmp_path/"logs"/"technical.log").read_text(encoding="utf-8")
+    assert "runtime.audit_ready" in (tmp_path/"logs"/"technical.jsonl").read_text(encoding="utf-8")
     monkeypatch.setenv("AIDM_LIVE_LLM", "1")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert runtime.main(args) == 2
@@ -119,3 +121,13 @@ def test_internal_corrective_preflight(monkeypatch, tmp_path, capsys):
     assert runtime.main(["--expected-sha", SHA, "--expected-version", "0.3.3.1",
                          "--runtime-dir", str(tmp_path), "--internal-checkpoint", "--preflight"]) == 0
     assert "PREFLIGHT PASS" in capsys.readouterr().out
+
+
+def test_preflight_blocks_if_receipt_sink_silently_drops_write(monkeypatch,tmp_path,capsys):
+    monkeypatch.setattr(runtime,"get_build_identity",lambda: identity())
+    monkeypatch.setenv("AIDM_MODE","test")
+    monkeypatch.setenv("AIDM_LIVE_LLM","0")
+    monkeypatch.setattr(runtime.log,"event",lambda *a,**kw: None)
+    assert runtime.main(["--expected-sha",SHA,"--expected-version",VERSION,
+                         "--runtime-dir",str(tmp_path),"--preflight"])==2
+    assert "TECHNICAL_AUDIT_SINK_UNAVAILABLE" in capsys.readouterr().err
