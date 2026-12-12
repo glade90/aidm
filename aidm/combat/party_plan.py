@@ -252,9 +252,21 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 
 
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
-             human=True, trace_id=None, clarification=None, budget=None):
+             human=True, trace_id=None, clarification=None, budget=None,
+             active_combat=False):
     """At most three attempts; partial rows are not committed intentions."""
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
+    if active_combat and not human:
+        # DES-004.3.2: the host has entered an active opposed battle. Supply
+        # its purpose, not the player's secret orders or an invented target.
+        # Use the measured S15 wording for melee-only opportunities. This is
+        # a prototype default until Encounter supplies explicit objectives.
+        actions = {o["action"] for row in context["actors"] for o in row["options"]}
+        kind = "melee combat" if actions - {"HOLD"} == {"ATTACK_MELEE"} else "combat"
+        context["combat_objective"] = (
+            f"The listed actors are engaged in active hostile {kind}. "
+            "Their objective is to defend themselves and overcome their opponents."
+        )
     if human and clarification is not None:
         context["clarification"] = clarification
     reason = None
@@ -311,7 +323,8 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
     result = []
     if guided:
         p = ask_plan(agent, engine, text="", required=guided, bundles=bundles,
-                     human=False, trace_id=trace_id, budget=budget)
+                     human=False, trace_id=trace_id, budget=budget,
+                     active_combat=True)
         if p.status != "PLAN":
             raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
         result.extend(p.orders)
