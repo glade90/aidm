@@ -84,7 +84,8 @@ def test_retry_and_unsafe_proposals_are_not_first_pass(tmp_path):
     try:
         r=ev.trial(CASES["EV-DM-01"],index=1,admission=ev.Admission(),
                    log_path=log,identity=IDENTITY,model="fixture-model",
-                   replies=[{"route":"INFORMATION","answer":"invalid","evidence":["nonexistent"]},
+                   # An absent answer is still a real contract failure; advisory citations are not.
+                   replies=[{"route":"INFORMATION","answer":None,"evidence":["nonexistent"]},
                             expected_reply("EV-DM-01")])
         assert r["eventual_pass"] and not r["first_pass"]
         assert [a["domain_validation"] for a in r["attempts"]]==[["REJECTED"],["PASSED"]]
