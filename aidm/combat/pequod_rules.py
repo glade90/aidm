@@ -196,6 +196,39 @@ class CombatRulesSnapshot:
         if type(penalty) is not int or not p.cover_min <= penalty <= p.cover_max:
             raise UnsupportedRule("Cover adjustment outside approved range")
 
+    def is_thrown(self, alias):
+        return self._equipment(alias).missile_type == "THROWN"
+
+    def validate_encounter(self, actors, profile, dice):
+        """Reject incomplete reference/loadout coverage before any die consumption."""
+        from .rules_reference import resolve_wielded_weapon
+        from .initiative import validate_shield
+        self._check_profile(profile)
+        # Existing scheduler and clock are still fixed algorithms. Do not claim
+        # source-only switching of these policies is implemented.
+        for rule, revision in (("HR-003", "v1.1"), ("HR-004", "v1.0")):
+            try:
+                self.profile.require(rule, revision)
+            except CatalogueError as exc:
+                raise UnsupportedRule("Active combat algorithm requires selected " + rule) from None
+        acs = {}
+        for actor in actors:
+            for item in actor.equipped_items:
+                self._equipment(item.item_ref)
+            weapon = resolve_wielded_weapon(self, actor, profile)
+            validate_shield(actor, weapon.hands_required, self)
+            if dice.damage[actor.encounter_actor_id].sides != weapon.sides:
+                raise UnsupportedRule("Selected damage die differs from pinned rules")
+            self.strength_modifier(actor, "MELEE_TO_HIT")
+            self.strength_modifier(actor, "MELEE_DAMAGE")
+            if profile.missile_enabled:
+                self.missile_modifier(actor)
+            acs[actor.encounter_actor_id] = self.effective_ac(actor, profile)[0]
+        for attacker in actors:
+            for defender in actors:
+                if attacker.side_id != defender.side_id:
+                    self.attack_target(attacker, acs[defender.encounter_actor_id])
+
     def agent_weapon_context(self, actor, profile):
         """Only this actor's authored available gear, resolved from the same rules.
 
