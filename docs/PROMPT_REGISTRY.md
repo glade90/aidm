@@ -5,7 +5,7 @@ Approved design: DES-042.2 v1.4, OneNote §4a. Frozen integrated source:
 baseline run `271e1849649d4dfb81699fb7a1089129` remains in PEQUOD; this change
 does not change its quality disposition or execute another paid evaluation.
 
-## Runtime contract
+## Runtime contract (owner-directed decomposition, v1.1.0)
 
 `aidm/resources/manifest.json` indexes one exact resource set (stable ID,
 revision, path, SHA-256, ownership, allowed tasks, role and dependencies).
@@ -16,16 +16,27 @@ descriptive host operations. CB-07/08 also bind the four compatibility
 instruction fragments used in the legacy request payload. Host operations
 and context are not executable from JSON.
 
-This release is **COMPATIBILITY_EXACT**. The persona and skill resources
-record the accepted logical mappings; their text is inactive reference
-material, not composed into outgoing instructions. The full future persona
-wording remains in accepted OneNote design. No persona voice, skill splitting,
-prompt correction, model change or narrowed shared context is activated.
-The mixed round-agent and plan instructions are retained byte-identically
-for each logical task, with matching hashes; a divergence fails validation
-rather than silently selecting another prompt. The provider task map is
-the existing code-owned association of invocation operations with task IDs
-and response contracts. No new semantic router.
+This release is **DECOMPOSED_EXACT**. The two persona Markdown files and
+five SKILL.md files now hold the original role and procedural passages,
+organised as named, exact-byte variants. Each task Markdown contains the
+remaining task-specific content and explicit `[[AIDM:PERSONA]]` or
+`[[AIDM:SK-01]]`-style slots. Its adjacent binding alone selects the
+variants within its authorised persona and skill families. The registry
+validates and replaces the fixed slots in their original positions once
+when loading the immutable resource set. The actual host selects the
+specific binding at each planning, round-specialist and legacy-repair
+invocation. No user text, context, template expressions, dynamic dispatch
+or arbitrary paths are used in composition.
+
+Role and skill passages are shared when the original wording is identical;
+different wording stays in separate named variants rather than rewritten
+into a generic instruction. The mixed round-agent and plan branches
+remain present in the rendered instructions to preserve exact parity.
+CB-09 has no standalone persona passage in the original, and CB-04
+has no separately mapped skill. The approved revised 1988 DM voice remains
+inactive. Generalising variants, removing unrelated branches, changing
+instruction order or adopting new persona/skill wording would be a
+separate semantic change. No quality fixes or context changes here.
 
 | ID | Existing invocation | Binding |
 |---|---|---|
@@ -62,9 +73,11 @@ Responses adapter sends precisely the original serialized request.
 Resource-sourced string values carry a host marker; audit resolves the
 existing fixed task ID, checks exact selected instruction and response
 contract before provider transport, and attaches resource-set, binding,
-task-prompt and applicable legacy fragment identities to TaskIdentity.
-Inactive persona and skill identities are not falsely reported as
-composed. Existing rendered-instruction SHA, counts, receipt, validation,
+task-template, active persona/skill-family and exact selected variant/legacy
+fragment identities to TaskIdentity. The task-template hash is distinct from
+the rendered-instruction SHA. CB-08 includes the dynamic SK-05 legacy
+repair fragment located alongside that skill; CB-07 does not include it.
+Existing rendered-instruction SHA, counts, receipt, validation,
 retry and restricted trace remain; no new provider calls or prompt bodies
 in ordinary telemetry. Generic direct diagnostic calls keep LEGACY_INLINE.
 
@@ -85,8 +98,9 @@ fixed injected responses. The test compares complete wire SHA-256,
 instructions/input/schema hashes, request counts/order and safe typed
 outcomes for all production tasks and retry variants, including the
 DES-015.5.2 stat query and follow-up. Resource integrity/missing data,
-packaged zip reading and actual provider audit identity tests are also
-included. No live calls: this is byte parity and deterministic contract
+unknown/unauthorised component and malformed variant rejection, packaged
+zip reading, actual host task selection and provider audit identity tests
+are also included. No live calls: this is byte parity and deterministic contract
 evidence, not evidence of improved semantic behavior. The live baseline's
 failures remain for ALEK/BON separate disposition. No release promotion
 until appropriate quality acceptance; technical handback to ALEK.
