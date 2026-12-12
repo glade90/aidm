@@ -14,3 +14,48 @@ PM59 ranges and range modifiers match current four missile weapon ranges; crossb
 ## Implementation/acceptance gates
 Single EquipmentDefinition.AttackDamage; no EquipmentAttackProfile. Explicit versioned data/alias/class use and typed ability/attack chart/parameters only as needed. Retain narrative Weapons and versioned ClassLevel and existing monster chart, reuse DES-003.1. No new inventory tables. Bounded trusted bootstrap read-only access, immutable roster-scoped rules shared with engine and Combat Agent, no implicit synthetic default or runtime SQL. Preserve original baseline first, then separately test approved behavior deltas. No hardcoded production authoritative reference values. No direct main changes.
 DES-030.6 is currently COSTA In Progress. ALEK coordination and restored five-battle baseline required before live activation; reconcile concurrent changes and rerun source-matched regression. Prior backup/restore waiver is story-specific, not inherited. Reviewed migration, backup/restore proof or new explicit owner waiver, isolated create/rerun/constraints/readback, separate live authorization. Technical acceptance via ALEK, child functional BON UAT. No test or delivery PASS claimed.
+
+
+## PLAN-029 handback — 12 Dec 2026
+The earlier preflight/WIP status above is historical and superseded by this receipt.
+Owner approved both child rule corrections. Actual PEQUOD preflight 22 tables;
+copy-only backup, verified restore to DnD_00164_Test, both migrations and rerun
+passed 16:05:01 UTC, 27 test tables, no live DDL. Initial filtered-index SET
+failure corrected explicitly. Actual read-only repository loaded all five
+reviewed scenarios with no blockers. Integrated head 453e73cf67911a7367422d60531581c2bd4d0844
+CI 48995048729 PASS, 1790 JUnit outcomes, 90.54% coverage, 29 browser tests.
+Main 3d80d88c7b866c3b25082dc37306b633db34cd4f (COSTA telemetry) merged
+without changing any accepted telemetry file. Latest candidate CI must pass.
+
+Functional handback to BON:
+* .4.1 PM50–51: plate plus ordinary shield base AC2, test DEX 3/11/16/18,
+  expected AC5/2/0/-1, final explicit AC2 unchanged, missing DEX rejects.
+  Same effective AC used before melee and missile threshold lookup.
+* .4.2 PM51: PC AC9/6/3/0/-1 needs 10/13/16/19/20; original prototype
+  11/14/17/20/unsupported; monster chart unchanged, STR and DEX operations
+  retained. Exact fixed-dice engine test uses corrected threshold and altered
+  flail overlay d10; no unrelated natural-roll change.
+* Existing canonical regression and actual isolated readback are developer
+  evidence; BON must independently review/accept or owner disposition.
+  No independent acceptance inferred.
+
+Operator procedure (only after ALEK approves exact source and owner authorizes):
+from the clean candidate worktree, run
+`python scripts/verify_combat_rules.py --database DnD_00164_Test` then
+`sqlcmd -S PEQUOD -E -d DnD -I -b -W -w 300 -v ApprovedTarget=DnD -i Database/tables/queries/Apply_CombatRules_Live.sql`
+then `python scripts/verify_combat_rules.py --database DnD`, using && to
+stop on failure. Live SQL takes a fresh COPY_ONLY CHECKSUM backup and VERIFYONLY,
+applies both reviewed migrations and reruns within one outer transaction,
+checks expected schema, and commits only on successful verification. The
+previous restored backup provides actual restore evidence. The new wrapper
+itself has not yet been executed on PEQUOD. On SQL failure do not deploy;
+open transaction rolls back on connection exit. If post-commit readback
+fails keep the old app active and report to ALEK; no automatic restore over
+live data. Any rollback of additive tables or full restore requires review
+and explicit approval. No credentials, grants or existing records changed.
+
+Original owner B1 review remains at existing path, unchanged bytes; candidate
+pins mechanical reference versions in memory. Review-mode admits five exact
+named B1 fixtures; intentional nonproduction synthetic mode retained separately.
+Legacy synthetic options excluded from reviewed mode: ALEK explicitly
+disposition continuity before release. No live changes or merge claimed.
