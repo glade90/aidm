@@ -465,9 +465,9 @@ class CombatEngine:
             return dict(self._ammo)
 
     def _thrown_item_exhausted(self, actor_id, weapon_ref):
-        equipment = getattr(self.provider, "equipment", None)
-        if equipment is not None:
-            thrown = equipment.definition(weapon_ref).missile_type == "THROWN"
+        check = getattr(self.provider, "is_thrown", None)
+        if callable(check):
+            thrown = check(weapon_ref)
         else:
             thrown = weapon_ref == "dagger"  # legacy synthetic harness
         return thrown and self._ammo.get((actor_id, weapon_ref), 1) <= 0
