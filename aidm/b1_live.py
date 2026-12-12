@@ -43,19 +43,20 @@ def _source_text(source):
             "save_as":source.save_as, "guidance":source.special_attacks_features}
 
 
-def _profile_and_party(data, chart):
+def _profile_and_party(data, chart, rules_snapshot_factory=None, profile_id=None):
     _exact(data, "review_ref house_rule_overlays actors")
     ref = _receipt(data["review_ref"])
     if not isinstance(data["house_rule_overlays"], list) or any(
             x != FLAIL_RULE for x in data["house_rule_overlays"]):
         raise NotPlayable("Unsupported reviewed overlay")
     profile = RuleProfile(house_rule_overlays=tuple(data["house_rule_overlays"]),
-                          morale_enabled=True, fixture_loadout_confirmed=True)
+                          morale_enabled=True, fixture_loadout_confirmed=True,
+                          **({'profile_id': profile_id} if profile_id is not None else {}))
     base = canonical_three_vs_three().encounter
     actors = data["actors"]
     if not isinstance(actors, dict) or set(actors) != {a.encounter_actor_id for a in base.party.members}:
         raise NotPlayable("Explicit party review required for every member")
-    provider = PrototypeReferenceProvider(chart)
+    provider = PrototypeReferenceProvider(chart) if rules_snapshot_factory is None else None
     party, roles, bundles = [], [], []
     for original in base.party.members:
         ident = original.encounter_actor_id
@@ -71,7 +72,11 @@ def _profile_and_party(data, chart):
         # Owner review covers these and the entire chosen equipment list.
         updated = replace(original, equipped_items=tuple(items), armor_class_source=None,
                           attack_profiles=(items[0].item_ref,),)
-        if any(i.item_ref not in ("plate","ordinary-shield","plus-one-shield") for i in items[1:]):
+        if rules_snapshot_factory is not None:
+            provider = rules_snapshot_factory((updated,))
+            if any(provider.equipment.definition(i.item_ref).category not in ("ARMOUR", "SHIELD") for i in items[1:]):
+                raise NotPlayable("Unsupported party armour/equipment")
+        elif any(i.item_ref not in ("plate","ordinary-shield","plus-one-shield") for i in items[1:]):
             raise NotPlayable("Unsupported party armour/equipment")
         ac, _ = provider.effective_ac(updated, profile)
         if (type(actor["expected_ac"]) is not int or ac != actor["expected_ac"]
@@ -142,9 +147,23 @@ def prepare_reviewed_battles(reader, config):
     A bad/missing individual review blocks only its entry; an invalid common
     chart or party blocks all. SQL is consumed only here, not by the app.
     """
-    _exact(config,"chart_version party reviews")
+    if not isinstance(config, dict):
+        raise NotPlayable("Explicit review configuration required")
+    authority = "combat_reference" in config
+    _exact(config, "chart_version party reviews" + (" combat_reference" if authority else ""))
     chart=load_monster_hit_chart(reader,record_date=config["chart_version"])
-    party,profile,roles,bundles=_profile_and_party(config["party"],chart)
+    factory, profile_id = None, None
+    if authority:
+        from aidm.combat.pequod_rules import load_combat_rules_snapshot
+        version = config["combat_reference"]
+        _exact(version, "record_date class_level_record_date profile_code profile_revision")
+        profile_id = "MentzerBECMI:" + _receipt(version["profile_code"]) + ":" + _receipt(version["profile_revision"])
+        def factory(actors):
+            return load_combat_rules_snapshot(reader,
+                record_date=version["record_date"], class_level_record_date=version["class_level_record_date"],
+                profile_code=version["profile_code"], profile_revision=version["profile_revision"],
+                chart_record_date=config["chart_version"], actors=actors)
+    party,profile,roles,bundles=_profile_and_party(config["party"],chart,factory,profile_id)
     candidates=read_candidates()
     supplied=config["reviews"]
     if not isinstance(supplied,dict) or set(supplied)-{c.source_id for c in candidates}:
@@ -160,7 +179,8 @@ def prepare_reviewed_battles(reader, config):
                 party,profile,roles,bundles,catalogue)
         except (CatalogueError,ValueError,TypeError,KeyError):
             invalid.add(candidate.source_id)
-    results=review_first_five(MonsterTestScenarios(reader),catalogue,reviews=reviews,hit_chart=chart)
+    results=review_first_five(MonsterTestScenarios(reader),catalogue,reviews=reviews,hit_chart=chart,
+                              rules_snapshot_factory=factory)
     return chart,tuple(replace(r,blockers=("PRIVATE_REVIEW_INVALID",*r.blockers),fixture=None)
                        if r.source_id in invalid else r for r in results)
 
@@ -254,6 +274,8 @@ def main(argv=None):
         if args.review is None:
             raise NotPlayable("Private reviewed JSON required")
         config=json.loads(args.review.read_text(encoding="utf-8"))
+        if args.mode == "serve" and "combat_reference" not in config:
+            raise NotPlayable("Authoritative combat reference configuration required for serving")
         chart,results=prepare_reviewed_battles(reader,config)
         fixtures=tuple(r.fixture for r in results if r.status=="READY")
         for r in results:
@@ -269,7 +291,7 @@ def main(argv=None):
         settings=load_config(required_secrets=("OPENAI_API_KEY",))
         if not settings.live_llm:
             raise NotPlayable("Explicit live model required for owner demonstration")
-        app=create_chat_app(settings=settings,battle_fixtures=fixtures)
+        app=create_chat_app(settings=settings,battle_fixtures=fixtures,require_authoritative_rules=True)
         uvicorn.run(app,host="127.0.0.1",port=args.port)
         return 0
     except Exception as exc:
