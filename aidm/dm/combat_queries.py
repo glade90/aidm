@@ -133,7 +133,7 @@ def _render_statistic(fact):
 
 
 def validate_decision(raw: str, facts: dict):
-    """Validate a single typed proposal against the authorised fact keys."""
+    """Validate routing/shape; conversational evidence is advisory, not authority."""
     if not isinstance(raw, str) or len(raw) > 6000:
         raise DecisionError("RESPONSE_SIZE")
     try:
@@ -149,23 +149,21 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_ANSWER")
     if not isinstance(refs, list) or len(refs) > 64 or any(not isinstance(x, str) for x in refs):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
-    if any(x not in facts for x in refs):
-        raise DecisionError("UNKNOWN_EVIDENCE_KEY")
-    # Repeated valid references carry no additional authority; normalise.
-    refs = tuple(dict.fromkeys(refs))
     answer = (answer or "").strip()
-    stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
     if route == "ACTION":
         if answer or refs:
             raise DecisionError("ACTION_HAS_ANSWER_OR_EVIDENCE")
-    elif route == "INFORMATION" and stat_refs:
+        return ConversationDecision(route)
+    # Unknown advisory citations neither block a conversational answer nor
+    # authorise new facts. Keep only exact public references in host state/logs.
+    refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))
+    stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
+    if route == "INFORMATION" and stat_refs:
         # Selection is semantic; the host owns all numerical rendering.
         # Deliberately discard even plausible model prose on this path.
         answer = " ".join(_render_statistic(facts[ref]) for ref in stat_refs)
     elif not answer:
         raise DecisionError("ANSWER_REQUIRED")
-    elif route == "INFORMATION" and not refs:
-        raise DecisionError("INFORMATION_REQUIRES_EVIDENCE")
     return ConversationDecision(route, answer, refs)
 
 

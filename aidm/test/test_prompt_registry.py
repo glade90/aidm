@@ -16,6 +16,9 @@ from aidm.telemetry import UNAVAILABLE
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
+# Preserve the original exact parity proof and explicitly pin the new DM text.
+PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
+DM_CONVERSATION_HASH = "f2677d4d94cd62caccea5860d5f382d2596f175da246b157496dca1ff50a56af"
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -26,6 +29,9 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
     for task, expected in oracle["instruction_sha256"].items():
         b = r.require_task(task)
         text = instructions_for(task)
+        if task == "DM-01":
+            assert b.revision == "1.2.0" and b.prompt.revision == "1.2.0"
+            expected = DM_CONVERSATION_HASH
         assert sha256(text.encode("utf-8")).hexdigest() == expected
         assert text == b.rendered and b.resource.kind == "binding"
         assert text != b.prompt.text and "[[AIDM:" in b.prompt.text
@@ -216,11 +222,23 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
         p=subprocess.run([sys.executable,"-B",str(script),str(source)],cwd=source,
                          env=env,check=True,capture_output=True,text=True,encoding="utf-8")
         return json.loads(p.stdout)
-    before, after=capture(original),capture(candidate)
+    historical=package(PRE_CONVERSATION_FIX,"pre-conversation-fix")
+    before, prior, after=capture(original),capture(historical),capture(candidate)
+    assert before == prior  # DES-042.3 historical exact wire parity unchanged.
     assert set(before)==set(after) and len(before)==19
-    # Full raw wire hashes (model, instructions, dynamic input, schema, store,
-    # limits), request count/order and safe typed result must match.
-    assert before==after
+    changed = {"EV-DM-01", "EV-DM-02", "EV-DM-01-repair", "DM-01-stats"}
+    for name in before:
+        if name not in changed:
+            assert before[name] == after[name]
+            continue
+        old, new = before[name], after[name]
+        assert old["outcome"] == new["outcome"]
+        assert len(old["calls"]) == len(new["calls"])
+        for a, b in zip(old["calls"], new["calls"]):
+            assert a["wire_sha256"] != b["wire_sha256"]
+            assert b["instructions_sha256"] == DM_CONVERSATION_HASH
+            assert {k:v for k,v in a.items() if k not in ("wire_sha256","instructions_sha256")} == {
+                k:v for k,v in b.items() if k not in ("wire_sha256","instructions_sha256")}
     assert sum(len(r["calls"]) for r in after.values())==26
     # Compare the actual source package with the current loaded set; then
     # prove a missing resource blocks the real legacy invocation before

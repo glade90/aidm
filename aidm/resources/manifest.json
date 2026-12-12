@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.1.0",
+  "revision": "1.2.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -214,40 +214,40 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "90daad65d3b91b29bd5a768b3e975c2ab6857b20d3fae43bd05567fca39a63d3",
+      "sha256": "0dbc2d5de275885d74bc3c76cc7f15d60e6236eedbc762f5f6982dbb2e2ab7ec",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-004.3.3 owner-directed read-only conversation and private monster boundary",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner directive 12 Dec 2026 / DES-004.3.3 candidate"
     },
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "e982c0d36b0574ce4201036c58375b7b6edd7aa9542a5aa03ecd48e61f01d919",
+      "sha256": "3401af4e2e9891e1b578f17a59b2653d30e8326c7118594200132dd94b59fb5a",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-004.3.3 owner-directed read-only conversation and private monster boundary",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.1.0",
+        "TASK-DM-01@1.2.0",
         "PER-01@1.1.0",
         "SK-03@1.1.0",
         "SK-04@1.1.0",
         "SK-05@1.1.0"
       ],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner directive 12 Dec 2026 / DES-004.3.3 candidate"
     },
     {
       "id": "TASK-CB-01",

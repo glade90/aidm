@@ -120,7 +120,8 @@ def test_authoritative_projection_uses_override_final_and_unknown():
     assert "stat:foe:ac" not in facts and "stat:foe:dex" not in facts
     assert validate_decision(json.dumps(reply("INFORMATION","wrong",("stat:pc:ac",))),facts).answer == (
         "PC: AC = 4. This is the recorded final AC; no additional adjustments are applied.")
-    with pytest.raises(DecisionError):
-        validate_decision(json.dumps(reply("INFORMATION","unknown",("stat:foe:ac",))),facts)
+    unavailable = validate_decision(json.dumps(reply("INFORMATION",
+        "Opponent AC is not known.", ("stat:foe:ac",))), facts)
+    assert unavailable.answer == "Opponent AC is not known." and unavailable.evidence == ()
     with pytest.raises(DecisionError):
         validate_decision(json.dumps(reply("ACTION",None,("stat:pc:ac",))),facts)

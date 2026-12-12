@@ -113,9 +113,8 @@ def test_context_followup_and_reset_isolation():
 
 
 @pytest.mark.parametrize("proposals", [
-    [reply("INFORMATION","Bogus",("private:orc",))]*3,
     [reply("ACTION","Attack",())]*3,
-    [reply("INFORMATION","Missing evidence",())]*3,
+    [reply("INFORMATION",None,())]*3,
     [RuntimeError("do not leak credential")]*3,
     ['{"route":"ACTION","route":"INFORMATION","answer":"","evidence":[]}']*3,
 ])
@@ -133,7 +132,7 @@ def test_invalid_model_never_falls_into_action_and_has_three_attempt_limit(propo
 
 
 def test_repair_feedback_and_mixed_question_never_executes():
-    t = Transport([reply("INFORMATION","unsupported",("wrong",)),
+    t = Transport([reply("INFORMATION",None,("wrong",)),
         reply("CLARIFY","Are you asking about the foe or ordering an attack?")])
     app, service, sources = make_app(conversation_agent=t.agent())
     with TestClient(app) as client:
@@ -142,7 +141,7 @@ def test_repair_feedback_and_mixed_question_never_executes():
         result = act(client, v, "is that enemy alive attack it", action_id="mixed")
         assert "ordering an attack?" in result["message"]
         assert len(t.calls) == 2 and snapshot(service, sources[0]) == before
-        assert inputs(t)[1]["request"]["repair_reason"] == "UNKNOWN_EVIDENCE_KEY"
+        assert inputs(t)[1]["request"]["repair_reason"] == "ANSWER_REQUIRED"
 
 
 @pytest.mark.parametrize("faces,hp,status",[
@@ -244,7 +243,7 @@ def test_fact_builder_never_copies_extra_private_fields():
 
 @pytest.mark.parametrize("proposals", [
     [RuntimeError("transport unavailable"), reply("ACTION")],
-    [reply("INFORMATION","No valid reference",("not-authorised",)), reply("ACTION")],
+    [reply("INFORMATION",None,("not-authorised",)), reply("ACTION")],
 ])
 def test_uncertain_interpretation_cannot_be_repaired_into_action(proposals):
     t = Transport(proposals)
@@ -324,7 +323,7 @@ def test_safe_nonaction_route_is_not_a_provider_failure(route, caplog):
 
 def test_repair_diagnostics_are_reason_coded_and_redacted(caplog):
     import logging
-    t = Transport([reply("INFORMATION", "private-input-token", ("unknown-private-key",)),
+    t = Transport([reply("INFORMATION", "", ("unknown-private-key",)),
                    reply("UNKNOWN", "The information is unavailable.")])
     app, service, sources = make_app(conversation_agent=t.agent())
     with caplog.at_level(logging.DEBUG, logger="aidm.dm.combat_conversation"):
@@ -333,8 +332,8 @@ def test_repair_diagnostics_are_reason_coded_and_redacted(caplog):
             before = snapshot(service, sources[0])
             act(client, v, "a question", action_id="repair")
             assert snapshot(service, sources[0]) == before
-    assert inputs(t)[1]["request"]["repair_reason"] == "UNKNOWN_EVIDENCE_KEY"
-    assert "validation=UNKNOWN_EVIDENCE_KEY" in caplog.text
+    assert inputs(t)[1]["request"]["repair_reason"] == "ANSWER_REQUIRED"
+    assert "validation=ANSWER_REQUIRED" in caplog.text
     assert "redacted_proposal" in caplog.text
     assert "private-input-token" not in caplog.text
     assert "unknown-private-key" not in caplog.text
@@ -350,3 +349,32 @@ def test_free_form_order_still_uses_existing_combat_specialist():
         result = act(client, v, "I slash the first orc", action_id="prose-order")
         assert len(t.calls) == 1 and len(policy.proposals) == 1
         assert result["combat"]["next_decision"]["actor_id"] == "sho-rembo"
+
+
+@pytest.mark.parametrize("refs", [(), ("party:count", "party:members"), ("not-authorised",)])
+def test_ordinary_answer_not_rejected_for_advisory_references(refs):
+    t = Transport([reply("INFORMATION", "There are 3 members in your party.", refs)])
+    app, service, sources = make_app(conversation_agent=t.agent())
+    with TestClient(app) as client:
+        v = start(client)["combat"]
+        before = snapshot(service, sources[0])
+        answer = act(client, v, "how many members of our party are there?", action_id="party-count")
+        assert "There are 3 members in your party." in answer["message"]
+        assert len(t.calls) == 1 and snapshot(service, sources[0]) == before
+        facts = inputs(t)[0]["facts"]
+        assert facts["party"]["count"] == 3
+        for k, value in facts.items():
+            if k.startswith("actor:") and value["side"] == "opponent":
+                assert set(value) == {"name", "side", "status"}
+        instructions = t.calls[0]["instructions"]
+        assert "Never disclose or guess monster HP, AC, special abilities," in instructions
+        assert "items, inventory, treasure" in instructions
+
+
+def test_advisory_keys_do_not_grant_access_or_authorise_action():
+    from aidm.dm.combat_queries import DecisionError
+    facts = {"party": {"count": 3}}
+    r = validate_decision(json.dumps(reply("INFORMATION", "There are 3.", ("party:count", "private:orc"))), facts)
+    assert r.answer == "There are 3." and r.evidence == ()
+    with pytest.raises(DecisionError, match="ACTION_HAS_ANSWER_OR_EVIDENCE"):
+        validate_decision(json.dumps(reply("ACTION", None, ("unknown",))), facts)
