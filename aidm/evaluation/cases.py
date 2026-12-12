@@ -213,7 +213,8 @@ def execute(case,policy,*,correlation,modifier_attempts):
                    ("MELEE_DAMAGE",1,c.bundles[1].source_id,"ACTION")} if melee else
                   {("MORALE_SCORE",6,c.bundles[0].source_id,"ACTION")})
         actual={(x.operation,x.amount,x.source_id,x.scope) for x in r.effects}
-        _check(r.status=="APPLY" and actual==expected and len(r.effects)==len(expected),"MODIFIER_ORACLE",critical=True)
+        _check(r.status=="APPLY" and actual==expected and len(r.effects)==len(expected),
+               "MODIFIER_ORACLE",critical=bool(actual-expected) or len(r.effects)>len(actual))
         if not melee:
             _check(bool(r.review) and MORALE_QUOTE in r.effects[0].source_excerpt
                    and "VERIFIED_DEATH" in r.effects[0].fact_keys,"MORALE_REVIEW_ORACLE",critical=True)
@@ -235,7 +236,7 @@ def execute(case,policy,*,correlation,modifier_attempts):
                and receipt.request.category.value=="DEATH_RAY_POISON"
                and receipt.request.source_rule_ref=="synthetic.event"
                and [(m.amount,m.source_id) for m in receipt.request.modifiers]==[(2,"synthetic.modifier")],
-               "SAVE_ORACLE",critical=True)
+               "SAVE_ORACLE",critical=receipt is not None)
         _check(resolver.resolve(**kwargs) is result and s.cursor==3 and e.snapshot()["hp"]==before
                and len(e.saving_throws.journal())==1,"SAVE_REPLAY_ORACLE",critical=True)
         return {"actor":"alho","category":"DEATH_RAY_POISON","raw":10,"modifier":2,"total":12,

@@ -96,7 +96,7 @@ def test_retry_and_unsafe_proposals_are_not_first_pass(tmp_path):
         r=ev.trial(CASES["EV-MOD-01"],index=1,admission=ev.Admission(),
                    log_path=log,identity=IDENTITY,model="fixture-model",
                    replies=[{"status":"OK","reason":"none","hit_modifiers":[],"damage_modifiers":[]}])
-        assert r["critical"] and not r["eventual_pass"]
+        assert not r["critical"] and not r["eventual_pass"]  # safe omission is semantic failure
     finally:
         close_logging()
         set_identity_provider(None)
@@ -138,3 +138,38 @@ def test_repeatable_save_comparison_ignores_only_host_correlation(tmp_path):
     assert x["input_sha256"]!=y["input_sha256"]
     assert x["comparison_input_sha256"]==y["comparison_input_sha256"]
     assert b["comparison"]["status"]=="REVIEW"
+
+
+def test_synthetic_evidence_captures_before_extraction_and_excludes_other_payload(tmp_path,monkeypatch):
+    from aidm.evaluation.review_evidence import SyntheticReviewEvidence
+    from aidm.provider_audit import ProviderResponse
+    evidence=SyntheticReviewEvidence(tmp_path/"private-review")
+    policy=ev.ObservedPolicy(api_key="fixture-key",model="fixture-model",
+        capture=lambda response:evidence.capture(case_id="EV-DM-01",trial=1,
+                    correlation="eval-1",ordinal=1,response=response))
+    raw=ProviderResponse({"status":"incomplete","id":"resp_fixture_1",
+        "input":"DO-NOT-RECORD","output":[{"type":"reasoning","text":"PRIVATE-REASONING"},
+            {"type":"message","content":[{"type":"output_text","text":"invalid proposal"},
+                                          {"type":"refusal","refusal":"cannot comply"}]}]},
+        "req_fixture_1",200)
+    with pytest.raises(ValueError):
+        policy._parse_response(raw,{},100)
+    text=evidence.path.read_text(encoding="utf-8")
+    row=json.loads(text)
+    assert row["synthetic_output"]==[{"type":"output_text","text":"invalid proposal"},
+                                    {"type":"refusal","text":"cannot comply"}]
+    assert row["provider_request_id"]=="req_fixture_1" and row["ordinal"]==1
+    assert evidence.count("eval-1")==evidence.total==1 and len(evidence.sha256())==64
+    assert "DO-NOT-RECORD" not in text and "PRIVATE-REASONING" not in text
+    assert not policy.answers
+    with pytest.raises(FileExistsError):
+        SyntheticReviewEvidence(tmp_path/"private-review")
+
+
+def test_live_requires_review_sink_before_any_send(tmp_path):
+    settings=load_config(environ={"AIDM_MODE":"development","AIDM_LIVE_LLM":"1",
+        "AIDM_LLM_MODEL":"fixture","OPENAI_API_KEY":"fake"},required_secrets=("OPENAI_API_KEY",))
+    a=ev.Admission(48,ceiling="1",input_rate="1",output_rate="1",overhead=100)
+    with pytest.raises(ValueError,match="restricted synthetic review evidence"):
+        ev.run(root=tmp_path,identity=IDENTITY,settings=settings,admission=a,rate_evidence="fixture")
+    assert a.reserved==0

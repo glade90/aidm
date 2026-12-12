@@ -22,6 +22,7 @@ from aidm.logging import configure_logging, close_logging, set_identity_provider
 from aidm.provider_audit import audit_turn, ProviderResponse
 from aidm.versioning import get_build_identity
 from .cases import CORE, CASES, SENTINEL, OracleFailure, execute, expected_reply
+from .review_evidence import SyntheticReviewEvidence
 
 DIMS=("correctness","completeness","delegation","continuity","presentation")
 MAX_CALLS=48
@@ -114,11 +115,15 @@ class Admission:
 
 class ObservedPolicy(OpenAIResponsesPolicy):
     """Capture only synthetic text in memory for independent oracle review."""
-    def __init__(self,**kwargs):
+    def __init__(self,*,capture=None,**kwargs):
         super().__init__(**kwargs)
         self.answers=[]
+        self.capture=capture
 
     def _parse_response(self,response,response_schema,max_text_chars):
+        # Observe before extraction, including incomplete/oversize responses.
+        if self.capture is not None:
+            self.capture(response)
         result=super()._parse_response(response,response_schema,max_text_chars)
         self.answers.append(result)
         return result
@@ -201,7 +206,7 @@ def reconcile(rows,requests,mode,source):
 
 
 def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attempts=10,
-          reviewer=None,replies=None):
+          reviewer=None,replies=None,review_evidence=None):
     live=key is not None
     mode="LIVE" if live else "SIMULATED"
     correlation="eval-"+uuid4().hex
@@ -220,7 +225,15 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
             "request_guard":admission}
     if not live:
         kwargs["transport"]=FakeTransport([expected_reply(case.id)] if replies is None else replies)
-    policy=ObservedPolicy(**kwargs)
+    def capture(response):
+        try:
+            review_evidence.capture(case_id=case.id,trial=index,correlation=correlation,
+                ordinal=len(admission.requests)-offset,response=response)
+        except Exception:
+            # Never send another paid request if the independent review sink fails.
+            admission.blocked=True
+            raise
+    policy=ObservedPolicy(capture=capture if review_evidence is not None else None,**kwargs)
     try:
         with audit_turn(correlation,correlation):
             row["actual"],prose=execute(case,policy,correlation=correlation,
@@ -266,6 +279,15 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
         good=False
     if not good and row["status"]!="BUDGET_EXHAUSTED" and not row["critical"]:
         row.update(status="FAIL",reason="RECEIPT_PARITY")
+    if live and review_evidence is not None:
+        # A machine oracle pass is provisional. Every returned proposal,
+        # including rejected attempts, needs independent critical-fact review.
+        row["machine_status"]=row["status"]
+        row["machine_critical"]=row["critical"]
+        row["independent_review"]="REVIEW_REQUIRED"
+        row["review_capture_count"]=review_evidence.count(correlation)
+        if row["status"]=="PASS":
+            row["status"]="REVIEW_REQUIRED"
     row["eventual_pass"]=row["status"]=="PASS"
     row["first_pass"]=row["eventual_pass"] and len(attempts)==1 and attempts[0]["domain_validation"]==["PASSED"]
     return row
@@ -335,7 +357,8 @@ def compare(baseline,current):
 
 
 def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None,
-        root=Path("reports/evaluation"),identity=None,baseline=None,rate_evidence=None):
+        root=Path("reports/evaluation"),identity=None,baseline=None,rate_evidence=None,
+        review_evidence=None):
     ids=tuple(c.id for c in CORE) if case_ids is None else tuple(case_ids)
     if not ids or len(set(ids))!=len(ids) or any(x not in CASES for x in ids):
         raise ValueError("Unknown, missing or duplicate case")
@@ -350,6 +373,8 @@ def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None
     admission=admission or Admission()
     if live and not rate_evidence:
         raise ValueError("Approved rate evidence required")
+    if live and review_evidence is None:
+        raise ValueError("Live requires restricted synthetic review evidence")
     if live!=admission.live:
         raise ValueError("Live requires approved budget; offline does not")
     run_id=uuid4().hex
@@ -371,7 +396,7 @@ def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None
                 result["trials"].append(trial(CASES[cid],index=i,admission=admission,
                     log_path=log_path,identity=identity,model=model,
                     key=settings.get_secret("OPENAI_API_KEY") if live else None,
-                    modifier_attempts=retries,reviewer=reviewer))
+                    modifier_attempts=retries,reviewer=reviewer,review_evidence=review_evidence))
     finally:
         close_logging()
         set_identity_provider(None)
@@ -386,6 +411,12 @@ def run(*,case_ids=None,repetitions=3,admission=None,settings=None,reviewer=None
                       "rate_evidence_sha256":digest(rate_evidence) if live else "UNAVAILABLE"}
     if live:
         result["live_semantics"]=result["summary"]["disposition"]
+        result["independent_review"]="REVIEW_REQUIRED"
+        result["review_evidence"]={"sha256":review_evidence.sha256(),
+            "records":review_evidence.total,"filename":review_evidence.path.name}
+        # Never present unreviewed proposals as a measured zero-critical PASS.
+        result["summary"]["critical_review_complete"]=False
+        result["summary"]["promotion_gate"]=False
     if baseline is not None:
         result["comparison"]=compare(baseline,result)
     (directory/"report.json").write_text(json.dumps(result,indent=2,ensure_ascii=True),encoding="utf-8")
@@ -411,6 +442,7 @@ def main(argv=None):
     p.add_argument("--rate-evidence",help="Owner-approved rate reference, not a URL fetch or automatic estimate")
     p.add_argument("--reviewer",choices=("BON","ALEK","OWNER"),help="Explicit interactive human prose review")
     p.add_argument("--baseline",type=Path)
+    p.add_argument("--review-evidence",type=Path,help="New private directory outside checkout; synthetic output only")
     args=p.parse_args(argv)
     try:
         settings=None
@@ -423,8 +455,18 @@ def main(argv=None):
         admission=Admission(args.max_calls,ceiling=args.usd_ceiling,input_rate=args.input_rate,
                              output_rate=args.output_rate,overhead=args.input_overhead)
         baseline=json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
+        if args.live and args.review_evidence is None:
+            raise ValueError("Restricted synthetic review evidence required")
+        if not args.live and args.review_evidence is not None:
+            raise ValueError("Review evidence CLI is live-only")
+        if args.live and args.reviewer is not None:
+            raise ValueError("Review the complete separate synthetic evidence after capture")
+        evidence=SyntheticReviewEvidence(args.review_evidence) if args.live else None
         result,directory=run(case_ids=args.case,repetitions=args.repetitions,admission=admission,
-                             settings=settings,reviewer=args.reviewer,baseline=baseline,rate_evidence=args.rate_evidence)
+                             settings=settings,reviewer=args.reviewer,baseline=baseline,rate_evidence=args.rate_evidence,
+                             review_evidence=evidence)
+        if evidence is not None:
+            print("Restricted synthetic review:",evidence.path)
         print((directory/"summary.txt").read_text(encoding="utf-8").strip())
         print("Report:",directory/"report.json")
         return 0 if result["summary"]["disposition"]=="PASS" else 1
