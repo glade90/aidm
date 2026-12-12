@@ -10,6 +10,7 @@ import json
 import logging
 import hashlib
 
+from aidm.provider_audit import begin_attempt, domain_validation
 from braider import Braider, ContextItem, ModelChoice
 from .round_agent import CombatRoundAgent, ResponsesBraiderRuntime
 from .rules_reference import UnsupportedRule
@@ -288,12 +289,14 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
         budget.consume()
+        begin_attempt(attempt)
         try:
             p = agent.propose_plan(operation="HUMAN" if human else "INDEPENDENT", text=text,
                                    context=context, repair_reason=reason, trace_id=trace_id)
             if not isinstance(p, Proposal):
                 raise PlanError("UNTYPED_PROPOSAL")
             if p.status == "UNSUPPORTED":
+                domain_validation("PASSED", "ROUND_PLAN")
                 return p
             if p.clarify_actor is not None and p.clarify_actor not in required:
                 raise PlanError("INVALID_CLARIFICATION_ACTOR")
@@ -309,9 +312,11 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 raise PlanError("AUTONOMOUS_AMBIGUITY")
             if p.status == "CLARIFY" and p.clarify_actor in merged:
                 raise PlanError("CLARIFICATION_ALREADY_RESOLVED")
+            domain_validation("PASSED", "ROUND_PLAN")
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
                             p.clarify_actor, p.message)
         except PlanError as exc:
+            domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN")
             reason = {"code": exc.code, "actor_id": exc.actor_id}
             LOG.warning("round_plan operation=%s attempt=%d validation=%s",
                         "HUMAN" if human else "INDEPENDENT", attempt, exc.code)

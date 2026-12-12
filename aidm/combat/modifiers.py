@@ -21,6 +21,7 @@ from aidm.config import load_config
 
 from .state import Combatant
 from .live_policy import OpenAIResponsesPolicy
+from aidm.provider_audit import begin_attempt, domain_validation
 from .round_agent import ResponsesBraiderRuntime
 
 
@@ -632,6 +633,7 @@ class LegacyModelModifierAgent(Braider):
         # No roll, HP mutation, encounter version change or effect commit
         # can happen in this specialist; Engine runs only after success.
         for attempt in range(1, self._max_attempts + 1):
+            begin_attempt(attempt)
             if attempt == 1:
                 request = task_input
             else:
@@ -666,6 +668,7 @@ class LegacyModelModifierAgent(Braider):
                 else:
                     # Model-declared completeness and exact effect mapping
                     # are checked. Semantic truth still needs live UAT.
+                    domain_validation("PASSED", "MODIFIER")
                     return decision
             except ModifierReviewError as exc:
                 failure_code = "INCOMPLETE_MODIFIER_REVIEW"
@@ -683,6 +686,7 @@ class LegacyModelModifierAgent(Braider):
             # A warning is mandatory from attempt ONE, even if recovery
             # subsequently succeeds. Journal callback receives metadata
             # only. Failed source/model output never enters public narration.
+            domain_validation("NEEDS_RULING" if failure_code=="MODEL_NEEDS_RULING" else "ERROR" if failure_code in ("MODEL_UNAVAILABLE","MODEL_RUNTIME_FAILURE") else "REJECTED", "MODIFIER")
             _MODIFIER_LOG.warning(
                 "modifier_llm_attempt_failed event_id=%s actor_id=%s "
                 "attempt=%d max_attempts=%d error_code=%s",

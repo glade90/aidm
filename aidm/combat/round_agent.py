@@ -16,6 +16,7 @@ from typing import Any
 from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
 from .condition_runtime import ConditionIntent
 from .live_policy import OpenAIResponsesPolicy
+from aidm.provider_audit import provider_task, domain_validation
 from .narration_contract import parse_narration_response
 
 
@@ -70,6 +71,12 @@ class ResponsesBraiderRuntime:
             "task":json.loads(input_text),
             "trusted_context":approved_context[ContextItem.TASK_CONTEXT]
         },separators=(",",":"))
+        parsed_task = json.loads(input_text)
+        task_name = parsed_task.get("task", parsed_task.get("operation")) if isinstance(parsed_task, dict) else None
+        with provider_task(task_name if isinstance(task_name, str) else None):
+            return self._invoke_policy(instructions, input_text, approved_context, request)
+
+    def _invoke_policy(self, instructions, input_text, approved_context, request):
         if self._response_schema is not None:
             # Structured melee: submit the separated trusted input directly.
             # Retry metadata is separate from, and cannot replace, source data.
@@ -147,6 +154,9 @@ class CombatRoundAgent(Braider):
             trace_id=trace_id,
         )
         if result.error_code is not None or not isinstance(result.text, str):
+            layer = {"INTENT":"INTENT", "CONDITION_PROPOSAL":"CONDITION", "NARRATE":"NARRATION"}.get(task.get("task"))
+            if layer:
+                domain_validation("ERROR", layer)
             # Provider reasons, API keys and raw output never reach the player.
             raise RuntimeError("Specialist model unavailable")
         return result.text.strip()
@@ -172,14 +182,19 @@ class CombatRoundAgent(Braider):
         try:
             proposed = json.loads(raw)
         except (TypeError, ValueError):
+            domain_validation("REJECTED", "INTENT")
             return "NEEDS_CLARIFICATION", None
         if not isinstance(proposed, dict) or set(proposed) != {"kind", "target_id"}:
+            domain_validation("REJECTED", "INTENT")
             return "NEEDS_CLARIFICATION", None
         kind, target = proposed["kind"], proposed["target_id"]
         if kind == "ATTACK_MELEE" and type(target) is str and target in allowed_targets:
+            domain_validation("PASSED", "INTENT")
             return "ATTACK_MELEE", target
         if kind in ("HOLD", "NEEDS_CLARIFICATION", "UNSUPPORTED_RULE") and target is None:
+            domain_validation("PASSED", "INTENT")
             return kind, None
+        domain_validation("REJECTED", "INTENT")
         return "NEEDS_CLARIFICATION", None
 
     def propose_condition(self, *, candidate: ConditionIntent,
@@ -189,11 +204,18 @@ class CombatRoundAgent(Braider):
                              "actor_id":candidate.actor_id,"condition_code":candidate.condition_code,
                              "operation":candidate.operation,"source_rule_ref":candidate.source_rule_ref}},
                          trace_id=trace_id)
-        obj = json.loads(raw)
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            domain_validation("REJECTED", "CONDITION")
+            raise
         if (type(obj) is not dict or set(obj) != {"actor_id","condition_code","operation","source_rule_ref"}
                 or any(type(v) is not str for v in obj.values())):
+            domain_validation("REJECTED", "CONDITION")
             raise ValueError("Invalid condition proposal")
-        return ConditionIntent(**obj)
+        decision = ConditionIntent(**obj)
+        domain_validation("PASSED" if decision == candidate else "REJECTED", "CONDITION")
+        return decision
 
     def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
         if not isinstance(verified_events, tuple) or not verified_events:
@@ -203,4 +225,10 @@ class CombatRoundAgent(Braider):
         # Only the trusted Engine's player-safe projection may be passed here.
         # The model cannot write effects or replace the authoritative log.
         raw = self._call({"task": "NARRATE", "verified_public_events": verified_events})
-        return parse_narration_response(raw)
+        try:
+            value = parse_narration_response(raw)
+        except Exception:
+            domain_validation("REJECTED", "NARRATION")
+            raise
+        domain_validation("PASSED" if value else "REJECTED", "NARRATION")
+        return value
