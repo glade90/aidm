@@ -153,7 +153,8 @@ def test_each_source_fixture_start_real_round_and_reset(candidate):
     app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),combat_session_handler=service)
     with TestClient(app) as client:
         html=client.get("/chat").text
-        assert all(f'value="{c.fixture_id}">' in html for c in CANDIDATES)
+        assert all(f'value="{c.fixture_id}">B1 {c.source_id} — {c.count_max} {c.label} — READY</option>' in html
+                   for c in CANDIDATES)
         assert 'value="b1.stock.01" disabled' in html
         start=turn(client,fixture.fixture_id)["combat"]
         assert start["fixture_status"]=="READY"
