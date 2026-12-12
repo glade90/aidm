@@ -30,7 +30,7 @@ from .morale import (
 )
 from .rules_reference import (
     FLAIL_RULE, ModifierContribution, PrototypeReferenceProvider,
-    ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon,
+    ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon, effective_ability_score,
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
 from .initiative import AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE
@@ -1583,8 +1583,51 @@ class CombatEngine:
                     "actors": shown, "transcript": list(self.public_transcript()),
                     "status": self.status().value}
 
+    def _player_character_statistics(self, actor: Combatant) -> dict[str, Any]:
+        """Own-character statistics, projected from the current engine rules.
+
+        Called under the engine lock. Never sum AC, inspect opponent rules or
+        reveal private rule/source identifiers. An unavailable value is omitted.
+        """
+        if actor.origin is not Origin.CHARACTER:
+            return {}
+        result: dict[str, Any] = {}
+        abilities = {}
+        for ability in ("STR", "INT", "WIS", "CON", "DEX", "CHA"):
+            try:
+                abilities[ability] = effective_ability_score(actor, ability)[0]
+            except UnsupportedRule:
+                continue
+        if abilities:
+            result["effective_abilities"] = abilities
+        try:
+            ac, entries = self.provider.effective_ac(actor, self.profile)
+        except UnsupportedRule:
+            return result
+        final = actor.armor_class_source is not None
+        components = []
+        if not final:
+            # The provider returns the base first, then signed contributions.
+            # These labels describe the returned rows, not new calculations.
+            equipment = {i.item_ref: i.label for i in actor.equipped_items
+                         if self.profile.fixture_loadout_confirmed
+                         or i.verification.startswith("OWNER_APPROVED")}
+            for index, entry in enumerate(entries):
+                label = equipment.get(entry.source_id, "Recorded AC contribution")
+                if entry.rule_id.startswith("AbilityModifier:") and entry.operation == "ARMOR_CLASS":
+                    label = "Dexterity adjustment"
+                elif entry.rule_id.endswith(":MAGIC"):
+                    label += " (magic)"
+                elif entry.source_id.endswith(":enchanted"):
+                    label = equipment.get(entry.source_id.removesuffix(":enchanted"), label) + " (magic)"
+                components.append({"label": label, "amount": entry.amount,
+                                   "kind": "base" if index == 0 else "adjustment"})
+        result["armor_class"] = {"value": ac, "basis": "final" if final else "derived",
+                                 "contributions": components}
+        return result
+
     def player_query_actors(self) -> tuple[dict[str, Any], ...]:
-        """Scoped read projection; own selected weapon only when verified.
+        """Scoped read projection; own character statistics and verified weapon.
 
         Follow the same selected-weapon contract as actual melee resolution.
         Legacy fixtures retain their first-equipped fallback. Never reveal opponent gear.
@@ -1596,6 +1639,7 @@ class CombatEngine:
                 actor = own.get(row["actor_id"])
                 if actor is None:
                     continue
+                row.update(self._player_character_statistics(actor))
                 # Recorded party equipment only, never a complete inventory.
                 # A confirmed fixture loadout authorizes its listed equipment;
                 # otherwise expose only explicitly owner-approved item records.

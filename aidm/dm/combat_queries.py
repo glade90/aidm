@@ -39,6 +39,13 @@ answer to its current clarification question as ACTION. Do not turn questions
 into orders. Set answer to null and evidence to [].
 INFORMATION: give a natural answer supported by the supplied facts. Evidence
 contains exact existing top-level fact keys supporting your factual claims.
+For character statistics, select the exact stat:<actor_id>:<statistic> fact(s)
+that answer the question, including follow-ups. The host renders their values
+and AC contributions verbatim; do not calculate, infer shield signs, or use
+an actor roster key as evidence of a statistic. If the requested statistic
+is absent, use UNKNOWN. Return INFORMATION with the selected statistic keys;
+answer may be null for these host-rendered facts. For a question about the AC
+breakdown, select the AC fact; for Dexterity select the DEX fact.
 UNKNOWN: information is missing, private, or outside current knowledge. Explain
 what you do not know naturally. Do not speculate or invent a fact. Evidence
 may be empty or include relevant existing keys.
@@ -91,6 +98,22 @@ def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index
             "known_equipped_items": a.get("known_equipped_items", []),
             "inventory_complete": False,
         }
+        # Separate typed fact keys let the host render exact numbers instead
+        # of trusting model-authored arithmetic or free-text values.
+        for ability in ("STR", "INT", "WIS", "CON", "DEX", "CHA"):
+            value = a.get("effective_abilities", {}).get(ability)
+            if type(value) is int:
+                result["stat:" + a["actor_id"] + ":" + ability.lower()] = {
+                    "type": "ability", "name": a["name"], "ability": ability, "value": value,
+                }
+        ac = a.get("armor_class")
+        if isinstance(ac, dict) and type(ac.get("value")) is int:
+            result["stat:" + a["actor_id"] + ":ac"] = {
+                "type": "armor_class", "name": a["name"], "value": ac["value"],
+                "basis": ac["basis"],
+                "contributions": [{"label": c["label"], "amount": c["amount"], "kind": c["kind"]}
+                                  for c in ac["contributions"]],
+            }
     for a in opponents:
         result["actor:" + a["actor_id"]] = {
             "name": a["name"], "side": "opponent",
@@ -124,6 +147,23 @@ def _unique(pairs):
     return result
 
 
+_ABILITY_NAMES = {"STR": "Strength", "INT": "Intelligence", "WIS": "Wisdom",
+                  "CON": "Constitution", "DEX": "Dexterity", "CHA": "Charisma"}
+
+
+def _render_statistic(fact):
+    """Render selected trusted typed facts; never use model-proposed values."""
+    if fact["type"] == "ability":
+        return f'{fact["name"]}: {_ABILITY_NAMES[fact["ability"]]} ({fact["ability"]}) = {fact["value"]}.'
+    prefix = f'{fact["name"]}: AC = {fact["value"]}.'
+    if fact["basis"] == "final":
+        return prefix + " This is the recorded final AC; no additional adjustments are applied."
+    components = "; ".join(
+        f'{c["label"]}: {c["amount"]}' if c["kind"] == "base"
+        else f'{c["label"]}: {c["amount"]:+d}' for c in fact["contributions"])
+    return prefix + (" Contributions: " + components + "." if components else "")
+
+
 def validate_decision(raw: str, facts: dict):
     """Validate a single typed proposal against the authorised fact keys."""
     if not isinstance(raw, str) or len(raw) > 6000:
@@ -146,9 +186,14 @@ def validate_decision(raw: str, facts: dict):
     # Repeated valid references carry no additional authority; normalise.
     refs = tuple(dict.fromkeys(refs))
     answer = (answer or "").strip()
+    stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
     if route == "ACTION":
         if answer or refs:
             raise DecisionError("ACTION_HAS_ANSWER_OR_EVIDENCE")
+    elif route == "INFORMATION" and stat_refs:
+        # Selection is semantic; the host owns all numerical rendering.
+        # Deliberately discard even plausible model prose on this path.
+        answer = " ".join(_render_statistic(facts[ref]) for ref in stat_refs)
     elif not answer:
         raise DecisionError("ANSWER_REQUIRED")
     elif route == "INFORMATION" and not refs:
