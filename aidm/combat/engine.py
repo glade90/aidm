@@ -210,6 +210,13 @@ class CombatEngine:
         self.profile = profile
         self.session_id = session_id
         self.provider = provider if provider is not None else PrototypeReferenceProvider()
+        # Authoritative snapshots are validated before any initiative or state changes.
+        validator = getattr(self.provider, 'validate_encounter', None)
+        if callable(validator):
+            try:
+                validator(definition.members, profile, dice)
+            except UnsupportedRule as exc:
+                raise CombatError(str(exc)) from None
         self._actors = {a.encounter_actor_id: a for a in definition.members}
         self._side_ids = side_ids
         self._party = definition.party.side.side_id
@@ -457,12 +464,20 @@ class CombatEngine:
         with self._lock:
             return dict(self._ammo)
 
+    def _thrown_item_exhausted(self, actor_id, weapon_ref):
+        equipment = getattr(self.provider, "equipment", None)
+        if equipment is not None:
+            thrown = equipment.definition(weapon_ref).missile_type == "THROWN"
+        else:
+            thrown = weapon_ref == "dagger"  # legacy synthetic harness
+        return thrown and self._ammo.get((actor_id, weapon_ref), 1) <= 0
+
     def _missile_eligible(self, actor_id: str, target_id: str) -> bool:
         intent = self._declared.get(actor_id)
         if self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
             return False
         try:
-            shot_facts(self._missile_scene, self.spatial_provider, actor_id, target_id, intent.weapon_ref)
+            shot_facts(self._missile_scene, self.spatial_provider, actor_id, target_id, intent.weapon_ref, self.provider)
             return True
         except UnsupportedRule:
             return False
@@ -517,8 +532,8 @@ class CombatEngine:
                 verified = melee_intent(self.provider, selected, self.profile, intent.action,
                                        inherent_delay_source=intent.inherent_delay_source)
             verified = replace(verified, provenance=intent.provenance)
-            if intent.action == "ATTACK_MELEE" and intent.weapon_ref == "dagger" and self._ammo.get((intent.actor_id, "dagger"), 1) <= 0:
-                raise UnsupportedRule("Thrown dagger no longer available")
+            if intent.action == "ATTACK_MELEE" and self._thrown_item_exhausted(intent.actor_id, intent.weapon_ref):
+                raise UnsupportedRule("Thrown weapon no longer available")
             if intent.action != "HOLD":
                 weapon = self.provider.weapon(verified.weapon_ref, self.profile)
                 if not self._managed_rounds and self.dice.damage[intent.actor_id].sides != weapon.sides:
@@ -570,8 +585,8 @@ class CombatEngine:
             if self._ammo.get((actor_id, weapon_ref), 0) <= 0:
                 raise UnsupportedRule("No mock ammunition available")
         elif action == "ATTACK_MELEE":
-            if weapon_ref == "dagger" and self._ammo.get((actor_id, "dagger"), 1) <= 0:
-                raise UnsupportedRule("Thrown dagger no longer available")
+            if self._thrown_item_exhausted(actor_id, weapon_ref):
+                raise UnsupportedRule("Thrown weapon no longer available")
             intent = melee_intent(self.provider, declared_actor(actor, weapon_ref), self.profile, action,
                                   inherent_delay_source=delay_source)
             self.provider.strength_modifier(actor, "MELEE_TO_HIT")
@@ -596,7 +611,7 @@ class CombatEngine:
                     if not self._melee_eligible(intent.actor_id, ident):
                         continue
                 else:
-                    shot_facts(self._missile_scene, self.spatial_provider, intent.actor_id, ident, intent.weapon_ref)
+                    shot_facts(self._missile_scene, self.spatial_provider, intent.actor_id, ident, intent.weapon_ref, self.provider)
                 ac, _ = self.provider.effective_ac(target, self.profile)
                 self.provider.attack_target(actor, ac)
             except UnsupportedRule:
@@ -1288,7 +1303,7 @@ class CombatEngine:
                 if weapon.attack_mode == "missile":
                     raise UnsupportedRule("Missile device cannot be used as melee weapon")
                 weapon_ref = weapon.weapon_id
-                validate_shield(actor, weapon.hands_required)
+                validate_shield(actor, weapon.hands_required, self.provider)
                 if weapon.hands_required == 2 and self._round_intentions is None and not self._opening:
                     raise UnsupportedRule("Two-handed attack requires pre-initiative declaration")
                 defender_ac, ac_items = self.provider.effective_ac(target, self.profile)
@@ -1458,10 +1473,10 @@ class CombatEngine:
         key = (command.actor_id, intent.weapon_ref)
         try:
             weapon = resolve_wielded_weapon(self.provider, declared_actor(actor, intent.weapon_ref), self.profile)
-            validate_shield(actor, weapon.hands_required)
+            validate_shield(actor, weapon.hands_required, self.provider)
             fact, cover, band, range_modifier = shot_facts(
-                self._missile_scene, self.spatial_provider, command.actor_id, command.target_id, intent.weapon_ref)
-            dex = dexterity(actor)
+                self._missile_scene, self.spatial_provider, command.actor_id, command.target_id, intent.weapon_ref, self.provider)
+            dex = dexterity(actor, self.provider)
             ac, ac_items = self.provider.effective_ac(target, self.profile)
             required, table_ref = self.provider.attack_target(actor, ac)
             damage_die = self.dice.damage[command.actor_id]
@@ -1610,7 +1625,7 @@ class CombatEngine:
                     selected = (declared_actor(actor, selected_ref)
                                 if self._missile_scene is not None or self._managed_rounds else actor)
                     weapon = resolve_wielded_weapon(self.provider, selected, self.profile)
-                    validate_shield(actor, weapon.hands_required)
+                    validate_shield(actor, weapon.hands_required, self.provider)
                 except UnsupportedRule:
                     continue
                 damage_die = self.dice.damage.get(actor.encounter_actor_id)
