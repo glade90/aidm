@@ -124,7 +124,7 @@ class SharedTechnicalLogger:
     """Thin ownership adapter; reuses the existing log facade and rotating handlers."""
 
     def start(self, settings: Settings) -> None:
-        configure_logging(level=settings.log_level)
+        configure_logging(level=settings.log_level, json_path="logs/technical.jsonl")
 
     def info(self, message: str) -> None:
         log.info(message)
