@@ -236,7 +236,8 @@ calls=root/"calls.jsonl"
 def transport(body,key,timeout):
     obj=json.loads(body)
     name=obj.get("text",{}).get("format",{}).get("name")
-    request=json.loads(obj["input"]).get("request",{})
+    packet=json.loads(obj["input"])
+    request=packet.get("request",packet.get("task",{}))
     if name=="dm_combat_conversation":
         result={"route":"ACTION","answer":"","evidence":[]}
     elif name=="combat_round_plan":
@@ -269,6 +270,7 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
     env["AIDM_MODE"]="test"
     env["AIDM_LIVE_LLM"]="0"
     env.pop("OPENAI_API_KEY",None)
+    env.pop("AIDM_TRACE_NEXT_TURN",None)
     opener=build_opener(ProxyHandler({}))
     base=f"http://127.0.0.1:{port}"
     def http(path, body=None):
@@ -302,7 +304,8 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
             v2=http("/api/turn",first)["combat"]
             assert v2["current_round"]==2
             receipt1=rows(structured,"llm.call")
-            assert len(receipt1)>=2
+            assert [r["telemetry"]["task"] for r in receipt1]==["DM-01","CB-01","CB-05"]
+            assert all(r["telemetry"]["validation"]=="PASSED" for r in receipt1)
             assert all(r["correlation_id"]=="corr-one" for r in receipt1)
             assert all(r["telemetry"]["transport_mode"]=="INJECTED_TRANSPORT" for r in receipt1)
             traces=list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl"))
@@ -311,7 +314,8 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
             v3=http("/api/turn",declaration(v2,"two"))["combat"]
             assert v3["current_round"]==3
             receipts=rows(structured,"llm.call")
-            assert len(receipts)>len(receipt1)
+            assert [r["telemetry"]["task"] for r in receipts[len(receipt1):]]==["DM-01","CB-01","CB-05"]
+            assert all(r["telemetry"]["validation"]=="PASSED" for r in receipts)
             assert all(r["correlation_id"]=="corr-two" for r in receipts[len(receipt1):])
             assert len(list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl")))==1
             assert len(receipts)==len((runtime/"calls.jsonl").read_text().splitlines())
