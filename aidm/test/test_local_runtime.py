@@ -38,7 +38,7 @@ def test_logger_uses_runtime_directory(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(runtime, "configure_logging", lambda **kwargs: calls.append(kwargs))
     runtime.RuntimeFileLogger(tmp_path).start(SimpleNamespace(log_level="INFO"))
-    assert calls == [{"path": tmp_path/"logs"/"technical.log", "level": "INFO"}]
+    assert calls == [{"path": tmp_path/"logs"/"technical.log", "json_path": tmp_path/"logs"/"technical.jsonl", "level": "INFO"}]
 
 
 def test_offline_preflight_and_secret_redaction(monkeypatch, tmp_path, capsys):
