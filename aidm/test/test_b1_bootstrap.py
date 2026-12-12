@@ -54,6 +54,7 @@ def rows(candidate, *, reviewed=False):
     }
     row = scenario_row(code=candidate.scenario_code, ready=int(reviewed),
                        status="Ready" if reviewed else "Specified",
+                       ScenarioName=f"B1 {candidate.source_id} — {candidate.count_max} {candidate.label}",
                        PrimaryMonsterCode=candidate.species, OriginReference=candidate.source_ref,
                        MonsterCount=candidate.count_max,
                        PartyRosterJson=json.dumps([{"actor_id": a.encounter_actor_id, "hp_start": a.hp_current}
@@ -194,7 +195,7 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
     with TestClient(app) as client:
         html = client.get("/chat").text
         assert html.count('value="b1.stock.20"') == 1
-        assert '<option value="b1.stock.20">B1 S20 — reviewed stock test — READY</option>' in html
+        assert '<option value="b1.stock.20">B1 S20 — 4 Bandits — READY</option>' in html
         assert '<option value="b1.stock.12" disabled>' in html
         assert "mock.bon" not in html and "B1-S20" not in html
         def request(kind, fid, **extra):
