@@ -53,7 +53,7 @@ class OpenAIResponsesPolicy:
 
     def __init__(self, *, api_key: str, model: str, timeout_seconds: float = 10,
                  transport: Callable[[bytes, str, float], dict[str, Any]] = _post_json,
-                 trace_directory=None) -> None:
+                 trace_directory=None, request_guard: Callable[[bytes], None] | None = None) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Missing live model credential")
         if not isinstance(model, str) or not model.strip():
@@ -64,6 +64,9 @@ class OpenAIResponsesPolicy:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        if request_guard is not None and not callable(request_guard):
+            raise ValueError("Invalid request guard")
+        self._request_guard = request_guard
         self._audit = ProviderAudit(trace_directory)
 
     def __repr__(self) -> str:
@@ -87,6 +90,10 @@ class OpenAIResponsesPolicy:
             body["text"] = {"format":{"type":"json_schema","name":response_schema_name,
                                        "strict":True,"schema":response_schema}}
         payload = json.dumps(body,separators=(",",":")).encode("utf-8")
+        # Optional isolated evaluation admission guard; never changes the
+        # configured transport or creates a receipt for a denied request.
+        if self._request_guard is not None:
+            self._request_guard(payload)
         def parse(response):
             return self._parse_response(response, response_schema, max_text_chars)
         return self._audit.call(model=self.model, body=body,
