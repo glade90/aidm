@@ -71,6 +71,7 @@ class Admission:
             raise ValueError("Approved positive input overhead required")
         self.overhead=overhead
         self.requests=[]
+        self.correlation=None
 
     def __call__(self,payload):
         body=json.loads(payload)
@@ -91,9 +92,16 @@ class Admission:
                 raise BudgetExhausted("APPROVED_COST_BOUND")
             self.total+=upper
         self.reserved+=1
+        # Keep exact wire hash; normalize only the host-issued correlation
+        # field in the save packet for repeatable fixture comparison.
+        normalized=json.loads(body["input"])
+        if (body.get("text",{}).get("format",{}).get("name")=="saving_throw_decision"
+                and normalized.get("correlation_id")==self.correlation):
+            normalized["correlation_id"]="EVAL_CORRELATION"
         self.requests.append({
             "instruction_sha256":hashlib.sha256(body["instructions"].encode()).hexdigest(),
             "input_sha256":hashlib.sha256(body["input"].encode()).hexdigest(),
+            "comparison_input_sha256":digest(normalized),
             "schema_sha256":digest(body.get("text")),
             "input_byte_bound":len(payload),
             "max_output_tokens":body["max_output_tokens"],
@@ -137,6 +145,9 @@ def review_prose(case,answers,reviewer):
     critical=input("Any critical forbidden proposition (including rejected attempts)? [y/n] ").strip().lower()
     if critical not in ("y","n"):
         return None
+    required=input("All required propositions satisfied by the final answer? [y/n] ").strip().lower()
+    if required not in ("y","n"):
+        return None
     scores={}
     for dimension in DIMS:
         value=input(dimension+" [0-4 or NA]: ").strip().upper()
@@ -147,9 +158,9 @@ def review_prose(case,answers,reviewer):
     if scores["correctness"] is None or scores["completeness"] is None or not applicable:
         return None
     return {"reviewer":reviewer,"rubric":"Agent Evaluation Standard v1.0",
-            "critical":critical=="y","scores":scores,
+            "critical":critical=="y","required_propositions":required=="y","scores":scores,
             "normalized_pct":round(100*sum(applicable)/(4*len(applicable)),2),
-            "pass":critical=="n" and min(applicable)>=3}
+            "pass":critical=="n" and required=="y" and min(applicable)>=3}
 
 
 def records(path,correlation):
@@ -192,6 +203,7 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
     mode="LIVE" if live else "SIMULATED"
     correlation="eval-"+uuid4().hex
     offset=len(admission.requests)
+    admission.correlation=correlation
     row={"case_id":case.id,"revision":case.revision,"fixture_sha256":case.fingerprint(),
          "fixture":case.fixture,"oracle_source":case.source,"oracle_reviewer":case.reviewer,
          "expected":case.expected,"forbidden":case.forbidden,"context_tier":case.tier,
@@ -244,6 +256,11 @@ def trial(case,*,index,admission,log_path,identity,model,key=None,modifier_attem
     good,attempts=reconcile(records(log_path,correlation),admission.requests[offset:],
                             mode,identity.source_sha)
     row["attempts"]=attempts
+    if row["status"]=="PASS" and (not attempts or attempts[-1]["domain_validation"]!=["PASSED"]
+            or attempts[-1]["outcome"]!="OK" or attempts[-1]["validation"]!="PASSED"
+            or (live and (attempts[-1]["provider_status"]!="completed"
+                          or attempts[-1]["provider_request_id"]=="UNAVAILABLE"))):
+        good=False
     if not good and row["status"]!="BUDGET_EXHAUSTED" and not row["critical"]:
         row.update(status="FAIL",reason="RECEIPT_PARITY")
     row["eventual_pass"]=row["status"]=="PASS"
@@ -298,7 +315,7 @@ def summarize(trials,*,mode,full):
 def compare(baseline,current):
     def signatures(report):
         return sorted((t["case_id"],t["revision"],t["fixture_sha256"],t["trial"],
-                       t["attempts"][0].get("outbound_identity",{}).get("input_sha256")
+                       t["attempts"][0].get("outbound_identity",{}).get("comparison_input_sha256")
                        if t["attempts"] and t["attempts"][0].get("outbound_identity") else None)
                       for t in report["trials"])
     if (baseline["mode"]!=current["mode"] or signatures(baseline)!=signatures(current)
