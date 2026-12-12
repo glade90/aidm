@@ -38,3 +38,19 @@ test("refreshes on reconnect and clears stale version on failure", async () => {
     assert.equal(el.textContent,"Version UNKNOWN · offline");
   } finally { stop(); }
 });
+
+
+test("prefixed status reads the same trusted build label", async () => {
+  const el = {textContent: ""};
+  const stop = monitorBuildIdentity(el, {windowRef:null,documentRef:null,
+    endpoint:"/aidm/status", intervalMs:100000,
+    fetchRef:async (url, options) => {
+      assert.equal(url, "/aidm/status");
+      assert.equal(options.cache, "no-store");
+      return {ok:true,json:async()=>status()};
+    }});
+  try {
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(el.textContent,/v0.3.1/);
+  } finally { stop(); }
+});

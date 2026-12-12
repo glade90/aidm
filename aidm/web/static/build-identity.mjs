@@ -14,6 +14,7 @@ export function monitorBuildIdentity(element, {
   windowRef = globalThis.window,
   documentRef = globalThis.document,
   intervalMs = 10000,
+  endpoint = "/status",
 } = {}) {
   if (!element || !fetchRef) return () => {};
   let generation = 0, stopped = false, pending;
@@ -24,7 +25,7 @@ export function monitorBuildIdentity(element, {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      const response = await fetchRef("/status", { cache: "no-store", signal: controller.signal });
+      const response = await fetchRef(endpoint, { cache: "no-store", signal: controller.signal });
       if (!response.ok) throw new Error("Unavailable");
       const label = formatBuildIdentity(await response.json());
       if (!stopped && id === generation) {

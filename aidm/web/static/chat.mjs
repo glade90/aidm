@@ -357,6 +357,9 @@ export function mountChat({
 }
 
 if (typeof document !== "undefined") {
-  mountChat();
-  monitorBuildIdentity(document.getElementById("build-identity"));
+  // Resolve relative to the actual same-origin module URL (bare or /aidm).
+  mountChat({ client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname }) });
+  monitorBuildIdentity(document.getElementById("build-identity"), {
+    endpoint: new URL("../status", import.meta.url).pathname,
+  });
 }

@@ -21,6 +21,7 @@ from html import escape
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Scope, Receive, Send
 
 from braider import FakeModelRuntime, ModelChoice, ModelTarget
 
@@ -48,6 +49,25 @@ _CSP = (
     "connect-src 'self'; img-src 'self'; base-uri 'none'; "
     "form-action 'none'; frame-ancestors 'none'"
 )
+
+
+class AidmPrefix:
+    """Fixed compatibility alias; reuse the same app, registry and sessions."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            path = scope["path"]
+            if path in ("/aidm", "/aidm/") and scope["method"] in ("GET", "HEAD"):
+                return await RedirectResponse("/aidm/chat", status_code=307)(scope, receive, send)
+            if path.startswith("/aidm/"):
+                alias = path[len("/aidm"):]
+                if alias in ("/chat", "/api/turn", "/status", "/health") or alias.startswith("/static/"):
+                    raw = scope.get("raw_path", path.encode("utf-8"))
+                    scope = dict(scope, path=alias, raw_path=raw[len(b"/aidm"):] if raw.startswith(b"/aidm/") else alias.encode("utf-8"))
+        await self.app(scope, receive, send)
 
 
 def create_chat_app(
@@ -157,6 +177,7 @@ def create_chat_app(
 
     app = create_app(settings=settings, registry=registry, logger=logger,
                      identity_provider=identity_provider)
+    app.add_middleware(AidmPrefix)
     # Windows MIME registries may incorrectly classify ES modules as text/plain.
     # Browsers require a JavaScript MIME type for .mjs module scripts.
     mimetypes.add_type("text/javascript", ".mjs", strict=True)

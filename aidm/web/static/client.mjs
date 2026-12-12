@@ -26,11 +26,13 @@ export class ChatApiClient {
     fetcher = (url, options) => globalThis.fetch(url, options),
     idFactory = createId,
     sessionId,
+    endpoint = "/api/turn",
   } = {}) {
     if (typeof fetcher !== "function" || typeof idFactory !== "function") {
       throw new TypeError("A fetch function and ID factory are required");
     }
     this.fetcher = fetcher;
+    this.endpoint = endpoint;
     this.idFactory = idFactory;
     // The current Meta contract *echoes* the client's session ID; it does
     // not mint or persist one. Never claim this is authoritative game memory.
@@ -139,7 +141,7 @@ export class ChatApiClient {
 
     try {
       // The ONLY network call made by this client.
-      const response = await this.fetcher("/api/turn", {
+      const response = await this.fetcher(this.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
