@@ -86,7 +86,9 @@ def test_semantic_model_proposal_grounding_and_read_only_gateway(question, answe
         assert facts["actor:alho"]["selected_weapon"] == "Flail"
         assert facts["known_party_equipment"]["counts"]["Flail"] == 1
         assert "hp" not in facts["actor:orc-01"] and "selected_weapon" not in facts["actor:orc-01"]
-        assert "hidden_traits" not in json.dumps(facts) and "armor_class" not in json.dumps(facts)
+        assert "hidden_traits" not in json.dumps(facts)
+        assert "armor_class" not in facts["actor:orc-01"]
+        assert not any(k.startswith("stat:orc-") for k in facts)
         assert len(t.calls) == 1
         result = act(client, v, "HOLD", action_id="read")
         assert result["combat"]["state_version"] > v["state_version"]

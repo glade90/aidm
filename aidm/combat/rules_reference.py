@@ -83,6 +83,22 @@ class ReferenceProvider(Protocol):
     def strength_modifier(self, actor: Combatant, operation: str) -> ModifierContribution: ...
 
 
+def effective_ability_score(actor: Combatant, ability: str) -> tuple[int, str]:
+    """Resolve the imported ability and authorised override once for rules and reads.
+
+    Missing or out-of-domain values are unknown, never a guessed neutral score.
+    The origin reference is internal; public projections expose only the score.
+    """
+    if actor.origin is Origin.CREATURE:
+        raise UnsupportedRule("Creature has no player-character ability score")
+    values = {x.name: x.source_value for x in actor.ability_scores}
+    overrides = {x.field_name: x.scenario_value for x in actor.scenario_overrides}
+    value = overrides.get(ability, values.get(ability))
+    if type(value) is not int or not 3 <= value <= 18:
+        raise UnsupportedRule("Unverified or missing ability value")
+    return value, ("SCENARIO_OVERRIDE" if ability in overrides else actor.source_ref)
+
+
 def resolve_wielded_weapon(provider: ReferenceProvider, actor: Combatant,
                            profile: RuleProfile) -> WeaponRule:
     weapon_ref = actor.selected_weapon_ref
@@ -157,19 +173,12 @@ class PrototypeReferenceProvider:
     def strength_modifier(self, actor: Combatant, operation: str) -> ModifierContribution:
         if operation not in ("MELEE_TO_HIT", "MELEE_DAMAGE"):
             raise UnsupportedRule("Unsupported ability modifier operation")
-        values = {x.name: x.source_value for x in actor.ability_scores}
-        for override in actor.scenario_overrides:
-            if override.field_name == "STR":
-                values["STR"] = override.scenario_value
         if actor.origin is Origin.CREATURE:
             return ModifierContribution(actor.source_ref, operation, 0, "MONSTER_NO_CHARACTER_STR")
-        strength = values.get("STR")
-        if type(strength) is not int or not 3 <= strength <= 18:
-            raise UnsupportedRule("Unverified or missing Strength value")
+        strength, source = effective_ability_score(actor, "STR")
         # 1983 Basic ability adjustment reference. First-slice only.
         amount = -3 if strength == 3 else -2 if strength <= 5 else -1 if strength <= 8 else 0 if strength <= 12 else 1 if strength <= 15 else 2 if strength <= 17 else 3
-        return ModifierContribution("SCENARIO_OVERRIDE" if any(x.field_name == "STR" for x in actor.scenario_overrides)
-                                    else actor.source_ref, operation, amount, "BASIC83-STR-MELEE")
+        return ModifierContribution(source, operation, amount, "BASIC83-STR-MELEE")
 
     def effective_ac(self, defender: Combatant, profile: RuleProfile) -> tuple[int, tuple[ModifierContribution, ...]]:
         if defender.armor_class_source is not None:
