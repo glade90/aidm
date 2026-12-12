@@ -10,7 +10,7 @@ SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF DB_NAME() NOT IN(N'DnD',N'DnD_00164_Test') OR DB_NAME()<>N'$(ApprovedTarget)'
  THROW 56700,'Wrong or unapproved target',1;
-IF OBJECT_ID(N'Rules.WeaponS',N'U') IS NULL OR OBJECT_ID(N'Rules.RuleDecision',N'U') IS NULL
+IF OBJECT_ID(N'Rules.Weapons',N'U') IS NULL OR OBJECT_ID(N'Rules.RuleDecision',N'U') IS NULL
  OR OBJECT_ID(N'Rules.AbilityModifier',N'U') IS NULL OR OBJECT_ID(N'Rules.CharacterHitRoll',N'U') IS NULL
  THROW 56701,'Missing predecessor reference',1;
 DECLARE @v date='20261212',@r nvarchar(80)=N'MentzerBECMI';
@@ -20,7 +20,7 @@ DECLARE @e TABLE(
  HandsRequired tinyint NULL,ShieldCompatible bit NULL,AmmoCode nvarchar(40) NULL,
  ShortRangeFeet smallint NULL,MediumRangeFeet smallint NULL,LongRangeFeet smallint NULL,
  BaseAC smallint NULL,ShieldAdjustment smallint NULL,MagicAdjustment smallint NULL,
- RequiredDecisionId nvarchar(80) NULL,RequiredDecisionRevision nvarchar(20) NULL,
+ RequiredDecisionId nvarchar(80) NULL,RequiredDecisionRevision nvarchar(16) NULL,
  SourceReference nvarchar(300));
 INSERT @e VALUES
 (N'SWORD_NORMAL',N'longsword',N'WEAPON',N'1d8',1,0,NULL,1,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,N'Mentzer Basic PM60; DES-001.6.3 bounded weapon applicability'),
@@ -68,7 +68,7 @@ BEGIN TRY
    MissileType nvarchar(20) NULL,HandsRequired tinyint NULL,ShieldCompatible bit NULL,AmmoCode nvarchar(40) NULL,
    ShortRangeFeet smallint NULL,MediumRangeFeet smallint NULL,LongRangeFeet smallint NULL,
    BaseAC smallint NULL,ShieldAdjustment smallint NULL,MagicAdjustment smallint NULL,
-   RequiredDecisionId nvarchar(80) NULL,RequiredDecisionRevision nvarchar(20) NULL,
+   RequiredDecisionId nvarchar(80) NULL,RequiredDecisionRevision nvarchar(16) NULL,
    SourceReference nvarchar(300) NOT NULL,Active bit NOT NULL,SourceStatus nvarchar(30) NOT NULL,
    CONSTRAINT PK_EquipmentDefinition PRIMARY KEY(RecordDate,RulesetCode,EquipmentCode),
    CONSTRAINT UQ_EquipmentDefinition_AliasVersion UNIQUE(RecordDate,RulesetCode,RuntimeAlias),
