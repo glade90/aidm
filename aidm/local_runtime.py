@@ -75,6 +75,9 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
 def _compose_app(settings, logger, review, driver, identity):
     from aidm.web.app import create_chat_app
     fixtures = ()
+    authoritative = review is not None or settings.live_llm
+    if authoritative and review is None:
+        raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
     if review is not None:
         from aidm.b1_live import prepare_reviewed_battles
         from aidm.catalogue import SqlServerReader
@@ -85,14 +88,16 @@ def _compose_app(settings, logger, review, driver, identity):
         if not server or not re.fullmatch(r"[A-Za-z0-9_-]+", server):
             raise RuntimeBlocked("LOCAL_SQL_SERVER_UNAVAILABLE")
         reader = SqlServerReader(lambda: _connect_integrated(server, driver))
-        _, results = prepare_reviewed_battles(
-            reader, json.loads(review.read_text(encoding="utf-8")))
+        config = json.loads(review.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or "combat_reference" not in config:
+            raise RuntimeBlocked("AUTHORITATIVE_COMBAT_REFERENCE_REQUIRED")
+        _, results = prepare_reviewed_battles(reader, config)
         fixtures = tuple(r.fixture for r in results if r.status == "READY")
         if len(fixtures) != 5:
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
-                           logger=logger, **options)
+                           logger=logger, require_authoritative_rules=authoritative, **options)
 
 
 def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None):
