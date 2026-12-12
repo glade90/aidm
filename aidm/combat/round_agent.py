@@ -154,6 +154,9 @@ class CombatRoundAgent(Braider):
             trace_id=trace_id,
         )
         if result.error_code is not None or not isinstance(result.text, str):
+            layer = {"INTENT":"INTENT", "CONDITION_PROPOSAL":"CONDITION", "NARRATE":"NARRATION"}.get(task.get("task"))
+            if layer:
+                domain_validation("ERROR", layer)
             # Provider reasons, API keys and raw output never reach the player.
             raise RuntimeError("Specialist model unavailable")
         return result.text.strip()
