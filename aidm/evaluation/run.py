@@ -94,8 +94,11 @@ class Admission:
         self.reserved+=1
         # Keep exact wire hash; normalize only the host-issued correlation
         # field in the save packet for repeatable fixture comparison.
-        normalized=json.loads(body["input"])
-        if (body.get("text",{}).get("format",{}).get("name")=="saving_throw_decision"
+        try:
+            normalized=json.loads(body["input"])
+        except ValueError:
+            normalized=body["input"]
+        if (isinstance(normalized,dict) and body.get("text",{}).get("format",{}).get("name")=="saving_throw_decision"
                 and normalized.get("correlation_id")==self.correlation):
             normalized["correlation_id"]="EVAL_CORRELATION"
         self.requests.append({
