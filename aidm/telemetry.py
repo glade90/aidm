@@ -77,6 +77,9 @@ class TaskIdentity:
     attempt: int = 1
     rule_refs: tuple[str, ...] = ()
     tool_refs: tuple[str, ...] = ()
+    task_binding: ResourceIdentity | None = None
+    task_prompt: ResourceIdentity | None = None
+    fragments: tuple[ResourceIdentity, ...] = ()
 
     def __post_init__(self):
         for value in (self.task, self.provider, self.model, self.source_path,
@@ -85,8 +88,8 @@ class TaskIdentity:
             _identifier(value)
         if type(self.attempt) is not int or self.attempt < 1:
             raise ValueError("Invalid attempt")
-        if (any(r is not None and not isinstance(r, ResourceIdentity) for r in (self.resource_set, self.persona))
-                or any(not isinstance(r, ResourceIdentity) for r in self.skills)):
+        if (any(r is not None and not isinstance(r, ResourceIdentity) for r in (self.resource_set, self.persona, self.task_binding, self.task_prompt))
+                or any(not isinstance(r, ResourceIdentity) for r in (*self.skills, *self.fragments))):
             raise ValueError("Invalid resource identity")
         if self.instruction_origin not in ("LEGACY_INLINE", "RESOURCE", UNAVAILABLE):
             raise ValueError("Invalid instruction origin")
@@ -98,6 +101,9 @@ class TaskIdentity:
             "contract": self.contract, "resource_set": self.resource_set.fields() if self.resource_set else UNAVAILABLE,
             "persona": self.persona.fields() if self.persona else UNAVAILABLE,
             "skills": [r.fields() for r in self.skills] if self.skills else UNAVAILABLE,
+            "task_binding": self.task_binding.fields() if self.task_binding else UNAVAILABLE,
+            "task_prompt": self.task_prompt.fields() if self.task_prompt else UNAVAILABLE,
+            "fragments": [r.fields() for r in self.fragments] if self.fragments else UNAVAILABLE,
             "instruction_origin": self.instruction_origin, "request_id": self.request_id,
             "attempt": self.attempt, "rule_refs": list(self.rule_refs) if self.rule_refs else UNAVAILABLE,
             "tool_refs": list(self.tool_refs) if self.tool_refs else UNAVAILABLE,

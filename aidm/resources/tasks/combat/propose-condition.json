@@ -1,0 +1,21 @@
+{
+  "task_id": "CB-04",
+  "revision": "1.1.0",
+  "prompt": "TASK-CB-04@1.1.0",
+  "persona": "PER-02@1.1.0",
+  "skills": [],
+  "repair_skills": [],
+  "model_tools": [],
+  "context_contract": "CB-04-CONTEXT@1",
+  "response_contract": "condition_proposal",
+  "host_operations": [
+    "VERIFY_CANDIDATE",
+    "VALIDATE_CONDITION",
+    "CONDITION_RUNTIME"
+  ],
+  "composition": "DECOMPOSED_EXACT",
+  "compatibility_fragments": {},
+  "components": {
+    "PERSONA": "ROUND-SPECIALIST"
+  }
+}

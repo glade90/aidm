@@ -1,0 +1,23 @@
+{
+  "task_id": "LG-02",
+  "revision": "1.1.0",
+  "prompt": "TASK-LG-02@1.1.0",
+  "persona": "PER-01@1.1.0",
+  "skills": [
+    "SK-04@1.1.0"
+  ],
+  "repair_skills": [],
+  "model_tools": [],
+  "context_contract": "LG-02-CONTEXT@1",
+  "response_contract": "text",
+  "host_operations": [
+    "VERIFIED_PUBLIC_EVENTS",
+    "PARSE_NARRATION"
+  ],
+  "composition": "DECOMPOSED_EXACT",
+  "compatibility_fragments": {},
+  "components": {
+    "PERSONA": "DIRECT-NARRATOR",
+    "SK-04": "DIRECT-NARRATION"
+  }
+}

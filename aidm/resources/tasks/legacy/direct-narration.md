@@ -1,0 +1,1 @@
+[[AIDM:PERSONA]] presenting verified combat events. [[AIDM:SK-04]] You are NOT the source of the combat result.

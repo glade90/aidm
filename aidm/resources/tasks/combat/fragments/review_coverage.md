@@ -1,0 +1,1 @@
+every supplied source x allowed operation; every APPLY maps to one effect

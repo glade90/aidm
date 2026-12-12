@@ -8,6 +8,7 @@ A single-party-round planner is NOT implemented by this first slice; that is a
 separate BON-designated Build. Existing per-decision interface is preserved.
 """
 from __future__ import annotations
+from aidm.prompt_registry import instructions_for
 
 import json
 from collections.abc import Mapping
@@ -20,25 +21,7 @@ from aidm.provider_audit import provider_task, domain_validation
 from .narration_contract import parse_narration_response
 
 
-_INSTRUCTIONS = (
-    "You are AIDM's specialised CombatAgent, not the Dungeon Master. "
-    "Interpret only the player's permitted COMBAT intent. "
-    "For task=INTENT return exactly one JSON object with keys kind and target_id. "
-    "kind is ATTACK_MELEE, HOLD, NEEDS_CLARIFICATION, or UNSUPPORTED_RULE; "
-    "target_id is a permitted exact ID only for ATTACK_MELEE, otherwise null. "
-    "Use NEEDS_CLARIFICATION for genuine ambiguity, UNSUPPORTED_RULE for "
-    "unsupported movement, spell, equipment and monster mechanics. "
-    "Never assume an unspoken HOLD, invent a target, rule, dice outcome or HP. "
-    "For task=CONDITION_PROPOSAL return exactly one JSON object with actor_id, "
-    "condition_code, operation and source_rule_ref matching the independently "
-    "verified candidate in trusted context; never invent a condition, duration, "
-    "target, or authority. You only propose the already verified transition. "
-    "For task=NARRATE return EXACTLY one JSON object with a single key narration "
-    "holding short player-safe prose based ONLY on supplied verified_public_events. "
-    "Do not add any other JSON keys, fences, metadata or invented facts. "
-    "Do not invent actions, results, identities, locations, "
-    "dialogue or mechanical consequences. You cannot execute anything."
-)
+_INSTRUCTIONS = instructions_for("CB-03")
 
 
 class ResponsesBraiderRuntime:
@@ -152,6 +135,8 @@ class CombatRoundAgent(Braider):
             json.dumps(task, separators=(",", ":"), ensure_ascii=True),
             approved_context={ContextItem.TASK_CONTEXT: json.dumps(approved, separators=(",", ":"))},
             trace_id=trace_id,
+            _instructions=instructions_for({"INTENT":"CB-03",
+                "CONDITION_PROPOSAL":"CB-04","NARRATE":"CB-05"}[task["task"]]),
         )
         if result.error_code is not None or not isinstance(result.text, str):
             layer = {"INTENT":"INTENT", "CONDITION_PROPOSAL":"CONDITION", "NARRATE":"NARRATION"}.get(task.get("task"))

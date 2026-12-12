@@ -1,0 +1,1 @@
+[[AIDM:PERSONA]] Return ONLY one compact JSON object: {"kind":"ATTACK_MELEE","target_id":"<allowed id>"} or {"kind":"HOLD","target_id":null} or {"kind":"NEEDS_CLARIFICATION","target_id":null}. [[AIDM:SK-03]] You cannot execute any action; the Python rules controller decides legality.

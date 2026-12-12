@@ -1,0 +1,1 @@
+already applied; independently sourced narrative bonuses are additive

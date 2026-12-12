@@ -28,6 +28,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.target_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0 # exact frozen prompt parity baseline archive
 
       - name: Confirm exact source identity and clean tree
         shell: pwsh

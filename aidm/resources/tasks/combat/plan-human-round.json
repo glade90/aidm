@@ -1,0 +1,27 @@
+{
+  "task_id": "CB-01",
+  "revision": "1.1.0",
+  "prompt": "TASK-CB-01@1.1.0",
+  "persona": "PER-02@1.1.0",
+  "skills": [
+    "SK-03@1.1.0"
+  ],
+  "repair_skills": [
+    "SK-05@1.1.0"
+  ],
+  "model_tools": [],
+  "context_contract": "CB-01-CONTEXT@1",
+  "response_contract": "combat_round_plan",
+  "host_operations": [
+    "PLAN_CONTEXT",
+    "VALIDATE_ORDER",
+    "ENGINE_EXECUTE"
+  ],
+  "composition": "DECOMPOSED_EXACT",
+  "compatibility_fragments": {},
+  "components": {
+    "PERSONA": "ROUND-PLANNER",
+    "SK-03": "HUMAN-PLAN",
+    "SK-05": "PLAN-REPAIR"
+  }
+}
