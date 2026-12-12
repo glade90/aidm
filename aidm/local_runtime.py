@@ -49,6 +49,7 @@ class RuntimeFileLogger(SharedTechnicalLogger):
         if self.identity is not None:
             set_identity_provider(self.identity.for_logging)
         configure_logging(path=self.directory / "logs" / "technical.log",
+                          json_path=self.directory / "logs" / "technical.jsonl",
                           level=settings.log_level)
 
 
