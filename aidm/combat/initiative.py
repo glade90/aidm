@@ -61,10 +61,13 @@ class InitiativeLane:
     simultaneous: bool
 
 
-def validate_shield(actor: Combatant, hands: int | None) -> None:
+def validate_shield(actor: Combatant, hands: int | None, provider=None) -> None:
     # The prototype only supports these two authored shield definitions.
     # A carried, unequipped shield does not appear in equipped_items.
-    if hands == 2 and any(item.item_ref in SHIELD_REFS for item in actor.equipped_items):
+    is_shield = getattr(provider, "is_shield", None)
+    if is_shield is None:
+        is_shield = SHIELD_REFS.__contains__  # legacy synthetic harness only
+    if hands == 2 and any(is_shield(item.item_ref) for item in actor.equipped_items):
         raise UnsupportedRule(f"{SHIELD_RULE}: two-handed attack cannot use an equipped shield")
 
 
@@ -79,7 +82,7 @@ def melee_intent(provider: ReferenceProvider, actor: Combatant, profile: RulePro
         raise UnsupportedRule("Missile device cannot be used as melee weapon")
     if weapon.hands_required == 2 and actor.wielded_weapon_ref is None:
         raise UnsupportedRule("Two-handed attack requires explicit wielded weapon")
-    validate_shield(actor, weapon.hands_required)
+    validate_shield(actor, weapon.hands_required, provider)
     return AttackIntent(actor.encounter_actor_id, actor.side_id, action,
                         weapon.weapon_id, weapon.hands_required, inherent_delay_source)
 
