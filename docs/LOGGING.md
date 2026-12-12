@@ -164,10 +164,12 @@ AIDM-owned, synchronous, and lazily scoped to the existing combat turn.
 Each attempted HTTPS request produces one server-only llm.call receipt
 with exact build identity (from the existing logger), correlation, parent
 turn request ID, encounter/round when known, local request ID, attempt,
-host-owned task/source/contract, actual instruction SHA256 and character
+host-owned DES-042.2 task ID (DM-01, CB-01..09, LG-01/02), operation, source/contract, actual instruction SHA256 and character
 length. Provider-returned request header x-request-id, response ID, returned
 model, status, created_at, HTTP status and reported input/output/total usage
-are retained when available. Provider elapsed milliseconds measure the actual
+are retained when available, including cached/reasoning tokens when reported.
+Output budget, store flag, and extracted response text length are also recorded.
+Provider elapsed milliseconds measure the actual
 transport; wrapper elapsed also includes existing response extraction.
 Cost remains UNAVAILABLE unless independently reported. The receipt distinguishes
 LIVE_RESPONSES_HTTPS (configured unpatched HTTPS path) from INJECTED_TRANSPORT;
@@ -179,7 +181,7 @@ Retries have their own receipts; no automatic retry added. VIEW_LOG and
 already accepted action replay execute no provider call and produce no receipt
 or trace. One workflow summary aggregates reported usage, including failed
 validation attempts. Missing fields remain UNAVAILABLE (build UNKNOWN per
-DES-030.1). Diagnostic sink failures are reported in sanitized stderr and
+DES-030.1). Diagnostic sink failures emit a sanitized warning and stderr fallback when available and
 must not turn completed provider/committed operations into retries; incomplete
 diagnostics are not evidence of absence.
 
@@ -191,7 +193,11 @@ private logs directory. The exact active runtime path is in
 logs/technical.log and logs/technical.jsonl (rotating, no player HTTP route).
 For one **explicitly authorized** paid battle test, set process/user
 AIDM_TRACE_NEXT_TURN=1 before starting the approved AIDM service in live mode.
-Use the existing environment mechanism, not a key in source or chat.
+Use the existing environment mechanism, not a key in source or chat. For the
+managed development runtime, the existing runtime settings.env may contain only
+the additional non-secret line AIDM_TRACE_NEXT_TURN=1; process environment wins.
+Do not overwrite other settings. Stop/restart AIDM only at a saved/idle boundary.
+The switch is per-process; remove this line or set it to 0 after the smoke.
 The first provider-bearing combat turn in that process consumes the one-shot
 switch; START without provider activity, VIEW_LOG and replay do not consume it.
 Finish/save current work before restarting. Ensure runtime directory and logs
