@@ -36,7 +36,8 @@ def rows(path,event=None):
 def response(text="{}"):
     return {"id":"resp_fixture123","model":"gpt-4.1-mini-2025-04-14",
             "status":"completed","created_at":1760000000,
-            "usage":{"input_tokens":42,"output_tokens":9,"total_tokens":51},
+            "usage":{"input_tokens":42,"output_tokens":9,"total_tokens":51,
+                     "input_tokens_details":{"cached_tokens":12},"output_tokens_details":{"reasoning_tokens":3}},
             "output":[{"type":"message","content":[{"type":"output_text","text":text}]}]}
 
 
@@ -73,8 +74,10 @@ def test_real_transport_header_seam_no_store_and_redaction(monkeypatch,logs,tmp_
     assert d["provider_created_at"]==1760000000
     assert (d["input_tokens"],d["output_tokens"],d["provider_total_tokens"])==(42,9,51)
     assert d["cost_kind"]=="UNAVAILABLE" and d["provider_elapsed_ms"]>=0
+    assert d["provider_cached_tokens"]==12 and d["provider_reasoning_tokens"]==3
+    assert d["store"] is False and d["max_output_tokens"]==250 and d["response_text_chars"]>0
     assert d["instruction_sha256"]==hashlib.sha256(payload["instructions"].encode()).hexdigest()
-    assert d["task"]=="INTENT" and d["round_index"]==3 and d["turn_request_id"]=="turn-1"
+    assert d["task"]=="CB-03" and d["task_operation"]=="INTENT" and d["round_index"]==3 and d["turn_request_id"]=="turn-1"
     validation=rows(logs,"llm.domain_validation")[0]["telemetry"]
     assert validation["request_id"]==d["request_id"] and validation["validation"]=="PASSED"
     trace=list((tmp_path/"trace").glob("*.telemetry.jsonl"))
