@@ -150,6 +150,7 @@ class Braider:
         *,
         approved_context: Mapping[ContextItem, str],
         trace_id: str | None = None,
+        _instructions: str | None = None,
     ) -> BraiderOutput:
         """One synchronous model proposal, after explicit context checks.
 
@@ -177,10 +178,14 @@ class Braider:
                 return failure(BraiderErrorCode.CONTEXT_NOT_APPROVED)
         if target is None:
             return failure(BraiderErrorCode.MODEL_NOT_CONFIGURED)
+        # Optional trusted host selection for a multi-task adapter. No
+        # player/context-derived prompt values are accepted by AIDM callers.
+        if _instructions is not None and not isinstance(_instructions,str):
+            return failure(BraiderErrorCode.INVALID_INPUT)
         try:
             result = self._runtime.invoke(
                 model_target=target,
-                instructions=self.instructions,
+                instructions=self.instructions if _instructions is None else _instructions,
                 input_text=input_text,
                 approved_context=dict(approved_context),
             )

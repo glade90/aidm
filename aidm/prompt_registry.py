@@ -1,8 +1,8 @@
-"""DES-042.3 trusted immutable package-relative compatibility registry.
+"""DES-042.3 trusted immutable package-relative prompt registry.
 
-No network, user-controlled resource paths, templates, dynamic dispatch or model
-tools. A binding describes existing host contracts, never grants authority.
-Compatibility composition deliberately does not activate persona/skill text.
+Only fixed resource slots in reviewed task text; no dynamic expressions,
+user-controlled paths, dispatch or model tools. Decompose the existing
+instructions without changing a byte of the rendered provider request.
 """
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ _RESOURCE_FIELDS = frozenset(("id","type","revision","path","sha256","owner","st
                               "purpose","allowed_tasks","role","dependencies","approval"))
 _BIND_FIELDS = frozenset(("task_id","revision","prompt","persona","skills","repair_skills",
                           "model_tools","context_contract","response_contract","host_operations",
-                          "composition","compatibility_fragments"))
+                          "composition","compatibility_fragments","components"))
+_SLOT = re.compile(r"\[\[AIDM:(PERSONA|SK-0[1-5](?:-[2-9])?)\]\]")
+_VARIANT = re.compile(r"<!-- AIDM:VARIANT ([A-Z0-9-]+) -->\n(.*?)\n<!-- AIDM:END -->\n", re.DOTALL)
 
 
 class ResourceInstruction(str):
@@ -107,6 +109,34 @@ class Resource:
 
 
 @dataclass(frozen=True)
+class Component:
+    slot: str
+    family: Resource
+    variant: str
+    text: str
+
+    def identity(self):
+        from aidm.telemetry import ResourceIdentity
+        return ResourceIdentity(self.family.id+":"+self.variant, self.family.revision,
+                                sha256(self.text.encode("utf-8")).hexdigest())
+
+
+def _variants(resource):
+    """Read exact Markdown variant bodies. Markers are not sent to a model."""
+    variants = {}
+    cursor = 0
+    for m in _VARIANT.finditer(resource.text):
+        name, body = m.groups()
+        _require(m.start()==cursor and name not in variants and bool(body)
+                 and "<!-- AIDM:" not in body and "[[AIDM:" not in body,
+                 "INVALID_COMPONENT_VARIANTS")
+        variants[name] = body
+        cursor = m.end()
+    _require(cursor==len(resource.text) and bool(variants), "INVALID_COMPONENT_VARIANTS")
+    return variants
+
+
+@dataclass(frozen=True)
 class Binding:
     task_id: str
     revision: str
@@ -119,6 +149,8 @@ class Binding:
     response_contract: str
     host_operations: tuple[str, ...]
     fragments: MappingProxyType
+    components: tuple[Component, ...]
+    rendered: str
 
 
 @dataclass(frozen=True)
@@ -132,8 +164,7 @@ class PromptRegistry:
         return self.tasks[task_id]
 
     def instructions(self, task_id):
-        # Exact compatibility resource; proposed persona/skill bodies inactive.
-        return self.require_task(task_id).prompt.text
+        return self.require_task(task_id).rendered
 
     def fragment(self, task_id, name):
         binding = self.require_task(task_id)
@@ -143,13 +174,22 @@ class PromptRegistry:
     def telemetry(self, task_id, instructions, contract):
         binding = self.require_task(task_id)
         _require(contract == binding.response_contract, "RESPONSE_CONTRACT_MISMATCH")
-        _require(isinstance(instructions, str) and instructions == binding.prompt.text,
+        _require(isinstance(instructions, str) and instructions == binding.rendered,
                  "INSTRUCTION_MISMATCH")
-        # Active resource identity only. Do not claim inactive design personas
-        # or skills actually contributed bytes to the compatibility prompt.
+        active_persona = next((c.family.identity() for c in binding.components
+                               if c.slot=="PERSONA"), None)
+        active_skills = tuple(dict.fromkeys(c.family.identity() for c in binding.components
+                                             if c.slot!="PERSONA"))
+        # The legacy repair prose is a separate dynamic fragment, never
+        # inserted into initial instructions. Record its skill only on CB-08.
+        if "repair_contract" in binding.fragments:
+            active_skills += tuple(r.identity() for r in binding.repair_skills
+                                   if r.identity() not in active_skills)
         return dict(resource_set=self.resource_set, instruction_origin="RESOURCE",
+                    persona=active_persona, skills=active_skills,
                     task_binding=binding.resource.identity(), task_prompt=binding.prompt.identity(),
-                    fragments=tuple(r.identity() for r in binding.fragments.values()))
+                    fragments=(*tuple(c.identity() for c in binding.components),
+                               *tuple(r.identity() for r in binding.fragments.values())))
 
 
 def load_registry(root):
@@ -222,6 +262,8 @@ def load_registry(root):
         "MELEE_CONTEXT_BUILD","MELEE_PROPOSAL_VALIDATE","MELEE_RESOLVE",
         "MODIFIER_CONTEXT_BUILD","MODIFIER_VALIDATE","SAVE_CONTEXT",
         "PARSE_SAVE","SAVING_THROW_TOOL"))
+    family_variants = {r.ref:_variants(r) for r in resources.values()
+                       if r.kind in ("persona","skill")}
     tasks = {}
     for r in resources.values():
         if r.kind != "binding":
@@ -231,13 +273,14 @@ def load_registry(root):
         task = b["task_id"]
         _require(isinstance(task, str) and task in TASK_IDS and task not in tasks
                  and r.id == "BIND-"+task and b["revision"] == r.revision
-                 and r.tasks == (task,) and b["composition"] == "COMPATIBILITY_EXACT"
+                 and r.tasks == (task,) and b["composition"] == "DECOMPOSED_EXACT"
                  and b["model_tools"] == []
                  and b["context_contract"] == task+"-CONTEXT@1"
                  and b["response_contract"] == contracts[task] and _ids(b["host_operations"])
                  and set(b["host_operations"]) <= host_ops
                  and _ids(b["skills"]) and _ids(b["repair_skills"])
-                 and isinstance(b["compatibility_fragments"],dict),
+                 and isinstance(b["compatibility_fragments"],dict)
+                 and isinstance(b["components"],dict),
                  "BINDING_CONTRACT")
         prompt = resolve(b["prompt"],"task",task)
         persona = resolve(b["persona"],"persona",task)
@@ -251,8 +294,28 @@ def load_registry(root):
         expected = (prompt.ref, persona.ref, *(s.ref for s in skills), *(s.ref for s in repair),
                     *(fr.ref for fr in fragments.values()))
         _require(r.dependencies == expected, "BINDING_DEPENDENCY_MISMATCH")
+        # Explicit named slots are the only supported composition. No
+        # interpolation from requests/context, recursive evaluation or
+        # implicit separator normalization. Placement preserves legacy bytes.
+        slots = _SLOT.findall(prompt.text)
+        _require(len(slots)==len(set(slots)) and set(slots)==set(b["components"])
+                 and bool(slots), "COMPONENT_SLOT_MISMATCH")
+        families = {s.id:s for s in (*skills,*repair)}
+        components = []
+        for slot in slots:
+            family = persona if slot=="PERSONA" else families.get(slot[:5])
+            _require(family is not None, "COMPONENT_NOT_AUTHORIZED")
+            variant = b["components"][slot]
+            _require(isinstance(variant,str) and variant in family_variants[family.ref],
+                     "UNKNOWN_COMPONENT_VARIANT")
+            components.append(Component(slot,family,variant,family_variants[family.ref][variant]))
+        by_slot = {c.slot:c.text for c in components}
+        rendered = _SLOT.sub(lambda m:by_slot[m[1]], prompt.text)
+        _require("[[AIDM:" not in rendered and 0<len(rendered.encode("utf-8"))<=MAX_BYTES,
+                 "INVALID_RENDERED_INSTRUCTIONS")
         tasks[task] = Binding(task,r.revision,r,prompt,persona,skills,repair,b["context_contract"],
-                              b["response_contract"],tuple(b["host_operations"]),MappingProxyType(fragments))
+                              b["response_contract"],tuple(b["host_operations"]),MappingProxyType(fragments),
+                              tuple(components),rendered)
     _require(set(tasks) == TASK_IDS, "INCOMPLETE_TASK_SET")
     return PromptRegistry(ResourceIdentity(manifest["resource_set_id"],manifest["revision"],
                          sha256(raw).hexdigest()),MappingProxyType(resources),MappingProxyType(tasks))

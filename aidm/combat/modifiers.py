@@ -507,7 +507,8 @@ class LegacyModelModifierAgent(Braider):
             try:
                 response = self.invoke(
                     request, approved_context=approved,
-                    trace_id=f"{context.event_id}.modifier-attempt-{attempt}")
+                    trace_id=f"{context.event_id}.modifier-attempt-{attempt}",
+                    _instructions=instructions_for("CB-07" if attempt==1 else "CB-08"))
                 if response.error_code is not None or not isinstance(response.text,str):
                     raise ModifierError("Combat modifier model unavailable")
                 last_response = response.text

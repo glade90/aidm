@@ -135,6 +135,8 @@ class CombatRoundAgent(Braider):
             json.dumps(task, separators=(",", ":"), ensure_ascii=True),
             approved_context={ContextItem.TASK_CONTEXT: json.dumps(approved, separators=(",", ":"))},
             trace_id=trace_id,
+            _instructions=instructions_for({"INTENT":"CB-03",
+                "CONDITION_PROPOSAL":"CB-04","NARRATE":"CB-05"}[task["task"]]),
         )
         if result.error_code is not None or not isinstance(result.text, str):
             layer = {"INTENT":"INTENT", "CONDITION_PROPOSAL":"CONDITION", "NARRATE":"NARRATION"}.get(task.get("task"))

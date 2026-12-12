@@ -147,7 +147,8 @@ class PartyPlanAgent(Braider):
             task["repair_reason"] = repair_reason
         result = self.invoke(json.dumps(task, ensure_ascii=True),
             approved_context={ContextItem.TASK_CONTEXT: json.dumps(context, ensure_ascii=True)},
-            trace_id=trace_id)
+            trace_id=trace_id,
+            _instructions=instructions_for({"HUMAN":"CB-01","INDEPENDENT":"CB-02"}[operation]))
         LOG.warning("round_plan model=%s operation=%s trace=%s returned=%s response_sha256=%s",
             self._model_targets[self.model_choice].model, operation,
             hashlib.sha256((trace_id or "").encode()).hexdigest()[:16],
