@@ -21,9 +21,9 @@ def test_full_offline_matrix(tmp_path):
         for t in report["trials"] if not t["eventual_pass"]]
     assert summary["critical_failures"]==0 and summary["actual_receipts"]==24
     assert summary["promotion_gate"] is None and summary["disposition"]=="PASS"
-    assert json.loads((directory/"report.json").read_text())==report
-    assert "synthetic-key" not in (directory/"report.json").read_text()
-    assert SENTINEL not in (directory/"report.json").read_text()
+    assert json.loads((directory/"report.json").read_text(encoding="utf-8"))==report
+    assert "synthetic-key" not in (directory/"report.json").read_text(encoding="utf-8")
+    assert SENTINEL not in (directory/"report.json").read_text(encoding="utf-8")
     assert len({t["correlation_id"] for t in report["trials"]})==24
     assert all(t["attempts"][0]["source_sha"]==IDENTITY.source_sha for t in report["trials"])
     assert all(t["attempts"][0]["transport_mode"]=="INJECTED_TRANSPORT" for t in report["trials"])
@@ -55,7 +55,7 @@ def test_budget_admission_bound_and_no_transport_after_denial(tmp_path):
         with pytest.raises(ev.BudgetExhausted):
             policy._invoke(instructions="safe",input_text="synthetic")
         assert len(calls)==a.reserved==1
-        assert len([l for l in (tmp_path/"technical.jsonl").read_text().splitlines()
+        assert len([l for l in (tmp_path/"technical.jsonl").read_text(encoding="utf-8").splitlines()
                     if json.loads(l).get("telemetry",{}).get("event")=="llm.call"])==1
     finally:
         close_logging()
