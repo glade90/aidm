@@ -217,8 +217,29 @@ CHARACTER_HIT_SQL = _select(_CHARACTER_HIT_COLS, "[Rules].[CharacterHitRoll]",
     "[RulesetCode] = ? AND [RecordDate] = ? AND [ClassLevelRecordDate] = ? AND [Class] = ? AND [Level] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
 
 
+_EQUIPMENT_COLS = (
+    "RecordDate", "RulesetCode", "EquipmentCode", "RuntimeAlias", "Category",
+    "AttackDamage", "MeleeAllowed", "MissileAllowed", "MissileType", "HandsRequired",
+    "ShieldCompatible", "AmmoCode", "ShortRangeFeet", "MediumRangeFeet", "LongRangeFeet",
+    "BaseAC", "ShieldAdjustment", "MagicAdjustment", "RequiredDecisionId",
+    "RequiredDecisionRevision", "SourceReference", "Active", "SourceStatus",
+)
+_EQUIPMENT_CLASS_COLS = ("RecordDate", "RulesetCode", "EquipmentCode", "ClassCode")
+_COMBAT_PARAMETER_COLS = (
+    "RecordDate", "RulesetCode", "StandardDamage", "ShortRangeHit", "MediumRangeHit",
+    "LongRangeHit", "CoverMin", "CoverMax", "ThrownMinimumFeet", "Active",
+    "SourceStatus", "SourceReference",
+)
+EQUIPMENT_SQL = _select(_EQUIPMENT_COLS, "[Rules].[EquipmentDefinition]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [RuntimeAlias] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
+EQUIPMENT_CLASS_SQL = _select(_EQUIPMENT_CLASS_COLS, "[Rules].[EquipmentClassUse]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [EquipmentCode] = ?")
+COMBAT_PARAMETER_SQL = _select(_COMBAT_PARAMETER_COLS, "[Rules].[CombatRuleParameter]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
+
+
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly FIFTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly EIGHTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -254,7 +275,10 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[RULE_SELECTION_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
     contracts[ABILITY_MODIFIER_SQL] = ("RulesetCode", "RecordDate", "Operation")
     contracts[CHARACTER_HIT_SQL] = ("RulesetCode", "RecordDate", "ClassLevelRecordDate", "Class", "Level")
-    assert len(contracts) == 15, "Reviewed read-only contract must remain explicit"
+    contracts[EQUIPMENT_SQL] = ("RulesetCode", "RecordDate", "RuntimeAlias")
+    contracts[EQUIPMENT_CLASS_SQL] = ("RulesetCode", "RecordDate", "EquipmentCode")
+    contracts[COMBAT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
+    assert len(contracts) == 18, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
