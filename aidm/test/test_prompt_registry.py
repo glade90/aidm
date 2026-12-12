@@ -27,11 +27,16 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         assert sha256(text.encode("utf-8")).hexdigest() == expected
-        assert text == b.prompt.text and b.resource.kind == "binding"
+        assert text == b.rendered and b.resource.kind == "binding"
+        assert text != b.prompt.text and "[[AIDM:" in b.prompt.text
+        assert "[[AIDM:" not in text and "<!-- AIDM:" not in text
         assert b.persona.kind == "persona"
-        assert r.telemetry(task,text,b.response_contract)["task_prompt"].sha256 == expected
-        assert r.telemetry(task,text,b.response_contract)["instruction_origin"] == "RESOURCE"
-        assert "persona" not in r.telemetry(task,text,b.response_contract)
+        receipt = r.telemetry(task,text,b.response_contract)
+        assert receipt["task_prompt"].sha256 == sha256(b.prompt.text.encode()).hexdigest()
+        assert receipt["instruction_origin"] == "RESOURCE"
+        assert (receipt["persona"] is None) == (task=="CB-09")
+        assert bool(receipt["skills"]) == (task!="CB-04")
+        assert all(c.identity() in receipt["fragments"] for c in b.components)
         with pytest.raises(PromptResourceError,match="INSTRUCTION_MISMATCH"):
             r.telemetry(task,text+" ",b.response_contract)
         with pytest.raises(PromptResourceError,match="RESPONSE_CONTRACT_MISMATCH"):
@@ -46,6 +51,9 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
     with pytest.raises(TypeError):
         r.tasks["arbitrary"] = None
     assert registry() is r
+    assert r.require_task("CB-01").components[0] == r.require_task("CB-02").components[0]
+    assert r.require_task("CB-03").components[0] == r.require_task("CB-05").components[0]
+    assert r.require_task("CB-07").components == r.require_task("CB-08").components
 
 
 @pytest.fixture
@@ -77,7 +85,8 @@ def change_binding(root, fn):
     "wrong-hash","duplicate-id","duplicate-path","wrong-revision","traversal",
     "absolute","deprecated","invalid-utf8","oversize","dangling","cycle",
     "wrong-role","wrong-tool","wrong-context","wrong-response","wrong-operation","wrong-composition","unknown-skill",
-    "missing-task","wrong-fragment","duplicate-binding-key"
+    "missing-task","wrong-fragment","duplicate-binding-key",
+    "unknown-component","missing-component","extra-component","unauthorized-component","invalid-variant"
 ])
 def test_invalid_resource_set_rejected_before_any_agent_call(pack,fault):
     manifest=pack/"manifest.json"
@@ -129,6 +138,28 @@ def test_invalid_resource_set_rejected_before_any_agent_call(pack,fault):
         edit_manifest(pack,lambda m:m.update(resources=[r for r in m["resources"] if r["id"]!="BIND-DM-01"]))
     elif fault=="wrong-fragment":
         change_binding(pack,lambda b:b.update(compatibility_fragments={"x":"FRAG-REPAIR-CONTRACT@1.0.0"}))
+    elif fault=="unknown-component":
+        change_binding(pack,lambda b:b["components"].update(PERSONA="UNKNOWN"))
+    elif fault=="missing-component":
+        change_binding(pack,lambda b:b["components"].pop("PERSONA"))
+    elif fault=="extra-component":
+        change_binding(pack,lambda b:b["components"].update({"SK-02":"MELEE-BASELINE"}))
+    elif fault=="unauthorized-component":
+        # Even an integrity-valid reviewed resource cannot select a skill
+        # outside the binding's allowlist.
+        raw=prompt.read_bytes().replace(b"[[AIDM:SK-03]]",b"[[AIDM:SK-02]]")
+        prompt.write_bytes(raw)
+        edit_manifest(pack,lambda m:next(r for r in m["resources"]
+                      if r["id"]=="TASK-DM-01").update(sha256=sha256(raw).hexdigest()))
+        def swap(b):
+            b["components"]["SK-02"]=b["components"].pop("SK-03")
+        change_binding(pack,swap)
+    elif fault=="invalid-variant":
+        path=pack/"personas/dm.md"
+        raw=path.read_bytes()+b"unparsed text"
+        path.write_bytes(raw)
+        edit_manifest(pack,lambda m:next(r for r in m["resources"]
+                      if r["id"]=="PER-01").update(sha256=sha256(raw).hexdigest()))
     else:
         path=pack/"tasks/dm/combat-conversation.json"
         raw=b'{"task_id":"DM-01","task_id":"DM-01"}'
@@ -237,5 +268,40 @@ def test_actual_provider_telemetry_identity(monkeypatch):
     assert row["task"]=="CB-03" and row["instruction_origin"]=="RESOURCE"
     assert row["resource_set"]==registry().resource_set.fields()
     assert row["task_binding"]["id"]=="BIND-CB-03" and row["task_prompt"]["id"]=="TASK-CB-03"
-    assert row["task_prompt"]["sha256"]==sha256(request.instructions.encode()).hexdigest()
-    assert row["persona"]==row["skills"]==UNAVAILABLE
+    b=registry().require_task("CB-03")
+    assert row["task_prompt"]["sha256"]==sha256(b.prompt.text.encode()).hexdigest()
+    assert request.instructions==b.rendered
+    assert row["persona"]["id"]=="PER-02"
+    assert [x["id"] for x in row["skills"]]==["SK-03"]
+    assert row["fragments"]==[c.identity().fields() for c in b.components]
+
+
+def test_multi_task_adapters_select_bound_resources(monkeypatch):
+    from aidm.combat import round_agent, party_plan, modifiers
+    from aidm.combat.test.test_round_agent import QueueRuntime
+    from aidm.combat.condition_runtime import ConditionIntent
+    from braider import ModelTarget
+    selected=[]
+    def selecting(task):
+        selected.append(task)
+        return instructions_for(task)
+    for module in (round_agent,party_plan,modifiers):
+        monkeypatch.setattr(module,"instructions_for",selecting)
+    target=ModelTarget("fake","model")
+    runtime=QueueRuntime('{"kind":"HOLD","target_id":null}',
+                         '{"actor_id":"alho","condition_code":"POISONED","operation":"APPLY","source_rule_ref":"test"}',
+                         '{"narration":"Alho holds."}')
+    agent=round_agent.CombatRoundAgent(runtime=runtime,model_target=target)
+    assert agent.propose(player_text="hold",actor_id="alho",allowed_targets=("orc-01",))==("HOLD",None)
+    candidate=ConditionIntent("alho","POISONED","APPLY","test")
+    assert agent.propose_condition(candidate=candidate,original_player_text="condition",trace_id="test")==candidate
+    assert agent.narrate(verified_events=("Alho holds.",))=="Alho holds."
+    from aidm.combat.test.test_party_plan import plan, HOLD
+    p=party_plan.PartyPlanAgent(runtime=QueueRuntime(json.dumps(plan(HOLD)),json.dumps(plan(HOLD))),model_target=target)
+    for operation in ("HUMAN","INDEPENDENT"):
+        p.propose_plan(operation=operation,text="hold",context={},repair_reason=None,trace_id="test")
+    from aidm.evaluation.cases import _morale_context, expected_reply
+    m=modifiers.LegacyModelModifierAgent(runtime=QueueRuntime("not-json",json.dumps(expected_reply("EV-MORALE-01"))),
+                                         model_target=target,max_attempts=2)
+    assert m.interpret(_morale_context()).status=="APPLY"
+    assert selected==["CB-03","CB-04","CB-05","CB-01","CB-02","CB-07","CB-08"]

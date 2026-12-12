@@ -197,16 +197,18 @@
       "id": "FRAG-REPAIR-CONTRACT",
       "type": "fragment",
       "revision": "1.0.0",
-      "path": "tasks/combat/fragments/repair_contract.md",
+      "path": "skills/repair-proposal/legacy-modifier.md",
       "sha256": "9dbd961bb9d30c982918955761f37397b7eae1a42f9c7221997fb24bb48e8d85",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "SK-05 dynamic legacy modifier repair variant; original payload bytes",
       "allowed_tasks": [
         "CB-08"
       ],
       "role": "PER-02",
-      "dependencies": [],
+      "dependencies": [
+        "SK-05@1.1.0"
+      ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
