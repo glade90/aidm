@@ -198,12 +198,12 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     assert packed.resource_set==registry().resource_set
     (candidate/"aidm/resources/tasks/dm/combat-conversation.md").unlink()
     code = """
-from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.prompt_registry import PromptResourceError
 def forbidden(*args):
     raise AssertionError("TRANSPORT_MUST_NOT_RUN")
-policy=OpenAIResponsesPolicy(api_key="offline",model="offline",transport=forbidden)
 try:
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    policy=OpenAIResponsesPolicy(api_key="offline",model="offline",transport=forbidden)
     policy.propose(player_text="hold",actor_id="alho",allowed_targets=("orc-01",))
 except PromptResourceError:
     print("MISSING_RESOURCE_BLOCKED")
