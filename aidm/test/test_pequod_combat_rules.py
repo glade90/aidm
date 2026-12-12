@@ -330,3 +330,13 @@ def test_release_reference_pin_preserves_owner_review_and_rejects_version_overri
         reviewed_reference_config({**composed,"combat_reference":{"record_date":"latest"}})
     with pytest.raises(CatalogueError):
         reviewed_reference_config([])
+
+
+def test_plan029_owner_readback_script(capsys):
+    from scripts.verify_combat_rules import verify
+    original, config = b1_setup()
+    verify(Reader(original), config)
+    receipt=capsys.readouterr().out
+    assert "READBACK PASS 5/5" in receipt
+    assert "DES-001.6.4.1 TARGETED_READBACK_PASS" in receipt
+    assert "DES-001.6.4.2 TARGETED_READBACK_PASS" in receipt
