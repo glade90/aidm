@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -51,20 +52,29 @@ class RuntimeFileLogger(SharedTechnicalLogger):
             set_identity_provider(self.identity.for_logging)
         human = self.directory / "logs" / "technical.log"
         structured = self.directory / "logs" / "technical.jsonl"
+        named = logging.getLogger("aidm.technical")
+        before = {"logger_disabled_before_config": named.disabled,
+                  "effective_level_before_config": named.getEffectiveLevel(),
+                  "configured_level": settings.log_level,
+                  "global_disable_level": named.manager.disable}
         configure_logging(path=human, json_path=structured, level=settings.log_level)
         try:
-            self.verify_receipt_sinks(human, structured)
+            self.verify_receipt_sinks(human, structured, before)
         except Exception:
             self.close()
+            print("BLOCKED TECHNICAL_AUDIT_SINK_UNAVAILABLE", file=sys.stderr)
             raise RuntimeBlocked("TECHNICAL_AUDIT_SINK_UNAVAILABLE") from None
 
     @staticmethod
-    def verify_receipt_sinks(human: Path, structured: Path):
+    def verify_receipt_sinks(human: Path, structured: Path, before: dict):
         # Prove actual writes, not just handler existence or file creation.
         # Executed both at preflight and in the real server lifespan, after
         # Uvicorn logging configuration. No provider call or secret content.
         probe = uuid4().hex
-        log.event("runtime.audit_ready", {"probe_id": probe})
+        named = logging.getLogger("aidm.technical")
+        log.event("runtime.audit_ready", {"probe_id": probe, **before,
+                  "logger_disabled": named.disabled, "effective_level": named.getEffectiveLevel(),
+                  "handler_count": len(named.handlers)})
         for path in (human, structured):
             with path.open("rb") as source:
                 source.seek(max(0, path.stat().st_size - 8192))
