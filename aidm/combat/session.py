@@ -637,6 +637,7 @@ class CombatSessionService:
         # remains an authorised independent exchange. Never prompt a fake PC.
         autonomous_round_started = False
         for number in range(_TURN_LIMIT):
+            audit_round(active.encounter_id, engine.round_index)
             if engine.awaiting_round_declaration():
                 if required_ids(engine, human=True):
                     return
@@ -863,6 +864,7 @@ class CombatSessionService:
             return self._advance_managed(active)
         engine = active.engine
         for number in range(_TURN_LIMIT):
+            audit_round(active.encounter_id, engine.round_index)
             decision = engine.next_decision()
             if decision is None or decision.status is CombatStatus.NEEDS_PLAYER_INPUT:
                 return
