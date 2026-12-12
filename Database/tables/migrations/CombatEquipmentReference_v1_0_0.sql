@@ -6,6 +6,14 @@ RuntimeAlias is the explicit legacy fixture identifier, not inferred from name.
 Class grants reproduce the bounded reviewed prototype, not exhaustive Basic legality.
 No execution without isolated verification and separate live authorization.
 */
+-- Required session options for filtered indexes, independent of SQLCMD defaults.
+SET ANSI_NULLS ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET QUOTED_IDENTIFIER ON;
+SET NUMERIC_ROUNDABORT OFF;
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF DB_NAME() NOT IN(N'DnD',N'DnD_00164_Test') OR DB_NAME()<>N'$(ApprovedTarget)'
