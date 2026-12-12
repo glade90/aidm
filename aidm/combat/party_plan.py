@@ -225,6 +225,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
+        if callable(getattr(engine.provider, "agent_weapon_context", None)):
+            row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
+            row["reference_identity"] = engine.provider.identity
         if not human:
             row["source_guidance"] = source_guidance(engine, bundles, ident)
         actors.append(row)
