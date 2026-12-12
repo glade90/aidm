@@ -43,6 +43,22 @@ def _reported(value):
 
 
 @dataclass(frozen=True)
+class ResourceIdentity:
+    resource_id: str
+    revision: str
+    sha256: str
+
+    def __post_init__(self):
+        _identifier(self.resource_id)
+        _identifier(self.revision)
+        if not isinstance(self.sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", self.sha256):
+            raise ValueError("Invalid resource hash")
+
+    def fields(self):
+        return {"id": self.resource_id, "revision": self.revision, "sha256": self.sha256}
+
+
+@dataclass(frozen=True)
 class TaskIdentity:
     """Trusted code-owned metadata, never generated from player/model text."""
     task: str
@@ -51,9 +67,10 @@ class TaskIdentity:
     source_path: str
     source_symbol: str
     contract: str = UNAVAILABLE
-    resource_set: str = UNAVAILABLE
-    persona: str = UNAVAILABLE
-    skills: tuple[str, ...] = ()
+    agent: str = UNAVAILABLE
+    resource_set: ResourceIdentity | None = None
+    persona: ResourceIdentity | None = None
+    skills: tuple[ResourceIdentity, ...] = ()
     instruction_origin: str = "LEGACY_INLINE"
     request_id: str = field(default_factory=lambda: uuid4().hex)
     attempt: int = 1
@@ -62,21 +79,24 @@ class TaskIdentity:
 
     def __post_init__(self):
         for value in (self.task, self.provider, self.model, self.source_path,
-                      self.source_symbol, self.contract, self.resource_set, self.persona,
-                      self.instruction_origin, self.request_id, *self.skills,
-                      *self.rule_refs, *self.tool_refs):
+                      self.source_symbol, self.contract, self.agent,
+                      self.instruction_origin, self.request_id, *self.rule_refs, *self.tool_refs):
             _identifier(value)
         if type(self.attempt) is not int or self.attempt < 1:
             raise ValueError("Invalid attempt")
+        if (any(r is not None and not isinstance(r, ResourceIdentity) for r in (self.resource_set, self.persona))
+                or any(not isinstance(r, ResourceIdentity) for r in self.skills)):
+            raise ValueError("Invalid resource identity")
         if self.instruction_origin not in ("LEGACY_INLINE", "RESOURCE", UNAVAILABLE):
             raise ValueError("Invalid instruction origin")
 
     def fields(self):
         return {
-            "task": self.task, "provider": self.provider, "model": self.model,
+            "task": self.task, "agent": self.agent, "provider": self.provider, "model": self.model,
             "source_path": self.source_path, "source_symbol": self.source_symbol,
-            "contract": self.contract, "resource_set": self.resource_set,
-            "persona": self.persona, "skills": list(self.skills) if self.skills else UNAVAILABLE,
+            "contract": self.contract, "resource_set": self.resource_set.fields() if self.resource_set else UNAVAILABLE,
+            "persona": self.persona.fields() if self.persona else UNAVAILABLE,
+            "skills": [r.fields() for r in self.skills] if self.skills else UNAVAILABLE,
             "instruction_origin": self.instruction_origin, "request_id": self.request_id,
             "attempt": self.attempt, "rule_refs": list(self.rule_refs) if self.rule_refs else UNAVAILABLE,
             "tool_refs": list(self.tool_refs) if self.tool_refs else UNAVAILABLE,
@@ -207,7 +227,7 @@ class WorkflowTelemetry:
                 root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 if root.is_symlink() or (os.name != "nt" and root.stat().st_mode & 0o077):
                     raise ValueError("Trace directory must be private")
-                self.trace_path = root / (uuid4().hex + ".jsonl")
+                self.trace_path = root / (uuid4().hex + ".telemetry.jsonl")
                 fd = os.open(self.trace_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 self._file = os.fdopen(fd, "w", encoding="utf-8")
             self._active = True
@@ -246,7 +266,7 @@ class WorkflowTelemetry:
         self._models += 1
         fields = {**task.fields(), "instruction_chars": len(request.instructions),
                   "instruction_sha256": hashlib.sha256(request.instructions.encode("utf-8")).hexdigest(),
-                  "prompt_chars": len(request.instructions) + len(json.dumps(request.payload, ensure_ascii=False)),
+                  "prompt_chars": len(request.instructions) + len(json.dumps(dict(request.payload), ensure_ascii=False, separators=(",", ":"), allow_nan=False)),
                   "correlation_id": self.correlation_id}
         self._trace("llm.request", fields, request.payload)
         start = self.clock()
@@ -278,11 +298,16 @@ class WorkflowTelemetry:
                      "outcome": outcome, "validation": validation,
                      "exception_type": error_type, "elapsed_ms": round((self.clock()-start)*1000, 3)}
             log.event("llm.call", final, failed=outcome != "OK")
+            if validation != "NOT_RUN":
+                self._trace("llm.validation", {"request_id": task.request_id, "attempt": task.attempt,
+                                               "validation": validation})
             self._trace("llm.completed", final)
 
     def tool_call(self, tool: str, request: Mapping[str, Any],
                   invoke: Callable[[Mapping[str, Any]], Any], *, request_id: str) -> Any:
         self._require_active()
+        if not isinstance(request, Mapping):
+            raise ValueError("Invalid tool request")
         fields = {"tool": _identifier(tool), "request_id": _identifier(request_id),
                   "correlation_id": self.correlation_id}
         self._tools += 1
@@ -291,8 +316,8 @@ class WorkflowTelemetry:
         outcome, error_type = "ERROR", None
         try:
             result = invoke(request)
-            outcome = "OK"
             self._trace("tool.response", fields, result)
+            outcome = "OK"
             return result
         except Exception as exc:
             error_type = type(exc).__name__
