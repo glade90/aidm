@@ -203,8 +203,22 @@ RULE_SELECTION_SQL = (
 )
 
 
+_ABILITY_MODIFIER_COLS = (
+    "RecordDate", "RulesetCode", "Operation", "AbilityCode", "Score", "Amount",
+    "Active", "SourceStatus", "SourceReference",
+)
+_CHARACTER_HIT_COLS = (
+    "RecordDate", "RulesetCode", "ClassLevelRecordDate", "Class", "Level",
+    "DefenderAC", "RequiredRoll", "Active", "SourceStatus", "SourceReference",
+)
+ABILITY_MODIFIER_SQL = _select(_ABILITY_MODIFIER_COLS, "[Rules].[AbilityModifier]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [Operation] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
+CHARACTER_HIT_SQL = _select(_CHARACTER_HIT_COLS, "[Rules].[CharacterHitRoll]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [ClassLevelRecordDate] = ? AND [Class] = ? AND [Level] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
+
+
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly THIRTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly FIFTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -238,7 +252,9 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[SPELL_BOOK_SQL] = ("CharacterName",)
     contracts[RULE_PROFILE_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
     contracts[RULE_SELECTION_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
-    assert len(contracts) == 13, "Reviewed read-only contract must remain explicit"
+    contracts[ABILITY_MODIFIER_SQL] = ("RulesetCode", "RecordDate", "Operation")
+    contracts[CHARACTER_HIT_SQL] = ("RulesetCode", "RecordDate", "ClassLevelRecordDate", "Class", "Level")
+    assert len(contracts) == 15, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -262,12 +278,20 @@ def _check_reviewed_read(sql: object, parameters: object) -> None:
     if contract is None or len(parameters) != len(contract):
         raise CatalogueError("Only reviewed parameterised catalogue reads permitted")
     for name, value in zip(contract, parameters, strict=True):
-        if name == "RecordDate":
+        if name in ("RecordDate", "ClassLevelRecordDate"):
             if type(value) is not str or _date(value) != value:
                 raise CatalogueError("Invalid query parameter")
         elif name == "ProfileRevision":
             if not isinstance(value, str) or re.fullmatch(r"v[1-9][0-9]{0,3}\.[0-9]{1,4}", value) is None:
                 raise CatalogueError("Invalid profile revision")
+        elif name == "Level":
+            _int(value, "Level", minimum=1, maximum=3)
+        elif name == "Operation":
+            if value not in ("MELEE_TO_HIT", "MELEE_DAMAGE", "MISSILE_TO_HIT", "ARMOR_CLASS"):
+                raise CatalogueError("Invalid ability operation")
+        elif name == "Class":
+            if value not in ("Cleric", "Dwarf", "Elf", "Fighter", "Halfling", "Magic-User", "Thief"):
+                raise CatalogueError("Invalid class identity")
         elif name == "SpellClass":
             _spell_class(value)
         elif name == "SpellLevel":
