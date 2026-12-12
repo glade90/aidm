@@ -1,0 +1,20 @@
+{
+  "task_id": "CB-03",
+  "revision": "1.0.0",
+  "prompt": "TASK-CB-03@1.0.0",
+  "persona": "PER-02@1.0.0",
+  "skills": [
+    "SK-03@1.0.0"
+  ],
+  "repair_skills": [],
+  "model_tools": [],
+  "context_contract": "CB-03-CONTEXT@1",
+  "response_contract": "intent",
+  "host_operations": [
+    "PROPOSE_SCOPED",
+    "VALIDATE_INTENT",
+    "ENGINE_EXECUTE"
+  ],
+  "composition": "COMPATIBILITY_EXACT",
+  "compatibility_fragments": {}
+}

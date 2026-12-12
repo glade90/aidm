@@ -1,0 +1,1 @@
+Read the SAME authoritative context and output one strictly valid source-grounded proposal. Correct schema or review omissions without introducing actor/source/facts. Re-scan ALL source clauses and both Hit and Damage independently. If the prerequisite cannot be established, NEEDS_RULING with effects:[]; never guess, skip or silently apply baseline.

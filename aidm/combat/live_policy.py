@@ -10,6 +10,7 @@ authorise mutation. This adapter has no default real-network execution.
 """
 
 from __future__ import annotations
+from aidm.prompt_registry import instructions_for
 
 import json
 from urllib.request import Request, urlopen
@@ -120,16 +121,7 @@ class OpenAIResponsesPolicy:
     def propose(self, *, player_text: str, actor_id: str,
                 allowed_targets: tuple[str, ...]) -> tuple[str, str | None]:
         """Interpret free text into a PROPOSAL, never an approved combat effect."""
-        instructions = (
-            "You interpret an RPG player's intent for a rules engine. "
-            "Return ONLY one compact JSON object: "
-            '{"kind":"ATTACK_MELEE","target_id":"<allowed id>"} or '
-            '{"kind":"HOLD","target_id":null} or '
-            '{"kind":"NEEDS_CLARIFICATION","target_id":null}. '
-            "Do not invent a target, actor, action, rule, hit, damage or HP. "
-            "If ambiguous, use NEEDS_CLARIFICATION. "
-            "You cannot execute any action; the Python rules controller decides legality."
-        )
+        instructions = instructions_for("LG-01")
         user = json.dumps({
             "actor_id": actor_id,
             "allowed_target_ids": allowed_targets,
@@ -159,13 +151,7 @@ class OpenAIResponsesPolicy:
         """Decorative narration only from already-redacted controller events."""
         if not verified_events:
             return None
-        instructions = (
-            "You are a fantasy Dungeon Master presenting verified combat events. "
-            "Only describe the supplied player-visible events in short engaging prose. "
-            "Do not introduce new actions, hit results, dice faces, hit points, "
-            "characters, equipment, hidden facts, spells, outcomes or mechanics. "
-            "You are NOT the source of the combat result."
-        )
+        instructions = instructions_for("LG-02")
         with provider_task("DIRECT_NARRATION"):
             value = self._invoke(instructions=instructions,
                 input_text=json.dumps({"verified_public_events": verified_events}))[:500]

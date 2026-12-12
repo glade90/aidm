@@ -1,0 +1,661 @@
+{
+  "schema_revision": 1,
+  "resource_set_id": "AIDM-COMPATIBILITY",
+  "revision": "1.0.0",
+  "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
+  "resources": [
+    {
+      "id": "PER-01",
+      "type": "persona",
+      "revision": "1.0.0",
+      "path": "personas/dm.md",
+      "sha256": "9772aa17f20b2184f13d4ffac82032c1a60e5f43447778132827f74c56434fee",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01",
+        "LG-02"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "PER-02",
+      "type": "persona",
+      "revision": "1.0.0",
+      "path": "personas/combat.md",
+      "sha256": "2816bf062af6215f2bab26d60f66622f576c58cec2426c059a520c8d83696372",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-01",
+        "CB-02",
+        "CB-03",
+        "CB-04",
+        "CB-05",
+        "CB-06",
+        "CB-07",
+        "CB-08",
+        "CB-09",
+        "LG-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "SK-01",
+      "type": "skill",
+      "revision": "1.0.0",
+      "path": "skills/interpret-source/SKILL.md",
+      "sha256": "dfc4d8049b739360b5eee75f4197c1274134ab26614a4992b214a42a91711713",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-02",
+        "CB-06",
+        "CB-07",
+        "CB-08",
+        "CB-09"
+      ],
+      "role": "mapped",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "SK-02",
+      "type": "skill",
+      "revision": "1.0.0",
+      "path": "skills/modifier-applicability/SKILL.md",
+      "sha256": "cf84b64f7e9d7e8a16706149dcb111d2f16397a737ddf9a41bffaa22c816098f",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-06",
+        "CB-07",
+        "CB-08",
+        "CB-09"
+      ],
+      "role": "mapped",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "SK-03",
+      "type": "skill",
+      "revision": "1.0.0",
+      "path": "skills/interpret-intent/SKILL.md",
+      "sha256": "6c218b9ba00bf1032ad3d6a64da7057fce8f7ee4d07fccfc6e78c6b3df10bcc3",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01",
+        "CB-01",
+        "CB-03",
+        "LG-01"
+      ],
+      "role": "mapped",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "SK-04",
+      "type": "skill",
+      "revision": "1.0.0",
+      "path": "skills/grounded-communication/SKILL.md",
+      "sha256": "7522d928c9a02b8519d7c250a38971eb29dfbd9aee8cf78ac18c3288f04a6611",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01",
+        "CB-05",
+        "LG-02"
+      ],
+      "role": "mapped",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "SK-05",
+      "type": "skill",
+      "revision": "1.0.0",
+      "path": "skills/repair-proposal/SKILL.md",
+      "sha256": "d40bd411665a44baa28e892fa5926de8a0ac220ca4699d5a396dd6ac3e972707",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01",
+        "CB-01",
+        "CB-02",
+        "CB-07",
+        "CB-08"
+      ],
+      "role": "mapped",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "FRAG-REVIEW-COVERAGE",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/combat/fragments/review_coverage.md",
+      "sha256": "3b147fbd30be06ffae4667843a49ca6859cf0584ab8e85e122c8a92d93937ec4",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-07",
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "FRAG-MORALE-SCORE-SEMANTICS",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/combat/fragments/morale_score_semantics.md",
+      "sha256": "908edd71563dc3957ef9c609c3bbfe4461b3cfb20e4b4e7a44e69562ae4594cb",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-07",
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "FRAG-BASELINE-SEMANTICS",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/combat/fragments/baseline_semantics.md",
+      "sha256": "dc13f5dca5be22d6df4a99db5aa971c5e42cf7f1bfb87d4d77439bf2f9815352",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-07",
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "FRAG-REPAIR-CONTRACT",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/combat/fragments/repair_contract.md",
+      "sha256": "9dbd961bb9d30c982918955761f37397b7eae1a42f9c7221997fb24bb48e8d85",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-DM-01",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/dm/combat-conversation.md",
+      "sha256": "bd7cc2c6fd0e8b95df8e5ff2f650257fca9c9388b1a94cc76a190475ab78b971",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-DM-01",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/dm/combat-conversation.json",
+      "sha256": "50a95b449fa9e3bf67b52154f49b3a6b9d34d9f2aa13587973fd95d817e72f33",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [
+        "TASK-DM-01@1.0.0",
+        "PER-01@1.0.0",
+        "SK-03@1.0.0",
+        "SK-04@1.0.0",
+        "SK-05@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-01",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/plan-human-round.md",
+      "sha256": "e37fd57ecb3000247787eff02332b417945c5ee690ad07a8b97be1ccc4a55e65",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-01",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/plan-human-round.json",
+      "sha256": "5cf2483ded42931007beae1be4d84fe88f6deeec2b4042e3e525ce8b79dcf4ce",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-01@1.0.0",
+        "PER-02@1.0.0",
+        "SK-03@1.0.0",
+        "SK-05@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-02",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/plan-independent-round.md",
+      "sha256": "e37fd57ecb3000247787eff02332b417945c5ee690ad07a8b97be1ccc4a55e65",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-02",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/plan-independent-round.json",
+      "sha256": "126254a8935cde3c265262429d179875ac0f3c7df9de6ce2b75e18e44c44afd1",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-02@1.0.0",
+        "PER-02@1.0.0",
+        "SK-01@1.0.0",
+        "SK-05@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-03",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-melee-intent.md",
+      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-03"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-03",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-melee-intent.json",
+      "sha256": "fbf404883e947fc863f1773e69d39bb2722e17319b2dbe31dc2b702d92d30563",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-03"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-03@1.0.0",
+        "PER-02@1.0.0",
+        "SK-03@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-04",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/propose-condition.md",
+      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-04"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-04",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/propose-condition.json",
+      "sha256": "c63d729392f0776f47b433f2436f32573f9d8dfa4c8d93e1fc870cc5f541ce91",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-04"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-04@1.0.0",
+        "PER-02@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-05",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/narrate-verified-events.md",
+      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-05"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-05",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/narrate-verified-events.json",
+      "sha256": "cb98c56881ba094a6885a6c6d17b34719e9a9fcea54c91fcc4fc14bfc79433e7",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-05"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-05@1.0.0",
+        "PER-02@1.0.0",
+        "SK-04@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-06",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-melee-modifiers.md",
+      "sha256": "3c4b9c86e58c2971b5fc0b917fe612d3e11c489f090db8d99e101f641bdfa8ba",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-06"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-06",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-melee-modifiers.json",
+      "sha256": "1becb1ba3d8fbf1154033e2e2b210f677c6566ec4b24fa8781638294cd0c5357",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-06"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-06@1.0.0",
+        "PER-02@1.0.0",
+        "SK-01@1.0.0",
+        "SK-02@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-07",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-legacy-modifiers.md",
+      "sha256": "0c7782a978e38872fa9c4c7c1030e14d54bc1cebd53a0315226776b8af3d54ac",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-07"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-07",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-legacy-modifiers.json",
+      "sha256": "154e77f5f0cb02147feebfc2be081af440bd8fd095ff76e2b9ed7650668e7ae6",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-07"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-07@1.0.0",
+        "PER-02@1.0.0",
+        "SK-01@1.0.0",
+        "SK-02@1.0.0",
+        "SK-05@1.0.0",
+        "FRAG-REVIEW-COVERAGE@1.0.0",
+        "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
+        "FRAG-BASELINE-SEMANTICS@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-08",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/repair-legacy-modifiers.md",
+      "sha256": "0c7782a978e38872fa9c4c7c1030e14d54bc1cebd53a0315226776b8af3d54ac",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-08",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/repair-legacy-modifiers.json",
+      "sha256": "5ac9a8b8f5bc81212f20aa3c60f9a977957dde3cc79ac58eef9d0361dcd909e3",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-08"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-08@1.0.0",
+        "PER-02@1.0.0",
+        "SK-01@1.0.0",
+        "SK-02@1.0.0",
+        "SK-05@1.0.0",
+        "FRAG-REVIEW-COVERAGE@1.0.0",
+        "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
+        "FRAG-BASELINE-SEMANTICS@1.0.0",
+        "FRAG-REPAIR-CONTRACT@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-CB-09",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-saving-throw.md",
+      "sha256": "b5d500c755ba00803d144703b875c6f4d2b9b54360a6fb7637a090e16f218e86",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-09"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-CB-09",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/combat/interpret-saving-throw.json",
+      "sha256": "0b7c0cc6633402566f898cd266bcd2f9e5512faa96deb536836c2274de3ad2b4",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "CB-09"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-09@1.0.0",
+        "PER-02@1.0.0",
+        "SK-01@1.0.0",
+        "SK-02@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-LG-01",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/legacy/direct-intent.md",
+      "sha256": "b1ca65cc1bd7ca4a81663cf2fbed5d54bf2a1461f31a9b652260fc9cf1881356",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "LG-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-LG-01",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/legacy/direct-intent.json",
+      "sha256": "8e1825c1e56d3b3a1fc362fa210532e5e93dbbc1de02102e65e199b44940c90d",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "LG-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-LG-01@1.0.0",
+        "PER-02@1.0.0",
+        "SK-03@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "TASK-LG-02",
+      "type": "task",
+      "revision": "1.0.0",
+      "path": "tasks/legacy/direct-narration.md",
+      "sha256": "229ecafb08c7b829295a9a4d5ca36f2643ae22c074bd14b8af5e084587e395a2",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "LG-02"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    },
+    {
+      "id": "BIND-LG-02",
+      "type": "binding",
+      "revision": "1.0.0",
+      "path": "tasks/legacy/direct-narration.json",
+      "sha256": "5e17f19fc1d5d9b5ffc3d95051e4c7875f8d0bd1a06a472b11d82ac7feca1a31",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-042.3 compatibility parity",
+      "allowed_tasks": [
+        "LG-02"
+      ],
+      "role": "PER-01",
+      "dependencies": [
+        "TASK-LG-02@1.0.0",
+        "PER-01@1.0.0",
+        "SK-04@1.0.0"
+      ],
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+    }
+  ]
+}

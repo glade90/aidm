@@ -1,0 +1,23 @@
+{
+  "task_id": "DM-01",
+  "revision": "1.0.0",
+  "prompt": "TASK-DM-01@1.0.0",
+  "persona": "PER-01@1.0.0",
+  "skills": [
+    "SK-03@1.0.0",
+    "SK-04@1.0.0"
+  ],
+  "repair_skills": [
+    "SK-05@1.0.0"
+  ],
+  "model_tools": [],
+  "context_contract": "DM-01-CONTEXT@1",
+  "response_contract": "dm_combat_conversation",
+  "host_operations": [
+    "FACTS_FOR",
+    "VALIDATE_DECISION",
+    "ROUTE_ACTION"
+  ],
+  "composition": "COMPATIBILITY_EXACT",
+  "compatibility_fragments": {}
+}

@@ -1,0 +1,21 @@
+{
+  "task_id": "CB-06",
+  "revision": "1.0.0",
+  "prompt": "TASK-CB-06@1.0.0",
+  "persona": "PER-02@1.0.0",
+  "skills": [
+    "SK-01@1.0.0",
+    "SK-02@1.0.0"
+  ],
+  "repair_skills": [],
+  "model_tools": [],
+  "context_contract": "CB-06-CONTEXT@1",
+  "response_contract": "melee_modifiers",
+  "host_operations": [
+    "MELEE_CONTEXT_BUILD",
+    "MELEE_PROPOSAL_VALIDATE",
+    "MELEE_RESOLVE"
+  ],
+  "composition": "COMPATIBILITY_EXACT",
+  "compatibility_fragments": {}
+}

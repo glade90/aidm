@@ -1,0 +1,19 @@
+{
+  "task_id": "LG-01",
+  "revision": "1.0.0",
+  "prompt": "TASK-LG-01@1.0.0",
+  "persona": "PER-02@1.0.0",
+  "skills": [
+    "SK-03@1.0.0"
+  ],
+  "repair_skills": [],
+  "model_tools": [],
+  "context_contract": "LG-01-CONTEXT@1",
+  "response_contract": "intent",
+  "host_operations": [
+    "VALIDATE_INTENT",
+    "ENGINE_EXECUTE"
+  ],
+  "composition": "COMPATIBILITY_EXACT",
+  "compatibility_fragments": {}
+}
