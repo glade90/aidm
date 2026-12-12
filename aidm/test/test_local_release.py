@@ -256,3 +256,59 @@ def test_main_dry_run_has_no_mutations_and_start_has_receipt(monkeypatch,tmp_pat
     receipt=json.loads(capsys.readouterr().out)
     assert receipt["reason"]=="NO_KNOWN_GOOD_BUILD"
     assert len(list((root/"receipts").glob("*.json")))==1
+
+
+@pytest.mark.parametrize("fault", ["missing_path", "missing_file", "invalid_json", "missing_id", "wrong_id", None])
+def test_reviewed_spec_fails_closed_or_preserves_config(tmp_path, fault):
+    review = tmp_path / "review.json"
+    data = {"reviews": {key: {} for key in ("S12", "S15", "S16", "S20", "S25")}}
+    if fault == "missing_id":
+        del data["reviews"]["S12"]
+    if fault == "wrong_id":
+        data["reviews"]["S12-other"] = data["reviews"].pop("S12")
+    if fault != "missing_file":
+        review.write_text("not JSON" if fault == "invalid_json" else json.dumps(data))
+    s = spec(tmp_path, review=None)
+    if fault:
+        with pytest.raises(deploy.Blocked, match="REVIEWED_FIXTURE_CONFIG"):
+            deploy.reviewed_spec(s, None if fault == "missing_path" else review, "driver", required=True)
+    else:
+        result = deploy.reviewed_spec(s, review, "driver", required=True)
+        assert result["review"] == str(review.resolve())
+        assert result["driver"] == "driver"
+        assert deploy.runtime_args(result, 8000)[-3:-1] == ["--review", str(review.resolve())]
+        assert deploy.reviewed_spec(result, None, None, required=True) == result
+    assert deploy.reviewed_spec(s, None, None) == s
+
+
+def test_unreviewed_previous_blocked_before_activation(monkeypatch, tmp_path, capsys):
+    root = tmp_path/"data"
+    root.mkdir()
+    review = tmp_path/"review.json"
+    review.write_text(json.dumps({"reviews": {k: {} for k in ("S12","S15","S16","S20","S25")}}))
+    old = old_state(tmp_path)
+    old["current"]["spec"]["review"] = str(review.resolve())
+    old["previous"] = spec(tmp_path, review=None)
+    deploy.save_json(root/"current.json", old)
+    monkeypatch.setattr(deploy, "activate", lambda *a, **kw: pytest.fail("activation attempted"))
+    monkeypatch.setattr(deploy, "preflight", lambda *a, **kw: pytest.fail("preflight attempted"))
+    assert deploy.main(["rollback", "--root", str(root), "--confirm-idle"]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "PREVIOUS_REVIEWED_FIXTURE_CONFIG_UNVERIFIED"
+
+
+def test_deploy_inherits_review_and_driver_before_preflight(monkeypatch, tmp_path, capsys):
+    root = tmp_path/"data"
+    root.mkdir()
+    review = tmp_path/"review.json"
+    review.write_text(json.dumps({"reviews": {k: {} for k in ("S12","S15","S16","S20","S25")}}))
+    old = old_state(tmp_path)
+    old["current"]["spec"].update(review=str(review.resolve()), driver="reviewed driver")
+    deploy.save_json(root/"current.json", old)
+    monkeypatch.setattr(deploy, "provenance", lambda *a, **kw: None)
+    monkeypatch.setattr(deploy, "stage", lambda *a: spec(tmp_path))
+    seen = []
+    monkeypatch.setattr(deploy, "preflight", lambda s,*a: seen.append(s))
+    monkeypatch.setattr(deploy, "activate", lambda *a, **kw: ("READY","NOT_NEEDED",None))
+    monkeypatch.setattr(deploy, "heartbeat", lambda *a: False)
+    assert deploy.main(["deploy", "--root", str(root), "--approval", str(approval_file(tmp_path)), "--confirm-idle"]) == 0
+    assert seen[0]["review"] == str(review.resolve()) and seen[0]["driver"] == "reviewed driver"
