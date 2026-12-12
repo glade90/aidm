@@ -199,3 +199,29 @@ def test_fake_sql_failure_and_inline_string_mask(technical_file):
     assert "SECRET-MAP-BIND" not in data
     assert "SECRET-FROM-DB" not in data
     assert "[REDACTED]" in data
+
+def test_audit_uses_existing_handlers_even_when_info_is_filtered(tmp_path):
+    import json
+    logger = logging.getLogger("aidm.technical")
+    logger.disabled = True
+    try:
+        human, structured = tmp_path/"technical.log", tmp_path/"technical.jsonl"
+        configure_logging(path=human,json_path=structured,level="WARNING")
+        assert not logger.disabled
+        log.info("ordinary-info-suppressed")
+        log.event("llm.call",{"request_id":"example-receipt"})
+        log.warning("ordinary-warning-visible")
+        data=human.read_text(encoding="utf-8")
+        assert "ordinary-info-suppressed" not in data
+        assert "example-receipt" in data and "ordinary-warning-visible" in data
+        records=[json.loads(line) for line in structured.read_text(encoding="utf-8").splitlines()]
+        assert records[0]["severity"]==logging.INFO
+        assert records[0]["telemetry"]["request_id"]=="example-receipt"
+        assert len(logger.handlers)==2 and len(records)==2
+        logger.disabled=True
+        with pytest.raises(RuntimeError,match="Technical audit logger unavailable"):
+            log.event("llm.call",{"request_id":"lost"})
+    finally:
+        logger.disabled=False
+        close_logging()
+        set_identity_provider(None)

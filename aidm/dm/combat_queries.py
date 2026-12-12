@@ -13,6 +13,7 @@ from typing import Any
 
 from braider import Braider, ContextItem, ModelChoice, ModelTarget
 from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
+from aidm.provider_audit import begin_attempt, domain_validation
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
 
 LOG = logging.getLogger("aidm.dm.combat_conversation")
@@ -212,6 +213,7 @@ class CombatConversationAgent(Braider):
         context = json.dumps({"facts": facts, "conversation": list(history)[-4:]},
                              ensure_ascii=True, separators=(",", ":"))
         for attempt in range(1, 4):
+            begin_attempt(attempt)
             request = {"operation": "INTERPRET", "utterance": text}
             if reason is not None:
                 request["repair_reason"] = reason
@@ -234,10 +236,13 @@ class CombatConversationAgent(Braider):
                 else:
                     if decision.route == "ACTION" and attempt != 1:
                         LOG.warning("dm_conversation trace=%s validation=ACTION_AFTER_REPAIR", trace)
+                        domain_validation("REJECTED", "DM_ROUTE")
                         raise DecisionError("ACTION_AFTER_REPAIR")
                     LOG.warning("dm_conversation accepted_route=%s transport=%s trace=%s evidence=%s",
                                 decision.route, transport_kind, trace, list(decision.evidence))
+                    domain_validation("PASSED", "DM_ROUTE")
                     return decision
+            domain_validation("ERROR" if result.error_code is not None else "REJECTED", "DM_ROUTE")
             LOG.warning("dm_conversation trace=%s attempt=%d validation=%s", trace, attempt, reason)
             if LOG.isEnabledFor(logging.DEBUG):
                 LOG.debug("dm_conversation trace=%s redacted_proposal=%s", trace,

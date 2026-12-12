@@ -49,6 +49,15 @@ class ConfigurationTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "AIDM_MODIFIER_MAX_ATTEMPTS"):
                 self.load({"AIDM_MODIFIER_MAX_ATTEMPTS": bad})
 
+    def test_trace_next_turn_opt_in(self):
+        self.assertFalse(self.load().trace_next_turn)
+        self.dotenv.write_text("AIDM_TRACE_NEXT_TURN=1\n")
+        self.assertTrue(self.load().trace_next_turn)
+        self.assertFalse(self.load({"AIDM_TRACE_NEXT_TURN":"0"}).trace_next_turn)
+        self.assertFalse(self.load({"AIDM_MODE":"test"}).trace_next_turn)
+        with self.assertRaisesRegex(ConfigError,"AIDM_TRACE_NEXT_TURN"):
+            self.load({"AIDM_TRACE_NEXT_TURN":"invalid"})
+
     def test_test_ci_and_production_ignore_dotenv(self):
         self.dotenv.write_text("AIDM_DEBUG=not-a-boolean\nDEMO_SECRET=not-the-real-secret\n")
         for mode in ("test", "ci", "production"):

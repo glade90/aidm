@@ -13,6 +13,7 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 """
 
 from __future__ import annotations
+from aidm.provider_audit import audit_turn, audit_round
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -296,6 +297,10 @@ class CombatSessionService:
         return self.handle(request)
 
     def handle(self, request: InternalRequest) -> InternalResult:
+        with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
+            return self._handle(request)
+
+    def _handle(self, request: InternalRequest) -> InternalResult:
         if request.capability != "combat" or request.operation != "combat_turn" or request.is_mutation:
             return safe_failure(request, ErrorCode.UNKNOWN_CAPABILITY, status=ResultStatus.BLOCKED)
         body = request.payload.get("combat")
@@ -318,6 +323,7 @@ class CombatSessionService:
             if current is None or body.get("encounter_id") != current.encounter_id:
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock:
+                audit_round(current.encounter_id, current.engine.round_index)
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
                 if self._whole_party:
@@ -485,6 +491,7 @@ class CombatSessionService:
 
     def _declare(self, request, active, body):
         engine = active.engine
+        audit_round(active.encounter_id, engine.round_index)
         prompt = self._round_prompt(active)
         action_id = body.get("client_action_id")
         text = request.payload.get("message")
@@ -630,6 +637,7 @@ class CombatSessionService:
         # remains an authorised independent exchange. Never prompt a fake PC.
         autonomous_round_started = False
         for number in range(_TURN_LIMIT):
+            audit_round(active.encounter_id, engine.round_index)
             if engine.awaiting_round_declaration():
                 if required_ids(engine, human=True):
                     return
@@ -856,6 +864,7 @@ class CombatSessionService:
             return self._advance_managed(active)
         engine = active.engine
         for number in range(_TURN_LIMIT):
+            audit_round(active.encounter_id, engine.round_index)
             decision = engine.next_decision()
             if decision is None or decision.status is CombatStatus.NEEDS_PLAYER_INPUT:
                 return
@@ -1246,6 +1255,7 @@ class CombatSessionService:
                 narratable = tuple(e["text"] for e in public_log[-3:])
             if narratable:
                 try:
+                    audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
                     flavour = self._policy.narrate(verified_events=narratable)
                 except Exception:
                     flavour = None

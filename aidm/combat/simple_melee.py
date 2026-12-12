@@ -1,5 +1,6 @@
 """DES-001.7.4 simple melee contract, not a rules oracle."""
 from __future__ import annotations
+from aidm.provider_audit import begin_attempt, domain_validation
 from dataclasses import dataclass, asdict
 import hashlib
 import json
@@ -174,6 +175,7 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
     approved={ContextItem.TASK_CONTEXT:json.dumps(melee_input(ctx),separators=(",",":"))}
     failure="Model unavailable"
     for attempt in range(1,max_attempts+1):
+        begin_attempt(attempt)
         request={"task":"EVALUATE_MELEE_MODIFIERS","event_id":ctx.event_id}
         if attempt>1:
             request.update(attempt=attempt,validation_error=failure)
@@ -186,6 +188,7 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
             else:
                 decision=parse_melee(response.text,ctx)
                 if decision.status!="NEEDS_RULING":
+                    domain_validation("PASSED", "MODIFIER")
                     return decision
                 code="MODEL_NEEDS_RULING"
                 failure="Source prerequisite needs a ruling"
@@ -195,6 +198,7 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
         except Exception:
             code="MODEL_RUNTIME_FAILURE"
             failure="Model transport unavailable"
+        domain_validation("NEEDS_RULING" if code=="MODEL_NEEDS_RULING" else "REJECTED" if code=="INVALID_MODIFIER_CONTRACT" else "ERROR", "MODIFIER")
         _MODIFIER_LOG.warning("modifier_llm_attempt_failed event_id=%s actor_id=%s attempt=%d max_attempts=%d error_code=%s",
                               ctx.event_id,ctx.actor_id,attempt,max_attempts,code)
         if on_failed_attempt is not None:

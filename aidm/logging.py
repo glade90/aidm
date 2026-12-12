@@ -118,6 +118,8 @@ def configure_logging(
         for entry in handlers:
             _LOGGER.addHandler(entry)
         _LOGGER.setLevel(_LEVELS[name])
+        # Restore this owned logger after external logging configuration.
+        _LOGGER.disabled = False
         _LOGGER.propagate = False
         _SLOW_MS = float(slow_ms)
         if _IDENTITY_PROVIDER is None:
@@ -180,17 +182,27 @@ class LoggerFacade:
             with _LOCK:
                 if not _CONFIGURED:
                     configure_logging()
-        if not _LOGGER.isEnabledFor(level):
+        if telemetry is None and not _LOGGER.isEnabledFor(level):
             return
         extra = {"caller": caller or _caller_name(), "correlation_id": _CORRELATION.get(),
                  "exception_type": exception_type, "span_depth": _DEPTH.get(), **_identity()}
         if telemetry is not None:
             extra["telemetry"] = dict(telemetry)
         # Never attach raw exc_info: its str(exception) may contain secrets.
-        _LOGGER.log(level, "%s", message, extra=extra)
+        if telemetry is not None:
+            # Audit receipts are independent of ordinary diagnostic verbosity.
+            # Use the same owned logger, handlers, formatting and rotation.
+            # Do not change global logging thresholds or re-run an operation.
+            if _LOGGER.disabled or not _LOGGER.handlers:
+                raise RuntimeError("Technical audit logger unavailable")
+            record = _LOGGER.makeRecord(_LOGGER.name, level, "", 0, "%s",
+                                        (message,), None, extra=extra)
+            _LOGGER.handle(record)
+        else:
+            _LOGGER.log(level, "%s", message, extra=extra)
 
     def event(self, event: str, fields: Mapping[str, Any], *, failed: bool = False) -> None:
-        """Structured host-owned diagnostic metadata only; never payloads or secrets."""
+        """Always persist structured audit metadata; never payloads or secrets."""
         values = {"event": event, **fields}
         self._emit(logging.ERROR if failed else logging.INFO,
                    json.dumps(values, ensure_ascii=False, separators=(",", ":"), allow_nan=False),

@@ -38,3 +38,9 @@ Cross-project tests define two **test-only** specialisations (game-like and rese
 A future `aidm/combat/agent.py` will implement `class CombatAgent(Braider)`. The **AIDM adapter** accepts `aidm.internal_messages.InternalRequest` with its `request_id` and `correlation_id`, passes approved context into `Braider.invoke(...)`, and produces `aidm.internal_messages.InternalResult`. It maps a rejected or unavailable inference to a safe AIDM status. It must not pretend the model's text is an authoritative combat event, dice roll or state mutation. Likewise the DM consumer uses its own adapter. None of those DES-033.1 types enters `braider/`.
 
 **Excluded:** actual Combat/DM specialist, CrewAIAdapter, credential configuration, provider SDK, agent graph, reusable distribution/new repository, remote calls or new game rules. This Build neither authorises an agent to see hidden facts nor claims an LLM has made a game decision.
+
+DES-035.4: AIDM's existing ResponsesBraiderRuntime tags the fixed host task
+and delegates once to OpenAIResponsesPolicy's audit-wrapped transport.
+No provider dependency or telemetry state was added to project-neutral
+Braider. Existing host validators and retry loops record correlated
+outcomes through the shared DES-035.2 telemetry API. See LOGGING.md.

@@ -56,3 +56,14 @@ This temporary dependency-free test command remains available until AIDM-DES-028
 Verify ignore behaviour using `git check-ignore -v .env .env.local`; verify **`.env.example` is tracked/trackable** with `git check-ignore .env.example` (expected non-zero/no match) and `git ls-files --error-unmatch .env.example` after committing. This is only an ignore convenience, not a substitute for reviewing diffs for secrets.
 
 If a credential is leaked into Git, a PR, a log, Airtable or a trace: revoke/rotate it immediately; do not assume deleting a file removes history. CI and deployment integrations belong to their separate Stories. The Meta Service (DES-013) consumes this loader, and the provider integration (DES-015) selects and injects appropriate secrets later.
+
+### DES-035.4 one-shot provider trace
+
+AIDM_TRACE_NEXT_TURN defaults to false. Set to 1/true explicitly using the
+existing environment mechanism to capture restricted JSONL for the first
+provider-bearing combat turn of the next live process. It does not enable live
+LLM or change the configured model/key. A new process re-arms the switch if it
+is still enabled; clear it after the authorized smoke. Use the managed
+private runtime logs/provider-traces directory and restrictive owner ACLs.
+Ordinary provider receipts are metadata-only in technical.jsonl regardless
+of the trace switch. See docs/LOGGING.md for inspection and acceptance.

@@ -52,7 +52,7 @@ class Settings:
     """
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
-                 "live_llm", "llm_model", "modifier_max_attempts", "_secrets")
+                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "_secrets")
 
     def __init__(
         self,
@@ -65,6 +65,7 @@ class Settings:
         live_llm: bool = False,
         llm_model: str | None = None,
         modifier_max_attempts: int = DEFAULT_MODIFIER_MAX_ATTEMPTS,
+        trace_next_turn: bool = False,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -75,6 +76,9 @@ class Settings:
         if type(modifier_max_attempts) is not int or modifier_max_attempts < 1:
             raise ConfigError("AIDM_MODIFIER_MAX_ATTEMPTS")
         self.modifier_max_attempts = modifier_max_attempts
+        if type(trace_next_turn) is not bool:
+            raise ConfigError("AIDM_TRACE_NEXT_TURN")
+        self.trace_next_turn = trace_next_turn
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -206,6 +210,7 @@ def load_config(
     # Defaults stay OFFLINE, and .env is ignored entirely outside development.
     live_llm = _bool(effective.get("AIDM_LIVE_LLM", "false"), "AIDM_LIVE_LLM")
     llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or None
+    trace_next_turn = _bool(effective.get("AIDM_TRACE_NEXT_TURN", "false"), "AIDM_TRACE_NEXT_TURN")
 
     try:
         modifier_max_attempts = int(effective.get(
@@ -232,4 +237,5 @@ def load_config(
         live_llm=live_llm,
         llm_model=llm_model,
         modifier_max_attempts=modifier_max_attempts,
+        trace_next_turn=trace_next_turn,
     )
