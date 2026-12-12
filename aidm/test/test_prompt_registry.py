@@ -76,7 +76,7 @@ def change_binding(root, fn):
     "missing-manifest","invalid-json","duplicate-json","schema","missing-file",
     "wrong-hash","duplicate-id","duplicate-path","wrong-revision","traversal",
     "absolute","deprecated","invalid-utf8","oversize","dangling","cycle",
-    "wrong-role","wrong-tool","wrong-context","wrong-composition","unknown-skill",
+    "wrong-role","wrong-tool","wrong-context","wrong-response","wrong-operation","wrong-composition","unknown-skill",
     "missing-task","wrong-fragment","duplicate-binding-key"
 ])
 def test_invalid_resource_set_rejected_before_any_agent_call(pack,fault):
@@ -117,6 +117,10 @@ def test_invalid_resource_set_rejected_before_any_agent_call(pack,fault):
         change_binding(pack,lambda b:b.update(model_tools=["arbitrary"]))
     elif fault=="wrong-context":
         change_binding(pack,lambda b:b.update(context_contract="arbitrary"))
+    elif fault=="wrong-response":
+        change_binding(pack,lambda b:b.update(response_contract="wrong-contract"))
+    elif fault=="wrong-operation":
+        change_binding(pack,lambda b:b.update(host_operations=["ARBITRARY_EXECUTION"]))
     elif fault=="wrong-composition":
         change_binding(pack,lambda b:b.update(composition="activate-personas"))
     elif fault=="unknown-skill":
