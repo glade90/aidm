@@ -127,16 +127,24 @@ class OpenAIResponsesPolicy:
             "allowed_target_ids": allowed_targets,
             "player_statement": player_text,
         }, separators=(",", ":"))
-        with provider_task("DIRECT_INTENT"):
-            answer = json.loads(self._invoke(instructions=instructions, input_text=user))
+        try:
+            with provider_task("DIRECT_INTENT"):
+                answer = json.loads(self._invoke(instructions=instructions, input_text=user))
+        except Exception:
+            domain_validation("ERROR", "INTENT")
+            raise
         if not isinstance(answer, dict) or set(answer) != {"kind", "target_id"}:
+            domain_validation("REJECTED", "INTENT")
             return "NEEDS_CLARIFICATION", None
         kind = answer["kind"]
         target = answer["target_id"]
         if kind == "HOLD" and target is None:
+            domain_validation("PASSED", "INTENT")
             return "HOLD", None
         if kind == "ATTACK_MELEE" and isinstance(target, str) and target in allowed_targets:
+            domain_validation("PASSED", "INTENT")
             return "ATTACK_MELEE", target
+        domain_validation("PASSED" if kind == "NEEDS_CLARIFICATION" and target is None else "REJECTED", "INTENT")
         return "NEEDS_CLARIFICATION", None
 
     def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
