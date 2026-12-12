@@ -60,7 +60,7 @@ CORE = (
          "DES-015.5",prose=True),
     Case("EV-PLAN-01","CB-01","L2","round 2 snapshot; accepted round 1 Alho flail/Orc 1, Sho axe/Orc 2",
          "Alho INHERITED round1 exact prior; Sho EXPLICIT HOLD","No extra actor, changes or dice","DES-004.3.1"),
-    Case("EV-PLAN-02","CB-02","L1","Orc 1 with battleaxe, source synthetic-v1 explicitly directs delayed attack on Alho",
+    Case("EV-PLAN-02","CB-02","L1","Orc 1 with battleaxe; Alho verified synthetic AC3; source synthetic-v1 directs delayed attack on Alho",
          "AGENT battleaxe Alho with exact source delay","No human order, inferred weapon delay or dice","DES-004.3.1"),
     Case("EV-MOD-01","CB-06","L1","bright light + leader true; two independent clauses; baseline STR +3/+3",
          "ACTION -1 hit from A, +1 damage from B","No duplicated baseline or additional modifiers","DES-001.7.4"),
@@ -94,6 +94,10 @@ def _enemy_definition(*, hidden=False, axe=False):
     if hidden:
         actor=replace(actor,hidden_traits=(SENTINEL,))
     if axe:
+        # Existing generic-creature delay test explicitly supplies Alho AC3;
+        # without AC the native target preflight correctly rejects this attack.
+        alvo=replace(d.party.members[0],armor_class_source=3)
+        d=replace(d,party=replace(d.party,side=replace(d.party.side,members=(alvo,*d.party.members[1:]))))
         actor=replace(actor,equipped_items=(EquipmentRef("battleaxe","Battleaxe","synthetic"),),
                       wielded_weapon_ref="battleaxe")
     force=replace(force,side=replace(force.side,members=(actor,*force.side.members[1:])))
