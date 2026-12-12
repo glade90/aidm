@@ -218,3 +218,32 @@ actual source/receipt IDs and limitations in ALEK acceptance (not raw payloads).
 This is diagnostic evidence, not a deterministic state replay, production
 retention system or new tool execution path. No changes to architecture:
 same Braider, Responses API, shared logger and DES-035.2 trace boundary.
+
+
+### DES-035.4 correction — managed server log durability
+
+BON's live S25 test proved real provider receipt metadata in the restricted
+trace, but both ordinary runtime files were empty. The precise cause in that
+PEQUOD process is not yet established. The owned logger now explicitly clears
+its disabled flag on configuration; structured audit events use the existing
+rotating handlers regardless of the ordinary diagnostic verbosity, preserving
+their true severity and leaving ordinary info/debug filtering unchanged.
+The managed runtime writes and verifies a unique metadata-only
+runtime.audit_ready probe in **both** files during preparation and ASGI
+lifespan startup (after Uvicorn configuration). A dropped probe blocks startup
+before provider calls; TECHNICAL_AUDIT_SINK_UNAVAILABLE is a safe diagnostic.
+This proves actual file emission rather than merely that handlers created empty
+files. No provider request, player-facing endpoint or new logging system
+is involved. If the sink fails later, best-effort diagnostics remain visible
+where possible without causing model retries or re-executing game operations.
+
+The offline regression launches a real loopback Uvicorn server with the managed
+RuntimeFileLogger and a fake transport, completes two synthetic rounds,
+matches receipt count to transport invocations, checks first-turn trace and
+second-turn ordinary receipts, and verifies VIEW_LOG/replay do not add receipts.
+It is not evidence of live provider or PEQUOD acceptance. Retest the corrected
+candidate in the isolated PEQUOD UAT runtime: check both files for startup
+probes before any paid calls; complete a reviewed battle round with trace,
+then verify ordinary receipts continue after the trace is consumed, and
+VIEW_LOG adds no provider receipt. Capture the exact source and safe evidence;
+no raw prompt or private response dump is needed.
