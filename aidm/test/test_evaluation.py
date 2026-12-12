@@ -119,11 +119,22 @@ def test_live_gate_and_baseline_compare(tmp_path):
     with pytest.raises(ValueError):ev.run(root=tmp_path,identity=IDENTITY,repetitions=4)
 
 def test_prose_review(monkeypatch):
-    answers=iter(["n","4","3","NA","4","3"])
+    answers=iter(["n","y","4","3","NA","4","3"])
     monkeypatch.setattr("builtins.input",lambda _:next(answers))
     r=ev.review_prose(CASES["EV-DM-01"],["synthetic"],"BON")
     assert r["pass"] and r["normalized_pct"]==87.5
-    answers=iter(["y","4","4","4","4","4"])
+    answers=iter(["y","y","4","4","4","4","4"])
     assert not ev.review_prose(CASES["EV-DM-01"],["synthetic"],"BON")["pass"]
     answers=iter(["?"])
     assert ev.review_prose(CASES["EV-DM-01"],["synthetic"],"BON") is None
+
+
+def test_repeatable_save_comparison_ignores_only_host_correlation(tmp_path):
+    a,_=ev.run(root=tmp_path,identity=IDENTITY,case_ids=["EV-SAVE-01"],repetitions=1)
+    b,_=ev.run(root=tmp_path,identity=IDENTITY,case_ids=["EV-SAVE-01"],repetitions=1,baseline=a)
+    assert a["summary"]["eventual_pass"]==b["summary"]["eventual_pass"]==1
+    x=a["trials"][0]["attempts"][0]["outbound_identity"]
+    y=b["trials"][0]["attempts"][0]["outbound_identity"]
+    assert x["input_sha256"]!=y["input_sha256"]
+    assert x["comparison_input_sha256"]==y["comparison_input_sha256"]
+    assert b["comparison"]["status"]=="REVIEW"
