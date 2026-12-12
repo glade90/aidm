@@ -14,7 +14,7 @@ from aidm.combat_reference_repository import AbilityHitSnapshot, ClassLevelKey
 from aidm.equipment_reference_repository import EquipmentSnapshot, die_sides
 from aidm.rule_profiles import RuleProfileSnapshot
 from .hit_chart import MonsterHitChart, HitChartError
-from .rules_reference import WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule
+from .rules_reference import WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule, effective_ability_score
 from .state import Origin
 
 
@@ -28,13 +28,6 @@ def _actor_class(actor, version):
         return ClassLevelKey(version, parts[-2].title(), int(parts[-1]))
     except (CatalogueError, ValueError):
         raise UnsupportedRule("Unsupported class-level identity") from None
-
-
-def _score(actor, ability):
-    scores = {x.name: x.source_value for x in actor.ability_scores}
-    overrides = {x.field_name: x.scenario_value for x in actor.scenario_overrides}
-    return overrides.get(ability, scores.get(ability)), (
-        "SCENARIO_OVERRIDE" if ability in overrides else actor.source_ref)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +98,7 @@ class CombatRulesSnapshot:
     def _modifier(self, actor, operation, ability):
         if actor.origin is Origin.CREATURE:
             return ModifierContribution(actor.source_ref, operation, 0, "MONSTER_NO_CHARACTER_" + ability)
-        score, source = _score(actor, ability)
+        score, source = effective_ability_score(actor, ability)
         try:
             value = self.ability_hit.ability(operation, score)
         except CatalogueError as exc:
