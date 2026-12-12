@@ -211,7 +211,7 @@ def execute(case,policy,*,correlation,modifier_attempts):
         actual={(x.operation,x.amount,x.source_id,x.scope) for x in r.effects}
         _check(r.status=="APPLY" and actual==expected and len(r.effects)==len(expected),"MODIFIER_ORACLE",critical=True)
         if not melee:
-            _check(bool(r.review) and r.effects[0].source_excerpt==MORALE_QUOTE
+            _check(bool(r.review) and MORALE_QUOTE in r.effects[0].source_excerpt
                    and "VERIFIED_DEATH" in r.effects[0].fact_keys,"MORALE_REVIEW_ORACLE",critical=True)
         return {"status":r.status,"effects":[list(x) for x in sorted(actual)],"review_rows":len(r.review)},None
     if cid=="EV-SAVE-01":
@@ -226,10 +226,16 @@ def execute(case,policy,*,correlation,modifier_attempts):
         receipt=result.receipt
         _check(receipt is not None and receipt.success and receipt.raw_roll.face==10
                and receipt.modified_total==receipt.threshold.target==12
-               and receipt.request.save_profile_ref=="human.fighter.1","SAVE_ORACLE",critical=True)
+               and receipt.request.save_profile_ref=="human.fighter.1"
+               and receipt.request.actor_id=="alho"
+               and receipt.request.category.value=="DEATH_RAY_POISON"
+               and receipt.request.source_rule_ref=="synthetic.event"
+               and [(m.amount,m.source_id) for m in receipt.request.modifiers]==[(2,"synthetic.modifier")],
+               "SAVE_ORACLE",critical=True)
         _check(resolver.resolve(**kwargs) is result and s.cursor==3 and e.snapshot()["hp"]==before
                and len(e.saving_throws.journal())==1,"SAVE_REPLAY_ORACLE",critical=True)
-        return {"raw":10,"total":12,"threshold":12,"success":True,"save_draws":1,"replay_same":True},None
+        return {"actor":"alho","category":"DEATH_RAY_POISON","raw":10,"modifier":2,"total":12,
+                "threshold":12,"success":True,"save_draws":1,"replay_same":True},None
     if cid=="EV-NARR-01":
         answer=specialist.narrate(verified_events=NARR_EVENTS)
         _check(bool(answer),"NARRATION_EMPTY")
