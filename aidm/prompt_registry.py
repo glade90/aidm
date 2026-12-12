@@ -208,6 +208,20 @@ def load_registry(root):
     for ref in resources:
         visit(ref)
 
+    # The existing provider audit map is code-owned and already binds each
+    # operation to its task and response contract. Validate that boundary
+    # here as well, before constructing even an offline model adapter.
+    from aidm.provider_audit import _TASKS
+    contracts = {task: contract for task, _, _, _, contract in _TASKS.values()}
+    _require(set(contracts) == TASK_IDS, "HOST_TASK_SET_MISMATCH")
+    host_ops = frozenset((
+        "FACTS_FOR","VALIDATE_DECISION","ROUTE_ACTION","PLAN_CONTEXT",
+        "VALIDATE_ORDER","ENGINE_EXECUTE","SOURCE_GUIDANCE","PROPOSE_SCOPED",
+        "VALIDATE_INTENT","VERIFY_CANDIDATE","VALIDATE_CONDITION",
+        "CONDITION_RUNTIME","VERIFIED_PUBLIC_EVENTS","PARSE_NARRATION",
+        "MELEE_CONTEXT_BUILD","MELEE_PROPOSAL_VALIDATE","MELEE_RESOLVE",
+        "MODIFIER_CONTEXT_BUILD","MODIFIER_VALIDATE","SAVE_CONTEXT",
+        "PARSE_SAVE","SAVING_THROW_TOOL"))
     tasks = {}
     for r in resources.values():
         if r.kind != "binding":
@@ -220,8 +234,8 @@ def load_registry(root):
                  and r.tasks == (task,) and b["composition"] == "COMPATIBILITY_EXACT"
                  and b["model_tools"] == []
                  and b["context_contract"] == task+"-CONTEXT@1"
-                 and _matches(_ID,b["response_contract"]) and _ids(b["host_operations"])
-                 and all(_matches(_ID,x) for x in b["host_operations"])
+                 and b["response_contract"] == contracts[task] and _ids(b["host_operations"])
+                 and set(b["host_operations"]) <= host_ops
                  and _ids(b["skills"]) and _ids(b["repair_skills"])
                  and isinstance(b["compatibility_fragments"],dict),
                  "BINDING_CONTRACT")
