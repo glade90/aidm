@@ -1,18 +1,18 @@
 {
   "schema_revision": 1,
-  "resource_set_id": "AIDM-COMPATIBILITY",
-  "revision": "1.0.0",
+  "resource_set_id": "AIDM-DECOMPOSED",
+  "revision": "1.1.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
       "id": "PER-01",
       "type": "persona",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "personas/dm.md",
-      "sha256": "9772aa17f20b2184f13d4ffac82032c1a60e5f43447778132827f74c56434fee",
+      "sha256": "03ec5a73820d0723aff86e5e75597b25fc2501b8f3256fd78540b71619282143",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01",
         "LG-02"
@@ -24,12 +24,12 @@
     {
       "id": "PER-02",
       "type": "persona",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "personas/combat.md",
-      "sha256": "2816bf062af6215f2bab26d60f66622f576c58cec2426c059a520c8d83696372",
+      "sha256": "97dd1f6505e5122b921276c9a94daab60ed80128d246c8ba6e5a6a9a86f034bb",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-01",
         "CB-02",
@@ -49,12 +49,12 @@
     {
       "id": "SK-01",
       "type": "skill",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "skills/interpret-source/SKILL.md",
-      "sha256": "dfc4d8049b739360b5eee75f4197c1274134ab26614a4992b214a42a91711713",
+      "sha256": "4ddf31b3f877be91f6d56d8b41afbb90eeffe1ab9b411edd1ae87ee10b79285b",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-02",
         "CB-06",
@@ -69,12 +69,12 @@
     {
       "id": "SK-02",
       "type": "skill",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "skills/modifier-applicability/SKILL.md",
-      "sha256": "cf84b64f7e9d7e8a16706149dcb111d2f16397a737ddf9a41bffaa22c816098f",
+      "sha256": "923833dea386c7fadf34e929f2b72c1c79f0359e4be3234766a78f3dd2753bfb",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-06",
         "CB-07",
@@ -88,12 +88,12 @@
     {
       "id": "SK-03",
       "type": "skill",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "skills/interpret-intent/SKILL.md",
-      "sha256": "6c218b9ba00bf1032ad3d6a64da7057fce8f7ee4d07fccfc6e78c6b3df10bcc3",
+      "sha256": "c695f7d78742fb1eba6fb8a9c55284276d2f5d2ef7a8761256dd8cde56a2584a",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01",
         "CB-01",
@@ -107,12 +107,12 @@
     {
       "id": "SK-04",
       "type": "skill",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "skills/grounded-communication/SKILL.md",
-      "sha256": "7522d928c9a02b8519d7c250a38971eb29dfbd9aee8cf78ac18c3288f04a6611",
+      "sha256": "261224434f5d10decab511cea11410dc1602529e50033e1ecb5d7783efa2af5d",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01",
         "CB-05",
@@ -125,12 +125,12 @@
     {
       "id": "SK-05",
       "type": "skill",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "skills/repair-proposal/SKILL.md",
-      "sha256": "d40bd411665a44baa28e892fa5926de8a0ac220ca4699d5a396dd6ac3e972707",
+      "sha256": "66a1603776ed3bcb5c0b12f2d3661e3fa408735e7eda823f46d6ab2becf448a4",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01",
         "CB-01",
@@ -212,12 +212,12 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "bd7cc2c6fd0e8b95df8e5ff2f650257fca9c9388b1a94cc76a190475ab78b971",
+      "sha256": "90daad65d3b91b29bd5a768b3e975c2ab6857b20d3fae43bd05567fca39a63d3",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01"
       ],
@@ -228,34 +228,34 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "50a95b449fa9e3bf67b52154f49b3a6b9d34d9f2aa13587973fd95d817e72f33",
+      "sha256": "e982c0d36b0574ce4201036c58375b7b6edd7aa9542a5aa03ecd48e61f01d919",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.0.0",
-        "PER-01@1.0.0",
-        "SK-03@1.0.0",
-        "SK-04@1.0.0",
-        "SK-05@1.0.0"
+        "TASK-DM-01@1.1.0",
+        "PER-01@1.1.0",
+        "SK-03@1.1.0",
+        "SK-04@1.1.0",
+        "SK-05@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-01",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/plan-human-round.md",
-      "sha256": "e37fd57ecb3000247787eff02332b417945c5ee690ad07a8b97be1ccc4a55e65",
+      "sha256": "f8e271af191ba1a5578ba29e9791ee79075eb3d7bf4ceeb6ec20b7479a2d0514",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-01"
       ],
@@ -266,33 +266,33 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "5cf2483ded42931007beae1be4d84fe88f6deeec2b4042e3e525ce8b79dcf4ce",
+      "sha256": "2c0a5f655f10ac894e8e4aaa3cbb2ad8c0a4c9a068c9a4599de6366d75b2e114",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-01"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-01@1.0.0",
-        "PER-02@1.0.0",
-        "SK-03@1.0.0",
-        "SK-05@1.0.0"
+        "TASK-CB-01@1.1.0",
+        "PER-02@1.1.0",
+        "SK-03@1.1.0",
+        "SK-05@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-02",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "e37fd57ecb3000247787eff02332b417945c5ee690ad07a8b97be1ccc4a55e65",
+      "sha256": "5440926a4b30c09f3f1d2ec71d663b6a73b478c637b9832d4eeb3e54917ea689",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-02"
       ],
@@ -303,33 +303,33 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "126254a8935cde3c265262429d179875ac0f3c7df9de6ce2b75e18e44c44afd1",
+      "sha256": "1241be87122ccbfb790b68206c6518e9580e6b0a1ce4530be3076b1de78ee30e",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-02"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-02@1.0.0",
-        "PER-02@1.0.0",
-        "SK-01@1.0.0",
-        "SK-05@1.0.0"
+        "TASK-CB-02@1.1.0",
+        "PER-02@1.1.0",
+        "SK-01@1.1.0",
+        "SK-05@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-03",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-melee-intent.md",
-      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "sha256": "292cd67f65d24a8ab7547b94ec3fdcad24457e87ecaa524cab49da2ba07b66a8",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-03"
       ],
@@ -340,32 +340,32 @@
     {
       "id": "BIND-CB-03",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-melee-intent.json",
-      "sha256": "fbf404883e947fc863f1773e69d39bb2722e17319b2dbe31dc2b702d92d30563",
+      "sha256": "aa6cdb260912014f9afd1eb26fc33cd81f70a1f2d3a46bfd5c07c2d9b47d5f3f",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-03"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-03@1.0.0",
-        "PER-02@1.0.0",
-        "SK-03@1.0.0"
+        "TASK-CB-03@1.1.0",
+        "PER-02@1.1.0",
+        "SK-03@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-04",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/propose-condition.md",
-      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "sha256": "c2a3ec247cf3bdf8ca955ea6c24084cb270cc0194d607fb236b6fc02006441ba",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-04"
       ],
@@ -376,31 +376,31 @@
     {
       "id": "BIND-CB-04",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/propose-condition.json",
-      "sha256": "c63d729392f0776f47b433f2436f32573f9d8dfa4c8d93e1fc870cc5f541ce91",
+      "sha256": "e3977c19dfbb53312e0b99ec0dbc02978c01386964f06e70f4e17751856589f0",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-04"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-04@1.0.0",
-        "PER-02@1.0.0"
+        "TASK-CB-04@1.1.0",
+        "PER-02@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-05",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/narrate-verified-events.md",
-      "sha256": "67042aa8d33a2224a82ddbeca96cbfe022d2e7c6316fdc70a58897abf9f84d54",
+      "sha256": "20184ca4477d81072544608b4af86006c4651f1cdb4fe48ec828e8aa74351140",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-05"
       ],
@@ -411,32 +411,32 @@
     {
       "id": "BIND-CB-05",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/narrate-verified-events.json",
-      "sha256": "cb98c56881ba094a6885a6c6d17b34719e9a9fcea54c91fcc4fc14bfc79433e7",
+      "sha256": "80a664a56ec0f4f1225bf5fa3c0462e80683428c2f64fb5a4f58f5f930f859ba",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-05"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-05@1.0.0",
-        "PER-02@1.0.0",
-        "SK-04@1.0.0"
+        "TASK-CB-05@1.1.0",
+        "PER-02@1.1.0",
+        "SK-04@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-06",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-melee-modifiers.md",
-      "sha256": "3c4b9c86e58c2971b5fc0b917fe612d3e11c489f090db8d99e101f641bdfa8ba",
+      "sha256": "3d8dc312134f6cd462ae40081b0ca2057563f3fb61009b31548185d689885732",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-06"
       ],
@@ -447,33 +447,33 @@
     {
       "id": "BIND-CB-06",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-melee-modifiers.json",
-      "sha256": "1becb1ba3d8fbf1154033e2e2b210f677c6566ec4b24fa8781638294cd0c5357",
+      "sha256": "3a8c8e907cb9a590c71e7c89bd89fbf523111c6d30ec26fd45fca653d8fb9506",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-06"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-06@1.0.0",
-        "PER-02@1.0.0",
-        "SK-01@1.0.0",
-        "SK-02@1.0.0"
+        "TASK-CB-06@1.1.0",
+        "PER-02@1.1.0",
+        "SK-01@1.1.0",
+        "SK-02@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-CB-07",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-legacy-modifiers.md",
-      "sha256": "0c7782a978e38872fa9c4c7c1030e14d54bc1cebd53a0315226776b8af3d54ac",
+      "sha256": "5f1e75a2dbafa52d6b8a5f221fbb84067214cf54a59376fa893718612654a40c",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-07"
       ],
@@ -484,22 +484,22 @@
     {
       "id": "BIND-CB-07",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-legacy-modifiers.json",
-      "sha256": "154e77f5f0cb02147feebfc2be081af440bd8fd095ff76e2b9ed7650668e7ae6",
+      "sha256": "6a154519c302f5e9ae3ce514624d17c15c8f130817498608bbd0165de7f86c6e",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-07"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-07@1.0.0",
-        "PER-02@1.0.0",
-        "SK-01@1.0.0",
-        "SK-02@1.0.0",
-        "SK-05@1.0.0",
+        "TASK-CB-07@1.1.0",
+        "PER-02@1.1.0",
+        "SK-01@1.1.0",
+        "SK-02@1.1.0",
+        "SK-05@1.1.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
         "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
         "FRAG-BASELINE-SEMANTICS@1.0.0"
@@ -509,12 +509,12 @@
     {
       "id": "TASK-CB-08",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/repair-legacy-modifiers.md",
-      "sha256": "0c7782a978e38872fa9c4c7c1030e14d54bc1cebd53a0315226776b8af3d54ac",
+      "sha256": "5f1e75a2dbafa52d6b8a5f221fbb84067214cf54a59376fa893718612654a40c",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-08"
       ],
@@ -525,22 +525,22 @@
     {
       "id": "BIND-CB-08",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/repair-legacy-modifiers.json",
-      "sha256": "5ac9a8b8f5bc81212f20aa3c60f9a977957dde3cc79ac58eef9d0361dcd909e3",
+      "sha256": "628de736bf2e76cfa1d5d91487499d646ef8d73cd16eb887b6a8a43cbfe5c491",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-08"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-08@1.0.0",
-        "PER-02@1.0.0",
-        "SK-01@1.0.0",
-        "SK-02@1.0.0",
-        "SK-05@1.0.0",
+        "TASK-CB-08@1.1.0",
+        "PER-02@1.1.0",
+        "SK-01@1.1.0",
+        "SK-02@1.1.0",
+        "SK-05@1.1.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
         "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
         "FRAG-BASELINE-SEMANTICS@1.0.0",
@@ -551,12 +551,12 @@
     {
       "id": "TASK-CB-09",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-saving-throw.md",
-      "sha256": "b5d500c755ba00803d144703b875c6f4d2b9b54360a6fb7637a090e16f218e86",
+      "sha256": "1568b6aef52b93f3e3989cb55a3a12ceda17acb3f4ca9464caf90983b376e738",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-09"
       ],
@@ -567,33 +567,33 @@
     {
       "id": "BIND-CB-09",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-saving-throw.json",
-      "sha256": "0b7c0cc6633402566f898cd266bcd2f9e5512faa96deb536836c2274de3ad2b4",
+      "sha256": "8c9a61fb30a54290e496feee66177bd0333ae29190795c5aa6599913495869f2",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "CB-09"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-09@1.0.0",
-        "PER-02@1.0.0",
-        "SK-01@1.0.0",
-        "SK-02@1.0.0"
+        "TASK-CB-09@1.1.0",
+        "PER-02@1.1.0",
+        "SK-01@1.1.0",
+        "SK-02@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-LG-01",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/legacy/direct-intent.md",
-      "sha256": "b1ca65cc1bd7ca4a81663cf2fbed5d54bf2a1461f31a9b652260fc9cf1881356",
+      "sha256": "3b654c98da60e59555eec9171e006a0d4849d1a523affad60545b95d2f0d2dba",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "LG-01"
       ],
@@ -604,32 +604,32 @@
     {
       "id": "BIND-LG-01",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/legacy/direct-intent.json",
-      "sha256": "8e1825c1e56d3b3a1fc362fa210532e5e93dbbc1de02102e65e199b44940c90d",
+      "sha256": "11cbc8017878cd1c0323b6d34156b8671fc03a29a226a9f40195c96100caf2d2",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "LG-01"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-LG-01@1.0.0",
-        "PER-02@1.0.0",
-        "SK-03@1.0.0"
+        "TASK-LG-01@1.1.0",
+        "PER-02@1.1.0",
+        "SK-03@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-LG-02",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/legacy/direct-narration.md",
-      "sha256": "229ecafb08c7b829295a9a4d5ca36f2643ae22c074bd14b8af5e084587e395a2",
+      "sha256": "fa6835d44ff736e3f1a2c7249c3790697e7ce84ca0abe33f22f4da0d83382726",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "LG-02"
       ],
@@ -640,20 +640,20 @@
     {
       "id": "BIND-LG-02",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/legacy/direct-narration.json",
-      "sha256": "5e17f19fc1d5d9b5ffc3d95051e4c7875f8d0bd1a06a472b11d82ac7feca1a31",
+      "sha256": "b0104de038313622659581242245d9c886116b8a7d9e132380b9f0c0f684a82d",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 compatibility parity",
+      "purpose": "DES-042.3 owner-directed exact decomposition",
       "allowed_tasks": [
         "LG-02"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-LG-02@1.0.0",
-        "PER-01@1.0.0",
-        "SK-04@1.0.0"
+        "TASK-LG-02@1.1.0",
+        "PER-01@1.1.0",
+        "SK-04@1.1.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     }

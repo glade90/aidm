@@ -1,11 +1,11 @@
 {
   "task_id": "CB-06",
-  "revision": "1.0.0",
-  "prompt": "TASK-CB-06@1.0.0",
-  "persona": "PER-02@1.0.0",
+  "revision": "1.1.0",
+  "prompt": "TASK-CB-06@1.1.0",
+  "persona": "PER-02@1.1.0",
   "skills": [
-    "SK-01@1.0.0",
-    "SK-02@1.0.0"
+    "SK-01@1.1.0",
+    "SK-02@1.1.0"
   ],
   "repair_skills": [],
   "model_tools": [],
@@ -16,6 +16,13 @@
     "MELEE_PROPOSAL_VALIDATE",
     "MELEE_RESOLVE"
   ],
-  "composition": "COMPATIBILITY_EXACT",
-  "compatibility_fragments": {}
+  "composition": "DECOMPOSED_EXACT",
+  "compatibility_fragments": {},
+  "components": {
+    "PERSONA": "MELEE-INTERPRETER",
+    "SK-02": "MELEE-INDEPENDENT",
+    "SK-01": "MELEE-SOURCE",
+    "SK-02-2": "MELEE-BASELINE",
+    "SK-01-2": "MELEE-UNCERTAINTY"
+  }
 }

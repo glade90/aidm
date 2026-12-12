@@ -1,2 +1,8 @@
-DES-042.2 v1.4 mapping reference — inactive during compatibility parity.
-Correct the reported defect against the same authoritative context; preserve intent and verified facts; never broaden scope.
+<!-- AIDM:VARIANT DM-REPAIR -->
+If repair_reason is provided, correct that contract defect, but never choose
+ACTION on a repair.
+<!-- AIDM:END -->
+<!-- AIDM:VARIANT PLAN-REPAIR -->
+When given repair_reason, correct that typed contract failure, not the player's
+meaning.
+<!-- AIDM:END -->

@@ -1,14 +1,14 @@
 {
   "task_id": "CB-08",
-  "revision": "1.0.0",
-  "prompt": "TASK-CB-08@1.0.0",
-  "persona": "PER-02@1.0.0",
+  "revision": "1.1.0",
+  "prompt": "TASK-CB-08@1.1.0",
+  "persona": "PER-02@1.1.0",
   "skills": [
-    "SK-01@1.0.0",
-    "SK-02@1.0.0"
+    "SK-01@1.1.0",
+    "SK-02@1.1.0"
   ],
   "repair_skills": [
-    "SK-05@1.0.0"
+    "SK-05@1.1.0"
   ],
   "model_tools": [],
   "context_contract": "CB-08-CONTEXT@1",
@@ -17,11 +17,17 @@
     "MODIFIER_CONTEXT_BUILD",
     "MODIFIER_VALIDATE"
   ],
-  "composition": "COMPATIBILITY_EXACT",
+  "composition": "DECOMPOSED_EXACT",
   "compatibility_fragments": {
     "review_coverage": "FRAG-REVIEW-COVERAGE@1.0.0",
     "morale_score_semantics": "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
     "baseline_semantics": "FRAG-BASELINE-SEMANTICS@1.0.0",
     "repair_contract": "FRAG-REPAIR-CONTRACT@1.0.0"
+  },
+  "components": {
+    "PERSONA": "LEGACY-RULES",
+    "SK-01": "LEGACY-TRUST",
+    "SK-02": "LEGACY-REVIEW",
+    "SK-02-2": "LEGACY-BASELINE"
   }
 }

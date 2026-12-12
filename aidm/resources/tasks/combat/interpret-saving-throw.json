@@ -1,11 +1,11 @@
 {
   "task_id": "CB-09",
-  "revision": "1.0.0",
-  "prompt": "TASK-CB-09@1.0.0",
-  "persona": "PER-02@1.0.0",
+  "revision": "1.1.0",
+  "prompt": "TASK-CB-09@1.1.0",
+  "persona": "PER-02@1.1.0",
   "skills": [
-    "SK-01@1.0.0",
-    "SK-02@1.0.0"
+    "SK-01@1.1.0",
+    "SK-02@1.1.0"
   ],
   "repair_skills": [],
   "model_tools": [],
@@ -16,6 +16,10 @@
     "PARSE_SAVE",
     "SAVING_THROW_TOOL"
   ],
-  "composition": "COMPATIBILITY_EXACT",
-  "compatibility_fragments": {}
+  "composition": "DECOMPOSED_EXACT",
+  "compatibility_fragments": {},
+  "components": {
+    "SK-01": "SAVE-SOURCE",
+    "SK-02": "SAVE-MODIFIERS"
+  }
 }
