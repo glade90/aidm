@@ -181,7 +181,7 @@ def test_unavailable_and_malformed_provider_metadata(bad):
     assert count is None
 
 
-@pytest.mark.parametrize("bad",[b"not JSON",b"[]",b"x"*262145])
+@pytest.mark.parametrize("bad",[b"not JSON",b"[]",b"x"*262145], ids=["invalid-json","non-object","oversize"])
 def test_invalid_wire_response_preserves_only_header(monkeypatch,bad):
     class Reply:
         headers={"x-request-id":"req_invalid"}
