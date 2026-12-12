@@ -248,8 +248,40 @@ def test_generic_creature_delay_and_two_handed_attack_in_one_lane():
         human_ctx=json.loads(t.calls[0]["input"])
         agent_ctx=json.loads(t.calls[1]["input"])
         assert key not in json.dumps(human_ctx)
+        assert "combat_objective" not in human_ctx
+        assert agent_ctx["combat_objective"] == (
+            "The listed actors are engaged in active hostile melee combat. "
+            "Their objective is to defend themselves and overcome their opponents."
+        )
+        assert agent_ctx["request"]["original_player_text"] == ""
         assert agent_ctx["actors"][0]["source_guidance"][key]==b.combat_guidance
         assert key not in json.dumps(result)
+        assert len(t.calls)==2
+
+
+def test_active_combat_objective_does_not_force_attack_or_draw_dice():
+    from aidm.combat.modifiers import RuleBundle
+    from aidm.combat.party_plan import independent_orders
+    from aidm.combat.test.test_engine import make_engine
+    e, source = make_engine([])
+    actor = e._actors["orc-01"]
+    b = RuleBundle(actor.source_ref, "synthetic-v1",
+        "The creature may elect to wait in combat.",
+        ("orc-01",), source_field="SpecialAttacksFeatures")
+    held = order("orc-01", "HOLD", None, None, provenance="AGENT")
+    transport = Transport([plan(held)])
+    before = e.snapshot(), e.journal(), source.cursor
+    result = independent_orders(e, ("orc-01",), bundles=(b,),
+        agent=transport.agent(), trace_id="active-combat-hold")
+    assert result == (held,)
+    assert (e.snapshot(), e.journal(), source.cursor) == before
+    assert len(transport.calls) == 1
+    context = json.loads(transport.calls[0]["input"])
+    assert context["combat_objective"].startswith(
+        "The listed actors are engaged in active hostile ")
+    assert context["request"]["operation"] == "INDEPENDENT"
+    assert context["request"]["original_player_text"] == ""
+    assert context["accepted_history"] == context["draft"] == []
 
 
 def test_reset_invalidates_declaration_history_and_tokens():
