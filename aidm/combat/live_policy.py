@@ -17,6 +17,7 @@ from typing import Any, Callable
 from aidm.provider_audit import ProviderAudit, ProviderResponse, ProviderResponseError, provider_task, domain_validation
 
 _RESPONSE_URL = "https://api.openai.com/v1/responses"
+_REAL_URLOPEN = urlopen
 
 
 def _post_json(body: bytes, api_key: str, timeout: float) -> dict[str, Any]:
@@ -90,7 +91,7 @@ class OpenAIResponsesPolicy:
             return self._parse_response(response, response_schema, max_text_chars)
         return self._audit.call(model=self.model, body=body,
             send=lambda: self._transport(payload, self._api_key, self.timeout_seconds),
-            parse=parse, live=self._transport is _post_json)
+            parse=parse, live=self._transport is _post_json and urlopen is _REAL_URLOPEN)
 
     @staticmethod
     def _parse_response(response, response_schema, max_text_chars):
