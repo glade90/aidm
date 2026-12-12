@@ -50,6 +50,7 @@ secrets.json
 # Runtime/test artefacts
 *.log
 logs/
+*.telemetry.jsonl
 *.sqlite
 *.sqlite3
 *.db
