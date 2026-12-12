@@ -19,7 +19,7 @@ import time
 from aidm.config import ConfigError, load_config
 from aidm.meta.runtime import SharedTechnicalLogger
 from aidm.logging import configure_logging, set_identity_provider
-from aidm.versioning import get_build_identity, parse_version
+from aidm.versioning import get_build_identity, parse_version, is_internal_version
 
 
 class RuntimeBlocked(RuntimeError):
@@ -161,7 +161,7 @@ def main(argv=None):
     try:
         verified = verify_identity(args.expected_sha, args.expected_version)
         if args.internal_checkpoint:
-            if not re.fullmatch(r"0\.3\.(?:[1-9]|1[0-2])", verified.version):
+            if not is_internal_version(verified.version):
                 raise RuntimeBlocked("INVALID_INTERNAL_CHECKPOINT_VERSION")
             verified = replace(verified, build_type="internal")
         root = Path(__file__).resolve().parents[1]

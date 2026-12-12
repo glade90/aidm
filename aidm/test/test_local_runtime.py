@@ -107,3 +107,15 @@ def test_reviewed_runtime_checks_exact_fixture_identity(monkeypatch, tmp_path, f
             runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
     else:
         assert len(runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)) == 5
+
+
+def test_internal_corrective_preflight(monkeypatch, tmp_path, capsys):
+    # Runtime changes classification using dataclasses.replace; exercise the real identity.
+    from aidm.versioning import BuildIdentity
+    monkeypatch.setattr(runtime, "get_build_identity", lambda: BuildIdentity(
+        "0.3.3.1", SHA, "development", "test-build", "UNKNOWN", False))
+    monkeypatch.setenv("AIDM_MODE", "test")
+    monkeypatch.setenv("AIDM_LIVE_LLM", "0")
+    assert runtime.main(["--expected-sha", SHA, "--expected-version", "0.3.3.1",
+                         "--runtime-dir", str(tmp_path), "--internal-checkpoint", "--preflight"]) == 0
+    assert "PREFLIGHT PASS" in capsys.readouterr().out

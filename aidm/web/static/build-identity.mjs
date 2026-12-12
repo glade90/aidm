@@ -2,7 +2,7 @@
 export function formatBuildIdentity(status) {
   const b = status?.build;
   if (status?.ready !== true || !b ||
-      !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(b.version ?? "") ||
+      !/^(?:(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)|0\.3\.(?:[1-9]|1[0-2])\.[1-9]\d*)$/.test(b.version ?? "") ||
       !/^[a-f0-9]{40}$/i.test(b.source_sha ?? "") ||
       !["development", "release", "internal"].includes(b.build_type) ||
       typeof b.dirty !== "boolean") return "Version UNKNOWN";
@@ -14,6 +14,7 @@ export function monitorBuildIdentity(element, {
   windowRef = globalThis.window,
   documentRef = globalThis.document,
   intervalMs = 10000,
+  endpoint = "/status",
 } = {}) {
   if (!element || !fetchRef) return () => {};
   let generation = 0, stopped = false, pending;
@@ -24,7 +25,7 @@ export function monitorBuildIdentity(element, {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      const response = await fetchRef("/status", { cache: "no-store", signal: controller.signal });
+      const response = await fetchRef(endpoint, { cache: "no-store", signal: controller.signal });
       if (!response.ok) throw new Error("Unavailable");
       const label = formatBuildIdentity(await response.json());
       if (!stopped && id === generation) {

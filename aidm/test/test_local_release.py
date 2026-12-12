@@ -47,13 +47,15 @@ def approval_file(tmp_path, **changes):
 def test_approved_nonpublished_checkpoint(tmp_path):
     path = approval_file(tmp_path)
     assert deploy.approval(path) == target()
+    corrective = approval_file(tmp_path, version="0.3.3.1")
+    assert deploy.approval(corrective) == target(version="0.3.3.1")
     # Neither internal tag nor public release is a prerequisite.
     formal = approval_file(tmp_path, version="0.4.0", kind="formal", owner_go=True)
     assert deploy.approval(formal)["kind"] == "formal"
 
 
 @pytest.mark.parametrize("changes", [
-    {"sha": "main"}, {"sha": OLD_SHA}, {"version": "0.3.13"}, {"version": "v0.3.1"},
+    {"sha": "main"}, {"sha": OLD_SHA}, {"version": "0.3.13"}, {"version": "0.3.3.0"}, {"version": "0.3.13.1"}, {"version": "0.4.0.1"}, {"kind": "formal", "version": "0.3.3.1", "owner_go": True}, {"version": "v0.3.1"},
     {"accepted_stories": []}, {"accepted_stories": ["invalid secret string"]},
     {"kind": "formal", "version": "0.4.0"}, {"kind": "unapproved"},
     {"ci_receipt": "missing.md"},

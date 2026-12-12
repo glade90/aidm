@@ -49,7 +49,7 @@ def test_single_meta_app_serves_chat_and_same_origin_modules():
         assert 'id="chat-form"' in page.text
         assert 'id="player-message"' in page.text
         assert 'id="send-button"' in page.text
-        assert 'src="/static/chat.mjs"' in page.text
+        assert 'src="./static/chat.mjs"' in page.text
         assert "/api/turn" not in page.text  # The JS module owns HTTP wiring.
         assert "default-src 'none'" in page.headers["content-security-policy"]
         assert page.headers["cache-control"] == "no-store"
@@ -79,7 +79,8 @@ def test_frontend_only_references_existing_meta_turn_api_and_safe_text():
     with TestClient(app()) as client:
         js = client.get("/static/client.mjs").text
         ui = client.get("/static/chat.mjs").text
-        assert 'this.fetcher("/api/turn"' in js
+        assert 'endpoint = "/api/turn"' in js
+        assert 'this.fetcher(this.endpoint,' in js
         assert "POST" in js and "session_id" in js and "correlation_id" in js
         assert "fetch(" not in ui and "/api/combat" not in (js + ui)
         assert "textContent" in ui
@@ -340,3 +341,40 @@ def test_live_llm_dotenv_missing_key_fails_without_secret_echo(tmp_path, monkeyp
         create_chat_app(logger=FakeLogger())
 
 
+
+
+def test_fixed_aidm_prefix_reuses_single_app_and_contract():
+    from urllib.parse import urljoin
+    import re
+    with TestClient(app()) as client:
+        for entry in ("/aidm", "/aidm/"):
+            redirect = client.get(entry, follow_redirects=False)
+            assert redirect.status_code == 307
+            assert redirect.headers["location"] == "/aidm/chat"
+        page = client.get("/aidm/chat")
+        assert page.status_code == 200
+        assert page.text == client.get("/chat").text
+        assert page.headers["content-security-policy"] == client.get("/chat").headers["content-security-policy"]
+        for asset in re.findall(r'(?:src|href)="(\./static/[^"]+)"', page.text):
+            url = urljoin(str(page.url), asset)
+            assert "/aidm/static/" in url
+            response = client.get(url)
+            assert response.status_code == 200
+        for name in ("client.mjs", "chat.mjs", "build-identity.mjs", "chat.css"):
+            response = client.get("/aidm/static/" + name)
+            assert response.content == client.get("/static/" + name).content
+            if name.endswith(".mjs"):
+                assert "javascript" in response.headers["content-type"]
+        assert client.get("/aidm/health").json() == client.get("/health").json()
+        assert client.get("/aidm/status").json()["build"] == client.get("/status").json()["build"]
+        for prefix in ("/aidm", ""):
+            result = client.post(prefix + "/api/turn", json={
+                "message": "I swing my sword at the orc.",
+                "session_id": "prefix-session", "correlation_id": "test-" + (prefix.strip("/") or "bare"),
+            })
+            assert result.status_code == 200
+            assert result.json()["status"] == "COMPLETED"
+            assert result.json()["session_id"] == "prefix-session"
+        for path in ("/aidm/docs", "/aidm/unknown", "/aidm/aidm/chat", "/aidmish/chat"):
+            assert client.get(path).status_code == 404
+        assert client.post("/aidm", json={}).status_code == 404

@@ -257,3 +257,19 @@ test("combat roll display uses signed aggregate modifier and recorded damage flo
   assert.equal(formatRoll(4, 0, 4), "4 + 0 = 4");
   assert.equal(formatRoll(1, -3, 0, true), "max(0, 1 - 3) = 0");
 });
+
+
+test("prefixed browser endpoint sends only the same Meta POST contract", async () => {
+  const calls = [];
+  const client = new ChatApiClient({
+    endpoint: "/aidm/api/turn", idFactory: ids(),
+    fetcher: async (url, options) => {
+      calls.push({url, options});
+      return reply();
+    },
+  });
+  assert.equal((await client.send("I swing my sword at the orc.")).status, "COMPLETED");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/aidm/api/turn");
+  assert.equal(calls[0].options.method, "POST");
+});
