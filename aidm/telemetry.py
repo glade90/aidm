@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sys
 from time import perf_counter
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -201,10 +202,11 @@ class WorkflowTelemetry:
     """One synchronous workflow; explicitly scope model/tool wrappers to it."""
 
     def __init__(self, correlation_id: str, *, trace: TraceConfig | None = None,
-                 clock: Callable[[], float] = perf_counter):
+                 clock: Callable[[], float] = perf_counter, best_effort: bool = False):
         self.correlation_id = _identifier(correlation_id)
         self.trace_config = trace if trace and trace.correlation_id == correlation_id else None
         self.clock = clock
+        self.best_effort = best_effort
         self.trace_path = None
         self._file = None
         self._sequence = 0
@@ -223,32 +225,80 @@ class WorkflowTelemetry:
         self._used = True
         with log.correlation(self.correlation_id):
             if self.trace_config is not None:
-                root = self.trace_config.directory
-                root.mkdir(mode=0o700, parents=True, exist_ok=True)
-                if root.is_symlink() or (os.name != "nt" and root.stat().st_mode & 0o077):
-                    raise ValueError("Trace directory must be private")
-                self.trace_path = root / (uuid4().hex + ".telemetry.jsonl")
-                fd = os.open(self.trace_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                self._file = os.fdopen(fd, "w", encoding="utf-8")
+                try:
+                    self._open_trace()
+                except Exception:
+                    if not self.best_effort:
+                        raise
+                    self._diagnostic_failure()
             self._active = True
             try:
                 yield self
             finally:
                 try:
                     fields = self.summary()
-                    log.event("workflow.telemetry", fields)
+                    self._event("workflow.telemetry", fields)
                     self._trace("workflow.summary", fields)
                 finally:
                     self._active = False
                     if self._file is not None:
-                        self._file.close()
-                        self._file = None
+                        try:
+                            self._file.close()
+                        except Exception:
+                            if not self.best_effort:
+                                raise
+                            self._diagnostic_failure()
+                        finally:
+                            self._file = None
+
+    def _open_trace(self):
+        root = self.trace_config.directory
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.is_symlink() or (os.name != "nt" and root.stat().st_mode & 0o077):
+            raise ValueError("Trace directory must be private")
+        self.trace_path = root / (uuid4().hex + ".telemetry.jsonl")
+        fd = os.open(self.trace_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        self._file = os.fdopen(fd, "w", encoding="utf-8")
+
+    @staticmethod
+    def _diagnostic_failure():
+        # A diagnostic sink must never cause a retry of an executed operation.
+        try:
+            sys.stderr.write("AIDM telemetry sink unavailable\n")
+        except Exception:
+            pass
+
+    def _event(self, event, fields, *, failed=False):
+        try:
+            log.event(event, fields, failed=failed)
+        except Exception:
+            if not self.best_effort:
+                raise
+            self._diagnostic_failure()
+
+    def validation(self, fields, *, failed=False):
+        self._event("llm.domain_validation", fields, failed=failed)
+        self._trace("llm.domain_validation", fields)
 
     def _require_active(self):
         if not self._active:
             raise RuntimeError("Telemetry workflow must be scoped")
 
     def _trace(self, event, fields, payload=None):
+        try:
+            self._write_trace(event, fields, payload)
+        except Exception:
+            if not self.best_effort:
+                raise
+            self._diagnostic_failure()
+            if self._file is not None:
+                try:
+                    self._file.close()
+                except Exception:
+                    pass
+                self._file = None
+
+    def _write_trace(self, event, fields, payload=None):
         if self._file is None:
             return
         self._sequence += 1
@@ -261,7 +311,8 @@ class WorkflowTelemetry:
 
     def model_call(self, task: TaskIdentity, request: ModelRequest,
                    invoke: Callable[[ModelRequest], ModelResult], *,
-                   validate: Callable[[Mapping[str, Any]], bool] | None = None) -> ModelResult:
+                   validate: Callable[[Mapping[str, Any]], bool] | None = None,
+                   receipt: Callable[[], Mapping[str, Any]] | None = None) -> ModelResult:
         self._require_active()
         self._models += 1
         fields = {**task.fields(), "instruction_chars": len(request.instructions),
@@ -297,7 +348,9 @@ class WorkflowTelemetry:
             final = {**fields, **usage.fields(), "tool_call_count": _reported(count),
                      "outcome": outcome, "validation": validation,
                      "exception_type": error_type, "elapsed_ms": round((self.clock()-start)*1000, 3)}
-            log.event("llm.call", final, failed=outcome != "OK")
+            if receipt is not None:
+                final.update(receipt())
+            self._event("llm.call", final, failed=outcome != "OK")
             if validation != "NOT_RUN":
                 self._trace("llm.validation", {"request_id": task.request_id, "attempt": task.attempt,
                                                "validation": validation})
@@ -326,7 +379,7 @@ class WorkflowTelemetry:
         finally:
             final = {**fields, "outcome": outcome, "exception_type": error_type,
                      "elapsed_ms": round((self.clock()-start)*1000, 3)}
-            log.event("tool.call", final, failed=outcome != "OK")
+            self._event("tool.call", final, failed=outcome != "OK")
             self._trace("tool.completed", final)
 
     def summary(self):
