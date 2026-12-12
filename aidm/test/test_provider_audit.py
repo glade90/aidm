@@ -193,3 +193,140 @@ def test_invalid_wire_response_preserves_only_header(monkeypatch,bad):
     with pytest.raises(ProviderResponseError) as e:
         live_policy._post_json(b"{}","fake",1)
     assert provider_receipt(error=e.value)[0]["provider_request_id"]=="req_invalid"
+
+
+def test_real_uvicorn_launch_persists_receipts_with_and_without_trace(tmp_path):
+    """A real loopback HTTP server and real RuntimeFileLogger, fake provider only.
+
+    Exercise preflight-style logging, Uvicorn config, ASGI lifespan, threaded
+    turn, subsequent turn after one-shot trace, VIEW_LOG, replay and shutdown.
+    Separate process avoids changing pytest's logging handlers via Uvicorn.
+    """
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    from urllib.request import build_opener, ProxyHandler, Request
+
+    root = Path(__file__).resolve().parents[2]
+    runtime = tmp_path/"runtime"
+    runtime.mkdir()
+    stop, ready = runtime/"stop", runtime/"ready.json"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port=sock.getsockname()[1]
+
+    child = '''
+import json, logging, sys
+from pathlib import Path
+from aidm.local_runtime import RuntimeFileLogger, serve
+from aidm.combat import live_policy
+from aidm.combat.live_policy import OpenAIResponsesPolicy
+from aidm.combat.round_agent import CombatRoundAgent
+from aidm.combat.session import CombatSessionService
+from aidm.combat.dice import FixedRollSource
+from aidm.combat.test.test_party_plan import ALHO, SHO, plan
+from aidm.config import load_config
+from aidm.web.app import create_chat_app
+
+root=Path(sys.argv[1])
+calls=root/"calls.jsonl"
+def transport(body,key,timeout):
+    obj=json.loads(body)
+    name=obj.get("text",{}).get("format",{}).get("name")
+    request=json.loads(obj["input"]).get("request",{})
+    if name=="dm_combat_conversation":
+        result={"route":"ACTION","answer":"","evidence":[]}
+    elif name=="combat_round_plan":
+        result=plan(ALHO,SHO)
+    else:
+        assert request.get("task")=="NARRATE", request
+        result={"narration":"The verified exchange concludes."}
+    with calls.open("a",encoding="utf-8") as f:
+        f.write(json.dumps({"schema":name,"task":request.get("task")})+"\\n")
+    return {"id":"resp_fixture","model":"gpt-4.1-mini","status":"completed",
+            "usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12},
+            "output":[{"type":"message","content":[{"type":"output_text","text":json.dumps(result)}]}]}
+
+settings=load_config(environ={"AIDM_MODE":"test","AIDM_LOG_LEVEL":"INFO"})
+logger=RuntimeFileLogger(root)
+logger.start(settings)
+policy=OpenAIResponsesPolicy(api_key="FAKE-PRIVATE-KEY",model="gpt-4.1-mini",
+    transport=transport,trace_directory=root/"logs"/"provider-traces")
+specialist=CombatRoundAgent.from_live_policy(policy)
+source=FixedRollSource((6,2,*([1]*6),6,2,*([1]*6)))
+service=CombatSessionService(whole_party=True,intent_policy=specialist,
+    roll_source_factory=lambda:source)
+app=create_chat_app(settings=settings,logger=logger,combat_session_handler=service)
+# Reproduce a disabled named logger at the transition from preparation to
+# serving; the application lifespan must reclaim it.
+logging.getLogger("aidm.technical").disabled=True
+raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
+'''
+    env=dict(os.environ)
+    env["AIDM_MODE"]="test"
+    env["AIDM_LIVE_LLM"]="0"
+    env.pop("OPENAI_API_KEY",None)
+    opener=build_opener(ProxyHandler({}))
+    base=f"http://127.0.0.1:{port}"
+    def http(path, body=None):
+        request=Request(base+path,data=json.dumps(body).encode() if body is not None else None,
+                        headers={"Content-Type":"application/json"})
+        with opener.open(request,timeout=8) as res:
+            return json.load(res)
+    with (tmp_path/"server-output.txt").open("wb") as output:
+        process=subprocess.Popen([sys.executable,"-B","-c",child,str(runtime),str(port)],
+                                 cwd=root,env=env,stdout=output,stderr=output)
+        try:
+            deadline=time.monotonic()+20
+            while not ready.exists() and process.poll() is None and time.monotonic()<deadline:
+                time.sleep(.1)
+            assert ready.exists(), (tmp_path/"server-output.txt").read_text(encoding="utf-8",errors="replace")
+            assert http("/health")["ready"] is True
+            structured=runtime/"logs"/"technical.jsonl"
+            human=runtime/"logs"/"technical.log"
+            assert len(rows(structured,"runtime.audit_ready"))==2
+            assert "Meta Service READY" in human.read_text(encoding="utf-8")
+            view=http("/api/turn",{"session_id":"audit","combat":{"kind":"START"}})["combat"]
+            def declaration(v, ident):
+                d=v["next_decision"]
+                return {"session_id":"audit","correlation_id":"corr-"+ident,
+                        "message":"Alho uses his flail on Orc 1 and Sho attacks Orc 2 with her axe.",
+                        "combat":{"kind":"DECLARE","encounter_id":v["encounter_id"],
+                                  "decision_token":d["decision_token"],
+                                  "expected_encounter_version":v["state_version"],
+                                  "client_action_id":ident,"log_since_sequence":v["log_next_cursor"]}}
+            first=declaration(view,"one")
+            v2=http("/api/turn",first)["combat"]
+            assert v2["current_round"]==2
+            receipt1=rows(structured,"llm.call")
+            assert len(receipt1)>=2
+            assert all(r["correlation_id"]=="corr-one" for r in receipt1)
+            assert all(r["telemetry"]["transport_mode"]=="INJECTED_TRANSPORT" for r in receipt1)
+            traces=list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl"))
+            assert len(traces)==1
+            assert all(r["correlation_id"]=="corr-one" for r in rows(traces[0]))
+            v3=http("/api/turn",declaration(v2,"two"))["combat"]
+            assert v3["current_round"]==3
+            receipts=rows(structured,"llm.call")
+            assert len(receipts)>len(receipt1)
+            assert all(r["correlation_id"]=="corr-two" for r in receipts[len(receipt1):])
+            assert len(list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl")))==1
+            assert len(receipts)==len((runtime/"calls.jsonl").read_text().splitlines())
+            before=structured.stat().st_size
+            http("/api/turn",{"session_id":"audit","combat":{"kind":"VIEW_LOG","encounter_id":v3["encounter_id"]}})
+            assert http("/api/turn",first)["status"]=="BLOCKED"
+            assert structured.stat().st_size==before
+            assert len(rows(structured,"llm.call"))==len(receipts)
+            assert "FAKE-PRIVATE-KEY" not in human.read_text(encoding="utf-8")
+            assert "FAKE-PRIVATE-KEY" not in structured.read_text(encoding="utf-8")
+        finally:
+            stop.touch()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        assert process.returncode==0
