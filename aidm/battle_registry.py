@@ -37,6 +37,7 @@ class BattleFixture:
     profile: RuleProfile
     hit_chart: MonsterHitChart | None = field(default=None, kw_only=True)
     melee_plan: FixtureMeleePlan | None = field(default=None, kw_only=True, repr=False)
+    rules_snapshot: object | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
@@ -51,6 +52,11 @@ class BattleFixture:
                 or not isinstance(self.profile, RuleProfile)
                 or (self.hit_chart is not None and not isinstance(self.hit_chart, MonsterHitChart))):
             raise NotPlayable("Complete trusted battle snapshot required")
+        if self.rules_snapshot is not None:
+            from aidm.combat.pequod_rules import CombatRulesSnapshot
+            if not isinstance(self.rules_snapshot, CombatRulesSnapshot) or self.rules_snapshot.hit_chart != self.hit_chart:
+                raise NotPlayable("Invalid authoritative rules snapshot")
+            self.rules_snapshot.validate_encounter(self.definition.members, self.profile, self.dice)
         if self.melee_plan is not None:
             if not isinstance(self.melee_plan, FixtureMeleePlan):
                 raise NotPlayable("Invalid trusted melee plan")
@@ -102,9 +108,9 @@ def prepare_test_battle(
 
 def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
                  require_all_ac: bool = False,
-                 hit_chart: MonsterHitChart | None = None) -> DiceKit:
+                 hit_chart: MonsterHitChart | None = None, rules_snapshot=None) -> DiceKit:
     """Preflight using the actual engine provider, not a second rules table."""
-    rules = PrototypeReferenceProvider(hit_chart)
+    rules = rules_snapshot if rules_snapshot is not None else PrototypeReferenceProvider(hit_chart)
     attack, damage = {}, {}
     try:
         for actor in definition.members:

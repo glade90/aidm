@@ -218,6 +218,7 @@ class CombatSessionService:
         missile_context_factory: Callable | None = None,
         whole_party: bool = False,
         party_plan_agent=None,
+        require_authoritative_rules: bool = False,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -252,6 +253,11 @@ class CombatSessionService:
             f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
             for f in planned
         }
+        if type(require_authoritative_rules) is not bool:
+            raise ValueError("Invalid reference authority gate")
+        self._require_authoritative_rules = require_authoritative_rules
+        if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
+            raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
         if len(self._battle_fixtures) != len(battle_fixtures):
             raise ValueError("Duplicate battle fixture ID")
@@ -328,7 +334,8 @@ class CombatSessionService:
         return tuple((f.fixture_id, f.label, f.status) for f in self._battle_fixtures.values())
 
     def _eligible(self, fixture_id: str) -> bool:
-        return fixture_id == APPROVED_TEST_FIXTURE_ID or fixture_id in self._battle_fixtures
+        return fixture_id in self._battle_fixtures or (
+            not self._require_authoritative_rules and fixture_id == APPROVED_TEST_FIXTURE_ID)
 
     def _fixture_status(self, fixture_id: str) -> str:
         selected = self._battle_fixtures.get(fixture_id)
@@ -377,9 +384,10 @@ class CombatSessionService:
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             modifier_required=resolver is not None,
-            provider=PrototypeReferenceProvider(
-                selected.hit_chart if selected is not None and selected.hit_chart is not None
-                else self._hit_chart),
+            provider=(selected.rules_snapshot if selected is not None and selected.rules_snapshot is not None
+                      else PrototypeReferenceProvider(
+                          selected.hit_chart if selected is not None and selected.hit_chart is not None
+                          else self._hit_chart)),
         )
         active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
         if selected is not None and selected.melee_plan is not None:
@@ -768,6 +776,10 @@ class CombatSessionService:
                             "visible_state": engine.player_view(),
                             "recent_verified_events": [e["text"] for e in safe_events[-12:]],
                             "rules_profile_ref": engine.profile.profile_id,
+                            **({"mechanical_reference": engine.provider.agent_weapon_context(
+                                engine._actors[pending.actor_id], engine.profile),
+                                "reference_identity": engine.provider.identity}
+                               if callable(getattr(engine.provider, "agent_weapon_context", None)) else {}),
                             "spatial_graph": "NOT_INJECTED_FIRST_SLICE",
                         },
                         trace_id=request.correlation_id,

@@ -63,15 +63,19 @@ def declared_actor(actor, weapon_ref):
 
 def missile_intent(provider, actor, profile, weapon_ref, *, inherent_delay_source=None):
     weapon = resolve_wielded_weapon(provider, declared_actor(actor, weapon_ref), profile)
-    if weapon.weapon_id not in RANGES or weapon.attack_mode not in ("missile", "both"):
+    if weapon.attack_mode not in ("missile", "both") or (
+            not callable(getattr(provider, "missile_range", None)) and weapon.weapon_id not in RANGES):
         raise UnsupportedRule("Unsupported missile weapon")
-    validate_shield(actor, weapon.hands_required)
-    dexterity(actor)
+    validate_shield(actor, weapon.hands_required, provider)
+    dexterity(actor, provider)
     return AttackIntent(actor.encounter_actor_id, actor.side_id, "ATTACK_MISSILE",
                         weapon.weapon_id, weapon.hands_required, inherent_delay_source)
 
 
-def dexterity(actor):
+def dexterity(actor, provider=None):
+    if callable(getattr(provider, "missile_modifier", None)):
+        return provider.missile_modifier(actor)
+    # Legacy synthetic reference path only.
     if actor.origin is Origin.CREATURE:
         return ModifierContribution(actor.source_ref, "MISSILE_TO_HIT", 0, "MONSTER_NO_CHARACTER_DEX")
     values = {a.name: a.source_value for a in actor.ability_scores}
@@ -93,7 +97,7 @@ def range_band(weapon_ref, distance):
     return ("SHORT", 1) if distance <= short else ("MEDIUM", 0) if distance <= medium else ("LONG", -1)
 
 
-def shot_facts(scene, graph, actor_id, target_id, weapon_ref):
+def shot_facts(scene, graph, actor_id, target_id, weapon_ref, provider=None):
     try:
         fact = graph.get_relation(actor_id, target_id)
     except SpatialError:
@@ -101,6 +105,12 @@ def shot_facts(scene, graph, actor_id, target_id, weapon_ref):
     cover = next((c for c in scene.cover if (c.attacker, c.target) == (actor_id, target_id)), None)
     if cover is None or cover.blocked or not fact.has_line_of_sight:
         raise UnsupportedRule("Unknown or blocked missile line of sight/cover")
+    if callable(getattr(provider, "missile_range", None)):
+        provider.validate_cover(cover.penalty)
+        band, modifier = provider.missile_range(weapon_ref, fact.distance_ft,
+                                                 target_immobile=cover.target_immobile)
+        return fact, cover, band, modifier
+    # Legacy synthetic reference path only.
     if fact.distance_ft < 5 and (weapon_ref == "dagger" or not cover.target_immobile):
         raise UnsupportedRule("Target too close for this missile action")
     band, modifier = range_band(weapon_ref, fact.distance_ft)

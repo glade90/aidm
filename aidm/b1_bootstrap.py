@@ -21,7 +21,7 @@ from aidm.catalogue import (
     NotPlayable, TestScenarioDefinition, MonsterSnapshot, build_test_handoff,
 )
 from aidm.catalogue_combat import prepare_prototype_encounter
-from aidm.combat.rules_reference import PrototypeReferenceProvider, RuleProfile
+from aidm.combat.rules_reference import RuleProfile
 from aidm.combat.hit_chart import MonsterHitChart
 from aidm.combat.state import EncounterDefinition
 from aidm.combat.modifiers import RuleBundle
@@ -230,7 +230,7 @@ def _valid_review(candidate: B1Candidate, review: B1Review) -> bool:
 
 def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
              catalogue: MonsterCatalogue, review: B1Review | None,
-             hit_chart: MonsterHitChart | None) -> B1Readiness:
+             hit_chart: MonsterHitChart | None, rules_snapshot_factory=None) -> B1Readiness:
     blockers = []
     if hit_chart is None or not hit_chart.approved:
         blockers.append("APPROVED_HIT_CHART_REQUIRED")
@@ -257,7 +257,7 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
                 blockers.append("SPECIES_RULES_INCOMPLETE")
             # Capability comes from the actual pinned creature profile and
             # the current rules provider, never an encounter or species ID.
-            if hit_chart is not None and not PrototypeReferenceProvider(hit_chart).supports_monster_hit_dice(source.hit_dice_text):
+            if hit_chart is not None and not hit_chart.supports(source.hit_dice_text):
                 blockers.append("HIT_DICE_BAND_UNIMPLEMENTED")
             # ACTION-only guidance must have an exact reviewed source and
             # scene. Never assume a signed damage bonus is implemented just
@@ -294,7 +294,9 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
                 or any(graph.get_relation(a.encounter_actor_id, b.encounter_actor_id).melee_eligible is not True
                        for a in definition.party.members for b in foes)):
             raise NotPlayable("Unimplemented scene or special actor state")
-        dice = prepare_dice(definition, review.profile, require_all_ac=True, hit_chart=hit_chart)
+        snapshot = rules_snapshot_factory(definition.members) if rules_snapshot_factory is not None else None
+        dice = prepare_dice(definition, review.profile, require_all_ac=True, hit_chart=hit_chart,
+                            rules_snapshot=snapshot)
         plan = None
         if melee is not None:
             if source is None or not melee.matches(source):
@@ -318,7 +320,7 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
             (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
-            hit_chart=hit_chart, melee_plan=plan, scenario_name=scenario.name)
+            hit_chart=hit_chart, melee_plan=plan, rules_snapshot=snapshot, scenario_name=scenario.name)
     except (CatalogueError, ValueError):
         return B1Readiness(candidate.source_id, candidate.fixture_id,
                            ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))
@@ -327,7 +329,8 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
 
 def review_first_five(scenarios: MonsterTestScenarios, catalogue: MonsterCatalogue,
                       *, reviews: Mapping[str, B1Review] | None = None,
-                      hit_chart: MonsterHitChart | None = None) -> tuple[B1Readiness, ...]:
+                      hit_chart: MonsterHitChart | None = None,
+                      rules_snapshot_factory=None) -> tuple[B1Readiness, ...]:
     """Return all five results; one blocked row cannot prevent other inspections.
 
     No caller-supplied IDs enter SQL. Use explicit review records only. Nothing
@@ -337,5 +340,5 @@ def review_first_five(scenarios: MonsterTestScenarios, catalogue: MonsterCatalog
     supplied = reviews or {}
     if set(supplied) - {c.source_id for c in candidates}:
         raise NotPlayable("Unexpected B1 review source ID")
-    return tuple(_inspect(c, scenarios, catalogue, supplied.get(c.source_id), hit_chart)
+    return tuple(_inspect(c, scenarios, catalogue, supplied.get(c.source_id), hit_chart, rules_snapshot_factory)
                  for c in candidates)

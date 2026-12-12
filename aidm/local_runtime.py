@@ -75,8 +75,11 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
 def _compose_app(settings, logger, review, driver, identity):
     from aidm.web.app import create_chat_app
     fixtures = ()
+    authoritative = review is not None
+    if getattr(settings, "mode", None) == "production" and not authoritative:
+        raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
     if review is not None:
-        from aidm.b1_live import prepare_reviewed_battles
+        from aidm.b1_live import prepare_reviewed_battles, reviewed_reference_config
         from aidm.b1_fixtures import read_candidates
         if not settings.live_llm:
             raise RuntimeBlocked("REVIEWED_FIXTURES_REQUIRE_LIVE_LLM")
@@ -89,7 +92,7 @@ def _compose_app(settings, logger, review, driver, identity):
             raise RuntimeBlocked("LOCAL_SQL_SERVER_UNAVAILABLE")
         reader = SqlServerReader(lambda: _connect_integrated(server, driver))
         try:
-            config = json.loads(review.read_text(encoding="utf-8"))
+            config = reviewed_reference_config(json.loads(review.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             raise RuntimeBlocked("REVIEWED_FIXTURE_CONFIG_INVALID") from None
         _, results = prepare_reviewed_battles(reader, config)
@@ -100,7 +103,7 @@ def _compose_app(settings, logger, review, driver, identity):
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
-                           logger=logger, **options)
+                           logger=logger, require_authoritative_rules=authoritative, **options)
 
 
 def serve(app, port: int, stop_file: Path | None, ready_file: Path | None = None):
