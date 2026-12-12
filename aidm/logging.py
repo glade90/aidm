@@ -73,6 +73,8 @@ class _JsonFormatter(logging.Formatter):
             "build_timestamp": getattr(record, "build_timestamp", "UNKNOWN"),
             "dirty": getattr(record, "dirty", "UNKNOWN"),
         }
+        if hasattr(record, "telemetry"):
+            fields["telemetry"] = record.telemetry
         return json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -173,7 +175,7 @@ class LoggerFacade:
     """One process-wide facade; callers never configure their own handlers."""
 
     def _emit(self, level: int, message: str, *, caller: str | None = None,
-              exception_type: str | None = None) -> None:
+              exception_type: str | None = None, telemetry: Mapping[str, Any] | None = None) -> None:
         if not _CONFIGURED:
             with _LOCK:
                 if not _CONFIGURED:
@@ -182,8 +184,17 @@ class LoggerFacade:
             return
         extra = {"caller": caller or _caller_name(), "correlation_id": _CORRELATION.get(),
                  "exception_type": exception_type, "span_depth": _DEPTH.get(), **_identity()}
+        if telemetry is not None:
+            extra["telemetry"] = dict(telemetry)
         # Never attach raw exc_info: its str(exception) may contain secrets.
         _LOGGER.log(level, "%s", message, extra=extra)
+
+    def event(self, event: str, fields: Mapping[str, Any], *, failed: bool = False) -> None:
+        """Structured host-owned diagnostic metadata only; never payloads or secrets."""
+        values = {"event": event, **fields}
+        self._emit(logging.ERROR if failed else logging.INFO,
+                   json.dumps(values, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+                   telemetry=values)
 
     def info(self, message: str) -> None:
         self._emit(logging.INFO, message)
