@@ -58,4 +58,97 @@ Each Python `LogRecord` carries `caller`, `correlation_id`, `exception_type`, `s
 
 `python -m aidm.test_runner` runs colocated `aidm/test/test_logging.py` together with the existing suite, writing distinct Git-ignored reports under `reports/test-runs/` (DES-028.1). Tests cover two unrelated classes and a free function, INFO/DEBUG/TRACE filters, emoji and Unicode formatting, rotation, trace decorator/class, slow warning, exceptions and secret omission, fake DDL/DML/SELECT/error, correlation and build metadata.
 
-**Deferred:** actual DB-driver integration and transaction logging, per-component overrides and routing, multi-process safe rotation (a separate per-process file or central listener is required), framework-wide instrumentation, full replay JSONL, LLM metrics, canonical events/turn journals, player-safe UI projections, automated CI gating and formal build identity. Recording `UNKNOWN` is intentional until DES-030.1 is implemented. These deferred areas remain governed by §13 and follow-up Story scope; this module is neither a game-event authority nor a secret-redaction guarantee for arbitrary input strings.
+**Deferred:** actual DB-driver integration and transaction logging, per-component overrides and routing, multi-process safe rotation (a separate per-process file or central listener is required), framework-wide instrumentation, full replay JSONL, live-provider LLM metrics, canonical events/turn journals, player-safe UI projections, automated CI gating and formal build identity. Recording `UNKNOWN` is intentional until DES-030.1 is implemented. These deferred areas remain governed by §13 and follow-up Story scope; this module is neither a game-event authority nor a secret-redaction guarantee for arbitrary input strings.
+
+## DES-035.2 — first-increment model and tool telemetry
+
+Use the existing shared logger and context-local correlation ID. This is an
+explicit **synchronous, provider-neutral adapter**, demonstrated with fake
+providers/tools; no live model, combat, DB or other runtime path is wired by
+this story. No API charge and no automatic retry, tool execution or pricing
+lookup. The caller remains responsible for execution, authority, validation,
+retry policy and supplying host-owned metadata.
+
+```python
+from aidm.telemetry import (
+    ModelRequest, ModelResult, TaskIdentity, Usage, WorkflowTelemetry,
+)
+
+task = TaskIdentity("CB-06", "fake", "offline-model",
+                    "aidm/combat/modifiers.py", "ModelModifierAgent.evaluate",
+                    agent="CombatAgent", contract="modifier-v1")
+workflow = WorkflowTelemetry("turn-42")
+with workflow.scope():
+    reply = workflow.model_call(
+        task, ModelRequest("exact composed instruction", {"kind": "ATTACK"}),
+        lambda request: ModelResult({"status": "OK"}, Usage(12, 5), 1),
+        validate=lambda result: result["status"] == "OK",
+    )
+    result = workflow.tool_call("example", {"count": 2},
+                                lambda request: request["count"],
+                                request_id="tool-1")
+```
+
+Each actual invocation emits a structured `llm.call` or `tool.call`
+event in the shared technical logger; `configure_logging(json_path=...)`
+also exposes its structured `telemetry` object. Workflow summary aggregates
+known input/output tokens and reported model tool calls, separately from
+executed tools. Missing values are UNAVAILABLE, with unknown-call counts;
+a partial known subtotal is not a full total. Cost is USD supplied by the
+caller as Decimal with ACTUAL/ESTIMATED provenance; summaries distinguish
+MIXED and unknown contributions. No token guesses or model-price assumptions.
+Elapsed duration uses an injected monotonic clock. Attempt and request IDs
+are supplied by the host (or a new request ID generated for an initial
+call), not inferred retries. Validators can reject without committing a tool;
+exceptions propagate, with only type/outcome recorded. Build identity comes
+from DES-030.1's existing logger provider. Instruction SHA256 is computed
+from the exact composed instruction string passed to the wrapper. Prompt
+character count is instruction length plus compact JSON payload length, not a
+provider-token count or a claim about its wire envelope. Metadata values,
+including source path/symbol, contract, references and identifiers, must be
+host-controlled, never copied from untrusted content or credentials. Optional
+ResourceIdentity values explicitly hold resource ID, revision and SHA256;
+unknown resources remain UNAVAILABLE. Legacy inline prompts need no loader.
+
+### Restricted local diagnostic trace
+
+```python
+from pathlib import Path
+from aidm.telemetry import TraceConfig, WorkflowTelemetry
+
+policy = TraceConfig(
+    "turn-42", Path("logs/telemetry-traces"),
+    allowed_fields=frozenset(("kind", "status", "count")),
+    allowed_text=frozenset(("ATTACK", "OK")),
+)
+workflow = WorkflowTelemetry("turn-42", trace=policy)
+# Use workflow.scope(), model_call and tool_call as above.
+```
+
+No trace file or directory is created unless that exact correlation is
+explicitly selected. The host chooses the owner-private local directory;
+use logs/ or an external private runtime directory. New files use unique
+names ending .telemetry.jsonl, exclusive creation, and mode 0600 on POSIX;
+the directory must not be group/other accessible on POSIX. On Windows the
+operator must configure restrictive inherited ACLs; this increment does not
+modify ACLs or claim enterprise access-control enforcement. Trace is
+Git-ignored. Never place it in public/shared/cloud-synced storage.
+Each JSON line has sequence, UTC timestamp, event, correlation and build
+identity. Request/response, validation, completed and tool events appear
+in execution order. Only explicitly allowlisted JSON fields and enumerated
+safe string values are retained. Sensitive field names are denied even
+if listed; arbitrary free text, instructions, hidden state, credential
+fields and unsupported object representations are omitted/redacted.
+Host authors must allowlist only reviewed non-sensitive fields, not
+user/model-controlled identifiers, private values or credentials.
+This is deliberately not a general-purpose secret detector, and it
+does not capture raw prompts even in trace mode. Trace writing is
+synchronous and I/O errors are visible; do not automatically retry a tool
+whose result or diagnostic write failed. Single-thread workflow only.
+
+Diagnostic traces are **not deterministic replay**: no game-state
+snapshots, SQL transaction reconstruction, full raw model envelopes,
+canonical event replay, production retention/security integration,
+real provider billing extraction or player-safe exports. Follow-up
+integration should use the same existing task bindings and logger
+without changing prompt behavior.
