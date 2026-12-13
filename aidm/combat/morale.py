@@ -171,11 +171,17 @@ class MoraleProcessor:
                 self._add("MORALE_NO_FIGHT", subject, None, "INITIAL_MORALE",
                           {"score": 2, "source": RULE_REF, "no_roll_performed": True,
                            "resolution": "MOCKED_IMMEDIATE_ESCAPED",
-                           "escape_available": True, "pursuit_allowed": False})
+                           "escape_available": True, "pursuit_allowed": False,
+                           "escaped_actor_ids": list(subject.actor_ids)})
 
     @property
     def escaped_actor_ids(self) -> frozenset[str]:
         return frozenset(self._escaped)
+
+    def unavailable_members_of_broken_groups(self) -> frozenset[str]:
+        """Existing mocked group resolution, distinct from actual escape."""
+        return frozenset(a for s in self._subjects if any(x in self._escaped for x in s.actor_ids)
+                         for a in s.actor_ids if self._last[a].unavailable)
 
     def journal(self) -> tuple[MoraleEvent, ...]:
         return tuple(deepcopy(self._events))
@@ -321,10 +327,12 @@ class MoraleProcessor:
                 if not passed:
                     emitted.append(self._add("WITHDRAWAL_INTENT", subject, trigger.value,
                         source_event_id, {"rule_ref": RULE_REF, "outcome": "WITHDRAW"}))
-                    self._escaped.update(subject.actor_ids)
+                    escaped = tuple(m.actor_id for m in members if not m.unavailable)
+                    self._escaped.update(escaped)
                     emitted.append(self._add("ESCAPED", subject, trigger.value,
                         source_event_id,
-                        {"resolution": "MOCKED_IMMEDIATE_ESCAPED",
+                        {"escaped_actor_ids": list(escaped),
+                         "resolution": "MOCKED_IMMEDIATE_ESCAPED",
                          "escape_available": subject.escape_available,
                          "pursuit_allowed": subject.pursuit_allowed,
                          "no_geometry_or_pursuit": True}))
