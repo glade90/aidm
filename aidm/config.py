@@ -52,7 +52,7 @@ class Settings:
     """
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
-                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "_secrets")
+                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "_secrets")
 
     def __init__(
         self,
@@ -66,6 +66,7 @@ class Settings:
         llm_model: str | None = None,
         modifier_max_attempts: int = DEFAULT_MODIFIER_MAX_ATTEMPTS,
         trace_next_turn: bool = False,
+        trace_full_payload: bool = False,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -79,6 +80,10 @@ class Settings:
         if type(trace_next_turn) is not bool:
             raise ConfigError("AIDM_TRACE_NEXT_TURN")
         self.trace_next_turn = trace_next_turn
+        if type(trace_full_payload) is not bool or (trace_full_payload and (
+                not trace_next_turn or mode != "development" or not live_llm or not debug)):
+            raise ConfigError("AIDM_TRACE_FULL_PAYLOAD")
+        self.trace_full_payload = trace_full_payload
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -211,6 +216,7 @@ def load_config(
     live_llm = _bool(effective.get("AIDM_LIVE_LLM", "false"), "AIDM_LIVE_LLM")
     llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or None
     trace_next_turn = _bool(effective.get("AIDM_TRACE_NEXT_TURN", "false"), "AIDM_TRACE_NEXT_TURN")
+    trace_full_payload = _bool(effective.get("AIDM_TRACE_FULL_PAYLOAD", "false"), "AIDM_TRACE_FULL_PAYLOAD")
 
     try:
         modifier_max_attempts = int(effective.get(
@@ -238,4 +244,5 @@ def load_config(
         llm_model=llm_model,
         modifier_max_attempts=modifier_max_attempts,
         trace_next_turn=trace_next_turn,
+        trace_full_payload=trace_full_payload,
     )
