@@ -800,7 +800,7 @@ class CombatSessionService:
                 if callable(getattr(self._policy, "propose_scoped", None)):
                     # Only trusted public Engine projection enters the specialist;
                     # request payload cannot amend HP, targets or legal moves.
-                    safe_events, _ = self._public_events(engine, 0)
+                    safe_events, _ = self._public_events(engine, 0, deterministic_display=False)
                     action, target = self._policy.propose_scoped(
                         player_text=player_text, actor_id=pending.actor_id,
                         allowed_targets=pending.allowed_targets,
@@ -923,7 +923,7 @@ class CombatSessionService:
         return
 
     @staticmethod
-    def _public_events(engine: CombatEngine, after: int) -> tuple[list[dict[str, Any]], int]:
+    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True) -> tuple[list[dict[str, Any]], int]:
         """Project internal journal only through a strict event/field allowlist.
 
         No monster AC/HP, hidden identity, intent prompts, source secrets,
@@ -1034,6 +1034,11 @@ class CombatSessionService:
                     text = f"{player_ids.get(e.actor_id, e.actor_id)} awaits a decision"
             elif e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and text is not None:
                 d = e.details
+                # This text is exclusively for the deterministic event list
+                # and public journal. LLM inputs retain the original message.
+                display = d.get("attack_display_context")
+                if deterministic_display and isinstance(display, Mapping):
+                    text = display["text"]
                 raw_attack, raw_damage = d.get("hit_roll"), d.get("damage_roll")
                 # Own party casualties are player-observable, including when
                 # enemy initiative incapacitates the retainer before his turn.
@@ -1259,7 +1264,7 @@ class CombatSessionService:
             if getattr(self._policy, "narrate_on_round_complete", False):
                 # SPECIALIST path: one narrative after a mechanically complete
                 # round, never one call per human attack or read-only VIEW_LOG.
-                all_public, _ = self._public_events(engine, 0)
+                all_public, _ = self._public_events(engine, 0, deterministic_display=False)
                 boundaries = [e for e in all_public if e["seq"] > active.last_narrated_seq
                               and e["kind"] in ("ROUND_COMPLETED", "ENCOUNTER_TERMINAL")]
                 if boundaries:
@@ -1281,7 +1286,8 @@ class CombatSessionService:
                     narratable = ()
             else:
                 # Existing DES-025.2 policy retains old per-action behaviour.
-                narratable = tuple(e["text"] for e in public_log[-3:])
+                narration_log, _ = self._public_events(engine, cursor, deterministic_display=False)
+                narratable = tuple(e["text"] for e in narration_log[-3:])
             if narratable:
                 try:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)

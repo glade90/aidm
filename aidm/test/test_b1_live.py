@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aidm.b1_live import inspect_catalogue, prepare_reviewed_battles
-from aidm.catalogue import MONSTER_HIT_CHART_SQL, NotPlayable
+from aidm.catalogue import CHARACTER_IDENTITY_SQL, MONSTER_HIT_CHART_SQL, NotPlayable
 from aidm.combat.dice import FixedRollSource
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.modifiers import ModelModifierAgent
@@ -26,8 +26,12 @@ from aidm.web.app import create_chat_app
 
 class Reader(FakeQuery):
     disconnected=False
+    identity_rows=()
     def __call__(self,sql,params):
         assert not self.disconnected, "Database accessed after fixture bootstrap"
+        if sql==CHARACTER_IDENTITY_SQL:
+            self.calls.append((sql,params))
+            return [r for r in self.identity_rows if r['CharacterName']==params[0]]
         if sql==MONSTER_HIT_CHART_SQL:
             self.calls.append((sql,params))
             return approved_rows()

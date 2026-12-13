@@ -19,6 +19,8 @@ import re
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from aidm.character_identity import CharacterIdentity, CharacterSex
+
 _ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
 _DATE = re.compile(r"\d{4}-\d\d-\d\d\Z")
 _RULESET = "MentzerBECMI"
@@ -175,6 +177,8 @@ SPELL_GROUP_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
                           "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [Active] = 1")
 SPELL_VERSION_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
                             "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [SpellCode] = ? AND [RecordDate] = ? AND [Active] = 1")
+CHARACTER_IDENTITY_SQL = _select(("RecordDate", "CharacterName", "Active", "Sex"),
+                                 "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
 SPELL_CHARACTER_SQL = _select(("RecordDate", "CharacterName", "Active"),
                               "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
 SPELL_BOOK_SQL = ("SELECT " + ", ".join("b.[" + c + "]" for c in _BOOK_COLS)
@@ -269,6 +273,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     )
     contracts[SPELL_GROUP_SQL] = ("RulesetCode", "SpellClass", "SpellLevel")
     contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
+    contracts[CHARACTER_IDENTITY_SQL] = ("CharacterName",)
     contracts[SPELL_CHARACTER_SQL] = ("CharacterName",)
     contracts[SPELL_BOOK_SQL] = ("CharacterName",)
     contracts[RULE_PROFILE_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
@@ -278,7 +283,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[EQUIPMENT_SQL] = ("RulesetCode", "RecordDate", "RuntimeAlias")
     contracts[EQUIPMENT_CLASS_SQL] = ("RulesetCode", "RecordDate", "EquipmentCode")
     contracts[COMBAT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
-    assert len(contracts) == 18, "Reviewed read-only contract must remain explicit"
+    assert len(contracts) == 19, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -324,6 +329,32 @@ def _check_reviewed_read(sql: object, parameters: object) -> None:
             _character_name(value)
         else:
             _id(value, "query parameter")
+
+
+def read_character_identity(reader: RowReader, character_name: str) -> CharacterIdentity | None:
+    """Resolve the exact active character identity once at trusted bootstrap.
+
+    NULL or an unrecognised source value provides no gendered pronoun.
+    Missing identity is not invented; a malformed/ambiguous read fails closed.
+    """
+    name = _character_name(character_name)
+    rows = reader(CHARACTER_IDENTITY_SQL, (name,))
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise CatalogueError("Character identity ambiguous")
+    row = rows[0]
+    _fields(row, ("RecordDate", "CharacterName", "Active", "Sex"))
+    if row["CharacterName"] != name or not _bit(row["Active"], "Active"):
+        raise CatalogueError("Wrong active character identity")
+    raw = row["Sex"]
+    if raw is not None and (not isinstance(raw, str) or len(raw) > 20):
+        raise CatalogueError("Invalid character Sex")
+    value = raw.strip().casefold() if raw is not None else ""
+    sex = (CharacterSex.FEMALE if value == "female" else
+           CharacterSex.MALE if value == "male" else
+           CharacterSex.OTHER if value else None)
+    return CharacterIdentity(name, _date(row["RecordDate"]), sex)
 
 
 class SqlServerReader:
