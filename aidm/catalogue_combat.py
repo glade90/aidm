@@ -202,7 +202,7 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
     No reader or query closure crosses into the resulting BattleFixture.
     """
     from aidm.battle_registry import BattleFixture, prepare_dice
-    from aidm.catalogue import MonsterCatalogue
+    from aidm.catalogue import MonsterCatalogue, read_monster_occupancy, read_character_occupancy
     from aidm.combat.pequod_rules import load_combat_rules_snapshot, _actor_class
     from aidm.computed_geometry import REVIEWED_PROVENANCE
     from aidm.reviewed_movement import ReviewedActorMovement, ReviewedMovementSnapshot
@@ -234,9 +234,13 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                 _fail("Exact monster version required")
             _,ruleset,code,version=parts
             source=catalogue.resolve(ruleset,code,record_date=version)
+            occupied=read_monster_occupancy(reader,ruleset,code,record_date=version)
+            if (occupied.dimensions.d1_ft,occupied.dimensions.d2_ft,occupied.dimensions.height_ft,
+                    occupied.movement_round_ft)!=(source.d1_feet,source.d2_feet,source.z_feet,source.movement_round_feet):
+                _fail("Monster occupancy differs from pinned source")
             current=ReviewedActorMovement.from_monster(actor.encounter_actor_id,source,
-                occupancy_approval_ref=row.occupancy_approval_ref,
-                short_exception=row.footprint.short_exception,
+                occupancy_approval_ref=occupied.dimensions.approval_ref,
+                short_exception=occupied.short_exception,
                 orientation_degrees=row.footprint.orientation_degrees)
             if (current!=row or actor.armor_class_source!=source.armor_class
                     or actor.monster_hd_ref!=source.hit_dice_text
@@ -253,6 +257,15 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                 level_record_date=row.character_level_record_date,
                 class_level_record_date=class_level_record_date)
             identity=facts.identity
+            appearance=row.footprint.source_ref.split(":")
+            if len(appearance)!=4 or appearance[:2]!=["characters.CharacterAppearance",actor.display_name]:
+                _fail("Exact character appearance source required")
+            occupied=read_character_occupancy(reader,actor.display_name,appearance[2],record_date=appearance[3])
+            dims=occupied.dimensions
+            if ((row.footprint.d1_ft,row.footprint.d2_ft,row.footprint.height_ft)
+                    !=(float(dims.d1_ft),float(dims.d2_ft),float(dims.height_ft))
+                    or row.occupancy_approval_ref!=dims.approval_ref or row.footprint.source_ref!=dims.source_ref):
+                _fail("Character occupancy differs from persisted approved appearance")
             source_abilities=dict(facts.abilities)
             if (actor.source_ref!=identity.source_ref
                     or actor.sex_source_ref!=identity.source_ref or actor.sex!=identity.sex
