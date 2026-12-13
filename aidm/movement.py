@@ -4,10 +4,11 @@ Geometry accepts explicit trusted per-round allowances, not encumbrance guesses.
 A batch represents simultaneous paths with constant speed over a common phase.
 A single path uses the same solver against stationary occupancy. Contact stops
 all involved moving actors; recompute subsequent contacts after each stop.
-Noncircular swept collision is intentionally fail-closed pending its oracle.
+Convex occupied footprints use deterministic continuous contact.
 """
 from dataclasses import dataclass, replace
 from math import hypot, sqrt, radians, cos, sin, pi
+from types import SimpleNamespace
 from aidm.geometry import _require, _finite, _label
 from aidm.computed_geometry import CONTACT_FT, _point
 
@@ -45,6 +46,15 @@ class MoveReceipt:
     maneuver: str
     stopped_at_contact: bool
 
+def _support(s,t):
+    u=t-radians(s.orientation_degrees)
+    if getattr(s,"box",False):
+        return (abs(s.d1_ft*cos(u))+abs(s.d2_ft*sin(u)))/2
+    return hypot(s.d1_ft*cos(u),s.d2_ft*sin(u))/2
+
+def _circle(s):
+    return not getattr(s,"box",False) and s.d1_ft==s.d2_ft
+
 def footprint_gap(a,sa,b,sb):
     """Signed separating support gap for planar convex ellipses.
 
@@ -53,13 +63,10 @@ def footprint_gap(a,sa,b,sb):
     return unknown rather than invent reach. Cardinal axes included exactly.
     """
     dx,dy=b[0]-a[0],b[1]-a[1]
-    if sa.d1_ft==sa.d2_ft and sb.d1_ft==sb.d2_ft:
+    if _circle(sa) and _circle(sb):
         return hypot(dx,dy)-(sa.d1_ft+sb.d1_ft)/2
-    def support(s,t):
-        u=t-radians(s.orientation_degrees)
-        return hypot(s.d1_ft*cos(u),s.d2_ft*sin(u))/2
     def gap(t):
-        return dx*cos(t)+dy*sin(t)-support(sa,t)-support(sb,t)
+        return dx*cos(t)+dy*sin(t)-_support(sa,t)-_support(sb,t)
     n=128
     step=2*pi/n
     samples=[gap(i*step) for i in range(n)]
@@ -88,6 +95,34 @@ def _circle_contact(p,q,v,w,r,remaining):
     t=c/(-dot+sqrt(disc))
     return t if 0<=t<=remaining else None
 
+def _contact(p,q,v,w,sa,sb,remaining):
+    if _circle(sa) and _circle(sb):
+        return _circle_contact(p,q,v,w,(sa.d1_ft+sb.d1_ft)/2,remaining)
+    vx,vy=v[0]-w[0],v[1]-w[1]
+    if vx==vy==0: return None
+    def gap(t):
+        return footprint_gap((p[0]+vx*t,p[1]+vy*t),sa,q,sb)
+    # The separation support maximum is convex along a straight path.
+    # Locate its minimum, then bracket the first zero on the descending limb.
+    start=gap(0)
+    lo,hi=0.0,remaining
+    for _ in range(72):
+        l=(2*lo+hi)/3; r=(lo+2*hi)/3
+        if gap(l)<=gap(r): hi=r
+        else: lo=l
+    bottom=(lo+hi)/2
+    if gap(remaining)<gap(bottom): bottom=remaining
+    minimum=gap(bottom)
+    if start<=CONTACT_FT:
+        return 0.0 if minimum<start-CONTACT_FT else None
+    if minimum>CONTACT_FT: return None
+    lo,hi=0.0,bottom
+    for _ in range(72):
+        mid=(lo+hi)/2
+        if gap(mid)>CONTACT_FT: lo=mid
+        else: hi=mid
+    return lo
+
 def resolve_moves(snapshot,scene,intents,allowances,round_index):
     _require(scene.complete and type(round_index) is int and round_index>=1,
              "Complete pinned movement scene required")
@@ -98,31 +133,41 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     grants={a.actor_id:a for a in allowances}
     nodes={n.entity_id:n for n in snapshot.nodes if n.kind=="actor"}
     shapes={a.actor_id:a for a in scene.actors}
-    _require(set(nodes)==set(shapes) and all(s.d1_ft==s.d2_ft for s in shapes.values()),
-             "Missing occupancy or unsupported noncircular swept contact")
+    _require(set(nodes)==set(shapes),"Missing actor occupancy")
     _require(len({n.z_ft for n in nodes.values()})==1,"Nonplanar movement unavailable")
-    # Until solid swept-box oracle is implemented, never silently walk through one.
-    _require(all(o.solid is False for o in snapshot.objects),"Solid or unknown obstacle movement unavailable")
+    _require(all(o.solid is not None and (not o.solid or o.footprint is not None)
+                 for o in snapshot.objects),"Unknown obstacle occupancy")
     _require({n.entity_id for n in snapshot.nodes if n.kind=="object"}==
              {o.object_id for o in snapshot.objects},"Missing object occupancy")
     positions={k:_point(n) for k,n in nodes.items()}
     starts=dict(positions)
-    radii={k:s.d1_ft/2 for k,s in shapes.items()}
-    velocities={k:(0.0,0.0) for k in nodes}
-    pairs=[(a,b) for i,a in enumerate(nodes) for b in tuple(nodes)[i+1:]]
+    for obj in snapshot.objects:
+        if not obj.solid: continue
+        n=next(n for n in snapshot.nodes if n.entity_id==obj.object_id)
+        _require(n.z_ft==next(iter(positions.values()))[2],"Unsupported nonplanar obstacle")
+        positions[obj.object_id]=_point(n)
+        shapes[obj.object_id]=SimpleNamespace(d1_ft=obj.footprint.width_ft,
+            d2_ft=obj.footprint.depth_ft,orientation_degrees=0,box=True)
+    starts=dict(positions)
+    velocities={k:(0.0,0.0) for k in positions}
+    pairs=[(a,b) for i,a in enumerate(positions) for b in tuple(positions)[i+1:]
+           if a in nodes or b in nodes]
+    def gap(a,b):
+        return footprint_gap(positions[a],shapes[a],positions[b],shapes[b])
+    def inside(k,p):
+        shape=shapes[k]
+        return all(lo+_support(shape,t)<=v<=hi-_support(shape,t)
+                   for lo,v,hi,t in zip(scene.lower[:2],p[:2],scene.upper[:2],(0,pi/2)))
     for a,b in pairs:
-        _require(hypot(positions[a][0]-positions[b][0],positions[a][1]-positions[b][1])
-                 >= radii[a]+radii[b]-CONTACT_FT,"Initial occupied overlap")
-    for k,p in positions.items():
-        r=radii[k]
-        _require(all(lo+r<=v<=hi-r for lo,v,hi in zip(scene.lower[:2],p[:2],scene.upper[:2])),
-                 "Initial footprint outside bounds")
+        _require(gap(a,b)>=-CONTACT_FT,"Initial occupied overlap")
+    for k in nodes:
+        _require(inside(k,positions[k]),"Initial footprint outside bounds")
     for i in intents:
         k=i.actor_id; grant=grants.get(k)
         _require(k in nodes and grant is not None and grant.round_index==round_index
                  and grant.profile_ref==scene.profile_ref,"Missing current movement authority")
-        p=positions[k]; q=i.destination; r=radii[k]
-        _require(q[2]==p[2] and all(lo+r<=v<=hi-r for lo,v,hi in zip(scene.lower[:2],q[:2],scene.upper[:2])),
+        p=positions[k]; q=i.destination
+        _require(q[2]==p[2] and inside(k,q),
                  "Destination outside planar footprint bounds")
         dx,dy=q[0]-p[0],q[1]-p[1]
         budget=grant.feet/2 if i.maneuver=="FIGHTING_WITHDRAWAL" else grant.feet
@@ -137,8 +182,8 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     while remaining>0:
         contacts=[]
         for a,b in pairs:
-            t=_circle_contact(positions[a],positions[b],velocities[a],velocities[b],
-                              radii[a]+radii[b],remaining)
+            t=_contact(positions[a],positions[b],velocities[a],velocities[b],
+                       shapes[a],shapes[b],remaining)
             if t is not None: contacts.append((t,a,b))
         if not contacts:
             advance(remaining)
@@ -151,8 +196,7 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
         for k in affected: velocities[k]=(0.0,0.0)
         stopped.update(affected)
     for a,b in pairs:
-        _require(hypot(positions[a][0]-positions[b][0],positions[a][1]-positions[b][1])
-                 >= radii[a]+radii[b]-CONTACT_FT,"Unresolved final occupied overlap")
+        _require(gap(a,b)>=-CONTACT_FT,"Unresolved final occupied overlap")
     receipts=tuple(MoveReceipt(i.actor_id,starts[i.actor_id],positions[i.actor_id],
                    hypot(positions[i.actor_id][0]-starts[i.actor_id][0],
                          positions[i.actor_id][1]-starts[i.actor_id][1]),
