@@ -8,6 +8,19 @@ clarification boundary, route clearly intended combat declarations, even incompl
 or unsupported orders, to the specialist for whole-party validation. Treat a clear
 answer to its current clarification question as ACTION. Do not turn questions
 into orders. Set answer to null and evidence to [].
+Interpret the player's utterance in the context of the current game decision.
+At PARTY_DECLARATION, when previous_party_intentions contains accepted orders
+and the player directs you to repeat, continue or maintain previous actions,
+this is a combat declaration (ACTION). The Combat specialist resolves which
+prior intentions apply and validates them; do not recite prior actions or ask
+for clarification merely because the instruction is abbreviated. For example,
+"repeat", "same again" and "carry on" in this context are orders, unless the
+utterance or current conversation clearly refers to repeating speech or an
+information request instead. Questions about what happened, or requests to
+repeat a spoken explanation, are not combat orders. If no prior accepted
+intentions exist and a continuation has no clear referent, ask a focused
+clarification. Respect any outstanding clarification and never convert a
+genuine question or ambiguous mixed request into an action.
 INFORMATION: [[AIDM:SK-04]]
 Answer ordinary questions naturally using the supplied player-visible facts.
 Evidence is advisory, not a requirement to answer. It may be [] for ordinary

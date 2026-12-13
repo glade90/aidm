@@ -9,3 +9,7 @@ Owner decision: ordinary player questions should be answered naturally, not reje
 - Preserve DES-042.3 frozen historical proof, pin intentional DM-01 version 1.2.0 and changed wire instructions; unchanged other tasks. The remaining repeat/clarification defects in DES-004.3.3 are not addressed by this slice.
 
 Offline regression uses mock transport and checks ordinary count with advisory keys/no keys, no mutation, strict action rejection, private projection and known typed statistics. Live retest required for counts, opponent private questions, actual appearance availability, and party statistics. No live calls by preparing this PR.
+
+## Continuation routing — DM-01 v1.3.0
+
+Owner diagnostic reproduced CLARIFY on "repeat" at a round-10 synthetic party declaration with Sho-Rembo eligible and accepted rounds 8–9. DM-01 now explicitly interprets continuation instructions relative to the current decision and accepted intentions. Explicit requests to repeat speech or factual questions remain read-only; genuinely ambiguous requests or absent referents still clarify. No runtime, validator, schema, Combat Agent, retry or inheritance change. Owner separately deferred INHERITANCE_NOT_EXACT investigation after both synthetic inheritance diagnostics passed. Retest the exact round-10 diagnostic and distinguish repeat-action from repeat-speech and missing history. Prompt hash and resource identity pinned; semantic acceptance requires live testing, not mock parity.

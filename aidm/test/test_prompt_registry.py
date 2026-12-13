@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
-DM_CONVERSATION_HASH = "f2677d4d94cd62caccea5860d5f382d2596f175da246b157496dca1ff50a56af"
+DM_CONVERSATION_HASH = "d27e7136b7a848fc6835e8a9a550c6c852f846ca07ac6d40bfc2b516ee728f64"
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -30,7 +30,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.2.0" and b.prompt.revision == "1.2.0"
+            assert b.revision == "1.3.0" and b.prompt.revision == "1.3.0"
             expected = DM_CONVERSATION_HASH
         assert sha256(text.encode("utf-8")).hexdigest() == expected
         assert text == b.rendered and b.resource.kind == "binding"
