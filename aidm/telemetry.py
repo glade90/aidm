@@ -174,9 +174,12 @@ class TraceConfig:
     directory: Path
     allowed_fields: frozenset[str] = frozenset()
     allowed_text: frozenset[str] = frozenset()
+    full_provider_payload: bool = False
 
     def __post_init__(self):
         _identifier(self.correlation_id)
+        if type(self.full_provider_payload) is not bool:
+            raise ValueError("Invalid full trace opt-in")
         if not isinstance(self.directory, Path):
             raise ValueError("Invalid trace directory")
         for name in self.allowed_fields:
@@ -290,13 +293,31 @@ class WorkflowTelemetry:
         self._event("llm.domain_validation", fields, failed=failed)
         self._trace("llm.domain_validation", fields)
 
+    @property
+    def full_provider_trace_active(self):
+        return bool(self._file is not None and self.trace_config is not None
+                    and self.trace_config.full_provider_payload)
+
+    def provider_payload(self, event, fields, payload):
+        """Explicit provider-only private payload event; never ordinary logs.
+
+        Caller supplies a bounded, secret-screened JSON payload. General model
+        and tool trace projections remain allowlisted even in this mode.
+        """
+        if not self.full_provider_trace_active:
+            return
+        if event not in ("llm.debug.request", "llm.debug.response", "llm.debug.extracted",
+                         "llm.debug.parse_failure", "llm.debug.domain_proposal"):
+            return
+        self._trace(event, fields, payload, full_provider_payload=True)
+
     def _require_active(self):
         if not self._active:
             raise RuntimeError("Telemetry workflow must be scoped")
 
-    def _trace(self, event, fields, payload=None):
+    def _trace(self, event, fields, payload=None, *, full_provider_payload=False):
         try:
-            self._write_trace(event, fields, payload)
+            self._write_trace(event, fields, payload, full_provider_payload=full_provider_payload)
         except Exception:
             if not self.best_effort:
                 raise
@@ -308,14 +329,14 @@ class WorkflowTelemetry:
                     pass
                 self._file = None
 
-    def _write_trace(self, event, fields, payload=None):
+    def _write_trace(self, event, fields, payload=None, *, full_provider_payload=False):
         if self._file is None:
             return
         self._sequence += 1
         row = {"sequence": self._sequence, "timestamp": datetime.now(timezone.utc).isoformat(),
                "correlation_id": self.correlation_id, "event": event, **_identity(), **fields}
         if payload is not None:
-            row["payload"] = self.trace_config.project(payload)
+            row["payload"] = payload if full_provider_payload and self.full_provider_trace_active else self.trace_config.project(payload)
         self._file.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
         self._file.flush()
 
