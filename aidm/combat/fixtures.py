@@ -269,3 +269,34 @@ def canonical_computed_scene() -> FixtureDefinition:
                    encounter=replace(base.encounter,
                      battleground=replace(ground,spatial_snapshot=snap,
                                           computed_scene=scene)))
+
+
+def canonical_movement_scene() -> FixtureDefinition:
+    """DES-018.7 explicit synthetic room; never a live B1 selection.
+
+    Character occupied dimensions are the owner-approved 13 Dec readback.
+    Opponents in this older canonical encounter are generic test oracles,
+    not approved live monster measurements. Alho's test AC is likewise
+    explicit synthetic equipment-independent data, not a character update.
+    """
+    from dataclasses import replace
+    from aidm.computed_geometry import ActorFootprint
+    base=canonical_computed_scene()
+    definition=base.encounter
+    ground=definition.battleground
+    approved={"alho":(5.5,False),"evro":(6.5,False),"sho-rembo":(3,True)}
+    nodes=tuple(replace(n,x_ft=25 if n.entity_id not in approved else 0)
+                for n in ground.spatial_snapshot.nodes)
+    actors=tuple(ActorFootprint(n.entity_id,
+                 "OWNER_20261213_APPROVED_CHARACTER_OCCUPANCY" if n.entity_id in approved
+                 else "DES-018.7.SYNTHETIC_OPPONENT_OCCUPANCY",
+                 5,5,0,height_ft=approved[n.entity_id][0] if n.entity_id in approved else 6,
+                 short_exception=approved[n.entity_id][1] if n.entity_id in approved else False)
+                 for n in nodes)
+    scene=replace(ground.computed_scene,actors=actors,reach=(),contact_melee=True,
+                  open_space_no_cover=True)
+    leader=replace(definition.party.members[0],armor_class_source=3)
+    party=replace(definition.party,side=replace(definition.party.side,members=(leader,*definition.party.members[1:])))
+    return replace(base,fixture_id="owner-canonical-movement-synthetic-v1",
+                   encounter=replace(definition,party=party,battleground=replace(ground,
+                   spatial_snapshot=replace(ground.spatial_snapshot,nodes=nodes),computed_scene=scene)))
