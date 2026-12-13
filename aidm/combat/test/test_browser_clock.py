@@ -3,9 +3,9 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 from aidm.combat.test.test_combat_session import make_app, start, act, log, reset, FakeLogger
-from aidm.combat.test.test_party_plan import make, plan, ALHO, SHO, declare, start as start_plan
+from aidm.combat.test.test_party_plan import make, plan, ALHO, SHO, declare, start as start_plan, Transport as PlanTransport, NarrationPolicy
 from aidm.combat.test.test_read_only_queries import Transport, reply
-from aidm.combat.missile_fixtures import missile_test_battle
+from aidm.combat.missile_fixtures import missile_test_battle, missile_test_context
 from aidm.combat.session import CombatSessionService
 from aidm.combat.dice import FixedRollSource
 from aidm.config import load_config
@@ -58,7 +58,9 @@ def test_fixture_switch_and_server_only_projection():
     first,_=missile_test_battle()
     second,_=missile_test_battle(extended=True)
     service=CombatSessionService(battle_fixtures=(first,second),
-        roll_source_factory=lambda:FixedRollSource([6,2]),whole_party=True)
+        roll_source_factory=lambda:FixedRollSource([6,2]),whole_party=True,
+        party_plan_agent=PlanTransport([]).agent(),intent_policy=NarrationPolicy(),
+        missile_context_factory=missile_test_context)
     app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
                         logger=FakeLogger(),combat_session_handler=service)
     with TestClient(app) as client:
