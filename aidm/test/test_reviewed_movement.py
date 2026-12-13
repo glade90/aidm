@@ -80,7 +80,7 @@ def test_character_or_unknown_origin_missing_authority_rejected(changes):
 def test_old_profile_cannot_activate_reviewed_movement():
     old=loaded()
     with pytest.raises(NotPlayable): require_movement_profile(old)
-    with pytest.raises(NotPlayable): require_movement_profile(replace(old,revision="v1.1"))
+    with pytest.raises(CatalogueError): replace(old,revision="v1.1")
     with pytest.raises(NotPlayable):
         ReviewedMovementSnapshot(old,"scene.review","party.review",(reviewed_character(),))
 
