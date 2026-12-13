@@ -59,8 +59,21 @@ def _enum(value, options):
 
 def _exact_policy(actual,expected):
     # JSON encoding preserves the distinction between true/false and 1/0.
-    if _canonical(actual)!=_canonical(expected):
+    try:
+        matches=_canonical(actual)==_canonical(expected)
+    except (ValueError,TypeError):
+        matches=False
+    if not matches:
         raise CatalogueError("Unsupported typed movement policy")
+
+
+MOVEMENT_PROFILE = ("MentzerBECMI","AIDM_BASIC_APPROVED","v1.1")
+MOVEMENT_PINS = frozenset({
+    ("HR-001","v1.0"),("HR-002","v1.1"),("HR-003","v1.1"),
+    ("HR-004","v1.0"),("HR-005","v1.0"),("HR-006","v1.0"),
+    ("HR-007","v1.1"),("HR-008","v1.0"),("HR-009","v1.0"),
+    ("RI-001","v1.0"),("RI-002","v1.0"),("RI-003","v1.0"),("RI-004","v1.0"),
+})
 
 
 _MOVEMENT_KEYS = {
@@ -177,7 +190,11 @@ def _validate(property_code, target, kind, base, selected):
             "expires":"ROUND_END","extra_attacks":False}
         revised=baseline | {"delayed_approacher_first":True,"tied_approacher_first":True,
                             "ordinary_lanes":"UNCHANGED"}
-        if _canonical(selected) not in (_canonical(baseline),_canonical(revised)):
+        try:
+            valid=_canonical(selected) in (_canonical(baseline),_canonical(revised))
+        except (ValueError,TypeError):
+            valid=False
+        if not valid:
             raise CatalogueError("Unsupported reserved defence policy")
     elif property_code == "SIMULTANEOUS_CONTACT" and target == "COMBAT_MOVEMENT" and kind == "HOUSE_RULE":
         _exact_policy(base,{"source":"PM58_SIMULTANEOUS_INITIATIVE"})
@@ -293,6 +310,11 @@ class RuleProfileSnapshot:
                 or len({(d.scope, d.kind) for d in self.decisions}) != len(self.decisions)
                 or len({d.legacy_ref for d in self.decisions}) != len(self.decisions)):
             raise CatalogueError("Conflicting or duplicate selected decisions")
+        if (self.ruleset,self.profile_code,self.revision)==MOVEMENT_PROFILE:
+            if (frozenset(d.key for d in self.decisions)!=MOVEMENT_PINS
+                    or len(self.decisions)!=len(MOVEMENT_PINS)
+                    or self.damage_mode!="VARIABLE_DAMAGE"):
+                raise CatalogueError("Exact approved movement profile pins required")
         # Current supported Basic interpretation contract is mandatory.
         if not {("NORMAL_MAN_RSW", "SAVE_TARGET"), ("SPELL_MU_L1_MAGIC_MISSILE", "DURATION")} <= {
                 d.scope for d in self.decisions if d.kind == "INTERPRETATION"}:
