@@ -371,6 +371,14 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
             return snapshot
 
+    def preview_move(self, intent, allowances, *, expected_version, round_index):
+        """Read-only validation; no geometry/state writes."""
+        from aidm.movement import resolve_moves
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
+
     def move_batch(self, intents, allowances, *, expected_version, round_index):
         """Trusted fixture-only movement transaction under existing graph lock."""
         from aidm.movement import resolve_moves
