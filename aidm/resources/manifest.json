@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.1.0",
+  "revision": "1.3.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -214,40 +214,40 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.1.0",
+      "revision": "1.3.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "90daad65d3b91b29bd5a768b3e975c2ab6857b20d3fae43bd05567fca39a63d3",
+      "sha256": "7b1d54a2f7453dfbe21a82afff1774a1b82de91800c4ff88156a9b80aafd1389",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-004.3.3 advisory evidence and contextual combat continuation routing",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner directive / DES-004.3.3 candidate"
     },
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.3.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "e982c0d36b0574ce4201036c58375b7b6edd7aa9542a5aa03ecd48e61f01d919",
+      "sha256": "941ed1735f93e7777ee40c6497df6ec2abfd12fd932be5eedba571f493f60bfa",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-004.3.3 advisory evidence and contextual combat continuation routing",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.1.0",
+        "TASK-DM-01@1.3.0",
         "PER-01@1.1.0",
         "SK-03@1.1.0",
         "SK-04@1.1.0",
         "SK-05@1.1.0"
       ],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner directive / DES-004.3.3 candidate"
     },
     {
       "id": "TASK-CB-01",
