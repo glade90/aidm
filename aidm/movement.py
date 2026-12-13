@@ -50,7 +50,7 @@ class MoveIntent:
     def __post_init__(self):
         _require(_label(self.actor_id) and isinstance(self.destination,tuple)
                  and len(self.destination)==3 and all(_finite(x) for x in self.destination)
-                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT"),
+                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"),
                  "Invalid movement intent")
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +184,7 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
         p=positions[k]; q=i.destination
         _require(q[2]==p[2] and inside(k,q),
                  "Destination outside planar footprint bounds")
+        _require(i.maneuver!="DEFEND_POSITION" or q==p,"Defend position cannot move")
         dx,dy=q[0]-p[0],q[1]-p[1]
         budget=grant.feet/2 if i.maneuver=="FIGHTING_WITHDRAWAL" else grant.feet
         _require(hypot(dx,dy)<=budget,"Movement allowance exceeded")
