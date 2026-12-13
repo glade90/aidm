@@ -19,11 +19,14 @@ class MovementAllowance:
     feet: float
     source_ref: str
     profile_ref: str
+    state_version: int | None = None
 
     def __post_init__(self):
         _require(all(_label(v) for v in (self.actor_id,self.source_ref,self.profile_ref))
                  and type(self.round_index) is int and self.round_index >= 1
-                 and _finite(self.feet) and self.feet >= 0, "Invalid authorised allowance")
+                 and _finite(self.feet) and self.feet >= 0
+                 and (self.state_version is None or type(self.state_version) is int and self.state_version>=0),
+                 "Invalid authorised allowance")
 
 def fixture_encumbrance_allowance(actor_id, round_index, encumbrance_cn, decision, profile_ref):
     """Synthetic Bookkeeper adapter consuming an exact approved RI-003 row.
