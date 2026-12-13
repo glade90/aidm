@@ -1197,7 +1197,7 @@ class CombatEngine:
                 names = ", ".join(self._actors[a].display_name for a in display_ids)
                 if event.kind == "MORALE_CHECK":
                     verdict = ("passed — stands firm" if event.details["passed"]
-                               else "failed — morale breaks")
+                               else "failed — withdraws")
                     msg = f"Morale check: {names} — {verdict}"
                     # Decision and actual conduct are separate committed
                     # events. Do not describe withdrawal at the check itself.
