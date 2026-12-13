@@ -208,7 +208,7 @@ from aidm.movement import MoveIntent
 from aidm.test.test_catalogue import monster_row, FakeQuery
 from aidm.test.test_pequod_combat_rules import Reader as RulesReader, roster, VERSION, CLASS_VERSION
 
-def offline_reviewed_battle():
+def offline_reviewed_battle(*, protected=False, missile=False, fault=None):
     """Full positive handoff using fixture DB rows, not actual PEQUOD data."""
     original=canonical_movement_scene().encounter
     rule_profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,
@@ -258,6 +258,7 @@ def offline_reviewed_battle():
         assert not closed,"SQL must not cross into Combat"
         if sql in (RULE_PROFILE_SQL,RULE_SELECTION_SQL): return profiles(sql,params)
         if sql==CHARACTER_OCCUPANCY_SQL:
+            if fault=="missing_occupancy": return []
             return [character(CharacterName=params[0],OccupiedZFeet=Decimal(str(heights[params[0]])),
                               OccupancyApprovalReference=approval)]
         if sql==MONSTER_OCCUPANCY_SQL: return [monster(OccupancyApprovalReference=approval)]
@@ -277,6 +278,47 @@ def offline_reviewed_battle():
                 MaxHP=actor.hp_max)]
         if "[Rules].[Monster]" in sql: return cat(sql,params)
         return existing(sql,params)
+    if protected:
+        from types import SimpleNamespace
+        from aidm.movement_live import prepare_movement_option
+        from aidm.fixture_modifiers import FixtureMeleePlan
+        from aidm.combat.modifiers import RuleBundle
+        plan=FixtureMeleePlan(tuple((a.encounter_actor_id,a.source_ref) for a in definition.members),
+            tuple((a.encounter_actor_id,"ordinary") for a in definition.members),(),
+            "Prior reviewed melee test",
+            (RuleBundle(ref,"2026-11-22","Ordinary weapon attacks.",
+                       tuple(a.encounter_actor_id for a in foes),species="GOBLIN",
+                       source_field="SpecialAttacksFeatures"),))
+        source=SimpleNamespace(source_id="S25",status="READY",definition=definition,
+            profile=replace(rule_profile,stationary_fixture=True),rules_snapshot=object(),
+            melee_plan=plan,initial_game_seconds=4500)
+        config={"chart_version":"2026-11-29","combat_reference":{
+            "record_date":VERSION,"class_level_record_date":CLASS_VERSION,
+            "profile_code":"AIDM_BASIC_APPROVED","profile_revision":"v1.0"},
+            "movement_review":{"source_id":"S25","scene_review_ref":scene_ref,
+             "party_review_ref":party_ref,"scene":"Reviewed open test room, ordinary attacks.",
+             "facts":{},"lower":list(scene.lower),"upper":list(scene.upper),"positions":{
+                n.entity_id:{"xyz":[n.x_ft,n.y_ft,n.z_ft],"orientation_degrees":0}
+                for n in definition.battleground.spatial_snapshot.nodes},
+             "actors":{a.encounter_actor_id:{"character_record_date":"2026-10-18",
+                 "level_record_date":"2026-10-18","appearance_record_date":"2026-12-13",
+                 "hp_current":a.hp_current,"mock_encumbrance_cn":400,"mock_encumbrance_ref":"offline.cn",
+                 "equipment":[{"item_ref":i.item_ref,"label":i.label} for i in a.equipped_items],
+                 "overrides":[],"guidance":"Ordinary character attacks; no extra modifiers."}
+                 for a in chars},"missile":None}}
+        if missile:
+            config["movement_review"]["actors"]["alho"]["equipment"].append(
+                {"item_ref":"shortbow","label":"Shortbow"})
+            config["movement_review"]["missile"]={"ordinary_character_shot_review_ref":"offline.shots",
+               "ammunition":[{"actor_id":"alho","weapon_ref":"shortbow","count":4}]}
+        if fault=="position": config["movement_review"]["positions"].pop("alho")
+        if fault=="receipt": config["movement_review"]["scene_review_ref"]=""
+        if fault=="ammo":
+            config["movement_review"]["missile"]["ammunition"][0]["actor_id"]="orc-01"
+        if fault=="source": config["movement_review"]["source_id"]="missing"
+        fixture,=prepare_movement_option(query,config,(source,))
+        closed=True
+        return fixture
     fixture=prepare_reviewed_movement_battle(query,fixture_id="reviewed-movement-offline",
         definition=definition,profile=rule_profile,actors=tuple(inputs),
         scene_review_ref=scene_ref,party_review_ref=party_ref,record_date=VERSION,
@@ -313,3 +355,60 @@ def test_complete_reviewed_handoff_consumes_pinned_inputs_and_receipts_without_s
     assert receipts[0].details["player_visible"] is False
     assert len(receipts[0].details["occupied_inputs"])==6
     assert dice.cursor==3
+
+
+from aidm.combat.test.test_combat_session import FakeLogger
+from aidm.web.app import create_chat_app
+from aidm.config import load_config
+from fastapi.testclient import TestClient
+from aidm.movement_live import MOVEMENT_FIXTURE_ID, prepare_movement_option
+from aidm.combat.modifiers import ModifierDecision
+
+class OrdinaryModifierPolicy:
+    def interpret(self,context):
+        raise AssertionError("This test executes a reviewed ordinary missile, not melee modifiers")
+
+@pytest.mark.parametrize("fault",["position","receipt","missing_occupancy","source","ammo"])
+def test_protected_movement_option_rejects_missing_review_or_data(fault):
+    with pytest.raises(ValueError): offline_reviewed_battle(protected=True,missile=True,fault=fault)
+
+def test_protected_option_absent_is_not_activated():
+    assert prepare_movement_option(None,{},())==()
+
+def test_protected_browser_movement_selector_and_computed_missile():
+    fixture=offline_reviewed_battle(protected=True,missile=True)
+    assert fixture.status=="READY" and fixture.fixture_id==MOVEMENT_FIXTURE_ID
+    assert fixture.profile.missile_enabled and fixture.melee_plan is not None
+    dice=FixedRollSource((6,3,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),require_authoritative_rules=True,
+        fixture_modifier_policy=OrdinaryModifierPolicy())
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        assert MOVEMENT_FIXTURE_ID in client.get("/chat").text
+        response=client.post("/api/turn",json={"session_id":"reviewed-s1",
+            "combat":{"kind":"START","fixture_id":MOVEMENT_FIXTURE_ID}})
+        assert response.status_code==200
+        assert response.json()["combat"]["fixture_status"]=="READY"
+        engine=svc._sessions["reviewed-s1"].engine
+        intents=tuple(engine.preflight_attack(a.encounter_actor_id,
+            "ATTACK_MISSILE" if a.encounter_actor_id=="alho" else "HOLD",
+            "shortbow" if a.encounter_actor_id=="alho" else None,
+            provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT")
+            for a in engine.definition.members)
+        targets={a.encounter_actor_id:("orc-01" if a.encounter_actor_id=="alho" else None)
+                 for a in engine.definition.members}
+        engine.accept_managed_round(intents,targets,original_text="advance and shoot",
+            correlation_id="offline-shot",moves=(MoveIntent("alho",(10,0,0)),))
+        d=engine.next_decision()
+        assert d.actor_id=="alho" and "orc-01" in d.allowed_targets
+        assert engine.spatial_provider.get_facts("alho","orc-01").distance_ft==15
+        engine.submit(CombatCommand("shot",engine.session_id,d.actor_id,d.version,d.token,"ATTACK_MISSILE","orc-01"))
+        assert dice.cursor==3 and engine.ammunition_snapshot()[("alho","shortbow")]==3
+        assert any(e.kind=="MISSILE_RESOLVED" for e in engine.journal())
+        assert any(e.kind=="MOVEMENT_AUTHORITY_PINNED" for e in engine.journal())
+        fresh=svc._fresh_encounter("fresh",MOVEMENT_FIXTURE_ID).engine
+        assert fresh.spatial_provider.get_facts("alho","orc-01").distance_ft==25
+        assert fresh.ammunition_snapshot()[("alho","shortbow")]==4
