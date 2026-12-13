@@ -24,7 +24,7 @@ def prepare_movement_option(reader,config,source_fixtures):
     if "movement_review" not in config:
         return ()
     review=config["movement_review"]
-    _exact(review,"source_id scene_review_ref party_review_ref scene actors positions lower upper")
+    _exact(review,"source_id scene_review_ref party_review_ref scene actors positions lower upper missile")
     scene_ref=_receipt(review["scene_review_ref"])
     party_ref=_receipt(review["party_review_ref"])
     matches=[f for f in source_fixtures if getattr(f,"source_id",None)==review["source_id"]]
@@ -40,7 +40,7 @@ def prepare_movement_option(reader,config,source_fixtures):
     class_date=versions["class_level_record_date"]
     rules=RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.1")
     profile=replace(source.profile,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.1",
-        stationary_fixture=False,missile_enabled=False)
+        stationary_fixture=False,missile_enabled=review["missile"] is not None)
     party_ids={a.encounter_actor_id for a in original.party.members}
     all_ids={a.encounter_actor_id for a in original.members}
     if (not isinstance(review["actors"],dict) or set(review["actors"])!=party_ids
@@ -128,8 +128,23 @@ def prepare_movement_option(reader,config,source_fixtures):
     # receipt explicitly confirms original nonspatial facts still apply.
     plan=replace(source.melee_plan,actor_sources=tuple((a.encounter_actor_id,a.source_ref)
         for a in definition.members),scene=review["scene"])
+    missile=None
+    if review["missile"] is not None:
+        from aidm.combat.missile import MissileScene
+        spec=review["missile"]
+        _exact(spec,"ordinary_character_shot_review_ref ammunition")
+        ref=_receipt(spec["ordinary_character_shot_review_ref"])
+        if not isinstance(spec["ammunition"],list) or not spec["ammunition"]:
+            raise NotPlayable("Explicit reviewed ordinary missile ammunition required")
+        rows=[]
+        for row in spec["ammunition"]:
+            _exact(row,"actor_id weapon_ref count")
+            if row["actor_id"] not in party_ids:
+                raise NotPlayable("Monster missile modifiers not supported")
+            rows.append((row["actor_id"],row["weapon_ref"],row["count"]))
+        missile=MissileScene(tuple(rows),(),ref)
     return (prepare_reviewed_movement_battle(reader,fixture_id=MOVEMENT_FIXTURE_ID,
         definition=definition,profile=profile,actors=tuple(inputs),scene_review_ref=scene_ref,
         party_review_ref=party_ref,record_date=versions["record_date"],
         class_level_record_date=class_date,chart_record_date=config["chart_version"],
-        initial_game_seconds=source.initial_game_seconds,melee_plan=plan),)
+        initial_game_seconds=source.initial_game_seconds,melee_plan=plan,reviewed_missile_scene=missile),)
