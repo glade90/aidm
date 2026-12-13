@@ -148,3 +148,160 @@ def test_engine_rejects_illegal_movement_without_graph_write(kwargs):
     assert e.next_decision() is None and e._blocked_reason
     assert e.spatial_provider.snapshot() is snap and e.version==0
     assert not any(x.kind=="MOVEMENT_COMMITTED" for x in e.journal())
+
+
+from datetime import datetime
+from pathlib import Path
+import json
+import re
+from aidm.catalogue import CatalogueError
+from aidm.rule_profiles import RuleDecision
+from aidm.movement import fixture_encumbrance_allowance
+
+def ri003():
+    # Actual checked-in approved/persisted decision row, not a second rate table.
+    sql=(Path(__file__).resolve().parents[3]/"Database/tables/migrations/RuleDecisions_Movement_20261213_v1_0_0.sql").read_text(encoding="utf-8")
+    row=next(line for line in sql.splitlines() if line.startswith("(N'MentzerBECMI',N'RI-003'"))
+    fields=re.findall(r"N'((?:''|[^'])*)'",row)
+    fields[10]=datetime.strptime(fields[10],"%Y%m%d").date().isoformat()
+    fields[11]=datetime.strptime(fields[11],"%Y%m%d").date().isoformat()
+    return RuleDecision(*fields)
+
+@pytest.mark.parametrize("coins,feet",[(0,40),(400,40),(401,30),(800,30),(801,20),
+    (1200,20),(1201,10),(1600,10),(1601,5),(2400,5),(2401,0)])
+def test_fixture_encumbrance_exact_approved_row(coins,feet):
+    grant=fixture_encumbrance_allowance("a",1,coins,ri003(),PROFILE)
+    assert grant.feet==feet and grant.source_ref=="RI-003@v1.0"
+
+def test_invalid_rate_source_and_mock_input():
+    decision=ri003()
+    for coins in (-1,True,2.5):
+        with pytest.raises(SpatialError):
+            fixture_encumbrance_allowance("a",1,coins,decision,PROFILE)
+    for field,value in (("rate_unit","MILES"),("bands",[]),("bands",[{"max_cn":100,"feet":10},{"max_cn":None,"feet":5}])):
+        selected=decision.selected_value
+        selected[field]=value
+        with pytest.raises(CatalogueError):
+            replace(decision,selected_json=json.dumps(selected))
+
+def defence_engine(faces, *, approach=True, tie=False, delayed=True, defend_moves=False, fragile=False):
+    initial,_=movement_engine(())
+    base=initial.definition
+    if fragile:
+        a=replace(base.party.members[0],hp_current=1)
+        base=replace(base,party=replace(base.party,side=replace(base.party.side,members=(a,*base.party.members[1:]))))
+    profile=initial.profile
+    provider=PrototypeReferenceProvider()
+    intents=tuple(melee_intent(provider,a,profile,
+        "ATTACK_MELEE" if a.encounter_actor_id in ("alho","orc-01") else "HOLD",
+        inherent_delay_source="fixture.approved.delay" if a.encounter_actor_id=="orc-01" and delayed else None)
+        for a in base.members)
+    moves=(MoveIntent("alho",(1 if defend_moves else 0,0,0),"DEFEND_POSITION"),)
+    if approach:
+        moves+=(MoveIntent("orc-01",(0,0,0)),)
+    grants=tuple(MovementAllowance(i.actor_id,1,40,SOURCE,profile.profile_id) for i in moves)
+    src=FixedRollSource(faces)
+    e=CombatEngine(base,surprise=SurpriseResult(SurpriseKind.NONE,base.encounter_id,"ENCOUNTER_AGENT","test",profile.profile_id),
+        roller=DiceRoller(src),dice=canonical_dice_kit(base),profile=profile,session_id="defence-test",
+        round_intentions=lambda _:intents,round_movement=lambda _:(moves,grants) if _==1 else ((),()))
+    return e,src
+
+@pytest.mark.parametrize("faces",[(6,3,1,1),(4,4,1,1)])
+def test_reserved_defender_yields_even_to_delayed_approacher(faces):
+    e,s=defence_engine(faces)
+    acted=[]
+    for i in range(6):
+        d=e.next_decision()
+        assert d is not None
+        ident=d.actor_id
+        target={"alho":"orc-01","orc-01":"alho"}.get(ident)
+        e.submit(CombatCommand("defence-"+ident,e.session_id,ident,d.version,d.token,
+                               "ATTACK_MELEE" if target else "HOLD",target))
+        acted.append(ident)
+    assert acted.index("orc-01")<acted.index("alho")
+    assert s.cursor==4 and acted.count("alho")==1
+
+def test_defence_no_contact_expires_without_attack_or_dice():
+    e,s=defence_engine((6,3),approach=False)
+    # The unrelated ordinary attack is not part of this expiry oracle.
+    e._round_intentions=lambda _:tuple(replace(i,action="HOLD",weapon_ref=None,hands_required=None,
+        inherent_delay_source=None) if i.actor_id=="orc-01" else i
+        for i in defence_engine(() ,approach=False)[0]._round_intentions(1))
+    for _ in range(5):
+        d=e.next_decision()
+        assert d is not None and d.actor_id!="alho"
+        e.submit(CombatCommand("hold-"+d.actor_id,e.session_id,d.actor_id,d.version,d.token,"HOLD"))
+    assert e.next_decision() is None
+    assert any(x.kind=="DEFENCE_EXPIRED" and x.actor_id=="alho" for x in e.journal())
+    assert s.cursor==2
+
+def test_defence_cannot_move_or_consume_initiative_on_invalid_order():
+    e,s=defence_engine((6,3),defend_moves=True)
+    before=e.spatial_provider.snapshot()
+    assert e.next_decision() is None and e._blocked_reason and s.cursor==0
+    assert e.spatial_provider.snapshot() is before
+
+from aidm.combat.party_plan import MovementOrder, order_dict, parse_proposal, PlanError
+from aidm.combat.session import CombatSessionService
+from aidm.combat.test.test_party_plan import Transport, NarrationPolicy, start, declare
+from aidm.combat.test.test_combat_session import FakeLogger
+from aidm.web.app import create_chat_app
+from aidm.config import load_config
+from fastapi.testclient import TestClient
+
+def movement_plan(*orders):
+    return {"status":"PLAN","orders":[order_dict(o,movement_enabled=True) for o in orders],
+            "clarify_actor":None,"message":None}
+
+def managed_order(ident, *, agent=False, weapon=None, target=None, destination=None, maneuver="NORMAL"):
+    return MovementOrder(ident,"ATTACK_MELEE" if weapon else "HOLD",weapon,target,
+        "AGENT" if agent else "EXPLICIT",None,None,
+        movement=None if destination is None else MoveIntent(ident,destination,maneuver))
+
+def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
+    initial,_=movement_engine(())
+    humans=movement_plan(managed_order("alho",weapon="flail",target="orc-01",destination=(18,0,0)),
+                         managed_order("sho-rembo"))
+    monsters=movement_plan(managed_order("evro",agent=True),managed_order("orc-01",agent=True),
+        managed_order("orc-02",agent=True,destination=(10,5,0)),managed_order("orc-03",agent=True))
+    transport=Transport([humans,monsters])
+    source=FixedRollSource((6,3,1))
+    profile=initial.profile
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        prototype_encounter=initial.definition,rule_profile_factory=lambda:profile,
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:source,
+        movement_allowance_factory=lambda definition:lambda r:tuple(
+            fixture_encumbrance_allowance(a.encounter_actor_id,r,400,ri003(),profile.profile_id)
+            for a in definition.members))
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),
+                        combat_session_handler=svc)
+    with TestClient(app) as client:
+        v=start(client)
+        engine=svc._sessions["s1"].engine
+        clock_before=engine.clock_runtime.player_clock()
+        reply=declare(client,v,"Alho advances and attacks Orc 1; Sho holds.")
+        assert reply["combat"]["current_round"]==2
+        assert source.cursor==3 and len(transport.calls)==2
+        assert at(engine.spatial_provider,"alho").x_ft==18
+        assert at(engine.spatial_provider,"orc-02").x_ft==10
+        journal=engine.journal()
+        assert len([x for x in journal if x.kind=="MOVEMENT_COMMITTED"])==2
+        assert len([x for x in journal if x.kind=="MELEE_RESOLVED"])==1
+        assert engine.clock_runtime.player_clock()["completed_combat_rounds"]==1
+        assert engine.clock_runtime.player_clock()["elapsed_game_seconds"]-clock_before["elapsed_game_seconds"]==10
+        for call in transport.calls:
+            schema=call["text"]["format"]["schema"]
+            assert "movement" in schema["properties"]["orders"]["items"]["required"]
+        ctx=json.loads(transport.calls[1]["input"])
+        assert ctx["movement_mode"]=="SYNTHETIC_FIXTURE"
+        assert ctx["request"]["original_player_text"]=="" and ctx["accepted_history"]==[]
+        before=engine.snapshot(),engine.spatial_provider.snapshot(),source.cursor
+        assert declare(client,v,"replay")["status"]=="BLOCKED"
+        assert before==(engine.snapshot(),engine.spatial_provider.snapshot(),source.cursor)
+
+def test_movement_proposal_cannot_leak_into_stationary_contract():
+    row=movement_plan(managed_order("alho",destination=(1,0,0)))
+    assert parse_proposal(json.dumps(row),movement_enabled=True).orders[0].movement.destination==(1,0,0)
+    with pytest.raises(PlanError): parse_proposal(json.dumps(row))
+    row["orders"][0]["movement"]["destination"]=[1,2]
+    with pytest.raises(PlanError): parse_proposal(json.dumps(row),movement_enabled=True)
