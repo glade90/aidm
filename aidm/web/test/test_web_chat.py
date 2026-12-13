@@ -49,6 +49,9 @@ def test_single_meta_app_serves_chat_and_same_origin_modules():
         assert 'id="chat-form"' in page.text
         assert 'id="player-message"' in page.text
         assert 'id="send-button"' in page.text
+        assert 'id="game-clock" class="game-clock" role="status"' in page.text
+        assert "Game time: Unavailable" in page.text
+        assert page.text.index('id="game-clock"') < page.text.index('id="journal-details"')
         assert 'src="./static/chat.mjs"' in page.text
         assert "/api/turn" not in page.text  # The JS module owns HTTP wiring.
         assert "default-src 'none'" in page.headers["content-security-policy"]
