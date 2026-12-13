@@ -8,6 +8,7 @@ from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import math
+import json
 from pathlib import Path
 import re
 from threading import Lock
@@ -141,17 +142,19 @@ def _provider_model(value):
 
 class ProviderResponse(dict):
     """Original decoded JSON plus a server-only header; no change to its keys."""
-    def __init__(self, data, request_id=None, http_status=None):
+    def __init__(self, data, request_id=None, http_status=None, *, raw_body=None):
         super().__init__(data)
         self.request_id = request_id
         self.http_status = http_status
+        self.raw_body = raw_body
 
 
 class ProviderResponseError(ValueError):
-    def __init__(self, request_id=None, http_status=None):
+    def __init__(self, request_id=None, http_status=None, *, raw_body=None):
         super().__init__("Invalid provider response")
         self.request_id = request_id
         self.http_status = http_status
+        self.raw_body = raw_body
 
 
 def _detail_count(usage, group, field):
@@ -196,7 +199,12 @@ def provider_receipt(response=None, error=None):
 
 class ProviderAudit:
     """One instance per existing provider policy. Optional next real turn trace."""
-    def __init__(self, trace_directory=None):
+    def __init__(self, trace_directory=None, *, full_payload=False, secret=None):
+        if type(full_payload) is not bool or (full_payload and (
+                trace_directory is None or not isinstance(secret, str) or not secret)):
+            raise ValueError("Invalid private provider trace configuration")
+        self._full_payload = full_payload
+        self._secret = secret if full_payload else None
         self._trace_directory = Path(trace_directory) if trace_directory is not None else None
         self._lock = Lock()
 
@@ -207,12 +215,48 @@ class ProviderAudit:
             return None
         return TraceConfig(correlation_id, directory,
             allowed_fields=frozenset(("store", "status", "type")),
-            allowed_text=frozenset(("completed", "incomplete", "failed", "message", "output_text")))
+            allowed_text=frozenset(("completed", "incomplete", "failed", "message", "output_text")),
+            full_provider_payload=self._full_payload)
 
-    def call(self, *, model, body, send, parse, live):
+    def _private_payload(self, workflow, event, fields, payload):
+        """Capture bounded replay data only in an armed private trace.
+
+        Never pass headers, request objects, environment or exception text.
+        If the configured credential or recognizable credential material
+        occurs in payload content, omit that payload rather than corrupting
+        an ostensibly exact replay. Diagnostic failure never repeats a call.
+        """
+        if not workflow.full_provider_trace_active:
+            return
+        try:
+            serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            if len(serialized.encode("utf-8")) > 2_000_000:
+                payload = {"capture_status": "SIZE_LIMIT"}
+            elif ((self._secret and (
+                        self._secret in serialized or
+                        json.dumps(self._secret, ensure_ascii=False)[1:-1] in serialized))
+                  or re.search(r"(?i)\bBearer\s+[^\s\"\\]+|\bsk-[A-Za-z0-9_-]{12,}|"
+                               r"\b(?:password|api[_ -]?key|authorization)\s*[:=]\s*\S+",
+                               serialized)):
+                payload = {"capture_status": "SECRET_OMITTED"}
+            workflow.provider_payload(event, fields, payload)
+        except Exception:
+            # No payload or exception message in ordinary diagnostics.
+            workflow._diagnostic_failure()
+
+    @staticmethod
+    def _wire_text(raw):
+        if not isinstance(raw, bytes):
+            return None
+        try:
+            return raw.decode("utf-8")
+        except UnicodeError:
+            return None
+
+    def call(self, *, model, body, send, parse, live, wire_body=None):
         if _TURN.get() is None:
             with audit_turn("provider-" + uuid4().hex, UNAVAILABLE):
-                return self.call(model=model, body=body, send=send, parse=parse, live=live)
+                return self.call(model=model, body=body, send=send, parse=parse, live=live, wire_body=wire_body)
         turn = _TURN.get()
         workflow = turn.get_workflow(self)
         task_name, path, symbol, agent, contract = _TASK.get()
@@ -228,6 +272,14 @@ class ProviderAudit:
         fields = {**turn.fields(), "task": task.task, "task_operation": _OPERATION.get(), "request_id": task.request_id,
                   "attempt": task.attempt}
         turn.last = fields
+        debug_fields = {**task.fields(), **turn.fields(), "task_operation": _OPERATION.get()}
+        if workflow.full_provider_trace_active:
+            wire_text = self._wire_text(wire_body)
+            self._private_payload(workflow, "llm.debug.request", debug_fields, {
+                "capture_status": "CAPTURED", "rendered_instructions": body["instructions"],
+                "input_text": body["input"], "request_body": wire_text,
+                "wire_body_available": wire_text is not None,
+            })
         receipt = {**turn.fields(), "task_operation": _OPERATION.get(),
                    "max_output_tokens": body["max_output_tokens"], "store": False,
                    "transport_mode": "LIVE_RESPONSES_HTTPS" if live else "INJECTED_TRANSPORT",
@@ -243,16 +295,54 @@ class ProviderAudit:
                 raw = send()
             except Exception as exc:
                 receipt.update(provider_receipt(error=exc)[0])
+                if workflow.full_provider_trace_active:
+                    # Only bounded successful HTTP response bodies retained
+                    # on decode failure, not provider HTTP error bodies.
+                    raw_text = self._wire_text(exc.raw_body) if (
+                        isinstance(exc, ProviderResponseError) and
+                        type(exc.http_status) is int and 200 <= exc.http_status < 300) else None
+                    self._private_payload(workflow, "llm.debug.parse_failure", debug_fields, {
+                        "stage": "TRANSPORT_OR_WIRE_DECODE", "exception_type": type(exc).__name__,
+                        "raw_response_body": raw_text,
+                        "wire_body_available": raw_text is not None,
+                    })
                 raise
             finally:
                 receipt["provider_elapsed_ms"] = round((perf_counter()-start)*1000, 3)
             meta, usage, count = provider_receipt(raw)
             receipt.update(meta)
+            if workflow.full_provider_trace_active:
+                raw_text = self._wire_text(getattr(raw, "raw_body", None))
+                self._private_payload(workflow, "llm.debug.response", {**debug_fields, **meta}, {
+                    "capture_status": "CAPTURED", "raw_response_body": raw_text,
+                    "wire_body_available": raw_text is not None,
+                    "decoded_response": raw if isinstance(raw, dict) else None,
+                })
             return ModelResult(raw if isinstance(raw, dict) else {}, usage, count)
 
         def validate(_):
             nonlocal value
-            value = parse(raw)
+            try:
+                value = parse(raw)
+            except Exception as exc:
+                if workflow.full_provider_trace_active:
+                    self._private_payload(workflow, "llm.debug.parse_failure", debug_fields, {
+                        "stage": "OUTPUT_EXTRACTION", "exception_type": type(exc).__name__,
+                    })
+                raise
+            if workflow.full_provider_trace_active:
+                proposal = None
+                parse_status = "NOT_STRUCTURED"
+                if "text" in body:
+                    try:
+                        proposal = json.loads(value)
+                        parse_status = "DECODED"
+                    except (ValueError, TypeError, RecursionError):
+                        parse_status = "INVALID_JSON"
+                self._private_payload(workflow, "llm.debug.extracted", debug_fields, {
+                    "extracted_text": value, "json_decode_status": parse_status,
+                    "decoded_proposal": proposal,
+                })
             receipt["response_text_chars"] = len(value)
             return True
 
