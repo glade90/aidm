@@ -27,7 +27,8 @@ from aidm.web import create_chat_app
 
 class SyntheticHitRules:
     """Only test-authored rules decide whether a committed hit has an effect."""
-    def __init__(self, enabled=True, wrong_target=False):
+    def __init__(self, enabled=True, wrong_target=False, initial_game_seconds=0):
+        self.initial_game_seconds = initial_game_seconds
         self.enabled = enabled
         self.wrong_target = wrong_target
         self.events = []
@@ -48,7 +49,7 @@ class SyntheticHitRules:
             eid, "sho-rembo" if self.wrong_target else event.details["target_id"],
             code,"APPLY",eid+":instance","test.synthetic.hit-rule","test.synthetic.profile",
             source_actor_id=event.actor_id, applied_at_game_seconds=clock.elapsed_game_seconds,
-            expiry_at_game_seconds=deadline,rule_verified=True)
+            expiry_at_game_seconds=self.initial_game_seconds+deadline,rule_verified=True)
 
 
 class Model:
@@ -73,10 +74,11 @@ class Model:
         return json.dumps({"narration":"The verified combat continues."})
 
 
-def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None, prototype=None, conversation_agent=None):
+def make_app(*, faces, enabled=True, mode="correct",wrong_target=False, policy=None, prototype=None, conversation_agent=None, initial_game_seconds=0):
     clock_authority = ClockEventAuthority()
-    clock = GameClock.create_clock("campaign-0065",MENTZER_BASIC_1983,clock_authority)
-    rules = SyntheticHitRules(enabled,wrong_target)
+    clock = GameClock.create_clock("campaign-0065",MENTZER_BASIC_1983,clock_authority,
+                                   initial_game_seconds=initial_game_seconds)
+    rules = SyntheticHitRules(enabled,wrong_target,initial_game_seconds)
     model = Model(mode)
     agent = policy if policy is not None else CombatRoundAgent(runtime=model,model_target=ModelTarget("fake","scripted"))
     runtimes = []
@@ -262,6 +264,27 @@ def test_tied_initiative_effect_only_after_batch_commit():
         assert status > batch
         assert clock.read_clock().elapsed_game_seconds == 10
         assert done["combat"]["current_round"] == 2
+
+
+def test_nonzero_shared_clock_condition_expiry():
+    app,service,runtimes,clock,_,_,_,_=make_app(
+        faces=(6,2,20,1,1,20,1,1,1,6,2,1,1,1,1,6,2),
+        initial_game_seconds=4500)
+    with TestClient(app) as client:
+        initial=start(client)["combat"]
+        runtime=runtimes[0]
+        assert service._sessions["s1"].engine.clock_runtime is runtime
+        assert initial["clock"]["elapsed_game_seconds"]==4500
+        assert runtime.conditions.snapshot().latest_clock_seconds==4500
+        first=act(client,initial,"Orc 1",action_id="offset-hit")["combat"]
+        assert runtime.conditions.get_active("orc-01").active[0].expiry_at_game_seconds==4510
+        assert first["clock"]["elapsed_game_seconds"]==4500
+        second=act(client,first,"HOLD",action_id="offset-round")["combat"]
+        assert second["clock"]["elapsed_game_seconds"]==4510
+        assert runtime.conditions.snapshot().latest_clock_seconds==4510
+        assert runtime.conditions.get_active("orc-01").instances[0].status is ConditionStatus.EXPIRED
+        assert clock.read_clock().version==1 and runtime.bridge.reconcile_clock()==()
+        assert reset(client,second)["status"]=="BLOCKED"
 
 
 def live_demo():
