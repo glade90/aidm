@@ -961,8 +961,13 @@ class CombatEngine:
                 actor=self._actors[receipt.actor_id]
                 if actor.side_id==self._party or actor.publicly_visible:
                     self._append(Phase.MOVEMENT,"MOVEMENT_RESOLVED",actor.side_id,receipt.actor_id,
-                        {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver},
-                        f"{actor.display_name} moves {receipt.actual_feet:.6g} ft")
+                        {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver,
+                         "origin":receipt.origin,"destination":receipt.destination,
+                         "stopped_at_contact":receipt.stopped_at_contact},
+                        f"{actor.display_name} moves {receipt.actual_feet:.6g} ft: "
+                        + "("+", ".join(f"{v:.6g}" for v in receipt.origin)+") -> "
+                        + "("+", ".join(f"{v:.6g}" for v in receipt.destination)+")"
+                        + (f" ({receipt.maneuver.replace('_',' ').lower()})" if receipt.maneuver!="NORMAL" else ""))
         for a in self._reserved_defenders:
             self._reserved_defenders[a]=tuple(t for t in self.legal_intent_targets(self._declared[a]) if t in moved)
 
