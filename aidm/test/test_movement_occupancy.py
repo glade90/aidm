@@ -298,7 +298,8 @@ def test_complete_reviewed_handoff_consumes_pinned_inputs_and_receipts_without_s
     assert {g.feet for g in engine.current_movement_grants()}=={30,40}
     intents=tuple(engine.preflight_attack(a.encounter_actor_id,
         "ATTACK_MELEE" if a.encounter_actor_id=="alho" else "HOLD",
-        "flail" if a.encounter_actor_id=="alho" else None) for a in engine.definition.members)
+        "flail" if a.encounter_actor_id=="alho" else None,
+        provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT") for a in engine.definition.members)
     targets={a.encounter_actor_id:("orc-01" if a.encounter_actor_id=="alho" else None)
              for a in engine.definition.members}
     engine.accept_managed_round(intents,targets,original_text="offline advance",
