@@ -237,3 +237,35 @@ def canonical_object_scene() -> FixtureDefinition:
     return replace(base, fixture_id="owner-canonical-object-scene-synthetic-v1",
                    encounter=replace(base.encounter,
                                      battleground=replace(ground, spatial_snapshot=snapshot)))
+
+
+def canonical_computed_scene() -> FixtureDefinition:
+    """Explicit TEST_ONLY geometry fixture; never reinterpret legacy B1.
+
+    Sizes/reach below are authored test oracles, not character DB facts.
+    """
+    from dataclasses import replace
+    from itertools import permutations
+    from aidm.computed_geometry import (
+        ActorFootprint, ComputedScene, ReachInput, PROVENANCE,
+    )
+    from aidm.combat.rules_reference import RuleProfile
+    base = canonical_spatial_three_vs_three()
+    ground = base.encounter.battleground
+    # Separate fixture, no placeholder object or area-origin from old graph.
+    nodes = tuple(n for n in ground.spatial_snapshot.nodes if n.kind == "actor")
+    snap = replace(ground.spatial_snapshot, nodes=nodes, edges=(),
+                   objects=(), provenance=PROVENANCE)
+    profile = RuleProfile().profile_id
+    source = "DES-018.8.synthetic-reference-fixture"
+    context = "synthetic.melee.reference-point.v1"
+    actors = tuple(ActorFootprint(n.entity_id, source, 2, 2, 0,
+                                  height_ft=6, short_exception=False) for n in nodes)
+    reach = tuple(ReachInput(a.entity_id,b.entity_id,5,source,profile,context,1)
+                  for a,b in permutations(nodes,2))
+    scene = ComputedScene((-10,-10,-10),(30,30,10),True,profile,context,
+                          actors=actors, reach=reach)
+    return replace(base,fixture_id="owner-canonical-computed-synthetic-v1",
+                   encounter=replace(base.encounter,
+                     battleground=replace(ground,spatial_snapshot=snap,
+                                          computed_scene=scene)))
