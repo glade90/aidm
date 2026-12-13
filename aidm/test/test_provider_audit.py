@@ -498,3 +498,41 @@ def test_full_trace_sink_failure_does_not_retry_completed_call(logs,tmp_path):
     with audit_turn("failed-debug","request"):
         assert policy._invoke(instructions="private",input_text="private")=="valid"
     assert calls==[1]
+
+
+def test_full_trace_captures_dm_to_cb01_same_turn_and_invalid_extraction(logs,tmp_path):
+    from aidm.dm.combat_queries import CombatConversationAgent
+    from aidm.combat.party_plan import PartyPlanAgent, PlanError
+    raw_action='{"route":"ACTION","answer":null,"evidence":["scope"]}'
+    raw_plan='{"status":"UNSUPPORTED","orders":[],"clarify_actor":null,"message":"Not available."}'
+    queue=[response(raw_action),response(raw_plan),response("")]
+    calls=[]
+    def transport(body,key,timeout):
+        calls.append(json.loads(body))
+        return queue.pop(0)
+    policy=OpenAIResponsesPolicy(api_key="TEST-PRIVATE-KEY",model="fixture-model",
+        transport=transport,trace_directory=tmp_path/"private",trace_full_payload=True)
+    dm=CombatConversationAgent.from_live_policy(policy)
+    cb=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(policy))
+    utterance="EXACT-PARTY-DECLARATION"
+    with audit_turn("shared-debug","shared-request"):
+        assert dm.interpret(text=utterance,facts={"scope":{}},trace_id="shared-debug").route=="ACTION"
+        assert cb.propose_plan(operation="HUMAN",text=utterance,context={},
+            repair_reason=None,trace_id="shared-debug").status=="UNSUPPORTED"
+        domain_validation("PASSED","ROUND_PLAN")
+        with provider_task("HUMAN"):
+            with pytest.raises(ValueError):
+                policy._invoke(instructions="private",input_text="private",response_schema={})
+            domain_validation("ERROR","ROUND_PLAN",reason="MODEL_UNAVAILABLE")
+    trace=rows(next((tmp_path/"private").glob("*.telemetry.jsonl")))
+    reqs=[r for r in trace if r["event"]=="llm.debug.request"]
+    assert [r["task"] for r in reqs]==["DM-01","CB-01","CB-01"]
+    assert json.loads(reqs[1]["payload"]["input_text"])["request"]["original_player_text"]==utterance
+    assert len(calls)==3
+    failed=next(r for r in trace if r["event"]=="llm.debug.parse_failure")
+    assert failed["payload"]["stage"]=="OUTPUT_EXTRACTION"
+    assert failed["request_id"]==reqs[2]["request_id"]
+    last=[r for r in trace if r["event"]=="llm.domain_validation"][-1]
+    assert last["validation_reason"]=="MODEL_UNAVAILABLE"
+    assert last["request_id"]==failed["request_id"]
+    assert utterance not in logs.read_text(encoding="utf-8")
