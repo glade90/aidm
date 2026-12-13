@@ -262,6 +262,7 @@ class CombatEngine:
         self._movement_allowances = movement_allowances
         self._accepted_moves = ()
         self._accepted_grants = ()
+        self._grant_snapshot = None
         self._round_movement = (lambda _: (self._accepted_moves,self._accepted_grants)
                                 if managed_rounds else None) if self._movement_enabled and managed_rounds else round_movement
         self._movement_done = set()
@@ -651,9 +652,13 @@ class CombatEngine:
             ident = target.encounter_actor_id
             if (target.side_id == actor.side_id or self._hp[ident] <= 0
                     or (self._morale and ident in self._morale.escaped_actor_ids)
-                    or (actor.controller is Controller.HUMAN and not target.publicly_visible)):
+                    or ((actor.controller is Controller.HUMAN or
+                         (self._movement_enabled and actor.side_id==self._party)) and not target.publicly_visible)):
                 continue
             try:
+                if prospective and self._movement_enabled and actor.side_id!=self._party:
+                    if self.spatial_provider.get_facts(intent.actor_id,ident).has_line_of_sight is not True:
+                        continue
                 if not (prospective and self._movement_enabled):
                     if intent.action == "ATTACK_MELEE":
                         if not self._melee_eligible(intent.actor_id, ident):
@@ -671,12 +676,15 @@ class CombatEngine:
         from aidm.movement import MovementAllowance
         if not self._movement_enabled or not callable(self._movement_allowances):
             return ()
+        if self._grant_snapshot is not None and self._grant_snapshot[0]==self._round:
+            return self._grant_snapshot[1]
         grants=self._movement_allowances(self._round)
         if (not isinstance(grants,tuple) or any(not isinstance(g,MovementAllowance)
                 or g.actor_id not in self._actors or g.round_index!=self._round
                 or g.profile_ref!=self.profile.profile_id for g in grants)
                 or len({g.actor_id for g in grants})!=len(grants)):
             raise CombatError("Invalid current movement authority")
+        self._grant_snapshot=(self._round,grants)
         return grants
 
     def preflight_move(self, move, intent, grants):
@@ -1115,6 +1123,7 @@ class CombatEngine:
         self._accepted_targets = {}
         self._accepted_moves = ()
         self._accepted_grants = ()
+        self._grant_snapshot = None
         self._reserved_defenders = {}
         self._movement_done.clear()
         self._accepted_text = None
