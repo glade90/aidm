@@ -268,7 +268,7 @@ New private-only rows:
 - llm.debug.extracted: exact extracted model text, diagnostic JSON-decode status and proposal.
 - llm.debug.parse_failure: stage and exception type, bounded successful HTTP
   response body on wire decode failure if UTF-8; never HTTP error body.
-- Existing llm.domain_validation rows: allowlisted DM reason, request/attempt
+- Existing llm.domain_validation rows: allowlisted DM/ROUND_PLAN reason, request/attempt
   correlation; actual validator remains authoritative, diagnostic JSON decode
   is not domain validation (the exact text preserves duplicate keys).
 
