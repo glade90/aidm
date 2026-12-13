@@ -338,9 +338,8 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
 
 def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,tmp_path):
     from aidm.dm.combat_queries import CombatConversationAgent, DecisionError
-    secret="PRIVATE-MODEL-ANSWER"
     proposals=[
-        {"route":"ACTION","answer":secret,"evidence":["PRIVATE-CITATION"]},
+        {"route":"INFORMATION","answer":None,"evidence":["PRIVATE-CITATION"]},
         {"route":"ACTION","answer":None,"evidence":["scope"]},
     ]
     requests=[]
@@ -357,13 +356,13 @@ def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,
     calls=[r["telemetry"] for r in rows(logs,"llm.call")]
     validations=[r["telemetry"] for r in rows(logs,"llm.domain_validation")]
     assert len(requests)==len(calls)==len(validations)==2
-    assert [v["validation_reason"] for v in validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    assert [v["validation_reason"] for v in validations]==["ANSWER_REQUIRED","ACTION_AFTER_REPAIR"]
     assert [v["request_id"] for v in validations]==[c["request_id"] for c in calls]
     assert [v["attempt"] for v in validations]==[1,2]
     assert all(v["validation"]=="REJECTED" and v["validation_layer"]=="DM_ROUTE" for v in validations)
     trace=next((tmp_path/"dm-trace").glob("*.telemetry.jsonl"))
     trace_validations=[v for v in rows(trace) if v["event"]=="llm.domain_validation"]
-    assert [v["validation_reason"] for v in trace_validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    assert [v["validation_reason"] for v in trace_validations]==["ANSWER_REQUIRED","ACTION_AFTER_REPAIR"]
     for p in (logs,logs.with_name("technical.log"),trace):
         data=p.read_text(encoding="utf-8")
         assert "PRIVATE-" not in data
@@ -384,8 +383,8 @@ def test_unapproved_domain_validation_reason_is_not_logged(logs):
 @pytest.mark.parametrize("full", [False, True])
 def test_explicit_full_trace_replays_exact_dm_payload_and_all_attempts(logs,tmp_path,monkeypatch,full):
     from aidm.dm.combat_queries import CombatConversationAgent, DecisionError, validate_decision
-    # First response is structurally valid but conflicts with ACTION.
-    rejected='{"route":"ACTION","answer":"EXACT-ANSWER","evidence":["scope"]}'
+    # First response lacks the message required for a non-action route.
+    rejected='{"route":"INFORMATION","answer":null,"evidence":["EXACT-ANSWER"]}'
     accepted='{"route":"CLARIFY","answer":"EXACT-QUESTION","evidence":[]}'
     raw_bodies=[json.dumps(response(text),indent=2).encode("utf-8") for text in (rejected,accepted)]
     captured=[]
@@ -427,7 +426,7 @@ def test_explicit_full_trace_replays_exact_dm_payload_and_all_attempts(logs,tmp_
             assert parsed[i]["payload"]["decoded_proposal"]==json.loads((rejected,accepted)[i])
             assert parsed[i]["request_id"]==req[i]["request_id"]==resp[i]["request_id"]
             assert req[i]["attempt"]==i+1 and req[i]["task"]=="DM-01"
-        with pytest.raises(DecisionError,match="ACTION_ANSWER_PRESENT"):
+        with pytest.raises(DecisionError,match="ANSWER_REQUIRED"):
             validate_decision(parsed[0]["payload"]["extracted_text"],facts)
         assert validate_decision(parsed[1]["payload"]["extracted_text"],facts)==result
     else:
@@ -443,7 +442,7 @@ def test_explicit_full_trace_replays_exact_dm_payload_and_all_attempts(logs,tmp_
         assert "EXACT-ANSWER" not in file.read_text(encoding="utf-8")
     assert "EXACT-PRIVATE-KEY" not in path.read_text(encoding="utf-8")
     outcomes=[r for r in trace if r["event"]=="llm.domain_validation"]
-    assert outcomes[0]["validation_reason"]=="ACTION_ANSWER_PRESENT"
+    assert outcomes[0]["validation_reason"]=="ANSWER_REQUIRED"
     assert outcomes[1]["validation"]=="PASSED"
 
 
