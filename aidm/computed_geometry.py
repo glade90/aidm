@@ -13,6 +13,7 @@ from aidm.geometry import (
 )
 
 PROVENANCE = "SYNTHETIC_COMPUTED_TEST"
+REVIEWED_PROVENANCE = "REVIEWED_DATABASE_COMPUTED"
 CONTACT_FT = 1e-9
 
 
@@ -120,6 +121,7 @@ class ComputedScene:
     cover: tuple[CoverInput, ...] = ()
     contact_melee: bool = False
     open_space_no_cover: bool = False
+    reviewed_scene_ref: str | None = None
 
     def __post_init__(self):
         _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
@@ -133,6 +135,8 @@ class ComputedScene:
         _require(type(self.open_space_no_cover) is bool and (not self.open_space_no_cover or (
                  self.contact_melee and self.complete and not self.cover)),
                  "Explicit complete movement no-cover scene required")
+        _require(self.reviewed_scene_ref is None or (_label(self.reviewed_scene_ref)
+                 and self.complete and self.contact_melee), "Invalid reviewed movement scene receipt")
         for records, cls, key in (
                 (self.actors, ActorFootprint, lambda r:r.actor_id),
                 (self.optics, ObjectOptics, lambda r:r.object_id),
@@ -241,14 +245,20 @@ class ComputedSpatialProvider(MockSpatialProvider):
 
     @staticmethod
     def _build(snapshot,scene):
-        _require(isinstance(scene, ComputedScene) and snapshot.provenance == PROVENANCE
-                 and not snapshot.edges, "Explicit synthetic computed scene required")
+        _require(isinstance(scene, ComputedScene) and not snapshot.edges and (
+                 (snapshot.provenance==PROVENANCE and scene.reviewed_scene_ref is None)
+                 or (snapshot.provenance==REVIEWED_PROVENANCE and scene.reviewed_scene_ref is not None)),
+                 "Explicit synthetic or reviewed computed scene required")
         nodes = {n.entity_id:n for n in snapshot.nodes}
         _require(len({(n.area_id,n.frame_id) for n in nodes.values()}) <= 1,
                  "Computed scene requires one frame", SpatialErrorCode.FRAME_MISMATCH)
         _require(all(all(lo <= v <= hi for lo,v,hi in zip(scene.lower,_point(n),scene.upper))
                      for n in nodes.values()), "Node outside authored bounds")
         actors = {r.actor_id:r for r in scene.actors}
+        if snapshot.provenance==REVIEWED_PROVENANCE:
+            _require(set(actors)=={n.entity_id for n in snapshot.nodes if n.kind=="actor"}
+                and all(a.height_ft is not None and type(a.short_exception) is bool for a in actors.values()),
+                "Complete reviewed occupied dimensions and stature required")
         optics = {r.object_id:r for r in scene.optics}
         objects = {o.object_id:o for o in snapshot.objects}
         _require(not scene.open_space_no_cover or not any(n.kind=="object" for n in nodes.values()),
@@ -331,7 +341,8 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 distance,clear,adjacency,
                 classification,penalty,snapshot.graph_snapshot_version,
                 reach.source_ref if reach else None,cover.source_ref if cover else (
-                    "SYNTHETIC_EXPLICIT_OPEN_SPACE" if scene.open_space_no_cover and clear is True else None))
+                    (scene.reviewed_scene_ref or "SYNTHETIC_EXPLICIT_OPEN_SPACE") if scene.open_space_no_cover and clear is True else None),
+                provenance=snapshot.provenance)
         return facts
 
     def matches_profile(self,profile_ref):
@@ -372,7 +383,10 @@ class ComputedSpatialProvider(MockSpatialProvider):
                      {(n.area_id,n.frame_id) for n in self._snapshot.nodes},
                      "Computed fixture refresh requires same frame")
             _require(isinstance(scene,ComputedScene) and scene.profile_ref==self._scene.profile_ref
-                     and scene.reach_context_ref==self._scene.reach_context_ref,
+                     and scene.reach_context_ref==self._scene.reach_context_ref
+                     and scene.reviewed_scene_ref==self._scene.reviewed_scene_ref
+                     and snapshot.provenance==self._snapshot.provenance
+                     and scene.contact_melee==self._scene.contact_melee,
                      "Computed fixture refresh requires same rule context")
             # Build and validate before any mutation, under the same lock.
             candidate = self._build(snapshot,scene)
