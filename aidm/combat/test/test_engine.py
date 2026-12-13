@@ -464,6 +464,10 @@ def test_group_half_original_roster_escapes_immediately_without_geometry():
     assert engine.snapshot()["hp"]["orc-03"]==3
     foe_view=next(a for a in engine.player_view()["actors"] if a["actor_id"]=="orc-03")
     assert foe_view["withdrawn"] and not foe_view["defeated"]
+    assert escape[0].details["escaped_actor_ids"] == ["orc-03"]
+    assert all(not a["withdrawn"] for a in engine.player_view()["actors"]
+               if a.get("defeated"))
+    assert escape[0].public_message.startswith(foe_view["name"] + " withdraws")
     assert events(engine,"ENCOUNTER_TERMINAL")[-1].details["rule_id"]=="MORALE_MOCKED_ESCAPE_ALL_OPPONENTS"
     assert src.cursor==8
 
