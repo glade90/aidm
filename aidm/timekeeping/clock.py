@@ -229,13 +229,15 @@ class ClockSnapshot:
     source_event_ids: tuple[str, ...]
     encounters: tuple[EncounterClockSnapshot, ...]
     exploration_turn_keys: tuple[tuple[str, str], ...]
+    initial_game_seconds: int = 0
 
 
 class GameClock:
     """One in-memory authoritative clock; all changes guarded by a single lock."""
 
     def __init__(self, campaign_id: str, profile: GameClockProfile,
-                 authority: ClockEventAuthority, *, clock_id: str | None = None) -> None:
+                 authority: ClockEventAuthority, *, clock_id: str | None = None,
+                 initial_game_seconds: int = 0) -> None:
         _check_id(campaign_id, "campaign")
         if not isinstance(profile, GameClockProfile):
             raise ClockError(ClockErrorCode.INVALID, "Invalid rules profile")
@@ -247,7 +249,9 @@ class GameClock:
         self.profile = profile
         self._authority = authority
         self._lock = RLock()
-        self._elapsed = 0
+        _nonnegative(initial_game_seconds, "initial game seconds")
+        self._initial_seconds = initial_game_seconds
+        self._elapsed = initial_game_seconds
         self._version = 0
         self._receipts: dict[str, ClockAdvanceReceipt] = {}
         self._fingerprints: dict[str, tuple[object, ...]] = {}
@@ -257,9 +261,10 @@ class GameClock:
 
     @classmethod
     def create_clock(cls, campaign_id: str, profile: GameClockProfile,
-                     authority: ClockEventAuthority, *, clock_id: str | None = None
-                     ) -> GameClock:
-        return cls(campaign_id, profile, authority, clock_id=clock_id)
+                     authority: ClockEventAuthority, *, clock_id: str | None = None,
+                     initial_game_seconds: int = 0) -> GameClock:
+        return cls(campaign_id, profile, authority, clock_id=clock_id,
+                   initial_game_seconds=initial_game_seconds)
 
     def read_clock(self) -> ClockRead:
         with self._lock:
@@ -442,7 +447,7 @@ class GameClock:
                                  tuple(self._fingerprints.items()),
                                  tuple(sorted(self._source_events)),
                                  tuple(self._encounters.values()),
-                                 tuple(sorted(self._exploration_turns)))
+                                 tuple(sorted(self._exploration_turns)), self._initial_seconds)
 
     @classmethod
     def restore(cls, snapshot: ClockSnapshot, authority: ClockEventAuthority) -> GameClock:
@@ -452,6 +457,7 @@ class GameClock:
         clock = cls(snapshot.campaign_id, snapshot.profile, authority,
                     clock_id=snapshot.clock_id)
         try:
+            _nonnegative(snapshot.initial_game_seconds, "snapshot initial seconds")
             _nonnegative(snapshot.elapsed_game_seconds, "snapshot seconds")
             _nonnegative(snapshot.version, "snapshot version")
             receipts = {r.action_id: r for r in snapshot.receipts}
@@ -476,11 +482,13 @@ class GameClock:
                     (snapshot.receipts and
                      (snapshot.receipts[-1].elapsed_after != snapshot.elapsed_game_seconds or
                       snapshot.receipts[-1].new_version != snapshot.version)) or
-                    (not snapshot.receipts and snapshot.elapsed_game_seconds != 0)):
+                    (snapshot.receipts and snapshot.receipts[0].elapsed_before != snapshot.initial_game_seconds) or
+                    (not snapshot.receipts and snapshot.elapsed_game_seconds != snapshot.initial_game_seconds)):
                 raise ValueError("Inconsistent ledger")
         except (TypeError, ValueError, AttributeError, ClockError):
             raise ClockError(ClockErrorCode.CORRUPT_SNAPSHOT,
                              "Snapshot ledger inconsistent") from None
+        clock._initial_seconds = snapshot.initial_game_seconds
         clock._elapsed = snapshot.elapsed_game_seconds
         clock._version = snapshot.version
         clock._receipts = receipts
