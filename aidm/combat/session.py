@@ -404,6 +404,8 @@ class CombatSessionService:
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
+        if selected is not None and selected.movement_snapshot is not None:
+            scene=selected.reviewed_missile_scene
         engine = CombatEngine(
             definition, surprise=surprise,
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
@@ -411,6 +413,7 @@ class CombatSessionService:
             movement_allowances=(self._movement_allowance_factory(definition)
                                  if self._movement_allowance_factory else None),
             fixture_target_immobile=self._fixture_target_immobile,
+            reviewed_movement=selected.movement_snapshot if selected is not None else None,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
