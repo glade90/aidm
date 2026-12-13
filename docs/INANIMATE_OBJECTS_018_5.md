@@ -1,0 +1,21 @@
+# DES-018.5 — Base inanimate dungeon objects
+
+Approved scope: 13 December 2026, AIDM-GEO-001 v1.0 (DES-018), AIDM-GEO-003 v1.0 (DES-018.6), AIDM-CMB-STATE-002 v1.0 (DES-006). Technical build only.
+
+## Instance and spatial authority
+
+InanimateDungeonObject is a frozen, independent instance record, not a Combatant. Stable object_id, object_kind, definition_ref and source_ref bind to a SpatialNode of kind object with the same ID in the existing SpatialSnapshot. Coordinates, area/frame and graph version remain in the existing spatial authority; no duplicate coordinate fields or independent object registry. SpatialSnapshot.objects defaults to an empty tuple for legacy snapshots; metadata must uniquely identify an existing object node. Legacy unclassified object nodes retain their original authored edges but are not implicitly public. The existing MockSpatialProvider carries object metadata through authored node replacements. That test-only update seam is not a live movement command and does not compute occlusion or refresh third-party geometric facts.
+
+Optional material, physical condition, appearance and sensory description are authored private facts. Optional ObjectFootprint contains full horizontal width and depth in feet for a bounded box; height may be unknown. There is no runtime orientation, shape conversion, geometry calculation, default size, universal solid or cover penalty. Optional solid and cover_candidate flags distinguish explicit true/false from unknown (None). Cover candidate is not directional cover or a rules modifier. No DB changes or data inference.
+
+Instances can be independently replaced by a trusted fixture author using dataclasses.replace. Immutable ObjectEffect records carry unique per-object instance ID, effect reference, source reference and optional absolute game-clock expiry seconds; these are metadata only, not an expiry engine. interaction_refs provides a generic extension reference for future typed interactions; no dispatcher, execution, door fields or magic mechanics. A generic object_kind="door" is valid metadata but grants no door behavior. No changes to approved legacy fixtures.
+
+## Visibility
+
+The trusted caller supplies an explicit immutable set of allowed entity IDs, with an independent allowlist of safe unordered relation keys if needed. MockSpatialProvider.player_safe_scene validates the version, includes only scoped nodes, excludes hidden objects even if requested, and omits legacy object nodes without visibility metadata. It returns PlayerSpatialView with version, permitted spatial nodes, permitted safe relations and PlayerObjectView object ID plus separately authored player_description. No raw metadata, hidden traits, knowledge refs, effect data, footprint, source refs, object subtype or snapshot provenance are exposed. Default relation scope is empty; even visible endpoints do not authorize disclosure of a potentially private relation. Discovery is trusted fixture input, not a search or perception algorithm. Projection is a server-side seam for future consumers only, not a new browser/API/DM integration.
+
+## Synthetic fixture and acceptance
+
+canonical_object_scene() adds table, crate, rock and concealed crate metadata to a separate copy of the existing authored spatial fixture. Table and crate have explicit synthetic box dimensions; rock footprint/solidity unknown. New nodes have explicit positions and no invented incident pair facts. Existing actor relations unchanged; new missing edges return UNKNOWN_RELATION. The scene is not selectable B1 data or a claimed computed geometry scene.
+
+Developer tests cover generic table/bookshelf/door kinds without subtype semantics, stable IDs and binding, unknown dimensions/physical flags, invalid values, independent instance replacement/effects, private data and hidden-object filtering, explicit edge scope, stale versions, legacy compatibility, fixture round-trip and isolated authored update. No independent BON UAT; ALEK technical acceptance follows exact-source regression. DES-018.8 owns computed LOS/distance/cover and DB data readiness; DES-018.7 owns movement and atomic third-party refresh. DES-018.4 remains future door specialization. No new rules, SQL, LLM calls, tools or prompt changes.
