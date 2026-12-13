@@ -1220,6 +1220,16 @@ class CombatSessionService:
                 summary = "Combat paused for condition or timekeeping investigation. Committed combat results remain in the log."
             else:
                 summary = "That action needs a rules ruling; I cannot resolve it as written."
+            # A later rules/clock blocker does not invalidate an already
+            # committed visible morale outcome. Keep the ruling message and
+            # report those outcomes exactly once using the same cursor and
+            # cue map as the ordinary deterministic event list.
+            committed_morale = [e for e in public_log if e["kind"] in (
+                "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT")]
+            if committed_morale and not read_only:
+                summary += "\n\n" + "\n".join(
+                    f"{_COMBAT_CUE_EMOJI.get(e.get('cue'), '')} {e['text'].rstrip('.') }.".strip()
+                    for e in committed_morale)
         elif status is ResultStatus.BLOCKED:
             summary = message or "That action is blocked."
         elif read_only:

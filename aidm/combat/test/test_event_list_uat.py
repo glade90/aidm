@@ -67,7 +67,9 @@ def test_combined_chat_morale_and_weapon_event_order(ml,morale_faces,expected):
         assert check["cue"]=="MORALE" and check["seq"]>attack["seq"]
         assert ("stands firm" if expected!="failed" else "morale breaks") in check["text"]
         assert check["text"] in response["message"]
-        assert _COMBAT_CUE_EMOJI["MORALE"] in response["message"]
+        # The public journal already has a MORALE cue, but chat has no
+        # dedicated emoji. Do not introduce a new icon for this story.
+        assert "MORALE" not in _COMBAT_CUE_EMOJI
         escapes=[x for x in entries if x["kind"]=="ESCAPED"]
         assert len(escapes)==(1 if expected=="failed" else 0)
         if escapes:
