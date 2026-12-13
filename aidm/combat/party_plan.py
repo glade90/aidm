@@ -4,7 +4,8 @@ The same Combat Braider transport interprets language and source traits.
 Only deterministic preflight and the existing Engine may admit mechanics.
 """
 from __future__ import annotations
-from aidm.prompt_registry import instructions_for
+from aidm.prompt_registry import instructions_for, fragment_for
+from aidm.geometry import SpatialError
 
 from dataclasses import asdict, dataclass
 from copy import deepcopy
@@ -59,8 +60,9 @@ INSTRUCTIONS = instructions_for("CB-01")
 
 
 class PlanError(ValueError):
-    def __init__(self, code, actor_id=None):
+    def __init__(self, code, actor_id=None, detail=None):
         self.code, self.actor_id = code, actor_id
+        self.detail = detail
         super().__init__(code)
 
 
@@ -267,7 +269,26 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     continue
                 n=nodes[target]
                 visible.append({"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft]})
+            approaches=[]
+            # Only observed targets and actual offered melee options. The
+            # read-only Geometry tool computes a bounded straight path.
+            visible_ids={v["actor_id"] for v in visible}
+            targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
+                                  for t in opt["targets"] if t in visible_ids)
+            if grant is not None and grant.feet>0:
+                for target in targets:
+                    if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
+                        continue
+                    try:
+                        receipt=graph.preview_approach(ident,target,tuple(grants.values()),
+                            expected_version=snapshot.graph_snapshot_version,round_index=engine.round_index)
+                    except SpatialError:
+                        continue
+                    if receipt.actual_feet>0:
+                        approaches.append({"target_id":target,"destination":list(receipt.destination),
+                            "distance_ft":receipt.actual_feet})
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
+                "approach_options":approaches,
                 "allowance_ft":None if grant is None else grant.feet,
                 "visible_actor_positions":visible,
                 "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
@@ -319,8 +340,19 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     try:
         intent = engine.preflight_attack(ident, order.action, order.weapon_ref,
                     delay_source=order.delay_source, provenance=order.provenance)
-        if move is not None:
+    except (UnsupportedRule, ValueError):
+        raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
+    if move is not None:
+        try:
             engine.preflight_move(move,intent,engine.current_movement_grants())
+        except (UnsupportedRule, ValueError) as exc:
+            reason={"Movement allowance exceeded":"ALLOWANCE_EXCEEDED",
+                    "Destination outside planar footprint bounds":"DESTINATION_OUTSIDE_BOUNDS",
+                    "Retreat cannot attack":"RETREAT_CANNOT_ATTACK",
+                    "Defend position cannot move":"DEFEND_CANNOT_MOVE",
+                    "Defend position requires normal melee allowance":"DEFEND_REQUIRES_MELEE"}.get(str(exc),"MOVEMENT_NOT_VERIFIED")
+            raise PlanError("MOVEMENT_PATH_REJECTED",ident,reason) from None
+    try:
         legal = engine.legal_intent_targets(intent,prospective=move is not None)
     except (UnsupportedRule, ValueError):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
@@ -354,9 +386,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             f"The listed actors are engaged in active hostile {kind}. "
             "Their objective is to defend themselves and overcome their opponents."
         )
+    if engine._movement_enabled:
+        context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
     if human and clarification is not None:
         context["clarification"] = clarification
     reason = None
+    repair_choices = None
     existing = {o.actor_id: o for o in draft}
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
@@ -373,6 +408,11 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             if p.clarify_actor is not None and p.clarify_actor not in required:
                 raise PlanError("INVALID_CLARIFICATION_ACTOR")
             merged = dict(existing)
+            if human and repair_choices is not None:
+                for o in p.orders:
+                    prior=repair_choices.get(o.actor_id)
+                    if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source)!=prior:
+                        raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
             for o in p.orders:
                 if o.actor_id in existing and o != existing[o.actor_id]:
                     raise PlanError("DRAFT_ACTOR_CHANGED", o.actor_id)
@@ -393,12 +433,19 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         except PlanError as exc:
             domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN", reason=exc.code)
             reason = {"code": exc.code, "actor_id": exc.actor_id}
+            if exc.code=="MOVEMENT_PATH_REJECTED":
+                reason["detail"]=exc.detail
+                if human and repair_choices is None:
+                    repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source)
+                                    for o in p.orders}
+                if human:
+                    reason["preserve_action_weapon_target"]=True
             LOG.warning("round_plan operation=%s attempt=%d validation=%s",
                         "HUMAN" if human else "INDEPENDENT", attempt, exc.code)
             # An explicit illegal weapon/target must not be silently replaced
             # by a different legal choice during model repair.
             if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
-                    "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "DRAFT_ACTOR_CHANGED"):
+                    "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "DRAFT_ACTOR_CHANGED","MOVEMENT_REPAIR_CHANGED_ACTION"):
                 raise
             if budget.remaining <= 0:
                 break
@@ -421,7 +468,8 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
                 budget=ProposalBudget()
         for group in groups:
             proposal = ask_plan(agent, engine, text="", required=group, bundles=bundles,
-                         human=False, trace_id=trace_id, budget=budget,
+                         human=False, trace_id=trace_id,
+                         budget=ProposalBudget() if engine._reviewed_movement is not None else budget,
                          active_combat=True)
             if proposal.status != "PLAN":
                 raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
