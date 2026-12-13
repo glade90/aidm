@@ -1313,7 +1313,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "ACTION_HELD",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",
