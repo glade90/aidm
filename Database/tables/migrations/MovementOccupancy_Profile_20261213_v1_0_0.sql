@@ -72,6 +72,93 @@ BEGIN TRY
  OR OBJECT_ID(N'Rules.Monster',N'U') IS NULL OR OBJECT_ID(N'Rules.RuleDecision',N'U') IS NULL
  OR OBJECT_ID(N'Rules.RuleProfile',N'U') IS NULL OR OBJECT_ID(N'Rules.RuleProfileDecision',N'U') IS NULL
  THROW 57943,'Required existing schema missing.',1;
+ DECLARE @ExpectedColumns TABLE (TableName sysname, ColName sysname, TypeName sysname, MaxLength smallint, Ordinal int);
+ INSERT @ExpectedColumns VALUES
+(N'RuleDecision',N'RulesetCode',N'nvarchar',160,1),
+(N'RuleDecision',N'RuleId',N'nvarchar',160,2),
+(N'RuleDecision',N'Revision',N'nvarchar',32,3),
+(N'RuleDecision',N'RuleKind',N'nvarchar',40,4),
+(N'RuleDecision',N'TargetCode',N'nvarchar',160,5),
+(N'RuleDecision',N'PropertyCode',N'nvarchar',160,6),
+(N'RuleDecision',N'BaseValueJson',N'nvarchar',8000,7),
+(N'RuleDecision',N'SelectedValueJson',N'nvarchar',8000,8),
+(N'RuleDecision',N'SourceReference',N'nvarchar',1200,9),
+(N'RuleDecision',N'ApprovalReference',N'nvarchar',1200,10),
+(N'RuleDecision',N'ApprovedOn',N'date',3,11),
+(N'RuleDecision',N'RecordDate',N'date',3,12),
+(N'RuleDecision',N'LegacyRef',N'nvarchar',320,13),
+(N'RuleDecision',N'ApprovalStatus',N'nvarchar',40,14),
+(N'RuleProfile',N'RulesetCode',N'nvarchar',160,1),
+(N'RuleProfile',N'ProfileCode',N'nvarchar',160,2),
+(N'RuleProfile',N'ProfileRevision',N'nvarchar',32,3),
+(N'RuleProfile',N'BaseEditionCode',N'nvarchar',160,4),
+(N'RuleProfile',N'SourcePrecedenceCode',N'nvarchar',160,5),
+(N'RuleProfile',N'DamageMode',N'nvarchar',80,6),
+(N'RuleProfile',N'SelectedCount',N'int',4,7),
+(N'RuleProfile',N'ApprovalReference',N'nvarchar',1200,8),
+(N'RuleProfile',N'ApprovalStatus',N'nvarchar',40,9),
+(N'RuleProfileDecision',N'RulesetCode',N'nvarchar',160,1),
+(N'RuleProfileDecision',N'ProfileCode',N'nvarchar',160,2),
+(N'RuleProfileDecision',N'ProfileRevision',N'nvarchar',32,3),
+(N'RuleProfileDecision',N'RuleId',N'nvarchar',160,4),
+(N'RuleProfileDecision',N'Revision',N'nvarchar',32,5);
+ IF EXISTS(SELECT * FROM @ExpectedColumns EXCEPT SELECT o.name,c.name,TYPE_NAME(c.user_type_id),c.max_length,c.column_id
+  FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id
+  WHERE o.schema_id=SCHEMA_ID(N'Rules') AND o.name IN(N'RuleDecision',N'RuleProfile',N'RuleProfileDecision') AND c.is_nullable=0 AND c.is_computed=0)
+ OR EXISTS(SELECT o.name,c.name,TYPE_NAME(c.user_type_id),c.max_length,c.column_id
+  FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id
+  WHERE o.schema_id=SCHEMA_ID(N'Rules') AND o.name IN(N'RuleDecision',N'RuleProfile',N'RuleProfileDecision') EXCEPT SELECT * FROM @ExpectedColumns)
+  THROW 57907,'Profile schema drift; do not apply.',1;
+ IF (SELECT COUNT(*) FROM sys.key_constraints WHERE parent_object_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile'),OBJECT_ID(N'Rules.RuleProfileDecision')) AND type=N'PK')<>3
+ OR (SELECT COUNT(*) FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID(N'Rules.RuleProfileDecision') AND is_disabled=0 AND is_not_trusted=0)<>2
+ OR (SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile')) AND is_disabled=0 AND is_not_trusted=0)<>9
+  THROW 57908,'Expected trusted constraints not present.',1;
+ DECLARE @ExpectedPK TABLE(TableName sysname, KeyOrdinal int, ColName sysname);
+ INSERT @ExpectedPK VALUES
+ (N'RuleDecision',1,N'RulesetCode'),(N'RuleDecision',2,N'RuleId'),(N'RuleDecision',3,N'Revision'),
+ (N'RuleProfile',1,N'RulesetCode'),(N'RuleProfile',2,N'ProfileCode'),(N'RuleProfile',3,N'ProfileRevision'),
+ (N'RuleProfileDecision',1,N'RulesetCode'),(N'RuleProfileDecision',2,N'ProfileCode'),
+ (N'RuleProfileDecision',3,N'ProfileRevision'),(N'RuleProfileDecision',4,N'RuleId');
+ DECLARE @ActualPK TABLE(TableName sysname, KeyOrdinal int, ColName sysname);
+ INSERT @ActualPK SELECT OBJECT_NAME(i.object_id),ic.key_ordinal,c.name
+ FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
+ JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
+ WHERE i.object_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile'),OBJECT_ID(N'Rules.RuleProfileDecision'))
+ AND i.is_primary_key=1 AND i.is_disabled=0 AND ic.key_ordinal>0;
+ IF EXISTS(SELECT * FROM @ExpectedPK EXCEPT SELECT * FROM @ActualPK)
+ OR EXISTS(SELECT * FROM @ActualPK EXCEPT SELECT * FROM @ExpectedPK)
+  THROW 57911,'Profile primary key drift.',1;
+ DECLARE @ExpectedFK TABLE(ParentTable sysname, Ordinal int, ChildColumn sysname, ParentColumn sysname);
+ INSERT @ExpectedFK VALUES
+ (N'RuleProfile',1,N'RulesetCode',N'RulesetCode'),(N'RuleProfile',2,N'ProfileCode',N'ProfileCode'),
+ (N'RuleProfile',3,N'ProfileRevision',N'ProfileRevision'),
+ (N'RuleDecision',1,N'RulesetCode',N'RulesetCode'),(N'RuleDecision',2,N'RuleId',N'RuleId'),
+ (N'RuleDecision',3,N'Revision',N'Revision');
+ DECLARE @ActualFK TABLE(ParentTable sysname, Ordinal int, ChildColumn sysname, ParentColumn sysname);
+ INSERT @ActualFK SELECT OBJECT_NAME(fk.referenced_object_id),fkc.constraint_column_id,
+ COL_NAME(fkc.parent_object_id,fkc.parent_column_id),COL_NAME(fkc.referenced_object_id,fkc.referenced_column_id)
+ FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id
+ WHERE fk.parent_object_id=OBJECT_ID(N'Rules.RuleProfileDecision')
+ AND fk.referenced_object_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile'))
+ AND fk.is_disabled=0 AND fk.is_not_trusted=0 AND fk.delete_referential_action=0 AND fk.update_referential_action=0;
+ IF EXISTS(SELECT * FROM @ExpectedFK EXCEPT SELECT * FROM @ActualFK)
+ OR EXISTS(SELECT * FROM @ActualFK EXCEPT SELECT * FROM @ExpectedFK)
+  THROW 57912,'Profile foreign key drift.',1;
+ DECLARE @ExpectedChecks TABLE(CheckName sysname);
+ INSERT @ExpectedChecks VALUES(N'CK_RuleDecision_ApprovalStatus'),(N'CK_RuleDecision_Kind'),
+ (N'CK_RuleDecision_Json'),(N'CK_RuleDecision_Date'),(N'CK_RuleDecision_Provenance'),
+ (N'CK_RuleProfile_ApprovalStatus'),(N'CK_RuleProfile_Mode'),(N'CK_RuleProfile_Count'),(N'CK_RuleProfile_Approval');
+ IF EXISTS(SELECT * FROM @ExpectedChecks EXCEPT SELECT name FROM sys.check_constraints
+ WHERE parent_object_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile')) AND is_disabled=0 AND is_not_trusted=0)
+ OR EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id IN(OBJECT_ID(N'Rules.RuleDecision'),OBJECT_ID(N'Rules.RuleProfile'),OBJECT_ID(N'Rules.RuleProfileDecision')))
+  THROW 57913,'Profile check or trigger drift; review definitions.',1;
+
+ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'characters.CharacterAppearance')
+ AND name=N'UX_CharacterAppearance_ActiveCharacterAdventure' AND is_unique=1 AND has_filter=1 AND is_disabled=0)
+ OR NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'characters.Character')
+ AND name=N'UX_Character_OneActivePerName' AND is_unique=1 AND has_filter=1 AND is_disabled=0)
+ OR EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id IN(OBJECT_ID(N'characters.CharacterAppearance'),OBJECT_ID(N'Rules.Monster')))
+ THROW 57955,'Occupancy source schema constraints or triggers require review.',1;
  -- Verify prior rows and profiles exactly; no rewriting old approved records.
  IF EXISTS(SELECT * FROM @Decision WHERE NOT(RuleId=N'HR-007' AND Revision=N'v1.1')
            EXCEPT SELECT * FROM Rules.RuleDecision)
