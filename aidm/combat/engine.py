@@ -861,7 +861,12 @@ class CombatEngine:
         party_alive = any(self._hp[a.encounter_actor_id] > 0
                           and a.encounter_actor_id not in fled
                           for a in self.definition.party.members)
+        # Unavailable members of a broken morale group did not escape.
+        # Preserve the existing mocked encounter-end rule for that group,
+        # without falsely tagging those members as withdrawn.
+        neutralised = self._morale.unavailable_members_of_broken_groups() if self._morale else frozenset()
         foes_alive = any(self._hp[a.encounter_actor_id] > 0 and a.encounter_actor_id not in fled
+                         and a.encounter_actor_id not in neutralised
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
@@ -1124,7 +1129,10 @@ class CombatEngine:
             self._morale_recorded_events.add(event.seq)
             subject = next(s for s in self._morale._subjects
                            if s.subject_id == event.subject_id)
-            # A non-publicly-visible creature must not leak to the browser.
+            # Preserve subject privacy; withdrawal names are actual committed
+            # escape members, not the original morale-check roster.
+            display_ids = (event.details["escaped_actor_ids"]
+                           if event.kind in ("ESCAPED", "MORALE_NO_FIGHT") else subject.actor_ids)
             visible = all(self._actors[actor_id].side_id == self._party
                           or self._actors[actor_id].publicly_visible
                           for actor_id in subject.actor_ids)
@@ -1132,10 +1140,10 @@ class CombatEngine:
             display = None
             if visible and event.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST",
                                            "ESCAPED", "MORALE_NO_FIGHT"):
-                names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
+                names = ", ".join(self._actors[a].display_name for a in display_ids)
                 if event.kind == "MORALE_CHECK":
                     verdict = ("passed — stands firm" if event.details["passed"]
-                               else "failed — withdraws")
+                               else "failed — morale breaks")
                     msg = f"Morale check: {names} — {verdict}"
                     # Decision and actual conduct are separate committed
                     # events. Do not describe withdrawal at the check itself.
