@@ -151,13 +151,9 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
     answer = (answer or "").strip()
     if route == "ACTION":
-        # ACTION is a routing proposal only. Evidence is advisory on every
-        # route: discard it completely rather than rejecting a schema-valid
-        # action because the model attached citations. The specialist still
-        # sees only the original utterance, never these references. A
-        # nonempty answer remains a conflicting mixed-route proposal.
-        if answer:
-            raise DecisionError("ACTION_ANSWER_PRESENT")
+        # ACTION only selects the specialist. Neither ancillary field is
+        # authoritative, displayed, or forwarded. The specialist interprets
+        # the original utterance independently; the engine owns execution.
         return ConversationDecision(route)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
