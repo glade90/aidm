@@ -812,6 +812,27 @@ class CombatEngine:
                         raise CombatError("Unknown movement actor")
                     self.preflight_move(move,self._declared[move.actor_id],grants)
                 self._movement_plan=(moves,grants)
+                if self._reviewed_movement is not None:
+                    reviewed=self._reviewed_movement
+                    self._append(Phase.PRE_INITIATIVE,"MOVEMENT_AUTHORITY_PINNED",None,None,
+                        {"player_visible":False,"profile_ref":reviewed.profile_ref,
+                         "scene_review_ref":reviewed.scene_review_ref,
+                         "party_review_ref":reviewed.party_review_ref,
+                         "decision_pins":[list(d.key) for d in reviewed.profile.decisions],
+                         "graph_snapshot_version":self.spatial_provider.snapshot().graph_snapshot_version,
+                         "grants":[asdict(g) for g in grants],
+                         "occupied_inputs":[{"actor_id":row.footprint.actor_id,
+                             "source_ref":row.footprint.source_ref,
+                             "approval_ref":row.occupancy_approval_ref,
+                             "d1_ft":row.footprint.d1_ft,"d2_ft":row.footprint.d2_ft,
+                             "height_ft":row.footprint.height_ft,
+                             "orientation_degrees":row.footprint.orientation_degrees,
+                             "short_exception":row.footprint.short_exception,
+                             "mock_encumbrance_cn":row.mock_encumbrance_cn,
+                             "mock_encumbrance_ref":row.mock_encumbrance_ref,
+                             "monster_round_feet":row.monster_round_feet,
+                             "character_level_record_date":row.character_level_record_date}
+                             for row in reviewed.actors]})
             except (SpatialError,UnsupportedRule,CombatError,TypeError,ValueError):
                 self._blocked_reason="Movement requires a verified ruling"
                 self._round_started=True
