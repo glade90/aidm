@@ -699,7 +699,9 @@ class CombatEngine:
             declared = self.validate_round_intentions(supplied)
             if set(targets) != set(declared):
                 raise UnsupportedRule("Complete target preferences required")
+            from aidm.movement import MoveIntent
             if (not isinstance(moves,tuple) or (moves and not self._movement_enabled)
+                    or any(not isinstance(m,MoveIntent) for m in moves)
                     or len({m.actor_id for m in moves})!=len(moves)
                     or any(m.actor_id not in declared for m in moves)):
                 raise CombatError("Invalid movement declarations")
@@ -823,6 +825,9 @@ class CombatEngine:
         self._side_index = 0
         if self._round_movement is not None:
             try:
+                for side in order:
+                    self._phase(side,Phase.MORALE)
+                    self._phase(side,Phase.MOVEMENT)
                 self._execute_fixture_movement(order, tied=not self._opening and len(set(values.values()))==1)
             except (SpatialError, UnsupportedRule, CombatError, TypeError, ValueError):
                 self._blocked_reason = "Movement requires a verified ruling"
@@ -925,7 +930,8 @@ class CombatEngine:
                 # entering magic (disabled) and melee lanes.
                 phases = ()
                 if self._lane_cursor == 0:
-                    phases = (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE)
+                    phases = ((Phase.MISSILE,) if self._movement_enabled else
+                              (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE))
                 if lane.phase == "MELEE" and (self._lane_cursor == 0 or self._active_phase is Phase.MISSILE):
                     phases += (Phase.MAGIC, Phase.MELEE)
                 for phase in phases:
@@ -935,7 +941,9 @@ class CombatEngine:
                             return False
             elif self._lane_cursor == 0:
                 for side_id in self._side_order:
-                    for phase in (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE, Phase.MAGIC, Phase.MELEE):
+                    phases=((Phase.MISSILE,Phase.MAGIC,Phase.MELEE) if self._movement_enabled else
+                            (Phase.MORALE,Phase.MOVEMENT,Phase.MISSILE,Phase.MAGIC,Phase.MELEE))
+                    for phase in phases:
                         self._phase(side_id, phase)
                         if self._blocked_reason:
                             return False
@@ -1239,6 +1247,9 @@ class CombatEngine:
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
                     if actor_id in self._reserved_defenders:
                         eligible=tuple(t for t in eligible if t in self._reserved_defenders[actor_id])
+                        preferred=self._accepted_targets.get(actor_id)
+                        if preferred in self._actors and self._hp[preferred]>0 and preferred not in fled:
+                            eligible=tuple(t for t in eligible if t==preferred)
                         if not eligible:
                             self._append(Phase.MELEE,"DEFENCE_EXPIRED",actor.side_id,actor_id,
                                          {"dice_consumed":False,"player_visible":False})
