@@ -39,8 +39,9 @@ def _post_json(body: bytes, api_key: str, timeout: float) -> dict[str, Any]:
         if not isinstance(decoded, dict):
             raise ValueError()
     except (ValueError, UnicodeError):
-        raise ProviderResponseError(request_id, status) from None
-    return ProviderResponse(decoded, request_id, status)
+        raise ProviderResponseError(request_id, status,
+                                    raw_body=response if len(response) <= 262_144 else None) from None
+    return ProviderResponse(decoded, request_id, status, raw_body=response)
 
 
 class OpenAIResponsesPolicy:
@@ -54,7 +55,7 @@ class OpenAIResponsesPolicy:
 
     def __init__(self, *, api_key: str, model: str, timeout_seconds: float = 10,
                  transport: Callable[[bytes, str, float], dict[str, Any]] = _post_json,
-                 trace_directory=None, request_guard: Callable[[bytes], None] | None = None) -> None:
+                 trace_directory=None, trace_full_payload=False, request_guard: Callable[[bytes], None] | None = None) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Missing live model credential")
         if not isinstance(model, str) or not model.strip():
@@ -68,7 +69,8 @@ class OpenAIResponsesPolicy:
         if request_guard is not None and not callable(request_guard):
             raise ValueError("Invalid request guard")
         self._request_guard = request_guard
-        self._audit = ProviderAudit(trace_directory)
+        self._audit = ProviderAudit(trace_directory, full_payload=trace_full_payload,
+                                    secret=api_key if trace_full_payload else None)
 
     def __repr__(self) -> str:
         return f"OpenAIResponsesPolicy(model={self.model!r}, api_key=<redacted>)"
@@ -97,7 +99,7 @@ class OpenAIResponsesPolicy:
             self._request_guard(payload)
         def parse(response):
             return self._parse_response(response, response_schema, max_text_chars)
-        return self._audit.call(model=self.model, body=body,
+        return self._audit.call(model=self.model, body=body, wire_body=payload,
             send=lambda: self._transport(payload, self._api_key, self.timeout_seconds),
             parse=parse, live=self._transport is _post_json and urlopen is _REAL_URLOPEN)
 
