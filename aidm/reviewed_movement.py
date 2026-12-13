@@ -9,16 +9,11 @@ from math import isfinite
 from aidm.catalogue import NotPlayable, MonsterSnapshot
 from aidm.computed_geometry import ActorFootprint, REVIEWED_PROVENANCE
 from aidm.movement import MovementAllowance, fixture_encumbrance_allowance
-from aidm.rule_profiles import RuleProfileSnapshot
+from aidm.rule_profiles import RuleProfileSnapshot, MOVEMENT_PROFILE, MOVEMENT_PINS
 from aidm.combat.state import Origin
 
-_PROFILE = ("MentzerBECMI","AIDM_BASIC_APPROVED","v1.1")
-_PINS = frozenset({
-    ("HR-001","v1.0"),("HR-002","v1.1"),("HR-003","v1.1"),
-    ("HR-004","v1.0"),("HR-005","v1.0"),("HR-006","v1.0"),
-    ("HR-007","v1.1"),("HR-008","v1.0"),("HR-009","v1.0"),
-    ("RI-001","v1.0"),("RI-002","v1.0"),("RI-003","v1.0"),("RI-004","v1.0"),
-})
+_PROFILE = MOVEMENT_PROFILE
+_PINS = MOVEMENT_PINS
 
 def _require(test,message):
     if not test:
