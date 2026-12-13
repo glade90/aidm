@@ -35,6 +35,7 @@ class BattleFixture:
     definition: EncounterDefinition
     dice: DiceKit
     profile: RuleProfile
+    initial_game_seconds: int = field(default=4500, kw_only=True)
     hit_chart: MonsterHitChart | None = field(default=None, kw_only=True)
     melee_plan: FixtureMeleePlan | None = field(default=None, kw_only=True, repr=False)
     rules_snapshot: object | None = field(default=None, kw_only=True, repr=False)
@@ -47,6 +48,8 @@ class BattleFixture:
         self._validate_snapshot()
 
     def _validate_snapshot(self) -> None:
+        if type(self.initial_game_seconds) is not int or self.initial_game_seconds <= 0:
+            raise NotPlayable("Positive test fixture initial game time required")
         if (not isinstance(self.definition, EncounterDefinition)
                 or not isinstance(self.dice, DiceKit)
                 or not isinstance(self.profile, RuleProfile)
@@ -82,6 +85,7 @@ def prepare_test_battle(
     mechanics_verified_ref: str,
     mechanics_supported: Callable[[CombatMonsterProfile], bool],
     hit_chart: MonsterHitChart | None = None,
+    initial_game_seconds: int = 4500,
 ) -> BattleFixture:
     """Resolve approved rows once, validate the existing rule subset and pin dice.
 
@@ -103,7 +107,7 @@ def prepare_test_battle(
         mechanics_supported=mechanics_supported,
     )
     return BattleFixture(scenario_code, definition, prepare_dice(definition, profile, hit_chart=hit_chart),
-                         profile, hit_chart=hit_chart)
+                         profile, hit_chart=hit_chart, initial_game_seconds=initial_game_seconds)
 
 
 def prepare_dice(definition: EncounterDefinition, profile: RuleProfile, *,
