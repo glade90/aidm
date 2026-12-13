@@ -81,7 +81,7 @@ class BattleFixture:
 
     @property
     def status(self) -> str:
-        return "TEST_ONLY"
+        return "READY" if self.movement_snapshot is not None else "TEST_ONLY"
 
     @property
     def label(self) -> str:
