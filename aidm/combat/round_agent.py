@@ -65,10 +65,14 @@ class ResponsesBraiderRuntime:
             # Retry metadata is separate from, and cannot replace, source data.
             trusted = json.loads(approved_context[ContextItem.TASK_CONTEXT])
             trusted["request"] = json.loads(input_text)
+            schema=self._response_schema
+            if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode")=="SYNTHETIC_FIXTURE":
+                from .party_plan import MOVEMENT_SCHEMA
+                schema=MOVEMENT_SCHEMA
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
                 max_output_tokens=self._max_output_tokens,max_text_chars=self._max_text_chars,
-                response_schema=self._response_schema,
+                response_schema=schema,
                 **({"response_schema_name": self._response_schema_name}
                    if self._response_schema_name != "melee_modifiers" else {}))
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:

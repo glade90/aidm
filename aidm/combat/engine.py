@@ -180,7 +180,9 @@ class CombatEngine:
                  clock_runtime: CombatClockRuntime | None = None,
                  round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None,
                  missile_scene: MissileScene | None = None,
-                 managed_rounds: bool = False) -> None:
+                 managed_rounds: bool = False,
+                 round_movement=None, movement_allowances=None,
+                 fixture_target_immobile=None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -245,6 +247,26 @@ class CombatEngine:
         if type(managed_rounds) is not bool or (managed_rounds and round_intentions is not None):
             raise CombatError("Managed declarations require exclusive round ownership")
         self._managed_rounds = managed_rounds
+        # Explicit synthetic fixture adapter only; no implicit live activation.
+        self._movement_enabled = round_movement is not None or movement_allowances is not None
+        if self._movement_enabled and (profile.stationary_fixture
+                or definition.battleground.computed_scene is None
+                or not definition.battleground.computed_scene.contact_melee
+                or (managed_rounds and (round_movement is not None or not callable(movement_allowances)))
+                or (not managed_rounds and (not callable(round_movement)
+                                            or round_intentions is None or movement_allowances is not None))):
+            raise CombatError("Movement requires explicit synthetic round adapter")
+        if fixture_target_immobile is not None and (not self._movement_enabled or not callable(fixture_target_immobile)):
+            raise CombatError("Explicit synthetic mobility authority required")
+        self._fixture_target_immobile=fixture_target_immobile
+        self._movement_allowances = movement_allowances
+        self._accepted_moves = ()
+        self._accepted_grants = ()
+        self._grant_snapshot = None
+        self._round_movement = (lambda _: (self._accepted_moves,self._accepted_grants)
+                                if managed_rounds else None) if self._movement_enabled and managed_rounds else round_movement
+        self._movement_done = set()
+        self._reserved_defenders = {}
         self._accepted_intentions: tuple[AttackIntent, ...] | None = None
         self._accepted_targets: dict[str, str | None] = {}
         self._accepted_text: str | None = None
@@ -254,7 +276,8 @@ class CombatEngine:
         self._round_intentions = (lambda _: self._accepted_intentions) if managed_rounds else round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
                 or not profile.missile_enabled or self._round_intentions is None
-                or modifier_required or profile.magic_enabled or not profile.stationary_fixture
+                or modifier_required or profile.magic_enabled
+                or (not profile.stationary_fixture and not self._movement_enabled)
                 or definition.battleground.spatial_snapshot is None):
             raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
         self._missile_scene = missile_scene
@@ -486,12 +509,21 @@ class CombatEngine:
             thrown = weapon_ref == "dagger"  # legacy synthetic harness
         return thrown and self._ammo.get((actor_id, weapon_ref), 1) <= 0
 
+    def _current_shot_facts(self, actor_id,target_id,weapon_ref):
+        kwargs={}
+        if self._movement_enabled:
+            immobile=(self._fixture_target_immobile(self._round,target_id)
+                      if self._fixture_target_immobile is not None else None)
+            kwargs={"target_immobile":immobile,"profile_ref":self.profile.profile_id}
+        return shot_facts(self._missile_scene,self.spatial_provider,actor_id,target_id,
+                          weapon_ref,self.provider,**kwargs)
+
     def _missile_eligible(self, actor_id: str, target_id: str) -> bool:
         intent = self._declared.get(actor_id)
         if self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
             return False
         try:
-            shot_facts(self._missile_scene, self.spatial_provider, actor_id, target_id, intent.weapon_ref, self.provider)
+            self._current_shot_facts(actor_id,target_id,intent.weapon_ref)
             return True
         except UnsupportedRule:
             return False
@@ -509,7 +541,9 @@ class CombatEngine:
             label = "READY_MISSILE" if phase is Phase.MISSILE and self._missile_scene else "SCENARIO_RULE_DISABLED"
         elif phase is Phase.MOVEMENT:
             label = "STATIONARY_SCENARIO" if self.profile.stationary_fixture else "BLOCKED_UNIMPLEMENTED"
-            if not self.profile.stationary_fixture:
+            if self._round_movement is not None:
+                label = "READY_MOVEMENT"
+            elif not self.profile.stationary_fixture:
                 self._blocked_reason = "Movement rules not implemented"
         else:
             label = "READY_MELEE"
@@ -609,7 +643,7 @@ class CombatEngine:
             raise UnsupportedRule("Unsupported declared action")
         return replace(intent, provenance=provenance)
 
-    def legal_intent_targets(self, intent: AttackIntent) -> tuple[str, ...]:
+    def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
         if intent.action == "HOLD":
             return ()
         actor = self._actors[intent.actor_id]
@@ -618,14 +652,19 @@ class CombatEngine:
             ident = target.encounter_actor_id
             if (target.side_id == actor.side_id or self._hp[ident] <= 0
                     or (self._morale and ident in self._morale.escaped_actor_ids)
-                    or (actor.controller is Controller.HUMAN and not target.publicly_visible)):
+                    or ((actor.controller is Controller.HUMAN or
+                         (self._movement_enabled and actor.side_id==self._party)) and not target.publicly_visible)):
                 continue
             try:
-                if intent.action == "ATTACK_MELEE":
-                    if not self._melee_eligible(intent.actor_id, ident):
+                if prospective and self._movement_enabled and actor.side_id!=self._party:
+                    if self.spatial_provider.get_facts(intent.actor_id,ident).has_line_of_sight is not True:
                         continue
-                else:
-                    shot_facts(self._missile_scene, self.spatial_provider, intent.actor_id, ident, intent.weapon_ref, self.provider)
+                if not (prospective and self._movement_enabled):
+                    if intent.action == "ATTACK_MELEE":
+                        if not self._melee_eligible(intent.actor_id, ident):
+                            continue
+                    else:
+                        self._current_shot_facts(intent.actor_id,ident,intent.weapon_ref)
                 ac, _ = self.provider.effective_ac(target, self.profile)
                 self.provider.attack_target(actor, ac)
             except UnsupportedRule:
@@ -633,7 +672,34 @@ class CombatEngine:
             result.append(ident)
         return tuple(result)
 
-    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id):
+    def current_movement_grants(self):
+        from aidm.movement import MovementAllowance
+        if not self._movement_enabled or not callable(self._movement_allowances):
+            return ()
+        if self._grant_snapshot is not None and self._grant_snapshot[0]==self._round:
+            return self._grant_snapshot[1]
+        grants=self._movement_allowances(self._round)
+        if (not isinstance(grants,tuple) or any(not isinstance(g,MovementAllowance)
+                or g.actor_id not in self._actors or g.round_index!=self._round
+                or g.profile_ref!=self.profile.profile_id for g in grants)
+                or len({g.actor_id for g in grants})!=len(grants)):
+            raise CombatError("Invalid current movement authority")
+        self._grant_snapshot=(self._round,grants)
+        return grants
+
+    def preflight_move(self, move, intent, grants):
+        from aidm.movement import MoveIntent
+        if (not self._movement_enabled or not isinstance(move,MoveIntent)
+                or move.actor_id!=intent.actor_id or not self.can_declare(move.actor_id)):
+            raise CombatError("Movement not entitled")
+        if move.maneuver=="RETREAT" and intent.action!="HOLD":
+            raise CombatError("Retreat cannot attack")
+        if move.maneuver=="DEFEND_POSITION" and intent.action!="ATTACK_MELEE":
+            raise CombatError("Defend position requires normal melee allowance")
+        version=self.spatial_provider.snapshot().graph_snapshot_version
+        return self.spatial_provider.preview_move(move,grants,expected_version=version,round_index=self._round)
+
+    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=()):
         """Freeze complete validated plan. No initiative or mechanics here."""
         with self._lock:
             if not self.awaiting_round_declaration():
@@ -641,6 +707,16 @@ class CombatEngine:
             declared = self.validate_round_intentions(supplied)
             if set(targets) != set(declared):
                 raise UnsupportedRule("Complete target preferences required")
+            from aidm.movement import MoveIntent
+            if (not isinstance(moves,tuple) or (moves and not self._movement_enabled)
+                    or any(not isinstance(m,MoveIntent) for m in moves)
+                    or len({m.actor_id for m in moves})!=len(moves)
+                    or any(m.actor_id not in declared for m in moves)):
+                raise CombatError("Invalid movement declarations")
+            grants=self.current_movement_grants()
+            move_by_actor={m.actor_id:m for m in moves}
+            for move in moves:
+                self.preflight_move(move,declared[move.actor_id],grants)
             selected = dict(self.dice.damage)
             wielded = dict(self._wielded_refs)
             for ident, intent in declared.items():
@@ -653,7 +729,7 @@ class CombatEngine:
                 if intent != self.preflight_attack(ident, intent.action, intent.weapon_ref,
                         delay_source=intent.inherent_delay_source, provenance=intent.provenance):
                     raise UnsupportedRule("Intent changed during preflight")
-                legal = self.legal_intent_targets(intent)
+                legal = self.legal_intent_targets(intent,prospective=ident in move_by_actor)
                 preference = targets[ident]
                 if not legal or (preference is not None and preference not in legal and not (
                         intent.provenance == "INHERITED" and preference in self._actors
@@ -671,6 +747,8 @@ class CombatEngine:
             self._wielded_refs = wielded
             self._accepted_intentions = tuple(declared.values())
             self._accepted_targets = dict(targets)
+            self._accepted_moves = moves
+            self._accepted_grants = grants
             self._accepted_text = original_text
             self._accepted_correlation = correlation_id
 
@@ -695,6 +773,23 @@ class CombatEngine:
                 self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_REJECTED", None, None,
                              {"status": "BLOCKED", "reason": self._blocked_reason})
                 self._round_started = True
+                return
+        # Fixture plans are checked against the existing graph before rolling.
+        if self._round_movement is not None:
+            try:
+                moves,grants=self._round_movement(self._round)
+                from aidm.movement import MoveIntent
+                if (not isinstance(moves,tuple) or any(not isinstance(m,MoveIntent) for m in moves)
+                        or len({m.actor_id for m in moves})!=len(moves)):
+                    raise CombatError("Invalid movement declarations")
+                for move in moves:
+                    if move.actor_id not in self._declared:
+                        raise CombatError("Unknown movement actor")
+                    self.preflight_move(move,self._declared[move.actor_id],grants)
+                self._movement_plan=(moves,grants)
+            except (SpatialError,UnsupportedRule,CombatError,TypeError,ValueError):
+                self._blocked_reason="Movement requires a verified ruling"
+                self._round_started=True
                 return
         self._append(Phase.PRE_INITIATIVE, "ROUND_STARTED", None, None,
                      {"surprise_opening": self._opening,
@@ -736,6 +831,16 @@ class CombatEngine:
                 order = [sides[0].side_id, sides[1].side_id] if raw[0].face > raw[1].face else [sides[1].side_id, sides[0].side_id]
         self._side_order = order
         self._side_index = 0
+        if self._round_movement is not None:
+            try:
+                for side in order:
+                    self._phase(side,Phase.MORALE)
+                    self._phase(side,Phase.MOVEMENT)
+                self._execute_fixture_movement(order, tied=not self._opening and len(set(values.values()))==1)
+            except (SpatialError, UnsupportedRule, CombatError, TypeError, ValueError):
+                self._blocked_reason = "Movement requires a verified ruling"
+                self._round_started = True
+                return
         if self._round_intentions is not None:
             # The opening surprise exchange is outside ordinary initiative.
             # Otherwise each lane commits independently, including ties.
@@ -751,8 +856,67 @@ class CombatEngine:
                 self._lanes = [lane for phase in ("MISSILE", "MELEE")
                                for lane in schedule_attack_phase(tuple(self._declared.values()), values, phase)]
                 self._simultaneous = False
+            if self._reserved_defenders:
+                # Ordinary and delayed lanes retain their usual order/ties.
+                # Only the reserved response yields to approaching attacks.
+                self._lanes=[replace(l,actor_ids=tuple(a for a in l.actor_ids
+                            if a not in self._reserved_defenders)) if l.phase=="MELEE" else l for l in self._lanes]
+                self._lanes=[l for l in self._lanes if l.actor_ids]
+                for a in self._reserved_defenders:
+                    self._lanes.append(InitiativeLane("MELEE",self._declared[a].delayed,(a,),False))
             self._lane_cursor = 0
         self._round_started = True
+
+    def _execute_fixture_movement(self, order, *, tied):
+        """Consume trusted per-round declarations through the shared graph.
+
+        Only explicitly enabled synthetic fixtures can reach this path.
+        Existing attack scheduler runs after the movement checkpoint.
+        """
+        from aidm.movement import MoveIntent, MovementAllowance
+        intents, grants = self._movement_plan
+        if (not isinstance(intents, tuple) or not isinstance(grants, tuple)
+                or any(not isinstance(i, MoveIntent) for i in intents)
+                or any(not isinstance(g, MovementAllowance) for g in grants)
+                or len({i.actor_id for i in intents}) != len(intents)):
+            raise CombatError("Invalid movement declarations")
+        for i in intents:
+            if (i.actor_id not in self._actors or not self.can_declare(i.actor_id)
+                    or self._actors[i.actor_id].side_id not in order
+                    or (self._round,i.actor_id) in self._movement_done):
+                raise CombatError("Movement not entitled")
+            if i.maneuver == "RETREAT" and self._declared[i.actor_id].action != "HOLD":
+                raise CombatError("Retreat cannot attack")
+        defenders=tuple(i.actor_id for i in intents if i.maneuver=="DEFEND_POSITION")
+        moving=tuple(i for i in intents if i.actor_id not in defenders)
+        self._reserved_defenders={a:() for a in defenders
+            if not self.legal_intent_targets(self._declared[a])}
+        batches = (moving,) if tied else tuple((i,) for side in order for i in moving
+                                                if self._actors[i.actor_id].side_id==side)
+        moved=set()
+        for batch in batches:
+            if not batch:
+                continue
+            version=self.spatial_provider.snapshot().graph_snapshot_version
+            receipts=self.spatial_provider.move_batch(batch,grants,expected_version=version,
+                                                      round_index=self._round)
+            before=self._version
+            self._version+=1
+            self._movement_done.update((self._round,i.actor_id) for i in batch)
+            self._append(Phase.MOVEMENT,"MOVEMENT_COMMITTED",None,None,
+                         {"receipts":[asdict(r) for r in receipts],
+                          "graph_snapshot_version":self.spatial_provider.snapshot().graph_snapshot_version,
+                          "player_visible":False},before=before)
+            for receipt in receipts:
+                if receipt.actual_feet>0:
+                    moved.add(receipt.actor_id)
+                actor=self._actors[receipt.actor_id]
+                if actor.side_id==self._party or actor.publicly_visible:
+                    self._append(Phase.MOVEMENT,"MOVEMENT_RESOLVED",actor.side_id,receipt.actor_id,
+                        {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver},
+                        f"{actor.display_name} moves {receipt.actual_feet:.6g} ft")
+        for a in self._reserved_defenders:
+            self._reserved_defenders[a]=tuple(t for t in self.legal_intent_targets(self._declared[a]) if t in moved)
 
     def _begin_side_turn(self) -> bool:
         if self._round_intentions is not None:
@@ -774,7 +938,8 @@ class CombatEngine:
                 # entering magic (disabled) and melee lanes.
                 phases = ()
                 if self._lane_cursor == 0:
-                    phases = (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE)
+                    phases = ((Phase.MISSILE,) if self._movement_enabled else
+                              (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE))
                 if lane.phase == "MELEE" and (self._lane_cursor == 0 or self._active_phase is Phase.MISSILE):
                     phases += (Phase.MAGIC, Phase.MELEE)
                 for phase in phases:
@@ -784,7 +949,9 @@ class CombatEngine:
                             return False
             elif self._lane_cursor == 0:
                 for side_id in self._side_order:
-                    for phase in (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE, Phase.MAGIC, Phase.MELEE):
+                    phases=((Phase.MISSILE,Phase.MAGIC,Phase.MELEE) if self._movement_enabled else
+                            (Phase.MORALE,Phase.MOVEMENT,Phase.MISSILE,Phase.MAGIC,Phase.MELEE))
+                    for phase in phases:
                         self._phase(side_id, phase)
                         if self._blocked_reason:
                             return False
@@ -861,7 +1028,12 @@ class CombatEngine:
         party_alive = any(self._hp[a.encounter_actor_id] > 0
                           and a.encounter_actor_id not in fled
                           for a in self.definition.party.members)
+        # Unavailable members of a broken morale group did not escape.
+        # Preserve the existing mocked encounter-end rule for that group,
+        # without falsely tagging those members as withdrawn.
+        neutralised = self._morale.unavailable_members_of_broken_groups() if self._morale else frozenset()
         foes_alive = any(self._hp[a.encounter_actor_id] > 0 and a.encounter_actor_id not in fled
+                         and a.encounter_actor_id not in neutralised
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
@@ -949,6 +1121,11 @@ class CombatEngine:
         self._declared = {}
         self._accepted_intentions = None
         self._accepted_targets = {}
+        self._accepted_moves = ()
+        self._accepted_grants = ()
+        self._grant_snapshot = None
+        self._reserved_defenders = {}
+        self._movement_done.clear()
         self._accepted_text = None
         self._accepted_correlation = None
         self._lanes = []
@@ -1077,6 +1254,36 @@ class CombatEngine:
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
+                    if actor_id in self._reserved_defenders:
+                        eligible=tuple(t for t in eligible if t in self._reserved_defenders[actor_id])
+                        preferred=self._accepted_targets.get(actor_id)
+                        if preferred in self._actors and self._hp[preferred]>0 and preferred not in fled:
+                            eligible=tuple(t for t in eligible if t==preferred)
+                        if not eligible:
+                            self._append(Phase.MELEE,"DEFENCE_EXPIRED",actor.side_id,actor_id,
+                                         {"dice_consumed":False,"player_visible":False})
+                            continue
+                    if (self._movement_enabled and self._active_phase is Phase.MELEE
+                            and self._declared[actor_id].action=="ATTACK_MELEE"
+                            and actor_id not in self._reserved_defenders):
+                        # An explicit live target is not silently replaced by a
+                        # different target merely because a move stopped short.
+                        preferred=self._accepted_targets.get(actor_id)
+                        if preferred in self._actors and self._hp[preferred]>0 and preferred not in fled:
+                            eligible=tuple(t for t in eligible if t==preferred)
+                        if not eligible:
+                            candidates=self.legal_intent_targets(self._declared[actor_id],prospective=True)
+                            if preferred in candidates:
+                                candidates=(preferred,)
+                            facts=tuple(self.spatial_provider.get_facts(actor_id,t) for t in candidates)
+                            if any(f.melee_eligible is None or (f.melee_eligible and f.has_line_of_sight is None)
+                                   for f in facts):
+                                self._blocked_reason="Unknown post-movement melee eligibility"
+                                return None
+                            self._append(Phase.MELEE,"NO_LEGAL_MELEE_TARGET",actor.side_id,actor_id,
+                                {"dice_consumed":False},
+                                f"{actor.display_name} has no legal melee target" if actor.side_id==self._party or actor.publicly_visible else None)
+                            continue
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._managed_rounds:
                             self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
@@ -1124,7 +1331,10 @@ class CombatEngine:
             self._morale_recorded_events.add(event.seq)
             subject = next(s for s in self._morale._subjects
                            if s.subject_id == event.subject_id)
-            # A non-publicly-visible creature must not leak to the browser.
+            # Preserve subject privacy; withdrawal names are actual committed
+            # escape members, not the original morale-check roster.
+            display_ids = (event.details["escaped_actor_ids"]
+                           if event.kind in ("ESCAPED", "MORALE_NO_FIGHT") else subject.actor_ids)
             visible = all(self._actors[actor_id].side_id == self._party
                           or self._actors[actor_id].publicly_visible
                           for actor_id in subject.actor_ids)
@@ -1132,7 +1342,7 @@ class CombatEngine:
             display = None
             if visible and event.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST",
                                            "ESCAPED", "MORALE_NO_FIGHT"):
-                names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
+                names = ", ".join(self._actors[a].display_name for a in display_ids)
                 if event.kind == "MORALE_CHECK":
                     verdict = ("passed — stands firm" if event.details["passed"]
                                else "failed — withdraws")
@@ -1330,11 +1540,13 @@ class CombatEngine:
                 self._version += 1
                 self._processed_ids.add(command.command_id)
                 self._pending = None
+                hold_message=(f"{actor.display_name} takes no attack" if (self._round,command.actor_id) in self._movement_done
+                              else f"{actor.display_name} holds position")
                 if self._simultaneous:
                     self._simultaneous_effects.append({
                         "kind": "HOLD", "actor_id": actor.encounter_actor_id,
                         "command_id": command.command_id,
-                        "public_message": f"{actor.display_name} holds position",
+                        "public_message": hold_message,
                     })
                     self._append(Phase.MELEE, "SIMULTANEOUS_ACTION_STAGED", actor.side_id,
                                  actor.encounter_actor_id,
@@ -1343,7 +1555,7 @@ class CombatEngine:
                 else:
                     self._append(Phase.MELEE, "ACTION_HELD", actor.side_id, actor.encounter_actor_id,
                                  {"command_id": command.command_id, "status": "NO_ATTACK"},
-                                 f"{actor.display_name} holds position", before=before)
+                                 hold_message, before=before)
                 return {"kind": "HOLD", "version": self._version}
             if (command.target_id not in pending.allowed_targets
                     or not self._melee_eligible(command.actor_id, command.target_id)):
@@ -1537,8 +1749,8 @@ class CombatEngine:
         try:
             weapon = resolve_wielded_weapon(self.provider, declared_actor(actor, intent.weapon_ref), self.profile)
             validate_shield(actor, weapon.hands_required, self.provider)
-            fact, cover, band, range_modifier = shot_facts(
-                self._missile_scene, self.spatial_provider, command.actor_id, command.target_id, intent.weapon_ref, self.provider)
+            fact, cover, band, range_modifier = self._current_shot_facts(
+                command.actor_id,command.target_id,intent.weapon_ref)
             dex = dexterity(actor, self.provider)
             ac, ac_items = self.provider.effective_ac(target, self.profile)
             required, table_ref = self.provider.attack_target(actor, ac)

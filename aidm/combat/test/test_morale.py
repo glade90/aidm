@@ -80,7 +80,7 @@ def test_single_first_wound_and_quarter_hp_are_distinct_once_per_combat():
     assert [e.kind for e in second][-2:]==["WITHDRAWAL_INTENT","ESCAPED"]
     assert second[-1].details=={
         "resolution":"MOCKED_IMMEDIATE_ESCAPED","escape_available":True,
-        "pursuit_allowed":False,"no_geometry_or_pursuit":True}
+        "pursuit_allowed":False,"no_geometry_or_pursuit":True,"escaped_actor_ids":["orc1"]}
     assert p.escaped_actor_ids==frozenset({"orc1"})
     assert p.check_count("solo")==2 and s.cursor==4
     assert observe(p,"event004",orcs={1:orc(1,1)})==() and s.cursor==4
@@ -162,7 +162,7 @@ def test_group_half_result_when_monster_dead_and_another_asleep_no_second_roll()
     e=observe(p,"two-not-free",orcs={1:orc(1,0,dead=True),
                                     2:orc(2,8,asleep=True)})
     assert len(checks(e))==1 and checks(e)[0].trigger_id=="FIRST_DEATH_EITHER_SIDE"
-    assert p.escaped_actor_ids==frozenset({"orc1","orc2","orc3","orc4"})
+    assert p.escaped_actor_ids==frozenset({"orc3","orc4"})
     assert s.cursor==2 and p.check_count("group")==1
 
 
@@ -291,4 +291,21 @@ def test_verified_leadership_score_change_is_no_roll_and_next_normal_check_uses_
     assert c[0].details["morale_score"]==6
     assert c[0].details["raw_total"]==7 and not c[0].details["passed"]
     assert source.cursor==2 and processor.check_count("group")==1
-    assert processor.escaped_actor_ids==frozenset({"orc1","orc2","orc3","orc4"})
+    assert processor.escaped_actor_ids==frozenset({"orc2","orc3","orc4"})
+
+
+def test_six_member_group_only_survivors_escape_and_replay_is_idempotent():
+    baseline = tuple(orc(i) for i in range(1,7))
+    subject = replace(group(),actor_ids=tuple(a.actor_id for a in baseline))
+    source = FixedRollSource((1,1,6,6))
+    p = MoraleProcessor((subject,),baseline,roller=DiceRoller(source),
+                        dice=(Die("morale-A",6,"white"),Die("morale-B",6,"white")))
+    first = (orc(1,0,dead=True),*baseline[1:])
+    p.observe("first-death",first)
+    half = (first[0],orc(2,0),orc(3,0),*baseline[3:])
+    events = p.observe("half-down",half)
+    escape = [e for e in events if e.kind=="ESCAPED"]
+    assert len(escape)==1 and escape[0].details["escaped_actor_ids"]==["orc4","orc5","orc6"]
+    assert p.escaped_actor_ids==frozenset(("orc4","orc5","orc6"))
+    assert p.observe("half-down",half)==events and source.cursor==4
+    assert len([e for e in p.journal() if e.kind=="ESCAPED"])==1

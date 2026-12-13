@@ -118,6 +118,8 @@ class ComputedScene:
     optics: tuple[ObjectOptics, ...] = ()
     reach: tuple[ReachInput, ...] = ()
     cover: tuple[CoverInput, ...] = ()
+    contact_melee: bool = False
+    open_space_no_cover: bool = False
 
     def __post_init__(self):
         _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
@@ -126,6 +128,11 @@ class ComputedScene:
                  "Invalid bounded frame")
         _require(type(self.complete) is bool and _label(self.profile_ref)
                  and _label(self.reach_context_ref), "Missing scene authority")
+        _require(type(self.contact_melee) is bool and not (self.contact_melee and self.reach),
+                 "Contact melee cannot mix with authored reach")
+        _require(type(self.open_space_no_cover) is bool and (not self.open_space_no_cover or (
+                 self.contact_melee and self.complete and not self.cover)),
+                 "Explicit complete movement no-cover scene required")
         for records, cls, key in (
                 (self.actors, ActorFootprint, lambda r:r.actor_id),
                 (self.optics, ObjectOptics, lambda r:r.object_id),
@@ -244,6 +251,8 @@ class ComputedSpatialProvider(MockSpatialProvider):
         actors = {r.actor_id:r for r in scene.actors}
         optics = {r.object_id:r for r in scene.optics}
         objects = {o.object_id:o for o in snapshot.objects}
+        _require(not scene.open_space_no_cover or not any(n.kind=="object" for n in nodes.values()),
+                 "No-cover fixture cannot contain objects")
         _require(all(k in nodes and nodes[k].kind=="actor" for k in actors)
                  and all(k in objects for k in optics), "Unbound geometry input")
         for r in scene.reach+scene.cover:
@@ -306,15 +315,23 @@ class ComputedSpatialProvider(MockSpatialProvider):
             _require(_finite(distance), "Nonfinite computed distance")
             clear = los(a,b)
             reach = reaches.get((a.entity_id,b.entity_id))
+            adjacency = None if reach is None else distance<=reach.reach_ft
+            if scene.contact_melee and a.entity_id in actors and b.entity_id in actors and a.z_ft==b.z_ft:
+                from aidm.movement import footprint_gap
+                gap = footprint_gap(_point(a),actors[a.entity_id],_point(b),actors[b.entity_id])
+                adjacency = None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
             cover = covers.get((a.entity_id,b.entity_id))
             classification,penalty = ("UNKNOWN",None) if cover is None else (
                 cover.classification,cover.penalty)
+            if scene.open_space_no_cover and clear is True:
+                classification,penalty = "NONE",0
             if clear is False:
                 classification,penalty = "BLOCKED",None
             facts[(a.entity_id,b.entity_id)] = ComputedRelation(
-                distance,clear,None if reach is None else distance<=reach.reach_ft,
+                distance,clear,adjacency,
                 classification,penalty,snapshot.graph_snapshot_version,
-                reach.source_ref if reach else None,cover.source_ref if cover else None)
+                reach.source_ref if reach else None,cover.source_ref if cover else (
+                    "SYNTHETIC_EXPLICIT_OPEN_SPACE" if scene.open_space_no_cover and clear is True else None))
         return facts
 
     def matches_profile(self,profile_ref):
@@ -362,6 +379,26 @@ class ComputedSpatialProvider(MockSpatialProvider):
             self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
             return snapshot
+
+    def preview_move(self, intent, allowances, *, expected_version, round_index):
+        """Read-only validation; no geometry/state writes."""
+        from aidm.movement import resolve_moves
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
+
+    def move_batch(self, intents, allowances, *, expected_version, round_index):
+        """Trusted fixture-only movement transaction under existing graph lock."""
+        from aidm.movement import resolve_moves
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            snapshot, receipts = resolve_moves(self._snapshot,self._scene,intents,allowances,round_index)
+            if snapshot is not self._snapshot:
+                scene = replace(self._scene,cover=(),reach=())
+                self.replace_scene(snapshot,scene,expected_version=expected_version)
+            return receipts
 
     def update_nodes(self,nodes,edges,*,expected_version):
         _require(False,"Computed mode requires full authored scene refresh")

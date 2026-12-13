@@ -1,0 +1,223 @@
+"""DES-018.7 fixture-only planar movement using existing spatial authority.
+
+Geometry accepts explicit trusted per-round allowances, not encumbrance guesses.
+A batch represents simultaneous paths with constant speed over a common phase.
+A single path uses the same solver against stationary occupancy. Contact stops
+all involved moving actors; recompute subsequent contacts after each stop.
+Convex occupied footprints use deterministic continuous contact.
+"""
+from dataclasses import dataclass, replace
+from math import hypot, sqrt, radians, cos, sin, pi
+from types import SimpleNamespace
+from aidm.geometry import _require, _finite, _label
+from aidm.computed_geometry import CONTACT_FT, _point
+
+@dataclass(frozen=True, slots=True)
+class MovementAllowance:
+    actor_id: str
+    round_index: int
+    feet: float
+    source_ref: str
+    profile_ref: str
+
+    def __post_init__(self):
+        _require(all(_label(v) for v in (self.actor_id,self.source_ref,self.profile_ref))
+                 and type(self.round_index) is int and self.round_index >= 1
+                 and _finite(self.feet) and self.feet >= 0, "Invalid authorised allowance")
+
+def fixture_encumbrance_allowance(actor_id, round_index, encumbrance_cn, decision, profile_ref):
+    """Synthetic Bookkeeper adapter consuming an exact approved RI-003 row.
+
+    The supplied coin count is a test input, never a calculated live loadout.
+    No rate constants or fallback are maintained here.
+    """
+    from aidm.rule_profiles import RuleDecision
+    _require(isinstance(decision, RuleDecision) and decision.key==("RI-003","v1.0")
+             and decision.scope==("CHARACTER_MOVEMENT","ENCUMBRANCE_RATE_SOURCE")
+             and decision.kind=="INTERPRETATION" and type(encumbrance_cn) is int
+             and encumbrance_cn>=0, "Explicit RI-003 fixture encumbrance authority required")
+    band=next(b for b in decision.selected_value["bands"]
+              if b["max_cn"] is None or encumbrance_cn<=b["max_cn"])
+    return MovementAllowance(actor_id,round_index,band["feet"],
+                             decision.rule_id+"@"+decision.revision,profile_ref)
+
+@dataclass(frozen=True, slots=True)
+class MoveIntent:
+    actor_id: str
+    destination: tuple[float,float,float]
+    maneuver: str = "NORMAL"
+
+    def __post_init__(self):
+        _require(_label(self.actor_id) and isinstance(self.destination,tuple)
+                 and len(self.destination)==3 and all(_finite(x) for x in self.destination)
+                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"),
+                 "Invalid movement intent")
+
+@dataclass(frozen=True, slots=True)
+class MoveReceipt:
+    actor_id: str
+    origin: tuple
+    destination: tuple
+    actual_feet: float
+    maneuver: str
+    stopped_at_contact: bool
+
+def _support(s,t):
+    u=t-radians(s.orientation_degrees)
+    if getattr(s,"box",False):
+        return (abs(s.d1_ft*cos(u))+abs(s.d2_ft*sin(u)))/2
+    return hypot(s.d1_ft*cos(u),s.d2_ft*sin(u))/2
+
+def _circle(s):
+    return not getattr(s,"box",False) and s.d1_ft==s.d2_ft
+
+def footprint_gap(a,sa,b,sb):
+    """Signed separating support gap for planar convex ellipses.
+
+    Exact for circles. For ellipses maximise separating-axis support gap
+    using bounded angular refinement. Near unresolved numerical contact
+    return unknown rather than invent reach. Cardinal axes included exactly.
+    """
+    dx,dy=b[0]-a[0],b[1]-a[1]
+    if _circle(sa) and _circle(sb):
+        return hypot(dx,dy)-(sa.d1_ft+sb.d1_ft)/2
+    def gap(t):
+        return dx*cos(t)+dy*sin(t)-_support(sa,t)-_support(sb,t)
+    n=128
+    step=2*pi/n
+    samples=[gap(i*step) for i in range(n)]
+    maxima=[]
+    for i,v in enumerate(samples):
+        if v>=samples[i-1] and v>=samples[(i+1)%n]:
+            lo,hi=(i-1)*step,(i+1)*step
+            for _ in range(70):
+                l=(2*lo+hi)/3; r=(lo+2*hi)/3
+                if gap(l)<gap(r): lo=l
+                else: hi=r
+            maxima.append(max(v,gap((lo+hi)/2)))
+    return max(maxima) if maxima else None
+
+def _circle_contact(p,q,v,w,r,remaining):
+    dx,dy=p[0]-q[0],p[1]-q[1]
+    vx,vy=v[0]-w[0],v[1]-w[1]
+    c=dx*dx+dy*dy-r*r
+    dot=dx*vx+dy*vy
+    speed=vx*vx+vy*vy
+    if c<=CONTACT_FT*max(1,r):
+        return 0.0 if dot<0 else None
+    if speed==0 or dot>=0: return None
+    disc=dot*dot-speed*c
+    if disc<0: return None
+    t=c/(-dot+sqrt(disc))
+    return t if 0<=t<=remaining else None
+
+def _contact(p,q,v,w,sa,sb,remaining):
+    if _circle(sa) and _circle(sb):
+        return _circle_contact(p,q,v,w,(sa.d1_ft+sb.d1_ft)/2,remaining)
+    vx,vy=v[0]-w[0],v[1]-w[1]
+    if vx==vy==0: return None
+    def gap(t):
+        return footprint_gap((p[0]+vx*t,p[1]+vy*t),sa,q,sb)
+    # The separation support maximum is convex along a straight path.
+    # Locate its minimum, then bracket the first zero on the descending limb.
+    start=gap(0)
+    lo,hi=0.0,remaining
+    for _ in range(72):
+        l=(2*lo+hi)/3; r=(lo+2*hi)/3
+        if gap(l)<=gap(r): hi=r
+        else: lo=l
+    bottom=(lo+hi)/2
+    if gap(remaining)<gap(bottom): bottom=remaining
+    minimum=gap(bottom)
+    if start<=CONTACT_FT:
+        return 0.0 if minimum<start-CONTACT_FT else None
+    if minimum>CONTACT_FT: return None
+    lo,hi=0.0,bottom
+    for _ in range(72):
+        mid=(lo+hi)/2
+        if gap(mid)>CONTACT_FT: lo=mid
+        else: hi=mid
+    return hi
+
+def resolve_moves(snapshot,scene,intents,allowances,round_index):
+    _require(scene.complete and type(round_index) is int and round_index>=1,
+             "Complete pinned movement scene required")
+    _require(isinstance(intents,tuple) and intents and all(isinstance(i,MoveIntent) for i in intents)
+             and len({i.actor_id for i in intents})==len(intents),"Typed distinct movement intents required")
+    _require(isinstance(allowances,tuple) and all(isinstance(a,MovementAllowance) for a in allowances)
+             and len({a.actor_id for a in allowances})==len(allowances),"Typed distinct allowances required")
+    grants={a.actor_id:a for a in allowances}
+    nodes={n.entity_id:n for n in snapshot.nodes if n.kind=="actor"}
+    shapes={a.actor_id:a for a in scene.actors}
+    _require(set(nodes)==set(shapes),"Missing actor occupancy")
+    _require(len({n.z_ft for n in nodes.values()})==1,"Nonplanar movement unavailable")
+    _require(all(o.solid is not None and (not o.solid or o.footprint is not None)
+                 for o in snapshot.objects),"Unknown obstacle occupancy")
+    _require({n.entity_id for n in snapshot.nodes if n.kind=="object"}==
+             {o.object_id for o in snapshot.objects},"Missing object occupancy")
+    positions={k:_point(n) for k,n in nodes.items()}
+    for obj in snapshot.objects:
+        if not obj.solid: continue
+        n=next(n for n in snapshot.nodes if n.entity_id==obj.object_id)
+        _require(n.z_ft==next(iter(positions.values()))[2],"Unsupported nonplanar obstacle")
+        positions[obj.object_id]=_point(n)
+        shapes[obj.object_id]=SimpleNamespace(d1_ft=obj.footprint.width_ft,
+            d2_ft=obj.footprint.depth_ft,orientation_degrees=0,box=True)
+    starts=dict(positions)
+    velocities={k:(0.0,0.0) for k in positions}
+    pairs=[(a,b) for i,a in enumerate(positions) for b in tuple(positions)[i+1:]
+           if a in nodes or b in nodes]
+    def gap(a,b):
+        return footprint_gap(positions[a],shapes[a],positions[b],shapes[b])
+    def inside(k,p):
+        shape=shapes[k]
+        return all(lo+_support(shape,t)<=v<=hi-_support(shape,t)
+                   for lo,v,hi,t in zip(scene.lower[:2],p[:2],scene.upper[:2],(0,pi/2)))
+    for a,b in pairs:
+        _require(gap(a,b)>=-CONTACT_FT,"Initial occupied overlap")
+    for k in nodes:
+        _require(inside(k,positions[k]),"Initial footprint outside bounds")
+    for i in intents:
+        k=i.actor_id; grant=grants.get(k)
+        _require(k in nodes and grant is not None and grant.round_index==round_index
+                 and grant.profile_ref==scene.profile_ref,"Missing current movement authority")
+        p=positions[k]; q=i.destination
+        _require(q[2]==p[2] and inside(k,q),
+                 "Destination outside planar footprint bounds")
+        _require(i.maneuver!="DEFEND_POSITION" or q==p,"Defend position cannot move")
+        dx,dy=q[0]-p[0],q[1]-p[1]
+        budget=grant.feet/2 if i.maneuver=="FIGHTING_WITHDRAWAL" else grant.feet
+        _require(hypot(dx,dy)<=budget,"Movement allowance exceeded")
+        velocities[k]=(dx,dy)
+    remaining=1.0
+    stopped=set()
+    def advance(t):
+        for k,p in tuple(positions.items()):
+            v=velocities[k]
+            positions[k]=(p[0]+v[0]*t,p[1]+v[1]*t,p[2])
+    while remaining>0:
+        contacts=[]
+        for a,b in pairs:
+            t=_contact(positions[a],positions[b],velocities[a],velocities[b],
+                       shapes[a],shapes[b],remaining)
+            if t is not None: contacts.append((t,a,b))
+        if not contacts:
+            advance(remaining)
+            break
+        first=min(t for t,_,_ in contacts)
+        advance(first); remaining=max(0.0,remaining-first)
+        affected={k for t,a,b in contacts if abs(t-first)<=1e-12 for k in (a,b)
+                  if velocities[k]!=(0.0,0.0)}
+        _require(bool(affected),"Unresolved simultaneous contact")
+        for k in affected: velocities[k]=(0.0,0.0)
+        stopped.update(affected)
+    for a,b in pairs:
+        _require(gap(a,b)>=-CONTACT_FT,"Unresolved final occupied overlap")
+    receipts=tuple(MoveReceipt(i.actor_id,starts[i.actor_id],positions[i.actor_id],
+                   hypot(positions[i.actor_id][0]-starts[i.actor_id][0],
+                         positions[i.actor_id][1]-starts[i.actor_id][1]),
+                   i.maneuver,i.actor_id in stopped) for i in intents)
+    if positions==starts: return snapshot,receipts
+    updated=tuple(replace(n,x_ft=positions[n.entity_id][0],y_ft=positions[n.entity_id][1])
+                  if n.entity_id in positions else n for n in snapshot.nodes)
+    return replace(snapshot,nodes=updated,graph_snapshot_version=snapshot.graph_snapshot_version+1),receipts

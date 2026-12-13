@@ -7,6 +7,8 @@ from __future__ import annotations
 from aidm.prompt_registry import instructions_for
 
 from dataclasses import asdict, dataclass
+from copy import deepcopy
+from aidm.movement import MoveIntent
 import json
 import logging
 import hashlib
@@ -40,6 +42,19 @@ SCHEMA = {
         }},
     },
 }
+# The stationary contract and exact registry instructions are unchanged.
+# Movement fields are enabled only by trusted fixture capability.
+MOVEMENT_SCHEMA = deepcopy(SCHEMA)
+_movement_row = MOVEMENT_SCHEMA["properties"]["orders"]["items"]
+_movement_row["required"].append("movement")
+_movement_row["properties"]["movement"] = {
+    "anyOf":[{"type":"null"},{"type":"object","additionalProperties":False,
+        "required":["destination","maneuver"],
+        "properties":{"destination":{"type":"array","items":{"type":"number"},
+            "minItems":3,"maxItems":3,"description":"Absolute x,y,z feet in the supplied local frame; current position for DEFEND_POSITION."},
+            "maneuver":{"type":"string","enum":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"]}}}],
+    "description":"Explicit movement proposal or null. HOLD plus RETREAT is move only; DEFEND_POSITION accompanies normal melee allowance. The host validates the path, allowance and actual contact."
+}
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -71,6 +86,18 @@ class Order:
 
 
 @dataclass(frozen=True, slots=True)
+class MovementOrder(Order):
+    movement: MoveIntent | None = None
+
+def order_dict(order, *, movement_enabled=False):
+    row=asdict(order)
+    move=row.pop("movement",None)
+    if movement_enabled:
+        row["movement"]=None if move is None else {
+            "destination":move["destination"],"maneuver":move["maneuver"]}
+    return row
+
+@dataclass(frozen=True, slots=True)
 class Proposal:
     status: str
     orders: tuple[Order, ...]
@@ -87,7 +114,7 @@ def _unique(pairs):
     return result
 
 
-def parse_proposal(raw):
+def parse_proposal(raw, *, movement_enabled=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
     except (TypeError, json.JSONDecodeError):
@@ -107,7 +134,8 @@ def parse_proposal(raw):
         raise PlanError("UNSUPPORTED_HAS_ORDERS")
     orders = []
     for row in rows:
-        if not isinstance(row, dict) or set(row) != set(Order.__dataclass_fields__):
+        expected=set(Order.__dataclass_fields__) | ({"movement"} if movement_enabled else set())
+        if not isinstance(row, dict) or set(row) != expected:
             raise PlanError("ORDER_SHAPE")
         if (not isinstance(row["actor_id"], str) or not row["actor_id"]
                 or row["action"] not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD")
@@ -117,7 +145,18 @@ def parse_proposal(raw):
                 or (row["inherit_round"] is not None and
                     (type(row["inherit_round"]) is not int or row["inherit_round"] < 1))):
             raise PlanError("ORDER_FIELDS")
-        orders.append(Order(**row))
+        if movement_enabled:
+            movement=row.pop("movement")
+            if movement is not None:
+                try:
+                    if type(movement) is not dict or set(movement)!={"destination","maneuver"} or type(movement["destination"]) is not list:
+                        raise ValueError("Invalid movement shape")
+                    movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),movement["maneuver"])
+                except (TypeError,ValueError):
+                    raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
+            orders.append(MovementOrder(**row,movement=movement))
+        else:
+            orders.append(Order(**row))
     if len({o.actor_id for o in orders}) != len(orders):
         raise PlanError("DUPLICATE_ACTOR")
     return Proposal(status, tuple(orders), actor, message)
@@ -155,7 +194,7 @@ class PartyPlanAgent(Braider):
             result.error_code is None, hashlib.sha256((result.text or "").encode()).hexdigest())
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
-        return parse_proposal(result.text)
+        return parse_proposal(result.text,movement_enabled=context.get("movement_mode")=="SYNTHETIC_FIXTURE")
 
 
 def options_for(engine, actor_id):
@@ -166,11 +205,15 @@ def options_for(engine, actor_id):
             try:
                 intent = engine.preflight_attack(actor_id, action, item.item_ref)
                 targets = engine.legal_intent_targets(intent)
+                offered = engine.legal_intent_targets(intent,prospective=True) if engine._movement_enabled else targets
             except (UnsupportedRule, ValueError):
                 continue
-            if targets:
-                options.append({"action": action, "weapon_ref": item.item_ref,
-                                "label": item.label, "targets": list(targets)})
+            if offered:
+                option={"action": action, "weapon_ref": item.item_ref,
+                        "label": item.label, "targets": list(offered)}
+                if engine._movement_enabled:
+                    option["currently_legal_targets"]=list(targets)
+                options.append(option)
     return options
 
 
@@ -195,6 +238,15 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     # Never pass raw engine journal or hidden foe traits to the human model.
     names = {a["actor_id"]: a["name"] for a in public}
     actors = []
+    movement=engine._movement_enabled
+    if movement:
+        try:
+            grants={g.actor_id:g for g in engine.current_movement_grants()}
+        except ValueError:
+            raise PlanError("ILLEGAL_WEAPON_OR_ACTION") from None
+        graph=engine.spatial_provider
+        snapshot=graph.snapshot()
+        nodes={n.entity_id:n for n in snapshot.nodes}
     for ident in required:
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
@@ -205,20 +257,47 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 option["target_choices"] = [
                     {"target_id": t, "name": names[t]}
                     for t in option["targets"] if t in names]
+        if movement:
+            here=nodes[ident]
+            grant=grants.get(ident)
+            visible=[]
+            for target in names:
+                if target==ident or target not in nodes: continue
+                if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).has_line_of_sight is not True:
+                    continue
+                n=nodes[target]
+                visible.append({"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft]})
+            row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
+                "allowance_ft":None if grant is None else grant.feet,
+                "visible_actor_positions":visible,
+                "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity
         if not human:
             row["source_guidance"] = source_guidance(engine, bundles, ident)
         actors.append(row)
-    return {"round": engine.round_index, "actors": actors, "target_names": names,
-            "accepted_history": [{"round": n, "orders": [asdict(o) for o in orders]}
+    result={"round": engine.round_index, "actors": actors, "target_names": names,
+            "accepted_history": [{"round": n, "orders": [order_dict(o,movement_enabled=movement) for o in orders]}
                                  for n, orders in history] if human else [],
-            "draft": [asdict(o) for o in draft] if human else []}
+            "draft": [order_dict(o,movement_enabled=movement) for o in draft] if human else []}
+    if movement:
+        result["movement_mode"]="SYNTHETIC_FIXTURE"
+        result["graph_version"]=snapshot.graph_snapshot_version
+        if not human:
+            admitted=set(required)
+            for row in actors:
+                admitted.update(t for option in row["options"] for t in option["targets"])
+                admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
+            result["target_names"]={k:v for k,v in names.items() if k in admitted}
+    return result
 
 
 def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()):
     ident = order.actor_id
+    move=getattr(order,"movement",None)
+    if move is not None and (not engine._movement_enabled or not isinstance(move,MoveIntent) or move.actor_id!=ident):
+        raise PlanError("ILLEGAL_WEAPON_OR_ACTION",ident)
     if ident not in allowed:
         raise PlanError("ACTOR_NOT_AUTHORISED")
     if human:
@@ -227,8 +306,8 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
         if order.provenance == "INHERITED":
             previous = next((o for n, rows in history if n == order.inherit_round
                              for o in rows if o.actor_id == ident), None)
-            if previous is None or (previous.action, previous.weapon_ref, previous.target_id) != (
-                    order.action, order.weapon_ref, order.target_id):
+            if previous is None or (previous.action, previous.weapon_ref, previous.target_id,
+                    getattr(previous,"movement",None)) != (order.action, order.weapon_ref, order.target_id,move):
                 raise PlanError("INHERITANCE_NOT_EXACT", ident)
         elif order.inherit_round is not None:
             raise PlanError("EXPLICIT_HAS_INHERITANCE", ident)
@@ -240,7 +319,9 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     try:
         intent = engine.preflight_attack(ident, order.action, order.weapon_ref,
                     delay_source=order.delay_source, provenance=order.provenance)
-        legal = engine.legal_intent_targets(intent)
+        if move is not None:
+            engine.preflight_move(move,intent,engine.current_movement_grants())
+        legal = engine.legal_intent_targets(intent,prospective=move is not None)
     except (UnsupportedRule, ValueError):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
     if order.action == "HOLD":
@@ -328,15 +409,23 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
     # Existing deterministic controller policy remains independent of human
     # orders. Source guidance requiring interpretation goes through the
     # Combat specialist, with only that actor's approved source packet.
-    guided = tuple(i for i in required if any(source_guidance(engine, bundles, i).values()))
+    guided = tuple(i for i in required if engine._movement_enabled or any(source_guidance(engine, bundles, i).values()))
     result = []
     if guided:
-        p = ask_plan(agent, engine, text="", required=guided, bundles=bundles,
-                     human=False, trace_id=trace_id, budget=budget,
-                     active_combat=True)
-        if p.status != "PLAN":
-            raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
-        result.extend(p.orders)
+        groups=(guided,)
+        if engine._movement_enabled:
+            # Never send allied and hostile tactical context together.
+            sides=tuple(dict.fromkeys(engine._actors[i].side_id for i in guided))
+            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side) for side in sides)
+            if budget is None:
+                budget=ProposalBudget()
+        for group in groups:
+            proposal = ask_plan(agent, engine, text="", required=group, bundles=bundles,
+                         human=False, trace_id=trace_id, budget=budget,
+                         active_combat=True)
+            if proposal.status != "PLAN":
+                raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
+            result.extend(proposal.orders)
     for ident in required:
         if ident in guided:
             continue
