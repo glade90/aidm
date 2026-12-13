@@ -221,6 +221,7 @@ class CombatSessionService:
         whole_party: bool = False,
         party_plan_agent=None,
         require_authoritative_rules: bool = False,
+        movement_allowance_factory: Callable | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -269,6 +270,10 @@ class CombatSessionService:
         if missile_context_factory is not None and not callable(missile_context_factory):
             raise ValueError("Missile context factory must be trusted")
         self._missile_context_factory = missile_context_factory
+        if movement_allowance_factory is not None and (not callable(movement_allowance_factory)
+                or prototype_encounter is None or not whole_party or battle_fixtures or require_authoritative_rules):
+            raise ValueError("Movement is available only in an explicit synthetic prototype")
+        self._movement_allowance_factory=movement_allowance_factory
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         self._conversation_agent = (conversation_agent if conversation_agent is not None
@@ -399,6 +404,8 @@ class CombatSessionService:
             definition, surprise=surprise,
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
             managed_rounds=self._whole_party,
+            movement_allowances=(self._movement_allowance_factory(definition)
+                                 if self._movement_allowance_factory else None),
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
@@ -606,7 +613,7 @@ class CombatSessionService:
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
-        intents, targets = [], {}
+        intents, targets, moves = [], {}, []
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -623,13 +630,16 @@ class CombatSessionService:
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
                     history=tuple(active.round_history), human=human, bundles=active.round_bundles)
                 preference = order.target_id
+                move=getattr(order,"movement",None)
+                if move is not None:
+                    moves.append(move)
                 if intent.action != "HOLD":
-                    legal = engine.legal_intent_targets(intent)
-                    if preference not in legal and self._nearest_target(engine, ident, legal) is None:
+                    legal = engine.legal_intent_targets(intent,prospective=move is not None)
+                    if preference not in legal and (not legal or (move is None and self._nearest_target(engine, ident, legal) is None)):
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id)
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves))
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
