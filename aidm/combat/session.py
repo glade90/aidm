@@ -27,7 +27,8 @@ from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
-from aidm.combat.condition_runtime import CombatConditionRuntime
+from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
+from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
@@ -362,6 +363,7 @@ class CombatSessionService:
         selected = self._battle_fixtures.get(fixture_id)
         if selected is not None:
             definition, dice, profile = selected.definition, selected.dice, selected.profile
+            initial_game_seconds = selected.initial_game_seconds
         else:
             fixture = canonical_three_vs_three()
             if fixture.fixture_id != fixture_id or fixture.rules_verified:
@@ -369,6 +371,7 @@ class CombatSessionService:
             definition = self._prototype_encounter if self._prototype_encounter is not None else fixture.encounter
             dice = canonical_dice_kit(definition)
             profile = self._rule_profile_factory()
+            initial_game_seconds = fixture.initial_game_seconds
         encounter_id = f"enc-{uuid4().hex}"
         definition = replace(definition, encounter_id=encounter_id)
         if not isinstance(profile, RuleProfile):
@@ -381,6 +384,15 @@ class CombatSessionService:
         resolver = self._fixture_resolvers.get(fixture_id, self._modifier_resolver)
         runtime = (self._condition_runtime_factory(definition,self._policy)
                    if self._condition_runtime_factory is not None else None)
+        # Explicitly injected condition composition owns its clock (including
+        # future campaign handoffs). Ordinary isolated browser fixtures own a
+        # fresh clock initialized once, without fabricated completion receipts.
+        clock_runtime = None
+        if runtime is None:
+            authority = ClockEventAuthority()
+            clock = GameClock.create_clock(encounter_id, MENTZER_BASIC_1983, authority,
+                                           initial_game_seconds=initial_game_seconds)
+            clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
         engine = CombatEngine(
@@ -389,6 +401,7 @@ class CombatSessionService:
             managed_rounds=self._whole_party,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
+            clock_runtime=clock_runtime,
             modifier_required=resolver is not None,
             provider=(selected.rules_snapshot if selected is not None and selected.rules_snapshot is not None
                       else PrototypeReferenceProvider(
@@ -1123,6 +1136,7 @@ class CombatSessionService:
             "intent_mode": self._intent_mode,
             "state_version": snap["version"],
             "current_round": snap["round_index"],
+            "clock": engine.clock_runtime.player_clock() if engine.clock_runtime is not None else None,
             "phase_label": phase,
             "terminal": bool(engine.outcome),
             "outcome": engine.outcome,
