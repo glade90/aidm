@@ -240,7 +240,10 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     actors = []
     movement=engine._movement_enabled
     if movement:
-        grants={g.actor_id:g for g in engine.current_movement_grants()}
+        try:
+            grants={g.actor_id:g for g in engine.current_movement_grants()}
+        except ValueError:
+            raise PlanError("ILLEGAL_WEAPON_OR_ACTION") from None
         graph=engine.spatial_provider
         snapshot=graph.snapshot()
         nodes={n.entity_id:n for n in snapshot.nodes}
@@ -281,6 +284,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     if movement:
         result["movement_mode"]="SYNTHETIC_FIXTURE"
         result["graph_version"]=snapshot.graph_snapshot_version
+        if not human:
+            admitted=set(required)
+            for row in actors:
+                admitted.update(t for option in row["options"] for t in option["targets"])
+                admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
+            result["target_names"]={k:v for k,v in names.items() if k in admitted}
     return result
 
 
@@ -403,12 +412,20 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
     guided = tuple(i for i in required if engine._movement_enabled or any(source_guidance(engine, bundles, i).values()))
     result = []
     if guided:
-        p = ask_plan(agent, engine, text="", required=guided, bundles=bundles,
-                     human=False, trace_id=trace_id, budget=budget,
-                     active_combat=True)
-        if p.status != "PLAN":
-            raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
-        result.extend(p.orders)
+        groups=(guided,)
+        if engine._movement_enabled:
+            # Never send allied and hostile tactical context together.
+            sides=tuple(dict.fromkeys(engine._actors[i].side_id for i in guided))
+            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side) for side in sides)
+            if budget is None:
+                budget=ProposalBudget()
+        for group in groups:
+            proposal = ask_plan(agent, engine, text="", required=group, bundles=bundles,
+                         human=False, trace_id=trace_id, budget=budget,
+                         active_combat=True)
+            if proposal.status != "PLAN":
+                raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
+            result.extend(proposal.orders)
     for ident in required:
         if ident in guided:
             continue
