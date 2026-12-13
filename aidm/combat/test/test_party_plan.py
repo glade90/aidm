@@ -450,3 +450,46 @@ def test_s25_style_clarification_keeps_language_context_and_draft():
         assert ctx["clarification"]["earlier_player_text"] == [first_text]
         assert ctx["draft"] == [asdict(SHO)]
         assert len(events(a.engine, "SIDE_INITIATIVE")) == 1
+
+
+@pytest.mark.parametrize("utterance,orders", [
+    ("Alho and Sho-Rembo attack the nearest goblins with flail and handaxe.",
+     (replace(ALHO,target_id=None), replace(SHO,target_id=None))),
+    ("Alho attacks Goblin 1 with his flail. Sho-Rembo attacks Goblin 2 with her handaxe.",
+     (ALHO, SHO)),
+])
+def test_dm_route_advisory_evidence_reaches_actual_party_specialist(utterance, orders):
+    """Constructed schema-valid failing shape, NOT captured PR78 provider output."""
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    d=canonical_three_vs_three().encounter
+    force=d.opposing_forces[0]
+    foes=tuple(replace(a,display_name=f"Goblin {i}") for i,a in enumerate(force.side.members,1))
+    d=replace(d,opposing_forces=(replace(force,side=replace(force.side,members=foes)),))
+    dm=DMTransport([{"route":"ACTION","answer":None,
+                     "evidence":["actor:alho","scope","unrecognised-advisory-key"]}])
+    app,svc,t,source,policy,_=make([plan(*orders)],prototype=d,conversation=dm.agent())
+    with TestClient(app) as client:
+        v=start(client)
+        assert source.cursor==0
+        result=declare(client,v,utterance)
+        assert result["combat"]["current_round"]==2
+        assert len(dm.calls)==len(t.calls)==1
+        assert json.loads(t.calls[0]["input"])["request"]["original_player_text"]==utterance
+        assert "unrecognised-advisory-key" not in t.calls[0]["input"]
+        assert len(events(svc._sessions["s1"].engine,"SIDE_INITIATIVE"))==1
+        assert source.cursor==8
+
+
+def test_dm_route_evidence_cannot_authorise_illegal_specialist_order():
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    dm=DMTransport([{"route":"ACTION","answer":None,"evidence":["scope","private:foe"]}])
+    app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="not-owned"),SHO)],
+                                  conversation=dm.agent())
+    with TestClient(app) as client:
+        v=start(client)
+        active=svc._sessions["s1"]
+        before=state(active,source)
+        result=declare(client,v,"Alho uses a weapon he does not own.")
+        assert result["status"]=="NEEDS_PLAYER_INPUT"
+        assert state(active,source)==before and len(dm.calls)==len(t.calls)==1
+        assert not events(active.engine,"SIDE_INITIATIVE")
