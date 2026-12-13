@@ -6,6 +6,14 @@ PR84 adds an optional **sixth** battle to the existing protected runtime. The fi
 
 Complete the accepted DES-018.7.1 isolated and live migration/readback using [the existing runbook](MOVEMENT_OCCUPANCY_DES_018_7_1.md). The normal protected reader must have the existing approved narrow SELECT permissions, including exact character/level and appearance reads. No write permissions are required.
 
+Generate the complete proposed private review directly from the current file (from the candidate checkout on PEQUOD):
+
+```bat
+python -m aidm.movement_review_draft --review "<existing-private-review.json>" --output "<new-private-movement-review.json>" --source-id S25 --missile
+```
+
+The draft uses the exact manifest roster, a separate proposed bounded room, copies the existing party loadouts, proposes explicit 400/800/1200 mock coins and an optional shortbow loadout. It does not write the original, grant approval or assume that proposed HP/dates/loadout are source facts. BON verifies them against the migrated database and records actual receipt references before the new review is admitted.
+
 Use a **copy** of the current private owner/BON B1 review JSON, retaining all existing fields and the five original reviews. Add one optional `movement_review` object, below. This is a private trusted host input, not a player API. BON/owner must review the new scene and loadout before providing actual review receipts. Do not use the illustrative placeholder strings as approvals.
 
 - `source_id`: one existing READY source scenario whose exact approved monster rows have occupancy readback. Source roster, HP, mechanics guidance and monster equipment are reused, not recalculated or guessed.
