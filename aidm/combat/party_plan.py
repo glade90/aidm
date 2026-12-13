@@ -194,7 +194,7 @@ class PartyPlanAgent(Braider):
             result.error_code is None, hashlib.sha256((result.text or "").encode()).hexdigest())
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
-        return parse_proposal(result.text,movement_enabled=context.get("movement_mode")=="SYNTHETIC_FIXTURE")
+        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"))
 
 
 def options_for(engine, actor_id):
@@ -282,7 +282,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                                  for n, orders in history] if human else [],
             "draft": [order_dict(o,movement_enabled=movement) for o in draft] if human else []}
     if movement:
-        result["movement_mode"]="SYNTHETIC_FIXTURE"
+        result["movement_mode"]=("REVIEWED_DATABASE" if engine._reviewed_movement is not None else "SYNTHETIC_FIXTURE")
         result["graph_version"]=snapshot.graph_snapshot_version
         if not human:
             admitted=set(required)
