@@ -74,6 +74,16 @@ class BattleFixture:
             from aidm.combat.missile import MissileScene
             if not reviewed or not self.profile.missile_enabled or not isinstance(self.reviewed_missile_scene,MissileScene):
                 raise NotPlayable("Explicit reviewed missile loadout required")
+            from aidm.combat.missile import missile_intent
+            from aidm.combat.state import Origin
+            by_actor={a.encounter_actor_id:a for a in self.definition.members}
+            if (not self.reviewed_missile_scene.ammunition or self.reviewed_missile_scene.cover
+                    or not self.definition.battleground.computed_scene.open_space_no_cover
+                    or any(a not in by_actor or by_actor[a].origin is not Origin.CHARACTER
+                           or n<=0 for a,w,n in self.reviewed_missile_scene.ammunition)):
+                raise NotPlayable("Only reviewed ordinary character shots in open space supported")
+            for a,w,n in self.reviewed_missile_scene.ammunition:
+                missile_intent(self.rules_snapshot,by_actor[a],self.profile,w)
         if self.melee_plan is not None:
             if not isinstance(self.melee_plan, FixtureMeleePlan):
                 raise NotPlayable("Invalid trusted melee plan")
