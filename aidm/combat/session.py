@@ -222,6 +222,7 @@ class CombatSessionService:
         party_plan_agent=None,
         require_authoritative_rules: bool = False,
         movement_allowance_factory: Callable | None = None,
+        fixture_target_immobile: Callable | None = None,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -274,6 +275,9 @@ class CombatSessionService:
                 or prototype_encounter is None or not whole_party or battle_fixtures or require_authoritative_rules):
             raise ValueError("Movement is available only in an explicit synthetic prototype")
         self._movement_allowance_factory=movement_allowance_factory
+        if fixture_target_immobile is not None and (movement_allowance_factory is None or not callable(fixture_target_immobile)):
+            raise ValueError("Explicit synthetic target mobility required")
+        self._fixture_target_immobile=fixture_target_immobile
         self._source_factory = roll_source_factory
         self._policy = intent_policy if intent_policy is not None else ScriptedIntentPolicy()
         self._conversation_agent = (conversation_agent if conversation_agent is not None
@@ -406,6 +410,7 @@ class CombatSessionService:
             managed_rounds=self._whole_party,
             movement_allowances=(self._movement_allowance_factory(definition)
                                  if self._movement_allowance_factory else None),
+            fixture_target_immobile=self._fixture_target_immobile,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
