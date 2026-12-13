@@ -111,7 +111,7 @@ def test_chat_and_journal_pronouns_leave_cues_and_narration_unchanged():
         miss=next(x for x in attacks if x["text"].startswith("Alho misses"))
         assert miss["text"]=="Alho misses Orc 1 with her Flail"
         assert miss["cue"]=="MISS" and _COMBAT_CUE_EMOJI["MISS"]=="💨"
-        assert "💨 Alho attacks Orc 1; she misses." in b["message"]
+        assert "💨 Alho misses Orc 1 with her Flail." in b["message"]
         assert any(x["text"].startswith("Evro hits Orc 1") and "with his Longsword" in x["text"] for x in attacks)
         assert all("with her" not in x["text"] and "with his" not in x["text"]
                    for x in attacks if x["text"].startswith("Orc"))
@@ -124,7 +124,9 @@ def test_chat_and_journal_pronouns_leave_cues_and_narration_unchanged():
         decorated,_=service._public_events(engine,0)
         assert [dict(x,text="") for x in plain]==[dict(x,text="") for x in decorated]
         assert "Alho misses Orc 1" in [x["text"] for x in plain]
-        assert all("; she" not in x and "; he" not in x for call in policy.calls for x in call)
+        assert all("with her Flail" not in x and "with his Longsword" not in x for call in policy.calls for x in call)
+        assert all("using Short sword" not in x for call in policy.calls for x in call)
+        assert all("using Short sword" in x["text"] for x in attacks if x["text"].startswith("Orc"))
         before=(engine.snapshot(),engine.journal(),source.cursor,len(policy.calls))
         audit=log(client,view)["combat"]["new_log_entries"]
         assert next(x for x in audit if x["seq"]==miss["seq"])==miss
