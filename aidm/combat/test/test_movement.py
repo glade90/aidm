@@ -422,3 +422,37 @@ def test_maneuver_round_integration(maneuver,action):
     assert src.cursor==(3 if action=="ATTACK_MELEE" else 2)
     assert len([x for x in e.journal() if x.kind=="MELEE_RESOLVED"])==(1 if action=="ATTACK_MELEE" else 0)
     assert any(x.kind=="MOVEMENT_RESOLVED" and x.actor_id=="alho" for x in e.journal())
+
+
+def test_approach_preview_is_read_only_and_respects_contact_and_allowance():
+    g=scene((node("a",0),node("b",25),node("c",0,20)))
+    old=g.snapshot()
+    for feet,destination in ((20,(20,0,0)),(40,(20,0,0)),(10,(10,0,0)),(0,(0,0,0))):
+        r=g.preview_approach("a","b",(grant("a",feet),),expected_version=1,round_index=1)
+        assert r.destination==pytest.approx(destination)
+        assert r.actual_feet<=feet
+        assert g.snapshot() is old
+    with pytest.raises(SpatialError):
+        g.preview_approach("a","b",(grant("a"),),expected_version=2,round_index=1)
+    with pytest.raises(SpatialError):
+        g.preview_approach("a","unknown",(grant("a"),),expected_version=1,round_index=1)
+
+def test_approach_preview_intervening_creature_and_diagonal_budget():
+    g=scene((node("a",0),node("b",25),node("c",10)))
+    r=g.preview_approach("a","b",(grant("a"),),expected_version=1,round_index=1)
+    assert r.destination==pytest.approx((5,0,0))
+    assert r.stopped_at_contact
+    g=scene((node("a",0),node("b",25,25)))
+    r=g.preview_approach("a","b",(grant("a",20),),expected_version=1,round_index=1)
+    assert r.actual_feet<=20 and r.actual_feet==pytest.approx(20)
+    assert g.snapshot().graph_snapshot_version==1
+
+def test_tied_public_movement_receipts_use_actual_positions():
+    e,_=movement_engine((4,4,20,1),tied=True)
+    e.next_decision()
+    actual=[x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED"]
+    assert len(actual)==2
+    for x in actual:
+        assert x.details["destination"]==(at(e.spatial_provider,x.actor_id).x_ft,at(e.spatial_provider,x.actor_id).y_ft,at(e.spatial_provider,x.actor_id).z_ft)
+        assert " -> " in x.public_message
+        assert x.details["actual_feet"]<20
