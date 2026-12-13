@@ -802,7 +802,7 @@ class CombatSessionService:
                 if callable(getattr(self._policy, "propose_scoped", None)):
                     # Only trusted public Engine projection enters the specialist;
                     # request payload cannot amend HP, targets or legal moves.
-                    safe_events, _ = self._public_events(engine, 0)
+                    safe_events, _ = self._public_events(engine, 0, deterministic_display=False)
                     action, target = self._policy.propose_scoped(
                         player_text=player_text, actor_id=pending.actor_id,
                         allowed_targets=pending.allowed_targets,
@@ -925,7 +925,7 @@ class CombatSessionService:
         return
 
     @staticmethod
-    def _public_events(engine: CombatEngine, after: int) -> tuple[list[dict[str, Any]], int]:
+    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True) -> tuple[list[dict[str, Any]], int]:
         """Project internal journal only through a strict event/field allowlist.
 
         No monster AC/HP, hidden identity, intent prompts, source secrets,
@@ -1008,10 +1008,13 @@ class CombatSessionService:
                 cue = "ROUND"
             elif e.kind == "ACTION_HELD":
                 cue = "HOLD"
-            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST") and text is not None:
-                # Only the engine's visibility-checked public outcome; never
-                # expose morale score, raw dice, private trigger/HP or source.
-                cue = "MORALE"
+            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT") and text is not None:
+                # Preserve the pre-existing cues (only check/steadfast have
+                # MORALE); only use engine-authored public outcome text.
+                if e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST"):
+                    cue = "MORALE"
+                if deterministic_display:
+                    text = e.details.get("morale_display_text", text)
             elif e.kind == "ENCOUNTER_TERMINAL":
                 cue = (
                     "VICTORY" if e.details.get("outcome") == "PARTY_VICTORY"
@@ -1036,6 +1039,11 @@ class CombatSessionService:
                     text = f"{player_ids.get(e.actor_id, e.actor_id)} awaits a decision"
             elif e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and text is not None:
                 d = e.details
+                # This text is exclusively for the deterministic event list
+                # and public journal. LLM inputs retain the original message.
+                display = d.get("attack_display_context")
+                if deterministic_display and isinstance(display, Mapping):
+                    text = display["text"]
                 raw_attack, raw_damage = d.get("hit_roll"), d.get("damage_roll")
                 # Own party casualties are player-observable, including when
                 # enemy initiative incapacitates the retainer before his turn.
@@ -1214,6 +1222,16 @@ class CombatSessionService:
                 summary = "Combat paused for condition or timekeeping investigation. Committed combat results remain in the log."
             else:
                 summary = "That action needs a rules ruling; I cannot resolve it as written."
+            # A later rules/clock blocker does not invalidate an already
+            # committed visible morale outcome. Keep the ruling message and
+            # report those outcomes exactly once using the same cursor and
+            # cue map as the ordinary deterministic event list.
+            committed_morale = [e for e in public_log if e["kind"] in (
+                "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT")]
+            if committed_morale and not read_only:
+                summary += "\n\n" + "\n".join(
+                    f"{_COMBAT_CUE_EMOJI.get(e.get('cue'), '')} {e['text'].rstrip('.') }.".strip()
+                    for e in committed_morale)
         elif status is ResultStatus.BLOCKED:
             summary = message or "That action is blocked."
         elif read_only:
@@ -1236,6 +1254,7 @@ class CombatSessionService:
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
+                    "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
                 )
             ]
             if notable:
@@ -1261,7 +1280,7 @@ class CombatSessionService:
             if getattr(self._policy, "narrate_on_round_complete", False):
                 # SPECIALIST path: one narrative after a mechanically complete
                 # round, never one call per human attack or read-only VIEW_LOG.
-                all_public, _ = self._public_events(engine, 0)
+                all_public, _ = self._public_events(engine, 0, deterministic_display=False)
                 boundaries = [e for e in all_public if e["seq"] > active.last_narrated_seq
                               and e["kind"] in ("ROUND_COMPLETED", "ENCOUNTER_TERMINAL")]
                 if boundaries:
@@ -1283,7 +1302,8 @@ class CombatSessionService:
                     narratable = ()
             else:
                 # Existing DES-025.2 policy retains old per-action behaviour.
-                narratable = tuple(e["text"] for e in public_log[-3:])
+                narration_log, _ = self._public_events(engine, cursor, deterministic_display=False)
+                narratable = tuple(e["text"] for e in narration_log[-3:])
             if narratable:
                 try:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)

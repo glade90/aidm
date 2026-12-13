@@ -694,6 +694,13 @@ def test_morale_score_two_will_not_fight_before_initiative_and_twelve_never_chec
     act(e2,"ATTACK_MELEE","orc-02")
     assert len(events(e2,"MORALE_AUTO_STEADFAST"))==1
     assert not events(e2,"MORALE_CHECK") and s2.cursor==6
+    from aidm.combat.session import CombatSessionService
+    full,_=CombatSessionService._public_events(e2,0)
+    auto=[x for x in full if x["kind"]=="MORALE_AUTO_STEADFAST"]
+    assert len(auto)==1 and auto[0]["cue"]=="MORALE" and "stands firm (no roll)" in auto[0]["text"]
+    initial,_=CombatSessionService._public_events(e,0)
+    no_fight=[x for x in initial if x["kind"]=="MORALE_NO_FIGHT"]
+    assert len(no_fight)==1 and "refuses to fight" in no_fight[0]["text"] and "cue" not in no_fight[0]
 
 
 def test_verified_asleep_condition_ledger_triggers_half_group_with_no_fake_death():
@@ -848,6 +855,16 @@ def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces,
         assert entry["cue"] == "MORALE"
         assert ("passed" if passed else "failed") in entry["text"]
         assert set(entry) == {"seq", "round", "phase", "kind", "text", "cue"}
+        assert ("stands firm" if passed else "morale breaks") in entry["text"]
+        assert "withdraw" not in entry["text"]
+        withdrawals=[x for x in full if x["kind"]=="ESCAPED"]
+        assert len(withdrawals)==(0 if passed else 1)
+        if withdrawals:
+            assert withdrawals[0]["seq"]>entry["seq"]
+            assert "withdrawal resolved" in withdrawals[0]["text"]
+            assert "cue" not in withdrawals[0]  # existing cue semantics
+        original,_=CombatSessionService._public_events(e,0,deterministic_display=False)
+        assert next(x for x in original if x["kind"]=="MORALE_CHECK")["text"]==authoritative[0].public_message
     if hidden:
         assert not any(x["kind"] == "ESCAPED" for x in full)
     assert same_end == end

@@ -7,6 +7,8 @@ All other phases are logged truthfully disabled or blocked, never faked.
 """
 from __future__ import annotations
 
+from aidm.character_identity import pronouns
+
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
@@ -818,6 +820,42 @@ class CombatEngine:
                 "face": roll.face, "source": roll.source.value,
                 "queue_position": roll.queue_position, "correlation_id": roll.correlation_id}
 
+    def _attack_display_context(self, actor: Combatant, target: Combatant,
+                                hit: bool, damage: int, *, weapon_ref: str,
+                                missile: bool = False) -> dict | None:
+        """Freeze actual executed weapon and observable identity at resolution.
+
+        Use the selected, rule-validated reference, never a later loadout or
+        an inferred natural attack. Labels come from the authored equipment
+        snapshot; the existing reference provider validates the exact ID.
+        Original public_message remains the existing model input.
+        """
+        if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
+            return None
+        forms = pronouns(actor.sex) if actor.side_id == self._party and actor.sex_source_ref else None
+        subject, possessive = forms if forms is not None else (None, None)
+        labels = [item.label for item in actor.equipped_items if item.item_ref == weapon_ref]
+        label = labels[0] if len(labels) == 1 else None
+        text = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name}"
+        # Keep existing hit/miss vocabulary; place the weapon after the
+        # damage result in melee, and before it for existing missile text.
+        instrument = (f" with {possessive} {label}" if possessive and label
+                      else f" using {label}" if label else "")
+        if missile:
+            text += instrument
+        if hit:
+            text += f" for {damage} damage"
+        if not missile:
+            text += instrument
+        if not label and subject:
+            text = f"{actor.display_name} attacks {target.display_name}; {subject} {'hits' if hit else 'misses'}"
+            if hit:
+                text += f" for {damage} damage"
+        return {"subject_pronoun": subject, "possessive_pronoun": possessive,
+                "actor_label": actor.display_name, "target_label": target.display_name,
+                "source_ref": actor.sex_source_ref if forms else None,
+                "weapon_ref": weapon_ref, "weapon_label": label, "text": text}
+
     def _check_outcome(self) -> None:
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
         party_alive = any(self._hp[a.encounter_actor_id] > 0
@@ -1091,6 +1129,7 @@ class CombatEngine:
                           or self._actors[actor_id].publicly_visible
                           for actor_id in subject.actor_ids)
             msg = None
+            display = None
             if visible and event.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST",
                                            "ESCAPED", "MORALE_NO_FIGHT"):
                 names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
@@ -1098,10 +1137,17 @@ class CombatEngine:
                     verdict = ("passed — stands firm" if event.details["passed"]
                                else "failed — withdraws")
                     msg = f"Morale check: {names} — {verdict}"
+                    # Decision and actual conduct are separate committed
+                    # events. Do not describe withdrawal at the check itself.
+                    display = f"Morale check: {names} — {'passed; stands firm' if event.details['passed'] else 'failed; morale breaks'}"
                 elif event.kind == "MORALE_AUTO_STEADFAST":
                     msg = f"Morale: {names} — stands firm (no roll)"
+                    display = msg
                 else:
                     msg = f"{names} withdraws from combat (mocked escape; no pursuit)"
+                    display = (f"Morale: {names} — refuses to fight; withdraws from combat (mocked escape; no pursuit)"
+                               if event.kind == "MORALE_NO_FIGHT"
+                               else f"{names} — withdrawal resolved (mocked escape; no pursuit)")
             self._append(Phase.MORALE, event.kind,
                          self._actors[subject.actor_ids[0]].side_id,
                          subject.actor_ids[0] if len(subject.actor_ids) == 1 else None,
@@ -1109,7 +1155,8 @@ class CombatEngine:
                           "source_event_id": event.source_event_id,
                           "subject_id": subject.subject_id,
                           "trigger_id": event.trigger_id,
-                          **event.details},
+                          **event.details,
+                          **({"morale_display_text": display} if display is not None else {})},
                          msg)
 
     def _observe_morale(self, source_event_id: str) -> None:
@@ -1441,6 +1488,10 @@ class CombatEngine:
                 msg = None
             if target.side_id != self._party and not target.publicly_visible:
                 msg = None
+            if msg is not None:
+                display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon_ref)
+                if display is not None:
+                    details["attack_display_context"] = display
             if self._simultaneous:
                 # Raw dice and rules arithmetic are complete; HP is held for
                 # the simultaneous batch. Never tell the caller a final HP
@@ -1545,6 +1596,10 @@ class CombatEngine:
             msg += f" for {damage} damage"
         if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
             msg = None
+        if msg is not None:
+            display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id, missile=True)
+            if display is not None:
+                details["attack_display_context"] = display
         if self._simultaneous:
             self._simultaneous_effects.append({"kind": "ATTACK_MISSILE", "command_id": command.command_id,
                 "actor_id": command.actor_id, "target_id": command.target_id, "damage": damage,

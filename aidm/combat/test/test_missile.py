@@ -152,6 +152,15 @@ def test_round_two_switch_to_handaxe_no_delay():
     assert e._active_phase.value=="MELEE" and e.declared_action(d.actor_id)=="ATTACK_MELEE"
     e.submit(cmd(e,d,"orc-01"))
     assert journal(e,"MELEE_RESOLVED")[-1].details["weapon_id"]=="handaxe"
+    first_attack=journal(e,"MISSILE_RESOLVED")[0].details["attack_display_context"]
+    later_attack=journal(e,"MELEE_RESOLVED")[-1].details["attack_display_context"]
+    assert first_attack["weapon_ref"]=="shortbow" and later_attack["weapon_ref"]=="handaxe"
+    assert first_attack["weapon_label"]!=later_attack["weapon_label"]
+    assert first_attack["weapon_label"] in first_attack["text"]
+    assert later_attack["weapon_label"] in later_attack["text"]
+    # Historical display is read from the committed event, not current loadout.
+    full,_=CombatSessionService._public_events(e,0)
+    assert next(x for x in full if x["kind"]=="MISSILE_RESOLVED")["text"].startswith(first_attack["text"])
     assert e.ammunition_snapshot()[("sho-rembo","shortbow")]==3
     assert len(journal(e,"SIDE_INITIATIVE"))==2
 
