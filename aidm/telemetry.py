@@ -167,7 +167,9 @@ class TraceConfig:
     """Host-only opt-in to one correlation under an owner-private local directory.
 
     Only explicitly permitted field names and enumerated string values survive.
-    No raw prompt, free text, hidden state, credentials or arbitrary keys.
+    No raw prompt, free text, hidden state, credentials or arbitrary keys in
+    the default projection. Separately opted-in provider_payload events alone
+    may carry secret-screened diagnostic data; never ordinary logs.
     The operator is responsible for restrictive Windows ACLs on the trace root.
     """
     correlation_id: str
