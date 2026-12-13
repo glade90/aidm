@@ -203,7 +203,7 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
     """
     from aidm.battle_registry import BattleFixture, prepare_dice
     from aidm.catalogue import MonsterCatalogue
-    from aidm.combat.pequod_rules import load_combat_rules_snapshot
+    from aidm.combat.pequod_rules import load_combat_rules_snapshot, _actor_class
     from aidm.computed_geometry import REVIEWED_PROVENANCE
     from aidm.reviewed_movement import ReviewedActorMovement, ReviewedMovementSnapshot
     from aidm.combat.rules_reference import RuleProfile
@@ -223,6 +223,7 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
     # lookup and no invented movement rate. Occupancy approval itself belongs
     # to the separately reviewed persisted input adapter.
     catalogue=MonsterCatalogue(reader)
+    party_facts={}
     for row in actors:
         actor=members[row.footprint.actor_id]
         if actor.origin is not row.origin or actor.source_ref!=row.roster_source_ref:
@@ -242,15 +243,40 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                     or actor.save_profile_ref!=source.save_as):
                 _fail("Monster data changed or differs from exact approved source")
         elif row.origin is Origin.CHARACTER:
-            from aidm.catalogue import read_character_identity
-            identity=read_character_identity(reader,actor.display_name)
-            if (identity is None or actor.source_ref!=identity.source_ref
-                    or actor.sex_source_ref!=identity.source_ref or actor.sex!=identity.sex):
-                _fail("Exact reviewed character identity and party state required")
+            from aidm.catalogue import read_character_combat_facts
+            parts=actor.source_ref.split(":")
+            if len(parts)!=3 or parts[:2]!=["characters.Character",actor.display_name]:
+                _fail("Exact versioned character identity required")
+            key=_actor_class(actor,class_level_record_date)
+            facts=read_character_combat_facts(reader,actor.display_name,
+                character_record_date=parts[2],level=key.level,
+                level_record_date=row.character_level_record_date,
+                class_level_record_date=class_level_record_date)
+            identity=facts.identity
+            source_abilities=dict(facts.abilities)
+            if (actor.source_ref!=identity.source_ref
+                    or actor.sex_source_ref!=identity.source_ref or actor.sex!=identity.sex
+                    or actor.hp_max!=facts.max_hp or key.character_class!=facts.class_code
+                    or {a.name:a.source_value for a in actor.ability_scores}!=source_abilities
+                    or actor.armor_class_source is not None
+                    or any(o.field_name not in source_abilities
+                           or o.source_value!=source_abilities[o.field_name]
+                           or not 3<=o.scenario_value<=18 for o in actor.scenario_overrides)):
+                _fail("Reviewed character state differs from exact active source")
+            if not actor.equipped_items or any(i.verification!="REVIEWED_TEST_LOADOUT"
+                                              or i.source_ref!=party_review_ref
+                                              for i in actor.equipped_items):
+                _fail("Explicit reviewed party loadout required")
+            party_facts[actor.encounter_actor_id]=facts
     rules=load_combat_rules_snapshot(reader,record_date=record_date,
         class_level_record_date=class_level_record_date,chart_record_date=chart_record_date,
         profile_code="AIDM_BASIC_APPROVED",profile_revision="v1.1",actors=definition.members)
     movement=ReviewedMovementSnapshot(rules.profile,scene_review_ref,party_review_ref,actors)
+    qualifying=rules.profile.require("RI-004","v1.0").selected_value["intervening_classes"]
+    for row in actors:
+        facts=party_facts.get(row.footprint.actor_id)
+        if facts is not None and row.footprint.short_exception!=(facts.race.upper() in qualifying):
+            _fail("Reviewed short stature exception disagrees with source race/rule")
     movement.validate(definition,profile,rules)
     dice=prepare_dice(definition,profile,require_all_ac=True,
                       hit_chart=rules.hit_chart,rules_snapshot=rules)
