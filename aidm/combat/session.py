@@ -1270,7 +1270,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED",
+                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
