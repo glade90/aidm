@@ -388,11 +388,25 @@ class ComputedSpatialProvider(MockSpatialProvider):
                      and snapshot.provenance==self._snapshot.provenance
                      and scene.contact_melee==self._scene.contact_melee,
                      "Computed fixture refresh requires same rule context")
+            if snapshot.provenance==REVIEWED_PROVENANCE:
+                _require((scene.actors,scene.lower,scene.upper,scene.optics,scene.open_space_no_cover,
+                          snapshot.objects)==(self._scene.actors,self._scene.lower,self._scene.upper,
+                          self._scene.optics,self._scene.open_space_no_cover,self._snapshot.objects),
+                         "Reviewed occupied facts and scene review are immutable during combat")
             # Build and validate before any mutation, under the same lock.
             candidate = self._build(snapshot,scene)
             self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
             return snapshot
+
+    def _check_reviewed_grants(self, allowances):
+        if self._snapshot.provenance==REVIEWED_PROVENANCE:
+            from aidm.movement import MovementAllowance
+            _require(isinstance(allowances,tuple) and bool(allowances)
+                     and all(isinstance(a,MovementAllowance) and a.state_version is not None
+                             for a in allowances)
+                     and len({a.state_version for a in allowances})==1,
+                     "Reviewed movement requires one Combat state-version authority")
 
     def preview_move(self, intent, allowances, *, expected_version, round_index):
         """Read-only validation; no geometry/state writes."""
@@ -400,6 +414,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         with self._lock:
             self._check_version(expected_version)
             _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
             return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
 
     def move_batch(self, intents, allowances, *, expected_version, round_index):
@@ -408,6 +423,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         with self._lock:
             self._check_version(expected_version)
             _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
             snapshot, receipts = resolve_moves(self._snapshot,self._scene,intents,allowances,round_index)
             if snapshot is not self._snapshot:
                 scene = replace(self._scene,cover=(),reach=())
