@@ -286,6 +286,8 @@ class CombatSessionService:
             raise ValueError("Trusted DM semantic interpreter required")
         if type(whole_party) is not bool:
             raise ValueError("Invalid whole-party mode")
+        if any(f.movement_snapshot is not None for f in battle_fixtures) and not whole_party:
+            raise ValueError("Reviewed movement requires the existing whole-party specialist")
         self._whole_party = whole_party
         self._party_agent = party_plan_agent if party_plan_agent is not None else (
             PartyPlanAgent.from_specialist(self._policy) if whole_party else None)
