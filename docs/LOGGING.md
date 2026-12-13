@@ -247,3 +247,40 @@ probes before any paid calls; complete a reviewed battle round with trace,
 then verify ordinary receipts continue after the trace is consumed, and
 VIEW_LOG adds no provider receipt. Capture the exact source and safe evidence;
 no raw prompt or private response dump is needed.
+
+
+### DES-035.4 explicit full-payload one-shot trace
+
+Metadata-only remains the default. The separately opted-in
+AIDM_TRACE_FULL_PAYLOAD=1 requires development mode, AIDM_DEBUG=true,
+AIDM_LIVE_LLM=1 and AIDM_TRACE_NEXT_TURN=1. This mode can contain private
+player text, rules context and model prose; do not use production, shared or
+synced folders. Existing ordinary logs remain metadata-only. Full trace uses
+the existing restricted workflow writer, under the user's local state
+directory, not the checkout. On Windows create/verify the owner-private
+directory and inherited ACLs with icacls before starting; on POSIX the
+writer checks private directory permissions and creates exclusive 0600 files.
+The operator must ensure the entire path is local, non-synced and protected.
+
+New private-only rows:
+- llm.debug.request: exact UTF-8 request body, rendered instructions and input text.
+- llm.debug.response: exact successful HTTP response body where available and decoded response.
+- llm.debug.extracted: exact extracted model text, diagnostic JSON-decode status and proposal.
+- llm.debug.parse_failure: stage and exception type, bounded successful HTTP
+  response body on wire decode failure if UTF-8; never HTTP error body.
+- Existing llm.domain_validation rows: allowlisted DM/ROUND_PLAN reason, request/attempt
+  correlation; actual validator remains authoritative, diagnostic JSON decode
+  is not domain validation (the exact text preserves duplicate keys).
+
+No headers, environment, request object, credential arguments or exception
+messages are captured. If a known configured key or recognizable credential
+pattern appears in content, omit that payload with SECRET_OMITTED rather than
+claim a complete replay. This screening is not a guarantee against arbitrary
+secrets entered as player text: do not enter credentials or unrelated private
+data. Oversize payloads are omitted with SIZE_LIMIT; invalid non-UTF-8 body
+not captured; injected transports may not provide wire body. Diagnostic
+failure remains best-effort and never causes provider/engine re-execution.
+No provider store change. Keep trace only for the diagnostic, remove both
+trace switches after the authorized turn, delete private traces after replay.
+Do not paste raw traces in Airtable or PRs; share only minimal redacted
+response and context needed for reproducing the validator.

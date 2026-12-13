@@ -130,6 +130,15 @@ def create_chat_app(
                 if configured.trace_next_turn:
                     directory = getattr(logger, 'directory', None)
                     options['trace_directory'] = (Path(directory) if directory else Path('.')) / 'logs' / 'provider-traces'
+                if configured.trace_full_payload:
+                    # Full payloads can include private encounter data. Never
+                    # put them under a synced checkout or public web directory.
+                    from os import environ
+                    local_root = environ.get("LOCALAPPDATA")
+                    private_root = (Path(local_root) / "AIDM" if local_root else
+                                    Path.home() / ".local" / "state" / "aidm")
+                    options["trace_directory"] = private_root / "diagnostics" / "provider-traces"
+                    options["trace_full_payload"] = True
                 existing_policy = OpenAIResponsesPolicy(api_key=secret, model=model, **options)
                 if fixture_modifier_policy is None and any(f.melee_plan is not None for f in battle_fixtures):
                     fixture_modifier_policy = ModelModifierAgent.from_live_policy(

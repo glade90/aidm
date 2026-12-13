@@ -58,6 +58,19 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError,"AIDM_TRACE_NEXT_TURN"):
             self.load({"AIDM_TRACE_NEXT_TURN":"invalid"})
 
+    def test_full_trace_requires_explicit_development_debug_and_one_shot(self):
+        self.assertFalse(self.load().trace_full_payload)
+        enabled={"AIDM_MODE":"development","AIDM_DEBUG":"true","AIDM_LIVE_LLM":"1",
+                 "AIDM_TRACE_NEXT_TURN":"1","AIDM_TRACE_FULL_PAYLOAD":"1"}
+        self.assertTrue(self.load(enabled).trace_full_payload)
+        for key,value in (("AIDM_MODE","production"),("AIDM_MODE","test"),
+                          ("AIDM_DEBUG","0"),("AIDM_TRACE_NEXT_TURN","0"),
+                          ("AIDM_LIVE_LLM","0"),("AIDM_TRACE_FULL_PAYLOAD","bad")):
+            with self.subTest(key=key,value=value):
+                with self.assertRaisesRegex(ConfigError,"AIDM_TRACE_FULL_PAYLOAD"):
+                    self.load({**enabled,key:value})
+        self.assertFalse(self.load({**enabled,"AIDM_TRACE_FULL_PAYLOAD":"0"}).trace_full_payload)
+
     def test_test_ci_and_production_ignore_dotenv(self):
         self.dotenv.write_text("AIDM_DEBUG=not-a-boolean\nDEMO_SECRET=not-the-real-secret\n")
         for mode in ("test", "ci", "production"):

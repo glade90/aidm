@@ -162,6 +162,9 @@ class CombatEngine:
 
     def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
         try:
+            if self.definition.battleground.computed_scene is not None:
+                fact = self.spatial_provider.get_facts(actor_id, target_id)
+                return fact.melee_eligible is True and fact.has_line_of_sight is True
             return self.spatial_provider.get_relation(actor_id, target_id).melee_eligible
         except SpatialError:
             return False
@@ -201,6 +204,9 @@ class CombatEngine:
             if actor.encounter_actor_id not in dice.damage or not isinstance(dice.damage[actor.encounter_actor_id], Die):
                 raise CombatError("Every actor needs an explicit selected damage die")
         self.definition = definition
+        if (definition.battleground.computed_scene is not None and
+                definition.battleground.computed_scene.profile_ref != profile.profile_id):
+            raise CombatError("Computed geometry profile mismatch")
         self.spatial_provider = definition.battleground.spatial_provider()
         self.surprise = surprise
         self.roller = roller

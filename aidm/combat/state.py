@@ -18,6 +18,7 @@ from typing import Any, Sequence
 
 from aidm.character_identity import CharacterSex
 from aidm.geometry import MockSpatialProvider, SpatialEdge, SpatialNode, SpatialSnapshot
+from aidm.computed_geometry import ComputedScene, ComputedSpatialProvider
 
 
 class FixtureErrorCode(str, Enum):
@@ -335,6 +336,7 @@ class BattlegroundDefinition:
     zone_relations: tuple[ZoneRelation, ...] = ()
     melee_relations: tuple[MeleeEligibility, ...] = ()
     spatial_snapshot: SpatialSnapshot | None = None
+    computed_scene: ComputedScene | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.area, AreaRef) and isinstance(self.initial_placements, tuple), "Invalid battleground")
@@ -350,6 +352,9 @@ class BattlegroundDefinition:
                      == set(ids), "Spatial actors must match fixture placements")
             _require(all(n.area_id == self.area.area_id for n in self.spatial_snapshot.nodes),
                      "Spatial nodes must belong to fixture area")
+        if self.computed_scene is not None:
+            _require(self.spatial_snapshot is not None, "Computed scene needs explicit spatial snapshot")
+            ComputedSpatialProvider(self.spatial_snapshot, self.computed_scene)
 
     def spatial_provider(self) -> MockSpatialProvider:
         """Create the isolated fixture graph, never a production geometry estimate.
@@ -360,6 +365,8 @@ class BattlegroundDefinition:
         unspecified distances/LOS are explicit synthetic test conventions, not
         facts from the adventure map. Unapproved melee pairs are false.
         """
+        if self.computed_scene is not None:
+            return ComputedSpatialProvider(self.spatial_snapshot, self.computed_scene)
         if self.spatial_snapshot is not None:
             return MockSpatialProvider(self.spatial_snapshot)
         placements = self.initial_placements

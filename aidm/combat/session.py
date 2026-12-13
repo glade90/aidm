@@ -649,7 +649,9 @@ class CombatSessionService:
             version = engine.spatial_provider.snapshot().graph_snapshot_version
             ranked = []
             for ident in eligible:
-                relation = engine.spatial_provider.get_relation(actor_id, ident, expected_version=version)
+                read = (engine.spatial_provider.get_facts if engine.definition.battleground.computed_scene is not None
+                        else engine.spatial_provider.get_relation)
+                relation = read(actor_id, ident, expected_version=version)
                 if relation.has_line_of_sight:
                     ranked.append((relation.distance_ft, ident))
             if engine.spatial_provider.snapshot().graph_snapshot_version != version:
