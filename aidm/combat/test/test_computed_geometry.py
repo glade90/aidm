@@ -78,8 +78,8 @@ def obstacle(y=0, opacity=True, footprint=True, complete=True, *, hidden=False):
         footprint=ObjectFootprint(2,2,2) if footprint else None,
         solid=True,hidden_traits=("private-trait",))
     return make((node("a",0),node("b",10),node("o",5,y,kind="object")),
-                objects=(obj,),optics=(ObjectOptics("o",SOURCE,opacity),),
-                complete=complete)
+                objects=(obj,),actors=(actor("a"),actor("b")),
+                optics=(ObjectOptics("o",SOURCE,opacity),), complete=complete)
 
 
 @pytest.mark.parametrize("y,opaque,footprint,complete,expected",[
