@@ -24,7 +24,7 @@ from .dice import (Die, DiceRoller, RawDieResult, FixedRollsExhausted,
 from .conditions import ConditionStateService
 from .modifiers import ModifierContext, ModifierDecision, ModifierError, validate_modifier_decision
 from .modifier_lifecycle import ModifierLedger, ModifierPlan
-from .condition_runtime import CombatConditionRuntime
+from .condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
 )
@@ -172,6 +172,7 @@ class CombatEngine:
                  condition_state: ConditionStateService | None = None,
                  modifier_required: bool = False,
                  condition_runtime: CombatConditionRuntime | None = None,
+                 clock_runtime: CombatClockRuntime | None = None,
                  round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None,
                  missile_scene: MissileScene | None = None,
                  managed_rounds: bool = False) -> None:
@@ -278,6 +279,11 @@ class CombatEngine:
                 raise CombatError("Invalid condition runtime composition")
             condition_state = condition_runtime.conditions
         self.condition_runtime = condition_runtime
+        if clock_runtime is not None and (condition_runtime is not None or
+                not isinstance(clock_runtime, CombatClockRuntime) or
+                clock_runtime.encounter_id != definition.encounter_id):
+            raise CombatError("Invalid or duplicate clock composition")
+        self.clock_runtime = condition_runtime if condition_runtime is not None else clock_runtime
         self._condition_state = condition_state
         # The specialist Combat Agent supplies a typed proposal BEFORE submit;
         # this deterministic engine never calls an LLM or parses narratives.
@@ -815,7 +821,7 @@ class CombatEngine:
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
-            if self.condition_runtime is not None and self._round_started:
+            if self.clock_runtime is not None and self._round_started:
                 # HR-004: count the genuinely started terminal round for time
                 # only. Do not invent completed phases or outstanding actions.
                 self._append(Phase.DM_END, "TERMINAL_ROUND_ACCOUNTED", None, None,
@@ -861,10 +867,10 @@ class CombatEngine:
             self._condition_failure(event)
 
     def _after_clock_event(self, event: CombatEvent) -> None:
-        if self.condition_runtime is None:
+        if self.clock_runtime is None:
             return
         try:
-            receipt, expiry = self.condition_runtime.after_clock_event(event)
+            receipt, expiry = self.clock_runtime.after_clock_event(event)
             if receipt is not None:
                 self._append(Phase.DM_END, "GAMECLOCK_ADVANCED", None, None,
                              {"receipt": asdict(receipt), "player_visible": False})

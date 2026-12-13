@@ -238,7 +238,8 @@ class ConditionStateService:
     """
 
     def __init__(self, actors: EncounterActorIndex, authority: ConditionEventAuthority,
-                 *, clock_id: str, definitions: tuple[ConditionDefinition, ...] = DEFAULT_CONDITIONS):
+                 *, clock_id: str, definitions: tuple[ConditionDefinition, ...] = DEFAULT_CONDITIONS,
+                 initial_game_seconds: int = 0):
         if not isinstance(actors, EncounterActorIndex):
             raise ConditionError(ConditionErrorCode.INVALID, "Actor registry required")
         if not isinstance(authority, ConditionEventAuthority):
@@ -261,7 +262,9 @@ class ConditionStateService:
         self._fingerprints: dict[str, object] = {}
         self._source_events: set[str] = set()
         self._clock_receipts: dict[str, tuple[tuple[object, ...], tuple[ExpiryReceipt, ...]]] = {}
-        self._latest_seconds = 0
+        if type(initial_game_seconds) is not int or initial_game_seconds < 0:
+            raise ConditionError(ConditionErrorCode.INVALID, "Invalid initial clock time")
+        self._latest_seconds = initial_game_seconds
         self._latest_clock_version = 0
 
     def get_active(self, actor_id: str) -> ActorConditionSnapshot:

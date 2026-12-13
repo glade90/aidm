@@ -320,7 +320,8 @@ def _inspect(candidate: B1Candidate, scenarios: MonsterTestScenarios,
             candidate.fixture_id, definition, dice, review.profile, candidate.source_id,
             candidate.scenario_code, review.revision,
             (review.source_review_ref, review.owner_scene_ref, review.mechanics_ref),
-            hit_chart=hit_chart, melee_plan=plan, rules_snapshot=snapshot, scenario_name=scenario.name)
+            hit_chart=hit_chart, melee_plan=plan, rules_snapshot=snapshot, scenario_name=scenario.name,
+            initial_game_seconds={"S12":4500,"S15":7200,"S16":9000,"S20":10800,"S25":12600}[candidate.source_id])
     except (CatalogueError, ValueError):
         return B1Readiness(candidate.source_id, candidate.fixture_id,
                            ("SOURCE_RULE_OR_BOOTSTRAP_UNSUPPORTED",))

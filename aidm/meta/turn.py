@@ -145,6 +145,20 @@ class PartyMemberView(BaseModel):
     conditions: list[str] = Field(default_factory=list)
 
 
+class CombatClockView(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    elapsed_game_seconds: int = Field(ge=0)
+    encounter_initial_game_seconds: int = Field(ge=0)
+    completed_combat_rounds: int = Field(ge=0)
+    clock_version: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.elapsed_game_seconds < self.encounter_initial_game_seconds:
+            raise ValueError("Invalid clock projection")
+        return self
+
+
 class PlayerCombatView(BaseModel):
     """Deliberately narrow public allowlist. No opponent exact HP/AC/secrets."""
 
@@ -156,6 +170,7 @@ class PlayerCombatView(BaseModel):
     intent_mode: Literal["OFFLINE_SCRIPTED", "LIVE_LLM", "INJECTED_POLICY"] = "OFFLINE_SCRIPTED"
     state_version: int = Field(ge=0)
     current_round: int = Field(ge=1)
+    clock: CombatClockView | None = None
     phase_label: str = Field(max_length=80)
     terminal: bool
     outcome: str | None

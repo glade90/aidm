@@ -57,7 +57,8 @@ def missile_test_battle(*, extended=False):
     definition = replace(base, encounter_id=ident, party=party, battleground=ground)
     ammo = (("sho-rembo","shortbow",4),) + ((("ralt","dagger",2),) if extended else ())
     scene = MissileScene(ammo, tuple(cover))
-    return BattleFixture(ident, definition, prepare_dice(definition, PROFILE), PROFILE), scene
+    return BattleFixture(ident, definition, prepare_dice(definition, PROFILE), PROFILE,
+                         initial_game_seconds=9000 if extended else 7200), scene
 
 
 def test_intentions(definition, profile, round_index, *, switch=False):

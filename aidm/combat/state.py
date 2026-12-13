@@ -485,9 +485,12 @@ class FixtureDefinition:
     schema_version: str = "0.1"
     rules_verified: bool = False
     provenance: str = "SYNTHETIC_TEST"
+    initial_game_seconds: int = 4500
 
     def __post_init__(self) -> None:
         _label(self.fixture_id, "fixture ID")
+        _require(type(self.initial_game_seconds) is int and self.initial_game_seconds > 0,
+                 "Positive test fixture initial game time required")
         _require(self.schema_version == "0.1" and self.rules_verified is False and self.provenance == "SYNTHETIC_TEST", "Only synthetic unverified fixture schema 0.1 is implemented")
         _require(isinstance(self.encounter, EncounterDefinition) and isinstance(self.approved_effects, tuple), "Invalid fixture definition")
         _unique([e.effect_id for e in self.approved_effects], "approved effect ID")
