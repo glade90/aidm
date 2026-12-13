@@ -185,3 +185,76 @@ def prepare_prototype_encounter(
     )
     return replace(authored_template, opposing_forces=(new_force,),
                    monster_definitions=definitions)
+
+
+def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
+                                     actors, scene_review_ref, party_review_ref,
+                                     record_date, class_level_record_date,
+                                     chart_record_date, initial_game_seconds,
+                                     melee_plan=None, reviewed_missile_scene=None):
+    """Build a separate, explicitly reviewed DB-backed movement test battle.
+
+    Called only at trusted bootstrap AFTER the DES-018.7.1 occupancy readback
+    adapter has resolved the exact character/monster rows. `definition` is
+    an explicit reviewed encounter with positions, bounds, equipment, HP and
+    abilities; never convert an existing stationary B1 fixture by guessing.
+    The existing read-only catalogue and rules provider are the only readers.
+    No reader or query closure crosses into the resulting BattleFixture.
+    """
+    from aidm.battle_registry import BattleFixture, prepare_dice
+    from aidm.catalogue import MonsterCatalogue
+    from aidm.combat.pequod_rules import load_combat_rules_snapshot
+    from aidm.computed_geometry import REVIEWED_PROVENANCE
+    from aidm.reviewed_movement import ReviewedActorMovement, ReviewedMovementSnapshot
+    from aidm.combat.rules_reference import RuleProfile
+
+    if (not isinstance(definition,EncounterDefinition) or not isinstance(profile,RuleProfile)
+            or profile.stationary_fixture or profile.magic_enabled
+            or type(actors) is not tuple or any(not isinstance(a,ReviewedActorMovement) for a in actors)):
+        _fail("Explicit reviewed movement encounter required")
+    ground=definition.battleground
+    if (ground.spatial_snapshot is None or ground.spatial_snapshot.provenance!=REVIEWED_PROVENANCE
+            or ground.computed_scene is None or ground.computed_scene.reviewed_scene_ref!=scene_review_ref):
+        _fail("No automatic movement promotion of existing authored fixtures")
+    members={a.encounter_actor_id:a for a in definition.members}
+    if set(members)!={a.footprint.actor_id for a in actors}:
+        _fail("Reviewed movement roster missing or foreign")
+    # Exact active monster catalogue read and identity comparison; no latest
+    # lookup and no invented movement rate. Occupancy approval itself belongs
+    # to the separately reviewed persisted input adapter.
+    catalogue=MonsterCatalogue(reader)
+    for row in actors:
+        actor=members[row.footprint.actor_id]
+        if actor.origin is not row.origin or actor.source_ref!=row.roster_source_ref:
+            _fail("Reviewed movement source differs from encounter roster")
+        if row.origin is Origin.CREATURE:
+            parts=row.roster_source_ref.split(":")
+            if len(parts)!=4 or parts[0]!="Rules.Monster":
+                _fail("Exact monster version required")
+            _,ruleset,code,version=parts
+            source=catalogue.resolve(ruleset,code,record_date=version)
+            current=ReviewedActorMovement.from_monster(actor.encounter_actor_id,source,
+                occupancy_approval_ref=row.occupancy_approval_ref,
+                short_exception=row.footprint.short_exception,
+                orientation_degrees=row.footprint.orientation_degrees)
+            if (current!=row or actor.armor_class_source!=source.armor_class
+                    or actor.monster_hd_ref!=source.hit_dice_text
+                    or actor.save_profile_ref!=source.save_as):
+                _fail("Monster data changed or differs from exact approved source")
+        elif row.origin is Origin.CHARACTER:
+            from aidm.catalogue import read_character_identity
+            identity=read_character_identity(reader,actor.display_name)
+            if (identity is None or actor.source_ref!=identity.source_ref
+                    or actor.sex_source_ref!=identity.source_ref or actor.sex!=identity.sex):
+                _fail("Exact reviewed character identity and party state required")
+    rules=load_combat_rules_snapshot(reader,record_date=record_date,
+        class_level_record_date=class_level_record_date,chart_record_date=chart_record_date,
+        profile_code="AIDM_BASIC_APPROVED",profile_revision="v1.1",actors=definition.members)
+    movement=ReviewedMovementSnapshot(rules.profile,scene_review_ref,party_review_ref,actors)
+    movement.validate(definition,profile,rules)
+    dice=prepare_dice(definition,profile,require_all_ac=True,
+                      hit_chart=rules.hit_chart,rules_snapshot=rules)
+    return BattleFixture(fixture_id,definition,dice,profile,
+        initial_game_seconds=initial_game_seconds,hit_chart=rules.hit_chart,
+        rules_snapshot=rules,melee_plan=melee_plan,movement_snapshot=movement,
+        reviewed_missile_scene=reviewed_missile_scene)
