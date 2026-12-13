@@ -187,9 +187,11 @@ def test_invalid_rate_source_and_mock_input():
 def defence_engine(faces, *, approach=True, tie=False, delayed=True, defend_moves=False, fragile=False):
     initial,_=movement_engine(())
     base=initial.definition
-    if fragile:
-        a=replace(base.party.members[0],hp_current=1)
-        base=replace(base,party=replace(base.party,side=replace(base.party.side,members=(a,*base.party.members[1:]))))
+    # Explicit test-only AC is required because the old canonical attacker
+    # fixture does not establish Alho's defensive equipment.
+    a=replace(base.party.members[0],armor_class_source=3,
+              hp_current=1 if fragile else base.party.members[0].hp_current)
+    base=replace(base,party=replace(base.party,side=replace(base.party.side,members=(a,*base.party.members[1:]))))
     profile=initial.profile
     provider=PrototypeReferenceProvider()
     intents=tuple(melee_intent(provider,a,profile,
