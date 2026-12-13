@@ -38,7 +38,69 @@ class ConditionProposalPolicy(Protocol):
                           original_player_text: str, trace_id: str) -> ConditionIntent: ...
 
 
-class CombatConditionRuntime:
+class CombatClockRuntime:
+    """Trusted encounter time event adapter, independent of optional hit rules."""
+
+    def __init__(self, definition: EncounterDefinition, *, clock: GameClock,
+                 clock_authority: ClockEventAuthority) -> None:
+        self.encounter_id = definition.encounter_id
+        self.clock = clock
+        self._clock_authority = clock_authority
+        self._handled: set[int] = set()
+        self._encounter_initial = clock.read_clock().elapsed_game_seconds
+
+    def event_id(self, event: CombatEvent) -> str:
+        if event.encounter_id != self.encounter_id:
+            raise BridgeError(BridgeErrorCode.MISMATCHED_EVIDENCE,"Foreign combat event")
+        return f"{self.encounter_id}:event:{event.seq}"
+
+    def player_clock(self) -> dict[str, int]:
+        snap = self.clock.snapshot()
+        rounds = next((len(e.round_ids) for e in snap.encounters
+                       if e.encounter_id == self.encounter_id), 0)
+        return {"elapsed_game_seconds": snap.elapsed_game_seconds,
+                "encounter_initial_game_seconds": self._encounter_initial,
+                "completed_combat_rounds": rounds, "clock_version": snap.version}
+
+    def _after_advance(self, receipt: ClockAdvanceReceipt) -> ConditionExpiryResult | None:
+        return None
+
+    def after_clock_event(self, event: CombatEvent) -> tuple[ClockAdvanceReceipt | None, ConditionExpiryResult | None]:
+        eid = self.event_id(event)
+        if event.seq in self._handled:
+            return None,None
+        read = self.clock.read_clock()
+        env = ClockCommand(self.clock.clock_id,"COMBAT",f"{eid}:clock",eid,
+                           read.version,self.clock.profile.ref,eid)
+        if event.kind in ("ROUND_COMPLETED", "TERMINAL_ROUND_ACCOUNTED"):
+            if event.kind == "TERMINAL_ROUND_ACCOUNTED" and (
+                    event.details.get("house_rule_ref") != "HR-004-v1.0"
+                    or event.details.get("time_only") is not True):
+                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
+                                  "Missing approved terminal round accounting rule")
+            evidence = self._clock_authority.completed_round(self.clock.clock_id,eid,
+                                                            self.encounter_id,event.round_index)
+            receipt = self.clock.complete_combat_round(ClockRoundCompleted(
+                env,self.encounter_id,event.round_index,evidence))
+        elif event.kind == "ENCOUNTER_TERMINAL":
+            # HR-004 accounts the started final round before terminal closure.
+            # A battle that never started still cannot create a round.
+            recorded = next((e for e in self.clock.snapshot().encounters
+                             if e.encounter_id == self.encounter_id),None)
+            if recorded is None or event.round_index not in recorded.round_ids:
+                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
+                                  "Terminal battle lacks verified final-round accounting")
+            evidence = self._clock_authority.closed_normal_combat(
+                self.clock.clock_id,eid,self.encounter_id)
+            receipt = self.clock.settle_combat(ClockCombatSettled(env,self.encounter_id,evidence))
+        else:
+            raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,"Not an authorised combat time event")
+        expiry = self._after_advance(receipt)
+        self._handled.add(event.seq)
+        return receipt,expiry
+
+
+class CombatConditionRuntime(CombatClockRuntime):
     """One shared clock and ledger for a server-composed encounter.
 
     A committed attack is necessary, not sufficient, for any condition.
@@ -48,16 +110,14 @@ class CombatConditionRuntime:
     def __init__(self, definition: EncounterDefinition, *, clock: GameClock,
                  clock_authority: ClockEventAuthority, rules: CommittedHitRules,
                  proposal_policy: ConditionProposalPolicy) -> None:
-        self.encounter_id = definition.encounter_id
-        self.clock = clock
-        self._clock_authority = clock_authority
+        super().__init__(definition, clock=clock, clock_authority=clock_authority)
         self._rules = rules
         self._proposal_policy = proposal_policy
         self._facts: dict[str, VerifiedConditionEffect] = {}
-        self._handled: set[int] = set()
         actors = EncounterActorIndex(definition.members)
         authority = ConditionEventAuthority()
-        self.conditions = ConditionStateService(actors, authority, clock_id=clock.clock_id)
+        self.conditions = ConditionStateService(actors, authority, clock_id=clock.clock_id,
+                                                initial_game_seconds=clock.snapshot().initial_game_seconds)
         self._visible = tuple(a.encounter_actor_id for a in definition.members
                               if a.publicly_visible or a.side_id == definition.party.side.side_id)
         self.bridge = CombatConditionBridge(self.conditions, authority, actors, clock,
@@ -69,11 +129,6 @@ class CombatConditionRuntime:
 
     def verified_condition_effect(self, event_id: str) -> VerifiedConditionEffect | None:
         return self._facts.get(event_id)
-
-    def event_id(self, event: CombatEvent) -> str:
-        if event.encounter_id != self.encounter_id:
-            raise BridgeError(BridgeErrorCode.MISMATCHED_EVIDENCE,"Foreign combat event")
-        return f"{self.encounter_id}:event:{event.seq}"
 
     def after_committed_hit(self, event: CombatEvent) -> ConditionBridgeResult | None:
         eid = self.event_id(event)
@@ -108,36 +163,6 @@ class CombatConditionRuntime:
         self._handled.add(event.seq)
         return result
 
-    def after_clock_event(self, event: CombatEvent) -> tuple[ClockAdvanceReceipt | None, ConditionExpiryResult | None]:
-        eid = self.event_id(event)
-        if event.seq in self._handled:
-            return None,None
-        read = self.clock.read_clock()
-        env = ClockCommand(self.clock.clock_id,"COMBAT",f"{eid}:clock",eid,
-                           read.version,self.clock.profile.ref,eid)
-        if event.kind in ("ROUND_COMPLETED", "TERMINAL_ROUND_ACCOUNTED"):
-            if event.kind == "TERMINAL_ROUND_ACCOUNTED" and (
-                    event.details.get("house_rule_ref") != "HR-004-v1.0"
-                    or event.details.get("time_only") is not True):
-                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
-                                  "Missing approved terminal round accounting rule")
-            evidence = self._clock_authority.completed_round(self.clock.clock_id,eid,
-                                                            self.encounter_id,event.round_index)
-            receipt = self.clock.complete_combat_round(ClockRoundCompleted(
-                env,self.encounter_id,event.round_index,evidence))
-        elif event.kind == "ENCOUNTER_TERMINAL":
-            # HR-004 accounts the started final round before terminal closure.
-            # A battle that never started still cannot create a round.
-            recorded = next((e for e in self.clock.snapshot().encounters
-                             if e.encounter_id == self.encounter_id),None)
-            if recorded is None or event.round_index not in recorded.round_ids:
-                raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,
-                                  "Terminal battle lacks verified final-round accounting")
-            evidence = self._clock_authority.closed_normal_combat(
-                self.clock.clock_id,eid,self.encounter_id)
-            receipt = self.clock.settle_combat(ClockCombatSettled(env,self.encounter_id,evidence))
-        else:
-            raise BridgeError(BridgeErrorCode.UNTRUSTED_CLOCK,"Not an authorised combat time event")
-        expiry = self.bridge.on_clock_advance(receipt)
-        self._handled.add(event.seq)
-        return receipt,expiry
+
+    def _after_advance(self, receipt: ClockAdvanceReceipt) -> ConditionExpiryResult:
+        return self.bridge.on_clock_advance(receipt)
