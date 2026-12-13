@@ -179,6 +179,14 @@ SPELL_VERSION_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
                             "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [SpellCode] = ? AND [RecordDate] = ? AND [Active] = 1")
 CHARACTER_IDENTITY_SQL = _select(("RecordDate", "CharacterName", "Active", "Sex"),
                                  "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
+_CHARACTER_COMBAT_COLS = ("RecordDate","CharacterName","Active","Race","Sex",
+    "Strength","Intelligence","Wisdom","Constitution","Dexterity","Charisma")
+_CHARACTER_LEVEL_FACT_COLS = ("RecordDate","CharacterName","Level","Active",
+    "CharacterRecordDate","ClassLevelRecordDate","RulesetCode","Class","MaxHP")
+CHARACTER_COMBAT_FACT_SQL = _select(_CHARACTER_COMBAT_COLS, "[characters].[Character]",
+    "[CharacterName] = ? AND [RecordDate] = ? AND [Active] = 1")
+CHARACTER_LEVEL_FACT_SQL = _select(_CHARACTER_LEVEL_FACT_COLS, "[characters].[CharacterLevel]",
+    "[CharacterName] = ? AND [RecordDate] = ? AND [Level] = ? AND [Active] = 1")
 SPELL_CHARACTER_SQL = _select(("RecordDate", "CharacterName", "Active"),
                               "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
 SPELL_BOOK_SQL = ("SELECT " + ", ".join("b.[" + c + "]" for c in _BOOK_COLS)
@@ -243,7 +251,7 @@ COMBAT_PARAMETER_SQL = _select(_COMBAT_PARAMETER_COLS, "[Rules].[CombatRuleParam
 
 
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly EIGHTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly twenty-one fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -274,6 +282,8 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[SPELL_GROUP_SQL] = ("RulesetCode", "SpellClass", "SpellLevel")
     contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
     contracts[CHARACTER_IDENTITY_SQL] = ("CharacterName",)
+    contracts[CHARACTER_COMBAT_FACT_SQL] = ("CharacterName","RecordDate")
+    contracts[CHARACTER_LEVEL_FACT_SQL] = ("CharacterName","RecordDate","Level")
     contracts[SPELL_CHARACTER_SQL] = ("CharacterName",)
     contracts[SPELL_BOOK_SQL] = ("CharacterName",)
     contracts[RULE_PROFILE_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
@@ -283,7 +293,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[EQUIPMENT_SQL] = ("RulesetCode", "RecordDate", "RuntimeAlias")
     contracts[EQUIPMENT_CLASS_SQL] = ("RulesetCode", "RecordDate", "EquipmentCode")
     contracts[COMBAT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
-    assert len(contracts) == 19, "Reviewed read-only contract must remain explicit"
+    assert len(contracts) == 21, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -355,6 +365,62 @@ def read_character_identity(reader: RowReader, character_name: str) -> Character
            CharacterSex.MALE if value == "male" else
            CharacterSex.OTHER if value else None)
     return CharacterIdentity(name, _date(row["RecordDate"]), sex)
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterCombatFacts:
+    identity: CharacterIdentity
+    race: str
+    abilities: tuple[tuple[str,int],...]
+    level: int
+    level_record_date: str
+    class_level_record_date: str
+    class_code: str
+    max_hp: int
+
+    @property
+    def level_source_ref(self):
+        return f"characters.CharacterLevel:{self.identity.name}:{self.level}:{self.level_record_date}"
+
+
+def read_character_combat_facts(reader: RowReader, character_name, *,
+                                character_record_date, level, level_record_date,
+                                class_level_record_date) -> CharacterCombatFacts:
+    """Read exact active identity/attained-level records; current HP and
+    carried equipment remain explicitly reviewed encounter state, not inferred.
+    """
+    name=_character_name(character_name)
+    dates=tuple(_date(d) for d in (character_record_date,level_record_date,class_level_record_date))
+    if dates!=(character_record_date,level_record_date,class_level_record_date):
+        raise CatalogueError("Exact character combat versions required")
+    _int(level,"Level",minimum=1,maximum=3)
+    rows=reader(CHARACTER_COMBAT_FACT_SQL,(name,character_record_date))
+    levels=reader(CHARACTER_LEVEL_FACT_SQL,(name,level_record_date,level))
+    if len(rows)!=1 or len(levels)!=1:
+        raise CatalogueError("Missing or ambiguous exact character combat facts")
+    row,lr=rows[0],levels[0]
+    _fields(row,_CHARACTER_COMBAT_COLS)
+    _fields(lr,_CHARACTER_LEVEL_FACT_COLS)
+    if (row["CharacterName"]!=name or lr["CharacterName"]!=name
+            or not _bit(row["Active"],"Active") or not _bit(lr["Active"],"Active")
+            or _date(row["RecordDate"])!=character_record_date
+            or _date(lr["RecordDate"])!=level_record_date
+            or _date(lr["CharacterRecordDate"])!=character_record_date
+            or _date(lr["ClassLevelRecordDate"])!=class_level_record_date
+            or _int(lr["Level"],"Level",minimum=1,maximum=3)!=level
+            or lr["RulesetCode"]!="MentzerBECMI"):
+        raise CatalogueError("Foreign, stale or inactive character/level facts")
+    sex_raw=row["Sex"]
+    if sex_raw is not None and (not isinstance(sex_raw,str) or len(sex_raw)>20):
+        raise CatalogueError("Invalid character Sex")
+    value=sex_raw.strip().casefold() if sex_raw is not None else ""
+    sex=(CharacterSex.FEMALE if value=="female" else CharacterSex.MALE if value=="male"
+         else CharacterSex.OTHER if value else None)
+    abilities=tuple((code,_int(row[field],field,minimum=3,maximum=18))
+        for code,field in zip(("STR","INT","WIS","CON","DEX","CHA"),_CHARACTER_COMBAT_COLS[5:]))
+    return CharacterCombatFacts(CharacterIdentity(name,character_record_date,sex),
+        _text(row["Race"],"Race"),abilities,level,level_record_date,class_level_record_date,
+        _text(lr["Class"],"Class"),_int(lr["MaxHP"],"MaxHP",minimum=1,maximum=32767))
 
 
 class SqlServerReader:
