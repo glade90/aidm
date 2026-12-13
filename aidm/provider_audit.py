@@ -110,6 +110,20 @@ _DM_ROUTE_REASONS = frozenset((
 ))
 
 
+_ROUND_PLAN_REASONS = frozenset((
+    "PROPOSAL_BUDGET_EXHAUSTED", "DUPLICATE_FIELD", "INVALID_JSON", "PROPOSAL_SHAPE",
+    "PROPOSAL_FIELDS", "PLAN_HAS_CLARIFICATION", "EXPLANATION_REQUIRED",
+    "UNSUPPORTED_HAS_ORDERS", "ORDER_SHAPE", "ORDER_FIELDS", "DUPLICATE_ACTOR",
+    "MODEL_UNAVAILABLE", "ACTOR_NOT_AUTHORISED", "HUMAN_PROVENANCE",
+    "INHERITANCE_NOT_EXACT", "EXPLICIT_HAS_INHERITANCE", "AGENT_PROVENANCE",
+    "UNAUTHORISED_DELAY_SOURCE", "ILLEGAL_WEAPON_OR_ACTION", "HOLD_HAS_TARGET",
+    "ILLEGAL_TARGET", "UNTYPED_PROPOSAL", "INVALID_CLARIFICATION_ACTOR",
+    "DRAFT_ACTOR_CHANGED", "INCOMPLETE_PLAN", "AUTONOMOUS_AMBIGUITY",
+    "CLARIFICATION_ALREADY_RESOLVED", "INDEPENDENT_RULE_UNRESOLVED",
+    "INDEPENDENT_ACTION_UNAVAILABLE",
+))
+
+
 def domain_validation(status, layer, *, reason=None):
     """Only fixed outcome, contract and allowlisted reason labels."""
     turn = _TURN.get()
@@ -120,8 +134,9 @@ def domain_validation(status, layer, *, reason=None):
     if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
-    if (layer == "DM_ROUTE" and status != "PASSED" and
-            isinstance(reason, str) and reason in _DM_ROUTE_REASONS):
+    reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS}
+    if (status != "PASSED" and isinstance(reason, str) and
+            reason in reasons.get(layer, ())):
         fields["validation_reason"] = reason
     turn.workflow.validation(fields, failed=status != "PASSED")
     turn.last = None
@@ -226,7 +241,7 @@ class ProviderAudit:
         occurs in payload content, omit that payload rather than corrupting
         an ostensibly exact replay. Diagnostic failure never repeats a call.
         """
-        if not workflow.full_provider_trace_active:
+        if not self._full_payload or not workflow.full_provider_trace_active:
             return
         try:
             serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
