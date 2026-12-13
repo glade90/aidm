@@ -264,9 +264,10 @@ def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
     initial,_=movement_engine(())
     humans=movement_plan(managed_order("alho",weapon="flail",target="orc-01",destination=(18,0,0)),
                          managed_order("sho-rembo"))
-    monsters=movement_plan(managed_order("evro",agent=True),managed_order("orc-01",agent=True),
+    ally=movement_plan(managed_order("evro",agent=True))
+    monsters=movement_plan(managed_order("orc-01",agent=True),
         managed_order("orc-02",agent=True,destination=(10,5,0)),managed_order("orc-03",agent=True))
-    transport=Transport([humans,monsters])
+    transport=Transport([humans,ally,monsters])
     source=FixedRollSource((6,3,1))
     profile=initial.profile
     svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
@@ -283,7 +284,7 @@ def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
         clock_before=engine.clock_runtime.player_clock()
         reply=declare(client,v,"Alho advances and attacks Orc 1; Sho holds.")
         assert reply["combat"]["current_round"]==2
-        assert source.cursor==3 and len(transport.calls)==2
+        assert source.cursor==3 and len(transport.calls)==3
         assert at(engine.spatial_provider,"alho").x_ft==18
         assert at(engine.spatial_provider,"orc-02").x_ft==10
         journal=engine.journal()
@@ -294,7 +295,9 @@ def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
         for call in transport.calls:
             schema=call["text"]["format"]["schema"]
             assert "movement" in schema["properties"]["orders"]["items"]["required"]
-        ctx=json.loads(transport.calls[1]["input"])
+        ctx=json.loads(transport.calls[2]["input"])
+        assert {row["actor_id"] for row in ctx["actors"]}=={"orc-01","orc-02","orc-03"}
+        assert "evro" not in {row["actor_id"] for row in ctx["actors"]}
         assert ctx["movement_mode"]=="SYNTHETIC_FIXTURE"
         assert ctx["request"]["original_player_text"]=="" and ctx["accepted_history"]==[]
         before=engine.snapshot(),engine.spatial_provider.snapshot(),source.cursor
