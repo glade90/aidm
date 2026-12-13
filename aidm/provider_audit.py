@@ -98,8 +98,19 @@ def begin_attempt(attempt):
         turn.last = None
 
 
-def domain_validation(status, layer):
-    """Only fixed outcome/contract labels, no raw validation reasons."""
+# Fixed host-owned DM reason vocabulary. Never record provider text or
+# arbitrary exception messages as validation metadata.
+_DM_ROUTE_REASONS = frozenset((
+    "RESPONSE_SIZE", "INVALID_JSON", "DUPLICATE_FIELD", "RESPONSE_SHAPE",
+    "INVALID_ROUTE", "INVALID_ANSWER", "INVALID_EVIDENCE_TYPE",
+    "ACTION_ANSWER_PRESENT", "ACTION_HAS_ANSWER_OR_EVIDENCE",
+    "ANSWER_REQUIRED", "ACTION_AFTER_REPAIR", "MODEL_CALL_FAILED",
+    "SEMANTIC_UNAVAILABLE",
+))
+
+
+def domain_validation(status, layer, *, reason=None):
+    """Only fixed outcome, contract and allowlisted reason labels."""
     turn = _TURN.get()
     if turn is None or turn.last is None or turn.workflow is None:
         return
@@ -108,6 +119,9 @@ def domain_validation(status, layer):
     if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
+    if (layer == "DM_ROUTE" and status != "PASSED" and
+            isinstance(reason, str) and reason in _DM_ROUTE_REASONS):
+        fields["validation_reason"] = reason
     turn.workflow.validation(fields, failed=status != "PASSED")
     turn.last = None
 
