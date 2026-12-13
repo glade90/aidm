@@ -38,7 +38,8 @@ def reviewed_character(**kwargs):
         5,5,0,height_ft=5.5,short_exception=False),
         roster_source_ref="characters.Character:Alice:2026-10-18",
         occupancy_approval_ref="test.approved.occupancy",origin=Origin.CHARACTER,
-        mock_encumbrance_cn=800,mock_encumbrance_ref="test.approved.mock.cn")
+        mock_encumbrance_cn=800,mock_encumbrance_ref="test.approved.mock.cn",
+        character_level_record_date="2026-10-18")
     fields.update(kwargs)
     return ReviewedActorMovement(**fields)
 
@@ -69,6 +70,7 @@ def test_character_mock_encumbrance_uses_persisted_ri003_and_is_labelled():
 @pytest.mark.parametrize("changes",[
     {"mock_encumbrance_cn":None},{"mock_encumbrance_cn":True},{"mock_encumbrance_cn":-1},
     {"mock_encumbrance_ref":None},{"occupancy_approval_ref":""},{"monster_round_feet":30},
+    {"character_level_record_date":None},
     {"roster_source_ref":""},{"origin":Origin.NPC},
     {"footprint":ActorFootprint("a","test",5,5,0)},
 ])
@@ -158,3 +160,58 @@ def test_bootstrap_will_not_promote_stationary_or_synthetic_scene():
             record_date="2026-12-12",class_level_record_date="2026-10-18",
             chart_record_date="2026-11-29",initial_game_seconds=4500)
     assert calls==[]
+
+
+from aidm.catalogue import (read_character_combat_facts, CHARACTER_COMBAT_FACT_SQL, CHARACTER_LEVEL_FACT_SQL,
+                            CatalogueError)
+
+def character_reader(*, change=None, missing=False):
+    calls=[]
+    row={"RecordDate":"2026-10-18","CharacterName":"Alice","Active":1,"Race":"Halfling",
+        "Sex":"Female","Strength":10,"Intelligence":11,"Wisdom":12,"Constitution":13,
+        "Dexterity":14,"Charisma":15}
+    level={"RecordDate":"2026-10-19","CharacterName":"Alice","Level":1,"Active":1,
+        "CharacterRecordDate":"2026-10-18","ClassLevelRecordDate":"2026-10-18",
+        "RulesetCode":"MentzerBECMI","Class":"Halfling","MaxHP":6}
+    def reader(sql,params):
+        calls.append((sql,params))
+        if sql==CHARACTER_COMBAT_FACT_SQL:
+            assert params==("Alice","2026-10-18")
+            data=dict(row)
+        elif sql==CHARACTER_LEVEL_FACT_SQL:
+            assert params==("Alice","2026-10-19",1)
+            data=dict(level)
+        else:
+            raise AssertionError("Unexpected query")
+        if missing: return []
+        if change:
+            data.update({k:v for k,v in change.items() if k in data})
+        return [data]
+    return reader,calls
+
+def load_character(reader):
+    return read_character_combat_facts(reader,"Alice",character_record_date="2026-10-18",
+        level=1,level_record_date="2026-10-19",class_level_record_date="2026-10-18")
+
+def test_character_facts_use_exact_versioned_ability_and_level_rows():
+    reader,calls=character_reader()
+    facts=load_character(reader)
+    assert facts.identity.source_ref=="characters.Character:Alice:2026-10-18"
+    assert facts.identity.sex.value=="Female" and facts.race=="Halfling"
+    assert dict(facts.abilities)==dict(STR=10,INT=11,WIS=12,CON=13,DEX=14,CHA=15)
+    assert facts.max_hp==6 and facts.class_code=="Halfling" and facts.level==1
+    assert facts.level_source_ref=="characters.CharacterLevel:Alice:1:2026-10-19"
+    assert len(calls)==2
+
+@pytest.mark.parametrize("change",[
+    {"CharacterRecordDate":"2026-10-17"},{"ClassLevelRecordDate":"2026-10-17"},
+    {"Active":0},{"Level":2},{"CharacterName":"Bob"},{"MaxHP":0},
+    {"Strength":19},{"Dexterity":True},{"Sex":False},{"RulesetCode":"Other"},
+])
+def test_missing_or_foreign_character_combat_facts_fail_closed(change):
+    reader,_=character_reader(change=change)
+    with pytest.raises(CatalogueError): load_character(reader)
+
+def test_missing_character_combat_facts_do_not_invent_party():
+    reader,_=character_reader(missing=True)
+    with pytest.raises(CatalogueError): load_character(reader)
