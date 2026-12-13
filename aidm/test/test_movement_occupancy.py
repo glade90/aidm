@@ -208,7 +208,7 @@ from aidm.movement import MoveIntent
 from aidm.test.test_catalogue import monster_row, FakeQuery
 from aidm.test.test_pequod_combat_rules import Reader as RulesReader, roster, VERSION, CLASS_VERSION
 
-def offline_reviewed_battle(*, protected=False, missile=False, fault=None):
+def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=False):
     """Full positive handoff using fixture DB rows, not actual PEQUOD data."""
     original=canonical_movement_scene().encounter
     rule_profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,
@@ -230,19 +230,37 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None):
         inputs.append(ReviewedActorMovement(
             ActorFootprint(a.encounter_actor_id,f"characters.CharacterAppearance:{name}:B1:2026-12-13",
                 5,5,0,heights[name],name=="Sho-Rembo"),source,approval,Origin.CHARACTER,
-            mock_encumbrance_cn=400,mock_encumbrance_ref="offline.approved.cn",
+            mock_encumbrance_cn=({"alho":400,"evro":800,"sho-rembo":1200}[a.encounter_actor_id] if uat else 400),mock_encumbrance_ref="offline.approved.cn",
             character_level_record_date="2026-10-18"))
     force=original.opposing_forces[0]
     foes=tuple(replace(a,source_ref=ref,monster_hd_ref="1",save_profile_ref="F1",
         armor_class_source=6) for a in force.side.members)
+    if uat:
+        from aidm.b1_fixtures import read_candidates
+        candidate=next(c for c in read_candidates() if c.source_id=="S25")
+        foes=tuple(replace(foes[0],encounter_actor_id=row["actor_id"],
+            display_name=f"Goblin {i+1}",hp_current=row["hp_start"],hp_max=row["hp_start"])
+            for i,row in enumerate(candidate.roster()))
     for a in foes:
         inputs.append(ReviewedActorMovement(ActorFootprint(a.encounter_actor_id,ref,5,5,0,4,False),
                       ref,approval,Origin.CREATURE,monster_round_feet=30))
     force=replace(force,side=replace(force.side,members=foes),
-                  groups=tuple(replace(g,monster_definition_ref=ref) for g in force.groups))
+                  groups=tuple(replace(g,monster_definition_ref=ref,member_actor_ids=tuple(a.encounter_actor_id for a in foes)) for g in force.groups))
     bg=original.battleground
     scene=replace(bg.computed_scene,actors=tuple(a.footprint for a in inputs),
         profile_ref=rule_profile.profile_id,reviewed_scene_ref=scene_ref)
+    if uat:
+        from aidm.geometry import SpatialNode
+        from aidm.combat.state import ActorPlacement
+        old_placements={p.actor_id:p for p in bg.initial_placements}
+        placements=tuple(old_placements[a.encounter_actor_id] for a in chars)+tuple(
+            replace(old_placements["orc-01"],actor_id=a.encounter_actor_id) for a in foes)
+        nodes=tuple(SpatialNode(a.encounter_actor_id,"actor",bg.area.area_id,"local-test",x,i*10,0)
+                    for x,side in ((0,chars),(25,foes)) for i,a in enumerate(side))
+        scene=replace(scene,lower=(-5,-5,-1),upper=(45,55,10))
+        bg=replace(bg,initial_placements=placements,zone_relations=(),melee_relations=(),
+                   spatial_snapshot=replace(bg.spatial_snapshot,nodes=nodes,provenance=REVIEWED_PROVENANCE),
+                   computed_scene=scene)
     definition=replace(original,party=replace(original.party,side=replace(original.party.side,members=tuple(chars))),
         opposing_forces=(force,),monster_definitions=(),rules_profile_ref=rule_profile.profile_id,
         house_rule_overlay_refs=rule_profile.house_rule_overlays,
@@ -302,7 +320,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None):
                 for n in definition.battleground.spatial_snapshot.nodes},
              "actors":{a.encounter_actor_id:{"character_record_date":"2026-10-18",
                  "level_record_date":"2026-10-18","appearance_record_date":"2026-12-13",
-                 "hp_current":a.hp_current,"mock_encumbrance_cn":400,"mock_encumbrance_ref":"offline.cn",
+                 "hp_current":a.hp_current,"mock_encumbrance_cn":({"alho":400,"evro":800,"sho-rembo":1200}[a.encounter_actor_id] if uat else 400),"mock_encumbrance_ref":"offline.cn",
                  "equipment":[{"item_ref":i.item_ref,"label":i.label} for i in a.equipped_items],
                  "overrides":[],"guidance":"Ordinary character attacks; no extra modifiers."}
                  for a in chars},"missile":None}}
@@ -412,3 +430,108 @@ def test_protected_browser_movement_selector_and_computed_missile():
         fresh=svc._fresh_encounter("fresh",MOVEMENT_FIXTURE_ID).engine
         assert fresh.spatial_provider.get_facts("alho","orc-01").distance_ft==25
         assert fresh.ammunition_snapshot()[("alho","shortbow")]==4
+
+
+# BON live failure reproduction: exact approved S25 room, roster, mock rates
+# and utterance. Responses are explicit doubles, not live model evidence.
+from aidm.combat.party_plan import ask_plan, independent_orders, PlanError, ProposalBudget
+from aidm.combat.test.test_movement import movement_plan, managed_order
+from aidm.combat.test.test_party_plan import start, declare
+
+BON_ADVANCE="Alho advances towards Goblin 1 and attacks with her flail. Sho-Rembo advances towards Goblin 3 and attacks with her handaxe."
+
+def bon_engine():
+    f=offline_reviewed_battle(protected=True,uat=True)
+    dice=FixedRollSource((6,3,*([1]*15)))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(f,),require_authoritative_rules=True,
+        fixture_modifier_policy=OrdinaryModifierPolicy())
+    return svc._fresh_encounter("bon-uat",f.fixture_id),dice
+
+def bon_humans(engine, *, overbudget=False, weapon="handaxe"):
+    foes=engine.definition.opposing_forces[0].side.members
+    return movement_plan(
+        managed_order("alho",weapon="flail",target=foes[0].encounter_actor_id,destination=(20,0,0)),
+        managed_order("sho-rembo",weapon=weapon,target=foes[2].encounter_actor_id,
+                      destination=(25 if overbudget else 20,20,0)))
+
+def test_bon_natural_approach_uses_contact_option_and_repairs_without_dice():
+    active,dice=bon_engine()
+    e=active.engine
+    t=Transport([bon_humans(e,overbudget=True),bon_humans(e)])
+    before=e.spatial_provider.snapshot(),e.snapshot(),e.journal()
+    p=ask_plan(t.agent(),e,text=BON_ADVANCE,required=("alho","sho-rembo"))
+    assert p.status=="PLAN" and len(t.calls)==2
+    context=json.loads(t.calls[0]["input"])
+    assert context["request"]["original_player_text"]==BON_ADVANCE
+    assert "do not ask the player for coordinates" in context["movement_contract"]
+    sho=next(row for row in context["actors"] if row["actor_id"]=="sho-rembo")
+    assert sho["movement"]["allowance_ft"]==20
+    target=e.definition.opposing_forces[0].side.members[2].encounter_actor_id
+    option=next(o for o in sho["movement"]["approach_options"] if o["target_id"]==target)
+    assert option["destination"]==[20,20,0] and option["distance_ft"]==20
+    reason=json.loads(t.calls[1]["input"])["request"]["repair_reason"]
+    assert reason["code"]=="MOVEMENT_PATH_REJECTED" and reason["detail"]=="ALLOWANCE_EXCEEDED"
+    assert reason["preserve_action_weapon_target"] is True
+    assert p.orders[1].movement.destination==(20,20,0)
+    assert (e.spatial_provider.snapshot(),e.snapshot(),e.journal())==before and dice.cursor==0
+
+def test_bon_movement_repair_cannot_substitute_weapon():
+    active,dice=bon_engine()
+    e=active.engine
+    t=Transport([bon_humans(e,overbudget=True),bon_humans(e,weapon="flail")])
+    with pytest.raises(PlanError,match="MOVEMENT_REPAIR_CHANGED_ACTION"):
+        ask_plan(t.agent(),e,text=BON_ADVANCE,required=("alho","sho-rembo"))
+    assert dice.cursor==0 and not any(x.kind=="SIDE_INITIATIVE" for x in e.journal())
+
+def test_bon_autonomous_allied_and_hostile_approaches_are_available_and_separate():
+    active,dice=bon_engine()
+    e=active.engine
+    foes=e.definition.opposing_forces[0].side.members
+    ids=tuple(a.encounter_actor_id for a in foes)
+    ally=movement_plan(managed_order("evro",agent=True,weapon="longsword",target=ids[1],destination=(20,10,0)))
+    hostile=movement_plan(managed_order(ids[0],agent=True,weapon=foes[0].selected_weapon_ref,
+        target="alho",destination=(5,0,0)),*(managed_order(i,agent=True) for i in ids[1:]))
+    t=Transport([ally,hostile])
+    # Human repair may have exhausted the previous shared budget; independent
+    # reviewed side budgets are bounded separately and retain isolation.
+    orders=independent_orders(e,("evro",*ids),bundles=active.round_bundles,
+        agent=t.agent(),trace_id="bon-independent",budget=ProposalBudget(0))
+    assert len(orders)==7 and sum(o.movement is not None for o in orders)==2
+    allied,enemy=(json.loads(x["input"]) for x in t.calls)
+    assert {r["actor_id"] for r in allied["actors"]}=={"evro"}
+    assert {r["actor_id"] for r in enemy["actors"]}==set(ids)
+    for ctx in (allied,enemy):
+        assert "HOLD is not a default" in ctx["movement_contract"]
+        assert ctx["request"]["original_player_text"]=="" and ctx["accepted_history"]==[]
+        assert ctx["draft"]==[]
+        assert any(r["movement"]["approach_options"] for r in ctx["actors"])
+    assert dice.cursor==0
+
+def test_bon_committed_coordinates_in_main_summary_and_public_journal():
+    active,dice=bon_engine()
+    e=active.engine
+    ids=tuple(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members)
+    # Two opposing movers on the same line; the winning side moves first.
+    # Alho's proposed centre x25 is allowed by the budget but stops at x20.
+    humans=bon_humans(e)
+    humans["orders"][0]["movement"]["destination"]=[25,0,0]
+    p=Transport([humans]).agent()
+    human=ask_plan(p,e,text=BON_ADVANCE,required=("alho","sho-rembo"))
+    intents=[]
+    for a in e.definition.members:
+        o=next((o for o in human.orders if o.actor_id==a.encounter_actor_id),None)
+        intents.append(e.preflight_attack(a.encounter_actor_id,o.action if o else "HOLD",
+            o.weapon_ref if o else None,provenance=o.provenance if o else "AGENT"))
+    e.accept_managed_round(tuple(intents),{a.encounter_actor_id:next((o.target_id for o in human.orders
+        if o.actor_id==a.encounter_actor_id),None) for a in e.definition.members},
+        original_text=BON_ADVANCE,correlation_id="bon-journal",moves=tuple(o.movement for o in human.orders))
+    e.next_decision()
+    events=[x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED"]
+    alho=next(x for x in events if x.actor_id=="alho")
+    assert alho.details["origin"]==(0,0,0) and alho.details["destination"]==(20,0,0)
+    assert alho.details["stopped_at_contact"] is True
+    public,_=CombatSessionService._public_events(e,0)
+    assert any(x["text"]=="Alho moves 20 ft: (0, 0, 0) -> (20, 0, 0)" for x in public)
+    assert not any(x["kind"] in ("MOVEMENT_AUTHORITY_PINNED","MOVEMENT_COMMITTED") for x in public)
