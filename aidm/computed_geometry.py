@@ -1,0 +1,377 @@
+"""DES-018.8 — bounded computed facts, explicit synthetic opt-in only.
+
+Geometry supplies ordered facts, not combat rules. Live DB-owned occupancy,
+stature, reach and cover mapping must be verified before any live activation.
+No coordinates are stored outside the existing SpatialSnapshot.
+"""
+from dataclasses import dataclass, replace
+from itertools import permutations
+from math import cos, dist, hypot, radians, sin
+from aidm.geometry import (
+    MockSpatialProvider, SpatialSnapshot, SpatialRelation, SpatialErrorCode,
+    SpatialNode, _finite, _label, _require, _same_frame,
+)
+
+PROVENANCE = "SYNTHETIC_COMPUTED_TEST"
+CONTACT_FT = 1e-9
+
+
+@dataclass(frozen=True, slots=True)
+class ActorFootprint:
+    """Pinned occupied full diameters, not inferred from race or anatomy.
+
+    Short-character exception is a separately verified source property.
+    All missing optional values mean unknown. The planar ellipse has an
+    explicit authored major-axis angle, not a facing action.
+    """
+    actor_id: str
+    source_ref: str
+    d1_ft: float
+    d2_ft: float
+    orientation_degrees: float
+    height_ft: float | None = None
+    short_exception: bool | None = None
+
+    def __post_init__(self):
+        _require(_label(self.actor_id) and _label(self.source_ref), "Invalid footprint identity")
+        _require(all(_finite(v) and v > 0 for v in (self.d1_ft, self.d2_ft))
+                 and self.d1_ft >= self.d2_ft, "Invalid occupied diameters")
+        _require(_finite(self.orientation_degrees) and 0 <= self.orientation_degrees < 360,
+                 "Invalid footprint orientation")
+        _require(self.height_ft is None or (_finite(self.height_ft) and self.height_ft > 0),
+                 "Invalid verified stature")
+        _require(self.short_exception is None or type(self.short_exception) is bool,
+                 "Invalid obstruction exception")
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectOptics:
+    object_id: str
+    source_ref: str
+    opaque: bool | None
+
+    def __post_init__(self):
+        _require(_label(self.object_id) and _label(self.source_ref), "Invalid optical identity")
+        _require(self.opaque is None or type(self.opaque) is bool, "Invalid opacity")
+
+
+@dataclass(frozen=True, slots=True)
+class ReachInput:
+    attacker: str
+    target: str
+    reach_ft: float
+    source_ref: str
+    profile_ref: str
+    context_ref: str
+    graph_version: int
+
+    def __post_init__(self):
+        _pair(self.attacker, self.target)
+        _require(_finite(self.reach_ft) and self.reach_ft >= 0, "Invalid reach")
+        _require(all(_label(v) for v in (self.source_ref, self.profile_ref, self.context_ref)),
+                 "Missing reach context")
+        _require(type(self.graph_version) is int and self.graph_version >= 1,
+                 "Invalid reach version")
+
+
+@dataclass(frozen=True, slots=True)
+class CoverInput:
+    attacker: str
+    target: str
+    classification: str
+    penalty: int | None
+    source_ref: str
+    profile_ref: str
+    graph_version: int
+
+    def __post_init__(self):
+        _pair(self.attacker, self.target)
+        _require(self.classification in ("NONE", "PARTIAL", "BLOCKED", "UNKNOWN"),
+                 "Invalid cover classification")
+        _require((self.classification == "NONE" and type(self.penalty) is int and self.penalty == 0)
+                 or (self.classification == "PARTIAL" and (self.penalty is None or
+                     (type(self.penalty) is int and -4 <= self.penalty < 0)))
+                 or (self.classification in ("BLOCKED", "UNKNOWN") and self.penalty is None),
+                 "Invalid source-mapped cover")
+        _require(_label(self.source_ref) and _label(self.profile_ref), "Missing cover provenance")
+        _require(type(self.graph_version) is int and self.graph_version >= 1,
+                 "Invalid cover version")
+
+
+def _pair(a, b):
+    _require(_label(a) and _label(b) and a != b, "Invalid ordered pair")
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedScene:
+    """Explicit fixture bounds/completeness and pinned input records.
+
+    Bounds are scene reference-point bounds, not a movement/clearance policy.
+    No claim of live occupancy or clearance; computed mode is test-only.
+    """
+    lower: tuple[float, float, float]
+    upper: tuple[float, float, float]
+    complete: bool
+    profile_ref: str
+    reach_context_ref: str
+    actors: tuple[ActorFootprint, ...] = ()
+    optics: tuple[ObjectOptics, ...] = ()
+    reach: tuple[ReachInput, ...] = ()
+    cover: tuple[CoverInput, ...] = ()
+
+    def __post_init__(self):
+        _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
+                     for v in (self.lower, self.upper))
+                 and all(a < b and _finite(b-a) for a,b in zip(self.lower,self.upper)),
+                 "Invalid bounded frame")
+        _require(type(self.complete) is bool and _label(self.profile_ref)
+                 and _label(self.reach_context_ref), "Missing scene authority")
+        for records, cls, key in (
+                (self.actors, ActorFootprint, lambda r:r.actor_id),
+                (self.optics, ObjectOptics, lambda r:r.object_id),
+                (self.reach, ReachInput, lambda r:(r.attacker,r.target)),
+                (self.cover, CoverInput, lambda r:(r.attacker,r.target))):
+            _require(isinstance(records, tuple) and all(isinstance(r, cls) for r in records),
+                     "Typed immutable geometry inputs required")
+            _require(len({key(r) for r in records}) == len(records), "Duplicate geometry input")
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedRelation:
+    distance_ft: float
+    has_line_of_sight: bool | None
+    melee_eligible: bool | None
+    cover_classification: str
+    cover_penalty: int | None
+    graph_snapshot_version: int
+    reach_source_ref: str | None
+    cover_source_ref: str | None
+    provenance: str = PROVENANCE
+
+
+@dataclass(frozen=True, slots=True)
+class PublicComputedRelation:
+    observer: str
+    target: str
+    distance_ft: float
+    has_line_of_sight: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedPlayerView:
+    graph_snapshot_version: int
+    nodes: tuple
+    objects: tuple
+    relations: tuple[PublicComputedRelation, ...]
+
+
+def _point(node):
+    return node.x_ft, node.y_ft, node.z_ft
+
+
+def _box_contact(a, b, center, dims):
+    """Closed segment/axis-aligned box, centered at authored reference point.
+    None = invalid endpoint occupancy or numerically unavailable geometry.
+    """
+    low = tuple(c-d/2 for c,d in zip(center,dims))
+    high = tuple(c+d/2 for c,d in zip(center,dims))
+    if not all(_finite(v) for v in low+high):
+        return None
+    if any(all(lo < x < hi for x,lo,hi in zip(p,low,high)) for p in (a,b)):
+        return None
+    enter, leave = 0.0, 1.0
+    for x,y,lo,hi in zip(a,b,low,high):
+        delta = y-x
+        lo -= CONTACT_FT
+        hi += CONTACT_FT
+        if delta == 0:
+            if not lo <= x <= hi:
+                return False
+            continue
+        t1,t2 = sorted(((lo-x)/delta,(hi-x)/delta))
+        enter,leave = max(enter,t1),min(leave,t2)
+        if enter > leave:
+            return False
+    return True
+
+
+def _ellipse_contact(a, b, center, shape):
+    """Closed planar segment versus explicitly oriented ellipse.
+    Tolerance only for geometric contact, not attack range/reach.
+    """
+    angle = radians(shape.orientation_degrees)
+    c,s = cos(angle),sin(angle)
+    rx,ry = shape.d1_ft/2+CONTACT_FT,shape.d2_ft/2+CONTACT_FT
+    def local(p):
+        x,y = p[0]-center[0],p[1]-center[1]
+        return (c*x+s*y)/rx,(-s*x+c*y)/ry
+    p,q = local(a),local(b)
+    if not all(_finite(v) for v in p+q):
+        return None
+    if hypot(*p) < 1 or hypot(*q) < 1:
+        return None
+    dx,dy = q[0]-p[0],q[1]-p[1]
+    length = hypot(dx,dy)
+    if not _finite(length):
+        return None
+    if length == 0:
+        return hypot(*p) <= 1
+    ux,uy = dx/length,dy/length
+    t = max(0.0,min(length,-p[0]*ux-p[1]*uy))
+    return hypot(p[0]+t*ux,p[1]+t*uy) <= 1
+
+
+class ComputedSpatialProvider(MockSpatialProvider):
+    """Existing provider seam, ordered materialised facts and atomic refresh.
+
+    No fake symmetric Boolean edges in the legacy snapshot. The computed
+    index is derived once from that snapshot and immutable trusted inputs.
+    """
+    def __init__(self, snapshot: SpatialSnapshot, scene: ComputedScene):
+        super().__init__(snapshot)
+        self._scene = scene
+        self._facts = self._build(snapshot,scene)
+
+    @staticmethod
+    def _build(snapshot,scene):
+        _require(isinstance(scene, ComputedScene) and snapshot.provenance == PROVENANCE
+                 and not snapshot.edges, "Explicit synthetic computed scene required")
+        nodes = {n.entity_id:n for n in snapshot.nodes}
+        _require(len({(n.area_id,n.frame_id) for n in nodes.values()}) <= 1,
+                 "Computed scene requires one frame", SpatialErrorCode.FRAME_MISMATCH)
+        _require(all(all(lo <= v <= hi for lo,v,hi in zip(scene.lower,_point(n),scene.upper))
+                     for n in nodes.values()), "Node outside authored bounds")
+        actors = {r.actor_id:r for r in scene.actors}
+        optics = {r.object_id:r for r in scene.optics}
+        objects = {o.object_id:o for o in snapshot.objects}
+        _require(all(k in nodes and nodes[k].kind=="actor" for k in actors)
+                 and all(k in objects for k in optics), "Unbound geometry input")
+        for r in scene.reach+scene.cover:
+            _require(r.attacker in nodes and r.target in nodes
+                     and nodes[r.attacker].kind=="actor" and nodes[r.target].kind=="actor"
+                     and r.profile_ref==scene.profile_ref, "Unbound rule context")
+            _require(r.graph_version==snapshot.graph_snapshot_version,
+                     "Stale geometry rule input", SpatialErrorCode.STALE_VERSION)
+        _require(all(r.context_ref==scene.reach_context_ref for r in scene.reach),
+                 "Unsupported reach context")
+        reaches = {(r.attacker,r.target):r for r in scene.reach}
+        covers = {(r.attacker,r.target):r for r in scene.cover}
+
+        def los(a,b):
+            unknown = not scene.complete
+            observer = actors.get(a.entity_id)
+            for n in nodes.values():
+                if n.entity_id in (a.entity_id,b.entity_id) or n.kind=="area_origin":
+                    continue
+                if n.kind=="object":
+                    obj,opt = objects.get(n.entity_id),optics.get(n.entity_id)
+                    opaque = opt.opaque if opt else None
+                    if opaque is False:
+                        continue
+                    fp = obj.footprint if obj else None
+                    if fp is None or fp.height_ft is None:
+                        unknown = True
+                        continue
+                    contact = _box_contact(_point(a),_point(b),_point(n),
+                                           (fp.width_ft,fp.depth_ft,fp.height_ft))
+                    if contact is True and opaque is True:
+                        return False
+                    if contact is None or (contact and opaque is None):
+                        unknown = True
+                elif n.kind=="actor":
+                    shape = actors.get(n.entity_id)
+                    if shape is None:
+                        unknown = True
+                        continue
+                    contact = _ellipse_contact(_point(a),_point(b),_point(n),shape)
+                    if contact is False:
+                        continue
+                    if contact is None or not (a.z_ft==b.z_ft==n.z_ft):
+                        unknown = True
+                        continue
+                    if shape.short_exception is False:
+                        return False
+                    if shape.short_exception is None or observer is None or (
+                            observer.height_ft is None or shape.height_ft is None):
+                        unknown = True
+                    elif observer.height_ft <= shape.height_ft:
+                        return False
+                    # Known taller observer sees over this explicitly approved
+                    # short blocker; no species or character-name branch.
+            return None if unknown else True
+
+        facts = {}
+        for a,b in permutations(nodes.values(),2):
+            distance = dist(_point(a),_point(b))
+            _require(_finite(distance), "Nonfinite computed distance")
+            clear = los(a,b)
+            reach = reaches.get((a.entity_id,b.entity_id))
+            cover = covers.get((a.entity_id,b.entity_id))
+            classification,penalty = ("UNKNOWN",None) if cover is None else (
+                cover.classification,cover.penalty)
+            if clear is False:
+                classification,penalty = "BLOCKED",None
+            facts[(a.entity_id,b.entity_id)] = ComputedRelation(
+                distance,clear,None if reach is None else distance<=reach.reach_ft,
+                classification,penalty,snapshot.graph_snapshot_version,
+                reach.source_ref if reach else None,cover.source_ref if cover else None)
+        return facts
+
+    def get_facts(self,a,b,*,expected_version=None):
+        with self._lock:
+            if expected_version is not None:
+                self._check_version(expected_version)
+            _require(_label(a) and _label(b) and a in self._nodes and b in self._nodes,
+                     "Unknown spatial entity",SpatialErrorCode.UNKNOWN_ENTITY)
+            _require(a!=b,"Missing ordered relation",SpatialErrorCode.UNKNOWN_RELATION)
+            return self._facts[(a,b)]
+
+    def get_relation(self,a,b,*,expected_version=None):
+        f = self.get_facts(a,b,expected_version=expected_version)
+        _require(f.has_line_of_sight is not None and f.melee_eligible is not None,
+                 "Incomplete computed relation",SpatialErrorCode.UNKNOWN_RELATION)
+        return SpatialRelation(f.distance_ft,f.has_line_of_sight,f.melee_eligible,
+                               f.graph_snapshot_version)
+
+    def replace_scene(self,snapshot,scene,*,expected_version):
+        """Trusted authored fixture replacement, not live movement execution.
+
+        Require fresh versioned inputs, then publish one full coherent index.
+        No retained stale third-party cover/reach/LOS.
+        """
+        with self._lock:
+            self._check_version(expected_version)
+            _require(isinstance(snapshot,SpatialSnapshot) and
+                     snapshot.graph_snapshot_version==expected_version+1,
+                     "Invalid next snapshot",SpatialErrorCode.STALE_VERSION)
+            _require({n.entity_id:n.kind for n in snapshot.nodes}==
+                     {n.entity_id:n.kind for n in self._snapshot.nodes},
+                     "Computed fixture refresh requires same entities")
+            _require({(n.area_id,n.frame_id) for n in snapshot.nodes}==
+                     {(n.area_id,n.frame_id) for n in self._snapshot.nodes},
+                     "Computed fixture refresh requires same frame")
+            _require(isinstance(scene,ComputedScene) and scene.profile_ref==self._scene.profile_ref
+                     and scene.reach_context_ref==self._scene.reach_context_ref,
+                     "Computed fixture refresh requires same rule context")
+            # Build and validate before any mutation, under the same lock.
+            candidate = self._build(snapshot,scene)
+            self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
+                snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
+            return snapshot
+
+    def update_nodes(self,nodes,edges,*,expected_version):
+        _require(False,"Computed mode requires full authored scene refresh")
+
+    def player_safe_computed_scene(self,*,visible_entity_ids,
+                                   visible_relation_keys=frozenset(),expected_version=None):
+        with self._lock:
+            base = super().player_safe_scene(visible_entity_ids=visible_entity_ids,
+                                              expected_version=expected_version)
+            _require(isinstance(visible_relation_keys,frozenset) and all(
+                isinstance(k,tuple) and len(k)==2 and all(_label(v) for v in k) and k[0]!=k[1]
+                for k in visible_relation_keys),"Invalid ordered relation scope")
+            admitted = {n.entity_id for n in base.nodes}
+            relations = tuple(PublicComputedRelation(a,b,f.distance_ft,f.has_line_of_sight)
+                              for (a,b),f in self._facts.items()
+                              if (a,b) in visible_relation_keys and a in admitted and b in admitted)
+            return ComputedPlayerView(base.graph_snapshot_version,base.nodes,base.objects,relations)
