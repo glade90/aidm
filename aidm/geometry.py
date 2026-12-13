@@ -49,6 +49,91 @@ def _version(value: object) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class ObjectFootprint:
+    """Authored full horizontal box dimensions in feet; height may be unknown.
+
+    Not a collision algorithm or an assumption about an object's orientation.
+    """
+    width_ft: float
+    depth_ft: float
+    height_ft: float | None = None
+
+    def __post_init__(self) -> None:
+        _require(all(_finite(v) and v > 0 for v in (self.width_ft, self.depth_ft)),
+                 "Invalid object footprint")
+        _require(self.height_ft is None or
+                 (_finite(self.height_ft) and self.height_ft > 0),
+                 "Invalid object height")
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectEffect:
+    """Generic trusted effect reference; no effect execution or expiry scheduler."""
+    instance_id: str
+    effect_ref: str
+    source_ref: str
+    expires_at_game_seconds: int | None = None
+
+    def __post_init__(self) -> None:
+        _require(all(_label(v) for v in
+                     (self.instance_id, self.effect_ref, self.source_ref)),
+                 "Invalid object effect identity")
+        _require(self.expires_at_game_seconds is None or
+                 (type(self.expires_at_game_seconds) is int and
+                  self.expires_at_game_seconds >= 0), "Invalid object effect expiry")
+
+
+@dataclass(frozen=True, slots=True)
+class InanimateDungeonObject:
+    """Instance metadata: placement is the SpatialNode with the same ID.
+
+    Immutable authored properties; a trusted fixture can replace one instance.
+    Future typed interactions may extend this class, never generic door logic.
+    None means unknown. A visible description is separately authored, not a
+    serialization of private physical attributes, effects or discovery facts.
+    """
+    object_id: str
+    object_kind: str
+    definition_ref: str
+    source_ref: str
+    publicly_visible: bool = False
+    player_description: str | None = None
+    material: str | None = None
+    physical_condition: str | None = None
+    appearance: str | None = None
+    sensory_description: str | None = None
+    footprint: ObjectFootprint | None = None
+    solid: bool | None = None
+    cover_candidate: bool | None = None
+    knowledge_ref: str | None = None
+    hidden_traits: tuple[str, ...] = ()
+    effects: tuple[ObjectEffect, ...] = ()
+    interaction_refs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require(all(_label(v) for v in (self.object_id, self.object_kind,
+                     self.definition_ref, self.source_ref)), "Invalid object identity")
+        _require(type(self.publicly_visible) is bool, "Explicit object visibility required")
+        _require(all(v is None or _label(v) for v in (
+            self.player_description, self.material, self.physical_condition,
+            self.appearance, self.sensory_description, self.knowledge_ref)),
+            "Invalid object description")
+        _require(self.footprint is None or isinstance(self.footprint, ObjectFootprint),
+                 "Invalid object footprint reference")
+        _require(all(v is None or type(v) is bool for v in (self.solid, self.cover_candidate)),
+                 "Invalid optional object physical fact")
+        _require(all(isinstance(values, tuple) and all(_label(v) for v in values)
+                     and len(set(values)) == len(values)
+                     for values in (self.hidden_traits, self.interaction_refs)),
+                 "Invalid object reference collection")
+        _require(isinstance(self.effects, tuple) and
+                 all(isinstance(e, ObjectEffect) for e in self.effects),
+                 "Typed immutable object effects required")
+        _require(len({e.instance_id for e in self.effects}) == len(self.effects),
+                 "Duplicate object effect")
+
+
+@dataclass(frozen=True, slots=True)
 class SpatialNode:
     entity_id: str
     kind: str
@@ -101,6 +186,7 @@ class SpatialSnapshot:
     nodes: tuple[SpatialNode, ...]
     edges: tuple[SpatialEdge, ...]
     provenance: str = "AUTHORED_TEST"
+    objects: tuple[InanimateDungeonObject, ...] = ()
 
     def __post_init__(self) -> None:
         _require(_version(self.graph_snapshot_version), "Invalid snapshot version")
@@ -109,6 +195,9 @@ class SpatialSnapshot:
                  "Immutable typed nodes required")
         _require(isinstance(self.edges, tuple) and all(isinstance(e, SpatialEdge) for e in self.edges),
                  "Immutable typed edges required")
+        _require(isinstance(self.objects, tuple) and
+                 all(isinstance(obj, InanimateDungeonObject) for obj in self.objects),
+                 "Typed immutable object records required")
         _indexes(self)
 
 
@@ -119,6 +208,10 @@ def _same_frame(a: SpatialNode, b: SpatialNode) -> bool:
 def _indexes(snapshot: SpatialSnapshot):
     nodes = {n.entity_id: n for n in snapshot.nodes}
     _require(len(nodes) == len(snapshot.nodes), "Duplicate entity")
+    object_ids = {obj.object_id for obj in snapshot.objects}
+    _require(len(object_ids) == len(snapshot.objects), "Duplicate object instance")
+    _require(all(ident in nodes and nodes[ident].kind == "object" for ident in object_ids),
+             "Object metadata must bind to an object node")
     edges = {}
     for edge in snapshot.edges:
         _require(edge.key not in edges, "Duplicate or contradictory edge")
@@ -128,6 +221,21 @@ def _indexes(snapshot: SpatialSnapshot):
                  "Incompatible frames", SpatialErrorCode.FRAME_MISMATCH)
         edges[edge.key] = edge
     return nodes, edges
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerObjectView:
+    object_id: str
+    description: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerSpatialView:
+    """Scoped read-only projection, not a private snapshot or a geometry oracle."""
+    graph_snapshot_version: int
+    nodes: tuple[SpatialNode, ...]
+    edges: tuple[SpatialEdge, ...]
+    objects: tuple[PlayerObjectView, ...]
 
 
 class SpatialProvider(Protocol):
@@ -149,6 +257,42 @@ class MockSpatialProvider:
     def snapshot(self) -> SpatialSnapshot:
         with self._lock:
             return self._snapshot
+
+    def player_safe_scene(self, *, visible_entity_ids: frozenset[str],
+                          visible_relation_keys: frozenset[tuple[str, str]] = frozenset(),
+                          expected_version: int | None = None) -> PlayerSpatialView:
+        """Trusted caller supplies permitted identities and independently safe edges.
+
+        Bare legacy object nodes have no visibility metadata and are omitted.
+        Even an allowlisted hidden object is omitted until trusted discovery.
+        Edges default to none: endpoint visibility alone cannot authorise a
+        relation whose facts might disclose a hidden obstacle.
+        """
+        with self._lock:
+            if expected_version is not None:
+                self._check_version(expected_version)
+            _require(isinstance(visible_entity_ids, frozenset) and
+                     all(_label(v) for v in visible_entity_ids),
+                     "Invalid scene visibility scope")
+            _require(isinstance(visible_relation_keys, frozenset) and
+                     all(isinstance(key, tuple) and len(key) == 2 and
+                         all(_label(v) for v in key) and key[0] < key[1]
+                         for key in visible_relation_keys),
+                     "Invalid scene relation scope")
+            public_objects = tuple(obj for obj in self._snapshot.objects
+                                   if obj.publicly_visible and obj.object_id in visible_entity_ids)
+            public_object_ids = {obj.object_id for obj in public_objects}
+            nodes = tuple(node for node in self._snapshot.nodes
+                          if node.entity_id in visible_entity_ids and
+                          (node.kind != "object" or node.entity_id in public_object_ids))
+            admitted = {node.entity_id for node in nodes}
+            edges = tuple(edge for edge in self._snapshot.edges
+                          if edge.key in visible_relation_keys and
+                          edge.entity_a in admitted and edge.entity_b in admitted)
+            return PlayerSpatialView(
+                self._snapshot.graph_snapshot_version, nodes, edges,
+                tuple(PlayerObjectView(obj.object_id, obj.player_description)
+                      for obj in public_objects))
 
     def _check_version(self, expected: int) -> None:
         _require(_version(expected) and expected == self._snapshot.graph_snapshot_version,
@@ -193,7 +337,8 @@ class MockSpatialProvider:
             retained = tuple(e for e in self._edges.values()
                              if e.entity_a not in changes and e.entity_b not in changes)
             candidate = SpatialSnapshot(expected_version + 1, tuple(next_nodes.values()),
-                                        retained + edges, self._snapshot.provenance)
+                                        retained + edges, self._snapshot.provenance,
+                                        self._snapshot.objects)
             next_index, next_edges = _indexes(candidate)
             self._snapshot, self._nodes, self._edges = candidate, next_index, next_edges
             return candidate
