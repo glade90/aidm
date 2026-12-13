@@ -150,3 +150,15 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 
 /* DES-030.4: visible in the responsive header on desktop and phone. */
 .build-identity { margin: 4px 0; font-size: .84rem; font-weight: 650; color: #354e50; overflow-wrap: anywhere; }
+
+/* DES-017.2.3 — read-only server GameClock, visible even with journal collapsed. */
+.game-clock {
+  margin: 0 0 12px; padding: 8px 12px; min-width: 0;
+  border: 1px solid #bac7c5; border-radius: 8px;
+  background: #edf2f0; color: #263e40;
+  font-size: .83rem; font-weight: 600; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .game-clock { padding: 8px 10px; line-height: 1.6; }
+}
