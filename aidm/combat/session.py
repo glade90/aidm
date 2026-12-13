@@ -519,19 +519,30 @@ class CombatSessionService:
             return self._result(request, active, body, message="Enter a party declaration.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         required = required_ids(engine, human=True)
+        history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
         if self._conversation_agent is not None:
             facts = facts_for(engine.player_query_actors(), party_side=engine.definition.party.side.side_id,
                 pending_actor=active.round_focus, allowed_targets=prompt["allowed_targets"],
                 round_index=engine.round_index)
+            draft_ids = {o.actor_id for o in active.round_draft}
+            public_names = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
+            focus = active.round_focus
+            focus_targets = (list(dict.fromkeys(t for o in options_for(engine, focus)
+                                                for t in o["targets"]))
+                             if focus is not None else prompt["allowed_targets"])
             facts["scope"].update(input_kind=prompt["input_kind"],
-                required_actor_ids=list(required), clarification_question=active.round_question)
+                required_actor_ids=list(required),
+                unresolved_actor_ids=[i for i in required if i not in draft_ids],
+                clarification_question=active.round_question,
+                pending_actor_name=public_names.get(focus),
+                target_choices=[{"target_id": t, "name": public_names[t]}
+                                for t in focus_targets if t in public_names])
             facts["previous_party_intentions"] = [
                 {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
                     "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
                 for n, orders in active.round_history]
-            history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
@@ -568,8 +579,11 @@ class CombatSessionService:
             active.round_inputs = [*active.round_inputs, text][-4:]
             # A stale clarification request cannot alter a newer draft.
             active.round_token = "declare-" + uuid4().hex
-            active.conversation.clear()
-            active.conversation_token = None
+            # Preserve the clarification exchange across its new decision token.
+            # Prior language is context, not authority for a combat action.
+            active.conversation = [*history, {"utterance": text,
+                                              "answer": proposal.message}][-4:]
+            active.conversation_token = active.round_token
             return self._result(request, active, body, message="The round has not started.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         original = "\n".join([*active.round_inputs, text])[:16000]
@@ -1239,7 +1253,8 @@ class CombatSessionService:
             summary = "\n\n".join(lines)
         if next_prompt and (status is ResultStatus.NEEDS_PLAYER_INPUT
                             or (error_code is not None and status is not ResultStatus.ERROR)):
-            summary = (summary + "\n\n" if summary else "") + next_prompt["prompt"]
+            if (summary or "").strip() != next_prompt["prompt"].strip():
+                summary = (summary + "\n\n" if summary else "") + next_prompt["prompt"]
         if not read_only and status in (ResultStatus.NEEDS_PLAYER_INPUT, ResultStatus.COMPLETED):
             if getattr(self._policy, "narrate_on_round_complete", False):
                 # SPECIALIST path: one narrative after a mechanically complete
