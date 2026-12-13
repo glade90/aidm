@@ -815,31 +815,40 @@ class CombatEngine:
                 "queue_position": roll.queue_position, "correlation_id": roll.correlation_id}
 
     def _attack_display_context(self, actor: Combatant, target: Combatant,
-                                hit: bool, damage: int, *, weapon_ref: str | None = None) -> dict | None:
-        """Event-time, presentation-only facts; never enrich hidden creatures.
+                                hit: bool, damage: int, *, weapon_ref: str,
+                                missile: bool = False) -> dict | None:
+        """Freeze actual executed weapon and observable identity at resolution.
 
-        In this slice only the reviewed party has observable identity data.
-        Preserve the original public_message for model input. The projection
-        uses this frozen context and does not inspect later actor state.
+        Use the selected, rule-validated reference, never a later loadout or
+        an inferred natural attack. Labels come from the authored equipment
+        snapshot; the existing reference provider validates the exact ID.
+        Original public_message remains the existing model input.
         """
-        if (actor.side_id != self._party or actor.sex_source_ref is None
-                or (target.side_id != self._party and not target.publicly_visible)):
+        if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
             return None
-        forms = pronouns(actor.sex)
-        if forms is None:
-            return None
-        subject, possessive = forms
-        text = f"{actor.display_name} attacks {target.display_name}"
-        if weapon_ref is not None:
-            # Preserve the already displayed missile weapon ID; event-time
-            # weapon labels for every attack are the separate DES-041.4.
-            text += f" with {weapon_ref}"
-        text += f"; {subject} {'hits' if hit else 'misses'}"
+        forms = pronouns(actor.sex) if actor.side_id == self._party and actor.sex_source_ref else None
+        subject, possessive = forms if forms is not None else (None, None)
+        labels = [item.label for item in actor.equipped_items if item.item_ref == weapon_ref]
+        label = labels[0] if len(labels) == 1 else None
+        text = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name}"
+        # Keep existing hit/miss vocabulary; place the weapon after the
+        # damage result in melee, and before it for existing missile text.
+        instrument = (f" with {possessive} {label}" if possessive and label
+                      else f" using {label}" if label else "")
+        if missile:
+            text += instrument
         if hit:
             text += f" for {damage} damage"
+        if not missile:
+            text += instrument
+        if not label and subject:
+            text = f"{actor.display_name} attacks {target.display_name}; {subject} {'hits' if hit else 'misses'}"
+            if hit:
+                text += f" for {damage} damage"
         return {"subject_pronoun": subject, "possessive_pronoun": possessive,
                 "actor_label": actor.display_name, "target_label": target.display_name,
-                "source_ref": actor.sex_source_ref, "text": text}
+                "source_ref": actor.sex_source_ref if forms else None,
+                "weapon_ref": weapon_ref, "weapon_label": label, "text": text}
 
     def _check_outcome(self) -> None:
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
@@ -1114,6 +1123,7 @@ class CombatEngine:
                           or self._actors[actor_id].publicly_visible
                           for actor_id in subject.actor_ids)
             msg = None
+            display = None
             if visible and event.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST",
                                            "ESCAPED", "MORALE_NO_FIGHT"):
                 names = ", ".join(self._actors[a].display_name for a in subject.actor_ids)
@@ -1121,10 +1131,17 @@ class CombatEngine:
                     verdict = ("passed — stands firm" if event.details["passed"]
                                else "failed — withdraws")
                     msg = f"Morale check: {names} — {verdict}"
+                    # Decision and actual conduct are separate committed
+                    # events. Do not describe withdrawal at the check itself.
+                    display = f"Morale check: {names} — {'passed; stands firm' if event.details['passed'] else 'failed; morale breaks'}"
                 elif event.kind == "MORALE_AUTO_STEADFAST":
                     msg = f"Morale: {names} — stands firm (no roll)"
+                    display = msg
                 else:
                     msg = f"{names} withdraws from combat (mocked escape; no pursuit)"
+                    display = (f"Morale: {names} — refuses to fight; withdraws from combat (mocked escape; no pursuit)"
+                               if event.kind == "MORALE_NO_FIGHT"
+                               else f"{names} — withdrawal resolved (mocked escape; no pursuit)")
             self._append(Phase.MORALE, event.kind,
                          self._actors[subject.actor_ids[0]].side_id,
                          subject.actor_ids[0] if len(subject.actor_ids) == 1 else None,
@@ -1132,7 +1149,8 @@ class CombatEngine:
                           "source_event_id": event.source_event_id,
                           "subject_id": subject.subject_id,
                           "trigger_id": event.trigger_id,
-                          **event.details},
+                          **event.details,
+                          **({"morale_display_text": display} if display is not None else {})},
                          msg)
 
     def _observe_morale(self, source_event_id: str) -> None:
@@ -1465,7 +1483,7 @@ class CombatEngine:
             if target.side_id != self._party and not target.publicly_visible:
                 msg = None
             if msg is not None:
-                display = self._attack_display_context(actor, target, hit, damage)
+                display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon_ref)
                 if display is not None:
                     details["attack_display_context"] = display
             if self._simultaneous:
@@ -1573,7 +1591,7 @@ class CombatEngine:
         if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
             msg = None
         if msg is not None:
-            display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id)
+            display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id, missile=True)
             if display is not None:
                 details["attack_display_context"] = display
         if self._simultaneous:

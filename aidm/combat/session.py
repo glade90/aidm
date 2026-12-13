@@ -1006,10 +1006,13 @@ class CombatSessionService:
                 cue = "ROUND"
             elif e.kind == "ACTION_HELD":
                 cue = "HOLD"
-            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST") and text is not None:
-                # Only the engine's visibility-checked public outcome; never
-                # expose morale score, raw dice, private trigger/HP or source.
-                cue = "MORALE"
+            elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT") and text is not None:
+                # Preserve the pre-existing cues (only check/steadfast have
+                # MORALE); only use engine-authored public outcome text.
+                if e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST"):
+                    cue = "MORALE"
+                if deterministic_display:
+                    text = e.details.get("morale_display_text", text)
             elif e.kind == "ENCOUNTER_TERMINAL":
                 cue = (
                     "VICTORY" if e.details.get("outcome") == "PARTY_VICTORY"
@@ -1239,6 +1242,7 @@ class CombatSessionService:
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
+                    "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
                 )
             ]
             if notable:

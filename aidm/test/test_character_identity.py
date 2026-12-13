@@ -108,12 +108,12 @@ def test_chat_and_journal_pronouns_leave_cues_and_narration_unchanged():
         assert b["status"]=="NEEDS_PLAYER_INPUT"
         view=b["combat"]
         attacks=[x for x in view["new_log_entries"] if x["kind"]=="MELEE_RESOLVED"]
-        miss=next(x for x in attacks if x["text"].startswith("Alho attacks"))
-        assert miss["text"]=="Alho attacks Orc 1; she misses"
+        miss=next(x for x in attacks if x["text"].startswith("Alho misses"))
+        assert miss["text"]=="Alho misses Orc 1 with her Flail"
         assert miss["cue"]=="MISS" and _COMBAT_CUE_EMOJI["MISS"]=="💨"
         assert "💨 Alho attacks Orc 1; she misses." in b["message"]
-        assert any(x["text"].startswith("Evro attacks Orc 1; he hits") for x in attacks)
-        assert all("; she" not in x["text"] and "; he" not in x["text"]
+        assert any(x["text"].startswith("Evro hits Orc 1") and "with his Longsword" in x["text"] for x in attacks)
+        assert all("with her" not in x["text"] and "with his" not in x["text"]
                    for x in attacks if x["text"].startswith("Orc"))
         engine=service._sessions["s1"].engine
         event=next(e for e in engine.journal() if e.kind=="MELEE_RESOLVED" and e.actor_id=="alho")
@@ -140,7 +140,8 @@ def test_unrecognised_sex_uses_original_neutral_name(sex):
     engine,source=make_engine([6,2,1],definition=definition)
     engine_act(engine,"ATTACK_MELEE","orc-01")
     event=next(e for e in engine.journal() if e.kind=="MELEE_RESOLVED")
-    assert "attack_display_context" not in event.details
+    assert event.details["attack_display_context"]["possessive_pronoun"] is None
+    assert event.details["attack_display_context"]["text"]=="Alho misses Orc 1 using Flail"
     assert event.public_message=="Alho misses Orc 1"
     assert source.cursor==3
 
@@ -155,6 +156,7 @@ def test_missile_event_pronouns_preserve_original_weapon_and_roll(face,hit):
     event=next(e for e in engine.journal() if e.kind=="MISSILE_RESOLVED")
     assert event.details["hit"] is hit
     assert event.details["attack_display_context"]["text"].startswith(
-        "Sho-Rembo attacks Orc 1 with shortbow; she "+("hits" if hit else "misses"))
+        "Sho-Rembo "+("hits" if hit else "misses")+" Orc 1 with her ")
+    assert event.details["attack_display_context"]["weapon_ref"]=="shortbow"
     assert event.public_message.startswith("Sho-Rembo "+("hits" if hit else "misses"))
     assert source.cursor==(4 if hit else 3)
