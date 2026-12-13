@@ -793,7 +793,9 @@ class CombatEngine:
                                                    target_preference=self._accepted_targets.get(i.actor_id))
                                               for i in declared.values()], "player_visible": False,
                                   "private_original_player_text": self._accepted_text,
-                                  "private_correlation_id": self._accepted_correlation})
+                                  "private_correlation_id": self._accepted_correlation,
+                                  **({"movement_intentions":[asdict(m) for m in self._accepted_moves]}
+                                     if self._movement_enabled else {})})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
