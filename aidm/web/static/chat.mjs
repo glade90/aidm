@@ -19,6 +19,23 @@ export function formatRoll(face, modifier, total, floorApplied = false) {
   return `${floorApplied ? `max(0, ${expression})` : expression} = ${total}`;
 }
 
+// Display elapsed campaign time, not a wall clock or a round-derived timer.
+// Hours intentionally do not wrap at 24. Unsafe/missing data stays unavailable.
+const CLOCK_UNAVAILABLE = "Game time: Unavailable · Battle start: Unavailable · Battle elapsed: Unavailable · Rounds completed: Unavailable";
+
+export function formatGameClock(clock) {
+  const fields = ["elapsed_game_seconds", "encounter_initial_game_seconds",
+    "completed_combat_rounds", "clock_version"];
+  if (!clock || typeof clock !== "object" || Array.isArray(clock)
+      || !fields.every(key => Number.isSafeInteger(clock[key]) && clock[key] >= 0)
+      || clock.elapsed_game_seconds < clock.encounter_initial_game_seconds) {
+    return CLOCK_UNAVAILABLE;
+  }
+  const format = seconds => [Math.floor(seconds / 3600), Math.floor(seconds % 3600 / 60),
+    seconds % 60].map(n => String(n).padStart(2, "0")).join(":");
+  return `Game time: ${format(clock.elapsed_game_seconds)} · Battle start: ${format(clock.encounter_initial_game_seconds)} · Battle elapsed: ${format(clock.elapsed_game_seconds - clock.encounter_initial_game_seconds)} · Rounds completed: ${clock.completed_combat_rounds}`;
+}
+
 export function mountChat({
   documentRef = globalThis.document,
   client = new ChatApiClient(),
@@ -45,6 +62,7 @@ export function mountChat({
   const fixtureStatus = documentRef.getElementById("battle-selection-status");
   const logButton = documentRef.getElementById("combat-log");
   const combatStatus = documentRef.getElementById("combat-status");
+  const gameClock = documentRef.getElementById("game-clock");
   const combatBoard = documentRef.getElementById("combat-board");
   const combatEvents = documentRef.getElementById("combat-events");
   const journalToggle = documentRef.getElementById("journal-toggle");
@@ -96,8 +114,16 @@ export function mountChat({
     }
   }
 
+  function showClock(clock) {
+    if (!gameClock) return;
+    const text = formatGameClock(clock);
+    // Avoid repeated live-region announcements on read-only turns.
+    if (gameClock.textContent !== text) gameClock.textContent = text;
+  }
+
   function showCombat(view, { fullLog = false } = {}) {
     if (!view) return;
+    showClock(view.clock);
     if (inputLabel) {
       const next = view.next_decision;
       inputLabel.textContent = view.awaiting_player && typeof next?.input_label === "string"
@@ -218,10 +244,12 @@ export function mountChat({
         : result.status !== "COMPLETED" ? result.status.replaceAll("_", " ") : "";
       addMessage("dm", combatReplyText(result), { kind: failure ? "error" : "normal", note });
       showCombat(result.combat);
+      if (failure && !result.combat) showClock(null);
       setStatus(failure ? "Unavailable — you may try again" : "Ready to send",
         failure ? "error" : "ready");
     } catch {
       // Defensive boundary if an injected or future client itself throws.
+      showClock(null);
       addMessage("dm", "The local chat request could not be completed.",
         { kind: "error", note: "ERROR" });
       setStatus("Unavailable — you may try again", "error");
@@ -260,6 +288,7 @@ export function mountChat({
           if (journalDetails) journalDetails.scrollTop = 0;
         }
       }
+      if (result.status === "ERROR" && !result.combat) showClock(null);
       // Do not make a VIEW_LOG response look like a new combat action.
       if (label !== "Retrieving combat journal…") {
         addMessage("dm", combatReplyText(result), {
@@ -271,6 +300,7 @@ export function mountChat({
         ? "Outcome uncertain — read combat log before retrying"
         : "Ready to send", result.status === "ERROR" ? "error" : "ready");
     } catch {
+      showClock(null);
       addMessage("dm", "The encounter is unavailable; inspect the log before retrying.",
         { kind: "error", note: "ERROR" });
       setStatus("Outcome uncertain — read combat log before retrying", "error");
@@ -352,6 +382,7 @@ export function mountChat({
       form.requestSubmit();
     }
   });
+  showClock(null);
   setStatus("Ready to send");
   return { submit, addMessage, isPending: () => pending };
 }
