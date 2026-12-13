@@ -334,3 +334,48 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
                 process.kill()
                 process.wait(timeout=5)
         assert process.returncode==0
+
+
+def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,tmp_path):
+    from aidm.dm.combat_queries import CombatConversationAgent, DecisionError
+    secret="PRIVATE-MODEL-ANSWER"
+    proposals=[
+        {"route":"ACTION","answer":secret,"evidence":["PRIVATE-CITATION"]},
+        {"route":"ACTION","answer":None,"evidence":["scope"]},
+    ]
+    requests=[]
+    def transport(body,key,timeout):
+        requests.append(json.loads(body))
+        return ProviderResponse(response(json.dumps(proposals.pop(0))),"req_fixture123",200)
+    policy=OpenAIResponsesPolicy(api_key="PRIVATE-API-KEY",model="gpt-4.1-mini",
+                                 transport=transport,trace_directory=tmp_path/"dm-trace")
+    dm=CombatConversationAgent.from_live_policy(policy)
+    with audit_turn("dm-reason","turn-dm-reason"):
+        audit_round("enc-fixture",1)
+        with pytest.raises(DecisionError,match="ACTION_AFTER_REPAIR"):
+            dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{}},trace_id="dm-reason")
+    calls=[r["telemetry"] for r in rows(logs,"llm.call")]
+    validations=[r["telemetry"] for r in rows(logs,"llm.domain_validation")]
+    assert len(requests)==len(calls)==len(validations)==2
+    assert [v["validation_reason"] for v in validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    assert [v["request_id"] for v in validations]==[c["request_id"] for c in calls]
+    assert [v["attempt"] for v in validations]==[1,2]
+    assert all(v["validation"]=="REJECTED" and v["validation_layer"]=="DM_ROUTE" for v in validations)
+    trace=next((tmp_path/"dm-trace").glob("*.telemetry.jsonl"))
+    trace_validations=[v for v in rows(trace) if v["event"]=="llm.domain_validation"]
+    assert [v["validation_reason"] for v in trace_validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    for p in (logs,logs.with_name("technical.log"),trace):
+        data=p.read_text(encoding="utf-8")
+        assert "PRIVATE-" not in data
+
+
+def test_unapproved_domain_validation_reason_is_not_logged(logs):
+    policy=OpenAIResponsesPolicy(api_key="fake",model="fixture-model",
+                                 transport=lambda *args: response("{}"))
+    with audit_turn("unapproved-reason","turn-1"):
+        with provider_task("INTERPRET"):
+            policy._invoke(instructions="private",input_text="private",response_schema={})
+            domain_validation("REJECTED","DM_ROUTE",reason="PRIVATE-ARBITRARY-REASON")
+    value=rows(logs,"llm.domain_validation")[0]["telemetry"]
+    assert "validation_reason" not in value
+    assert "PRIVATE-ARBITRARY-REASON" not in logs.read_text(encoding="utf-8")
