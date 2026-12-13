@@ -67,3 +67,20 @@ is still enabled; clear it after the authorized smoke. Use the managed
 private runtime logs/provider-traces directory and restrictive owner ACLs.
 Ordinary provider receipts are metadata-only in technical.jsonl regardless
 of the trace switch. See docs/LOGGING.md for inspection and acceptance.
+
+
+### DES-035.4 full-payload local debugging
+
+For one explicitly authorized development-mode live turn, set AIDM_DEBUG=true,
+AIDM_LOG_LEVEL=DEBUG, AIDM_TRACE_NEXT_TURN=1 and AIDM_TRACE_FULL_PAYLOAD=1 before
+starting the existing service. Full payload requires development, debug, live
+LLM and one-shot trace all enabled; invalid combinations fail configuration.
+This does not enable live mode or change the configured model or credentials.
+Default trace remains metadata-only. Full trace is consumed by the first
+provider-bearing turn, including its attempts and specialist calls. It does
+not capture START/VIEW_LOG/replay with no provider call. Clear the switch after
+testing, and restart for another deliberately authorized turn.
+On Windows the private full trace location is %LOCALAPPDATA%/AIDM/diagnostics/provider-traces;
+else ~/.local/state/aidm/diagnostics/provider-traces. Verify restrictive owner
+ACLs/permissions on the local directory before enabling; do not share or sync
+raw traces. Delete when finished. See LOGGING.md for exact fields and limits.
