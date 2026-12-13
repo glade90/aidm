@@ -204,6 +204,8 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
         assert request("START", "b1.stock.12")["status"] == "BLOCKED"
         start = request("START", fixture.fixture_id)["combat"]
         assert start["fixture_status"] == "READY"
+        assert start["clock"] == {"elapsed_game_seconds":10800,"encounter_initial_game_seconds":10800,
+                                  "completed_combat_rounds":0,"clock_version":0}
         assert "Morale deliberately disabled in scenario" not in start["deferred_labels"]
         assert len(start["next_decision"]["allowed_targets"]) == 4
         after = act(client, start, "Bandit 1", action_id="b1-mock-attack")
@@ -211,12 +213,15 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
         last = act(client, after["combat"], "HOLD", action_id="b1-mock-round")
         assert last["status"] == "NEEDS_PLAYER_INPUT"
         assert last["combat"]["current_round"] == 2
+        assert last["combat"]["clock"]["elapsed_game_seconds"] == 10810
+        assert last["combat"]["clock"]["completed_combat_rounds"] == 1
         engine = service._sessions["s1"].engine
         assert engine.spatial_provider.snapshot() == graph.snapshot()
         assert any(e.kind == "MELEE_RESOLVED" for e in engine.journal())
         assert any(e.kind == "ROUND_COMPLETED" for e in engine.journal())
         reset = request("RESET", fixture.fixture_id, encounter_id=start["encounter_id"])["combat"]
         assert reset["encounter_id"] != start["encounter_id"]
+        assert reset["clock"] == start["clock"]
         assert act(client, start, "HOLD", action_id="stale")["status"] == "BLOCKED"
         assert tuple(fake.calls) == calls
 
@@ -339,6 +344,7 @@ def test_two_b1_mock_reviewed_battles_use_selected_private_modifier_source_and_r
         assert "One equipped weapon attack" not in html and "mock.melee" not in html
         start=turn(client,fixtures[0].fixture_id)["combat"]
         assert start["fixture_status"]=="READY"
+        assert start["clock"]["elapsed_game_seconds"]==4500
         eng=service._sessions["s1"].engine
         attacks=[e.details for e in eng.journal() if e.kind=="MELEE_RESOLVED"]
         assert len(attacks)==4 and attacks[0]["needed_hit"]==12
@@ -357,6 +363,8 @@ def test_two_b1_mock_reviewed_battles_use_selected_private_modifier_source_and_r
         mark=len(captured)
         other=turn(client,fixtures[1].fixture_id,old=start["encounter_id"])["combat"]
         assert other["encounter_id"]!=start["encounter_id"]
+        assert other["clock"]["elapsed_game_seconds"]==12600
+        assert other["clock"]["completed_combat_rounds"]==0
         eng2=service._sessions["s1"].engine
         attacks=[e.details for e in eng2.journal() if e.kind=="MELEE_RESOLVED"]
         assert len(attacks)==6 and attacks[0]["needed_hit"]==13
