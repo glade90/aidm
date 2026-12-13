@@ -119,6 +119,7 @@ class ComputedScene:
     reach: tuple[ReachInput, ...] = ()
     cover: tuple[CoverInput, ...] = ()
     contact_melee: bool = False
+    open_space_no_cover: bool = False
 
     def __post_init__(self):
         _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
@@ -129,6 +130,9 @@ class ComputedScene:
                  and _label(self.reach_context_ref), "Missing scene authority")
         _require(type(self.contact_melee) is bool and not (self.contact_melee and self.reach),
                  "Contact melee cannot mix with authored reach")
+        _require(type(self.open_space_no_cover) is bool and (not self.open_space_no_cover or (
+                 self.contact_melee and self.complete and not self.cover)),
+                 "Explicit complete movement no-cover scene required")
         for records, cls, key in (
                 (self.actors, ActorFootprint, lambda r:r.actor_id),
                 (self.optics, ObjectOptics, lambda r:r.object_id),
@@ -247,6 +251,8 @@ class ComputedSpatialProvider(MockSpatialProvider):
         actors = {r.actor_id:r for r in scene.actors}
         optics = {r.object_id:r for r in scene.optics}
         objects = {o.object_id:o for o in snapshot.objects}
+        _require(not scene.open_space_no_cover or not any(n.kind=="object" for n in nodes.values()),
+                 "No-cover fixture cannot contain objects")
         _require(all(k in nodes and nodes[k].kind=="actor" for k in actors)
                  and all(k in objects for k in optics), "Unbound geometry input")
         for r in scene.reach+scene.cover:
@@ -317,12 +323,15 @@ class ComputedSpatialProvider(MockSpatialProvider):
             cover = covers.get((a.entity_id,b.entity_id))
             classification,penalty = ("UNKNOWN",None) if cover is None else (
                 cover.classification,cover.penalty)
+            if scene.open_space_no_cover and clear is True:
+                classification,penalty = "NONE",0
             if clear is False:
                 classification,penalty = "BLOCKED",None
             facts[(a.entity_id,b.entity_id)] = ComputedRelation(
                 distance,clear,adjacency,
                 classification,penalty,snapshot.graph_snapshot_version,
-                reach.source_ref if reach else None,cover.source_ref if cover else None)
+                reach.source_ref if reach else None,cover.source_ref if cover else (
+                    "SYNTHETIC_EXPLICIT_OPEN_SPACE" if scene.open_space_no_cover and clear is True else None))
         return facts
 
     def matches_profile(self,profile_ref):
