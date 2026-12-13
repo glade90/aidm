@@ -305,3 +305,71 @@ def test_movement_proposal_cannot_leak_into_stationary_contract():
     with pytest.raises(PlanError): parse_proposal(json.dumps(row))
     row["orders"][0]["movement"]["destination"]=[1,2]
     with pytest.raises(PlanError): parse_proposal(json.dumps(row),movement_enabled=True)
+
+
+from aidm.combat.missile_fixtures import missile_test_battle, test_intentions as missile_intentions
+from aidm.combat.missile import shot_facts
+from aidm.combat.rules_reference import UnsupportedRule
+
+def moving_missile_engine(*, mobility=True, no_cover=True):
+    fixture,missiles=missile_test_battle()
+    base=fixture.definition
+    profile=replace(fixture.profile,stationary_fixture=False)
+    ground=base.battleground
+    ref=canonical_computed_scene().encounter.battleground
+    positions=tuple(replace(n,area_id=ground.area.area_id,x_ft=30 if n.entity_id.startswith("orc-") else 0)
+                    for n in ref.spatial_snapshot.nodes)
+    snap=replace(ref.spatial_snapshot,nodes=positions)
+    spec=replace(ref.computed_scene,profile_ref=profile.profile_id,reach=(),contact_melee=True,
+                 open_space_no_cover=no_cover,upper=(60,30,10))
+    definition=replace(base,battleground=replace(ground,spatial_snapshot=snap,computed_scene=spec))
+    src=FixedRollSource((6,3,1))
+    move=MoveIntent("sho-rembo",(10,10,0))
+    grants=(MovementAllowance("sho-rembo",1,20,SOURCE,profile.profile_id),)
+    e=CombatEngine(definition,surprise=SurpriseResult(SurpriseKind.NONE,definition.encounter_id,"ENCOUNTER_AGENT","test",profile.profile_id),
+        roller=DiceRoller(src),dice=fixture.dice,profile=profile,session_id="move-missile",
+        round_intentions=lambda r:missile_intentions(definition,profile,r),missile_scene=missiles,
+        round_movement=lambda r:((move,),grants),
+        fixture_target_immobile=(lambda r,t:False) if mobility else None)
+    return e,src
+
+def test_movement_then_missile_uses_new_graph_and_one_ammo():
+    e,s=moving_missile_engine()
+    d=e.next_decision()
+    assert d is not None and d.actor_id=="sho-rembo" and "orc-03" in d.allowed_targets
+    assert at(e.spatial_provider,"sho-rembo").x_ft==10
+    assert e.spatial_provider.get_facts("sho-rembo","orc-03").distance_ft==20
+    assert e.spatial_provider.get_facts("sho-rembo","orc-03").cover_penalty==0
+    e.submit(CombatCommand("shot",e.session_id,d.actor_id,d.version,d.token,"ATTACK_MISSILE","orc-03"))
+    assert s.cursor==3 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==3
+    assert len([x for x in e.journal() if x.kind=="MISSILE_RESOLVED"])==1
+    assert next(x.seq for x in e.journal() if x.kind=="MOVEMENT_COMMITTED")<next(
+        x.seq for x in e.journal() if x.kind=="MISSILE_RESOLVED")
+
+@pytest.mark.parametrize("kwargs",[{"mobility":False},{"no_cover":False}])
+def test_moving_missile_missing_authority_fails_closed(kwargs):
+    e,s=moving_missile_engine(**kwargs)
+    d=e.next_decision()
+    assert d is not None and d.actor_id!="sho-rembo"
+    assert s.cursor==2 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==4
+    assert any(x.kind=="NO_LEGAL_MISSILE_TARGET" for x in e.journal())
+
+def test_defender_incapacitated_by_approacher_does_not_attack():
+    e,s=defence_engine((6,3,20,1),fragile=True)
+    for i in range(5):
+        d=e.next_decision()
+        assert d is not None and d.actor_id!="alho"
+        target="alho" if d.actor_id=="orc-01" else None
+        e.submit(CombatCommand("before-"+d.actor_id,e.session_id,d.actor_id,d.version,d.token,
+            "ATTACK_MELEE" if target else "HOLD",target))
+    assert e.snapshot()["hp"]["alho"]==0
+    assert e.next_decision() is None
+    assert any(x.kind=="INCAPACITATED_SKIP" and x.actor_id=="alho" for x in e.journal())
+    assert s.cursor==4
+
+def test_defend_movement_and_magic_unsupported_in_stationary_contract():
+    for action in ("CAST_SPELL","DEFEND_POSITION"):
+        row=movement_plan(managed_order("alho"))
+        row["orders"][0]["action"]=action
+        with pytest.raises(PlanError):
+            parse_proposal(json.dumps(row),movement_enabled=True)
