@@ -16,6 +16,7 @@ from itertools import combinations
 from threading import RLock
 from typing import Any, Sequence
 
+from aidm.character_identity import CharacterSex
 from aidm.geometry import MockSpatialProvider, SpatialEdge, SpatialNode, SpatialSnapshot
 
 
@@ -157,6 +158,8 @@ class Combatant:
     # Explicit wielded reference for newly authored fixtures. Legacy fixtures
     # retain their first-equipment convention until the Bookkeeper handoff.
     wielded_weapon_ref: str | None = None
+    sex: CharacterSex | None = None
+    sex_source_ref: str | None = None
 
     @property
     def selected_weapon_ref(self) -> str | None:
@@ -171,6 +174,10 @@ class Combatant:
         _int(self.hp_max, 1, 1_000_000, "maximum HP")
         _int(self.hp_current, 0, self.hp_max, "current HP")
         _require(type(self.publicly_visible) is bool, "Invalid player visibility flag")
+        _require(self.sex is None or isinstance(self.sex, CharacterSex), "Invalid character sex")
+        if self.sex_source_ref is not None:
+            _label(self.sex_source_ref, "character sex source")
+        _require(self.sex is None or self.sex_source_ref is not None, "Missing character sex source")
         if self.group_id is not None:
             _label(self.group_id, "group ID")
         if self.armor_class_source is not None:

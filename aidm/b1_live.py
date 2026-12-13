@@ -16,7 +16,7 @@ import subprocess
 
 from aidm.b1_bootstrap import B1MeleeReview, B1Review, review_first_five
 from aidm.b1_fixtures import read_candidates
-from aidm.catalogue import CatalogueError, MonsterCatalogue, MonsterTestScenarios, NotPlayable, SqlServerReader
+from aidm.catalogue import CatalogueError, MonsterCatalogue, MonsterTestScenarios, NotPlayable, SqlServerReader, read_character_identity
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.hit_chart import version_date
 from aidm.combat.modifiers import RuleBundle
@@ -43,7 +43,7 @@ def _source_text(source):
             "save_as":source.save_as, "guidance":source.special_attacks_features}
 
 
-def _profile_and_party(data, chart, rules_snapshot_factory=None, profile_id=None):
+def _profile_and_party(data, chart, rules_snapshot_factory=None, profile_id=None, *, reader):
     _exact(data, "review_ref house_rule_overlays actors")
     ref = _receipt(data["review_ref"])
     if not isinstance(data["house_rule_overlays"], list) or any(
@@ -70,8 +70,14 @@ def _profile_and_party(data, chart, rules_snapshot_factory=None, profile_id=None
             items.append(EquipmentRef(_receipt(entry["item_ref"]), entry["label"], ref, "REVIEWED_TEST_LOADOUT"))
         # Source abilities and HP remain the established synthetic party.
         # Owner review covers these and the entire chosen equipment list.
+        # The reviewed party template supplies the authored character name
+        # (the catalogue's stable natural key). Only the active versioned
+        # row supplies Sex; display names are never interpreted as gender.
+        identity = read_character_identity(reader, original.display_name)
         updated = replace(original, equipped_items=tuple(items), armor_class_source=None,
-                          attack_profiles=(items[0].item_ref,),)
+                          attack_profiles=(items[0].item_ref,),
+                          sex=identity.sex if identity is not None else None,
+                          sex_source_ref=identity.source_ref if identity is not None else None)
         if rules_snapshot_factory is not None:
             provider = rules_snapshot_factory((updated,))
             if any(provider.equipment.definition(i.item_ref).category not in ("ARMOUR", "SHIELD") for i in items[1:]):
@@ -184,7 +190,7 @@ def prepare_reviewed_battles(reader, config):
                 record_date=version["record_date"], class_level_record_date=version["class_level_record_date"],
                 profile_code=version["profile_code"], profile_revision=version["profile_revision"],
                 chart_record_date=config["chart_version"], actors=actors)
-    party,profile,roles,bundles=_profile_and_party(config["party"],chart,factory,profile_id)
+    party,profile,roles,bundles=_profile_and_party(config["party"],chart,factory,profile_id,reader=reader)
     candidates=read_candidates()
     supplied=config["reviews"]
     if not isinstance(supplied,dict) or set(supplied)-{c.source_id for c in candidates}:

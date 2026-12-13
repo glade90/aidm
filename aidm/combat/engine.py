@@ -7,6 +7,8 @@ All other phases are logged truthfully disabled or blocked, never faked.
 """
 from __future__ import annotations
 
+from aidm.character_identity import pronouns
+
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
@@ -812,6 +814,33 @@ class CombatEngine:
                 "face": roll.face, "source": roll.source.value,
                 "queue_position": roll.queue_position, "correlation_id": roll.correlation_id}
 
+    def _attack_display_context(self, actor: Combatant, target: Combatant,
+                                hit: bool, damage: int, *, weapon_ref: str | None = None) -> dict | None:
+        """Event-time, presentation-only facts; never enrich hidden creatures.
+
+        In this slice only the reviewed party has observable identity data.
+        Preserve the original public_message for model input. The projection
+        uses this frozen context and does not inspect later actor state.
+        """
+        if (actor.side_id != self._party or actor.sex_source_ref is None
+                or (target.side_id != self._party and not target.publicly_visible)):
+            return None
+        forms = pronouns(actor.sex)
+        if forms is None:
+            return None
+        subject, possessive = forms
+        text = f"{actor.display_name} attacks {target.display_name}"
+        if weapon_ref is not None:
+            # Preserve the already displayed missile weapon ID; event-time
+            # weapon labels for every attack are the separate DES-041.4.
+            text += f" with {weapon_ref}"
+        text += f"; {subject} {'hits' if hit else 'misses'}"
+        if hit:
+            text += f" for {damage} damage"
+        return {"subject_pronoun": subject, "possessive_pronoun": possessive,
+                "actor_label": actor.display_name, "target_label": target.display_name,
+                "source_ref": actor.sex_source_ref, "text": text}
+
     def _check_outcome(self) -> None:
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
         party_alive = any(self._hp[a.encounter_actor_id] > 0
@@ -1435,6 +1464,10 @@ class CombatEngine:
                 msg = None
             if target.side_id != self._party and not target.publicly_visible:
                 msg = None
+            if msg is not None:
+                display = self._attack_display_context(actor, target, hit, damage)
+                if display is not None:
+                    details["attack_display_context"] = display
             if self._simultaneous:
                 # Raw dice and rules arithmetic are complete; HP is held for
                 # the simultaneous batch. Never tell the caller a final HP
@@ -1539,6 +1572,10 @@ class CombatEngine:
             msg += f" for {damage} damage"
         if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
             msg = None
+        if msg is not None:
+            display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id)
+            if display is not None:
+                details["attack_display_context"] = display
         if self._simultaneous:
             self._simultaneous_effects.append({"kind": "ATTACK_MISSILE", "command_id": command.command_id,
                 "actor_id": command.actor_id, "target_id": command.target_id, "damage": damage,
