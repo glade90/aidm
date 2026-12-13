@@ -151,3 +151,41 @@ def test_missing_duplicate_and_unsafe_query_rejected():
     for sql,args in ((CHARACTER_OCCUPANCY_SQL+"; DELETE FROM characters.CharacterAppearance",("Alho","B1","2026-12-13")),
                     (MONSTER_OCCUPANCY_SQL,("MentzerBECMI","GOBLIN","latest"))):
         with pytest.raises(CatalogueError): SqlServerReader(forbidden)(sql,args)
+
+
+from aidm import movement_occupancy_readback as receipt
+from aidm.test.test_rule_profiles import Reader as OldReader
+
+def receipt_reader(*,wrong=False):
+    old={code:OldReader(code) for code in ("BASIC_SOURCE_ONLY","AIDM_BASIC_APPROVED")}
+    new=MovementProfileReader()
+    calls=[]
+    def query(sql,params):
+        calls.append((sql,params))
+        if sql in (RULE_PROFILE_SQL,RULE_SELECTION_SQL):
+            return new(sql,params) if params[-1]=="v1.1" else old[params[1]](sql,params)
+        if sql==CHARACTER_OCCUPANCY_SQL:
+            height=dict(receipt._CHARACTERS)[params[0]]
+            return [character(CharacterName=params[0],OccupiedZFeet=Decimal(str(height)),
+                OccupancyApprovalReference=receipt._APPROVAL if not wrong else "Wrong")]
+        if sql==MONSTER_OCCUPANCY_SQL:
+            height=dict(receipt._MONSTERS)[params[1]]
+            return [monster(MonsterCode=params[1],ZFeet=Decimal(str(height)),
+                OccupancyApprovalReference=receipt._APPROVAL)]
+        raise AssertionError("unexpected SQL")
+    return query,calls
+
+def test_readback_receipt_preserves_historical_and_exact_new_profile():
+    query,calls=receipt_reader()
+    result=receipt.readback(query)
+    assert [x["count"] for x in result["historical_profiles"]]==[2,7]
+    assert len(result["profile"]["decisions"])==13
+    assert len(result["characters"])==3 and len(result["monsters"])==4
+    assert len(calls)==13
+    query,_=receipt_reader(wrong=True)
+    with pytest.raises(CatalogueError): receipt.readback(query)
+
+def test_readback_cli_rejects_other_host(monkeypatch,capsys):
+    monkeypatch.setenv("COMPUTERNAME","OTHER")
+    assert receipt.main(["--database","DnD_0031_Test"])==1
+    assert "local PEQUOD" in capsys.readouterr().out
