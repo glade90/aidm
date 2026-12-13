@@ -270,7 +270,7 @@ class CombatEngine:
                 or (managed_rounds and (round_movement is not None or not callable(movement_allowances)))
                 or (not managed_rounds and (not callable(round_movement)
                                             or round_intentions is None or movement_allowances is not None))):
-            raise CombatError("Movement requires explicit synthetic round adapter")
+            raise CombatError("Movement requires explicit trusted round authority")
         if fixture_target_immobile is not None and (not self._movement_enabled or not callable(fixture_target_immobile)):
             raise CombatError("Explicit synthetic mobility authority required")
         self._fixture_target_immobile=fixture_target_immobile
@@ -531,7 +531,7 @@ class CombatEngine:
                 # Current HP and committed verified conditions, not whether
                 # the target elected to hold or had a stationary declaration.
                 immobile=self._hp[target_id]<=0 or bool(self._condition_state and any(
-                    c.code in ("ASLEEP","DEAD","PARALYSED")
+                    c.code in ("ASLEEP","DEAD")
                     for c in self._condition_state.get_active(target_id).active))
             else:
                 immobile=(self._fixture_target_immobile(self._round,target_id)
