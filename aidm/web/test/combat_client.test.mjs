@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ChatApiClient } from "../static/client.mjs";
-import { mountChat } from "../static/chat.mjs";
+import { mountChat, formatGameClock } from "../static/chat.mjs";
 
 const ids = () => {
   let n = 0;
@@ -164,7 +164,7 @@ function makeDom({ withSelector = false } = {}) {
     "chat-form", "player-message", "player-message-label", "send-button", "transcript", "chat-panel",
     "service-status", "combat-start", "combat-reset", "combat-log", "combat-status",
     "combat-board", "combat-events", "party-outcome", "party-status",
-    "journal-toggle", "journal-details",
+    "journal-toggle", "journal-details", "game-clock",
   ];
   if (withSelector) ids.push(
     "battle-select", "battle-selector", "battle-fixture", "battle-selection-status"
@@ -655,4 +655,99 @@ test("round declaration sends no fake actor; focused clarification uses current 
   assert.equal(network[2].combat.actor_id,"alho");
   assert.equal(network[2].combat.decision_token,"declare-two");
   assert.equal(dom.controls["player-message-label"].textContent,"Party:");
+});
+
+
+const clock = (elapsed, initial, rounds, version) => ({
+  elapsed_game_seconds: elapsed, encounter_initial_game_seconds: initial,
+  completed_combat_rounds: rounds, clock_version: version,
+});
+test("GameClock formatting uses only server integers and does not wrap hours", () => {
+  assert.equal(formatGameClock(clock(4500,4500,0,0)),
+    "Game time: 01:15:00 · Battle start: 01:15:00 · Battle elapsed: 00:00:00 · Rounds completed: 0");
+  assert.equal(formatGameClock(clock(90061,86400,3,4)),
+    "Game time: 25:01:01 · Battle start: 24:00:00 · Battle elapsed: 01:01:01 · Rounds completed: 3");
+  assert.match(formatGameClock(clock(0,0,0,0)),/Game time: 00:00:00/);
+  for (const bad of [null, undefined, [], {}, clock(-1,0,0,0), clock(4,5,0,0),
+    clock(4500,4500,"0",0), clock(4500,4500,0,true),
+    clock(4500,4500,0,NaN), clock(Number.MAX_SAFE_INTEGER+1,0,0,0),
+    clock(1.5,0,0,0), { ...clock(4500,4500,0,0), clock_version: undefined }]) {
+    assert.equal(formatGameClock(bad),
+      "Game time: Unavailable · Battle start: Unavailable · Battle elapsed: Unavailable · Rounds completed: Unavailable");
+  }
+});
+
+test("visible clock follows authoritative START, read/clarify, round, settlement, log and reset", async () => {
+  const dom=makeDom({withSelector:true});
+  const calls=[];
+  const replies=[
+    {...view(),clock:clock(4500,4500,0,0)},
+    {...view(),clock:clock(4500,4500,0,0)},
+    {...view(),clock:clock(4500,4500,0,0)},
+    {...view(1),current_round:2,clock:clock(4510,4500,1,1)},
+    {...view(1),current_round:2,clock:clock(4510,4500,1,1)},
+    {...view(2,{terminal:true}),clock:clock(5100,4500,2,3)},
+    {...view(2,{terminal:true}),clock:clock(5100,4500,2,3)},
+    {...view(0,{encounterId:"enc-next"}),clock:clock(7200,7200,0,0)},
+    {...view(0,{encounterId:"enc-next"}),clock:null},
+    {...view(0,{encounterId:"enc-third"})},
+  ];
+  const client=new ChatApiClient({idFactory:ids(),fetcher:async (url, options)=>{
+    const data=JSON.parse(options.body); calls.push(data);
+    const next=replies.shift();
+    return fakeReply(data,next,next.terminal?"COMPLETED":"NEEDS_PLAYER_INPUT");
+  }});
+  mountChat({documentRef:dom,client,confirmReset:()=>true});
+  const display=dom.controls["game-clock"];
+  const initial=formatGameClock(clock(4500,4500,0,0));
+  const round=formatGameClock(clock(4510,4500,1,1));
+  const terminal=formatGameClock(clock(5100,4500,2,3));
+  assert.match(display.textContent,/Unavailable/);
+  await dom.controls["combat-start"].listeners.click();
+  assert.equal(display.textContent,initial);
+  assert.equal(dom.controls["journal-details"].hidden,true);
+  const send=async message=>{
+    dom.controls["player-message"].value=message;
+    await dom.controls["chat-form"].requestSubmit();
+  };
+  await send("Who is here?"); assert.equal(display.textContent,initial);
+  await send("Clarify my action"); assert.equal(display.textContent,initial);
+  await send("Finish round"); assert.equal(display.textContent,round);
+  await dom.controls["combat-log"].listeners.click();
+  assert.equal(display.textContent,round);
+  await send("Finish encounter"); assert.equal(display.textContent,terminal);
+  await dom.controls["combat-log"].listeners.click();
+  assert.equal(display.textContent,terminal);
+  dom.controls["battle-fixture"].value="ORC-T001-A";
+  assert.equal(display.textContent,terminal,"Selection alone must not alter clock");
+  await dom.controls["combat-reset"].listeners.click();
+  assert.equal(display.textContent,formatGameClock(clock(7200,7200,0,0)));
+  assert.equal(dom.controls["journal-details"].hidden,true);
+  await dom.controls["combat-log"].listeners.click();
+  assert.match(display.textContent,/Unavailable/);
+  assert.doesNotMatch(display.textContent,/02:00:00/);
+  await dom.controls["combat-reset"].listeners.click();
+  assert.match(display.textContent,/Unavailable/);
+  assert.equal(replies.length,0);
+  assert.deepEqual(calls.map(x=>x.combat.kind),["START","ACTION","ACTION","ACTION","VIEW_LOG","ACTION","VIEW_LOG","RESET","VIEW_LOG","RESET"]);
+  assert.ok(calls.every(x=>!Object.hasOwn(x.combat,"clock")&&!Object.hasOwn(x.combat,"elapsed_game_seconds")));
+});
+
+test("uncertain response without combat projection clears clock until authoritative readback", async () => {
+  const dom=makeDom();
+  let n=0;
+  const client=new ChatApiClient({idFactory:ids(),fetcher:async (url,options)=>{
+    const data=JSON.parse(options.body); n++;
+    return n===2 ? fakeReply(data,null,"ERROR")
+      : fakeReply(data,{...view(),clock:clock(4500,4500,0,0)},"NEEDS_PLAYER_INPUT");
+  }});
+  mountChat({documentRef:dom,client});
+  await dom.controls["combat-start"].listeners.click();
+  assert.match(dom.controls["game-clock"].textContent,/01:15:00/);
+  dom.controls["player-message"].value="Attack";
+  await dom.controls["chat-form"].requestSubmit();
+  assert.match(dom.controls["game-clock"].textContent,/Unavailable/);
+  await dom.controls["combat-log"].listeners.click();
+  assert.match(dom.controls["game-clock"].textContent,/01:15:00/);
+  assert.equal(n,3);
 });
