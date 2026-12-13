@@ -584,7 +584,10 @@ class CombatSessionService:
                 trace_id=request.correlation_id, budget=budget)
         except PlanError as exc:
             return self._result(request, active, body,
-                message=f"The round was not accepted ({exc.code}). No initiative was rolled.",
+                message=(f"The movement could not be verified ({exc.detail or exc.code}). "
+                         "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
+                         if exc.code=="MOVEMENT_PATH_REJECTED" else
+                         f"The round was not accepted ({exc.code}). No initiative was rolled."),
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
