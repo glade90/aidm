@@ -96,17 +96,22 @@ BEGIN TRY
    OR (OccupiedD1Feet IS NOT NULL AND OccupiedD2Feet IS NOT NULL AND OccupiedZFeet IS NOT NULL AND OccupancyApprovalReference IS NOT NULL
    AND OccupiedD1Feet>=OccupiedD2Feet AND OccupiedD2Feet>0 AND OccupiedZFeet>0 AND LEN(LTRIM(RTRIM(OccupancyApprovalReference)))>0))');
  END;
- IF COL_LENGTH(N'Rules.Monster',N'OccupancyApprovalReference') IS NULL
+ DECLARE @monster_columns int=(SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'Rules.Monster')
+ AND name IN(N'OccupancyApprovalReference',N'OccupancyShortException'));
+ IF @monster_columns NOT IN(0,2) THROW 57946,'Partial monster occupancy schema.',1;
+ IF @monster_columns=0
  BEGIN
-  ALTER TABLE Rules.Monster ADD OccupancyApprovalReference nvarchar(600) NULL;
+  ALTER TABLE Rules.Monster ADD OccupancyApprovalReference nvarchar(600) NULL, OccupancyShortException bit NULL;
   EXEC(N'ALTER TABLE Rules.Monster WITH CHECK ADD CONSTRAINT CK_Monster_OccupancyApproval
-   CHECK (OccupancyApprovalReference IS NULL OR (D1Feet IS NOT NULL AND D2Feet IS NOT NULL AND ZFeet IS NOT NULL
+   CHECK ((OccupancyApprovalReference IS NULL AND OccupancyShortException IS NULL) OR (OccupancyApprovalReference IS NOT NULL AND OccupancyShortException IS NOT NULL AND D1Feet IS NOT NULL AND D2Feet IS NOT NULL AND ZFeet IS NOT NULL
    AND D1Feet>=D2Feet AND D2Feet>0 AND ZFeet>0 AND LEN(LTRIM(RTRIM(OccupancyApprovalReference)))>0))');
  END;
  IF (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'characters.CharacterAppearance')
  AND name IN(N'OccupiedD1Feet',N'OccupiedD2Feet',N'OccupiedZFeet') AND TYPE_NAME(user_type_id)=N'decimal' AND precision=9 AND scale=2 AND is_nullable=1)<>3
  OR (SELECT COUNT(*) FROM sys.columns WHERE object_id IN(OBJECT_ID(N'characters.CharacterAppearance'),OBJECT_ID(N'Rules.Monster'))
  AND name=N'OccupancyApprovalReference' AND TYPE_NAME(user_type_id)=N'nvarchar' AND max_length=1200 AND is_nullable=1)<>2
+ OR NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'Rules.Monster') AND name=N'OccupancyShortException'
+ AND TYPE_NAME(user_type_id)=N'bit' AND is_nullable=1)
  OR (SELECT COUNT(*) FROM sys.check_constraints WHERE name IN(N'CK_CharacterAppearance_Occupancy',N'CK_Monster_OccupancyApproval')
  AND parent_object_id IN(OBJECT_ID(N'characters.CharacterAppearance'),OBJECT_ID(N'Rules.Monster')) AND is_disabled=0 AND is_not_trusted=0)<>2
  THROW 57947,'Occupancy schema drift.',1;
@@ -160,12 +165,12 @@ BEGIN TRY
  IF (SELECT COUNT(*) FROM Rules.Monster m JOIN @mon p ON m.MonsterCode=p.MonsterCode
  WHERE m.RulesetCode=N''MentzerBECMI'' AND m.RecordDate=''20261122'' AND m.Active=1 AND m.SourceStatus=N''Approved''
  AND m.D1Feet=5 AND m.D2Feet=5 AND m.ZFeet=p.Z AND m.MovementRoundFeet=30
- AND (m.OccupancyApprovalReference IS NULL OR m.OccupancyApprovalReference=@ref))<>4
+ AND ((m.OccupancyApprovalReference IS NULL AND m.OccupancyShortException IS NULL) OR (m.OccupancyApprovalReference=@ref AND m.OccupancyShortException=0)))<>4
  THROW 57952,''Exact monster facts changed.'',1;
- UPDATE m SET OccupancyApprovalReference=@ref FROM Rules.Monster m JOIN @mon p ON m.MonsterCode=p.MonsterCode
+ UPDATE m SET OccupancyApprovalReference=@ref, OccupancyShortException=0 FROM Rules.Monster m JOIN @mon p ON m.MonsterCode=p.MonsterCode
  WHERE m.RulesetCode=N''MentzerBECMI'' AND m.RecordDate=''20261122'' AND m.Active=1 AND m.OccupancyApprovalReference IS NULL;
  IF (SELECT COUNT(*) FROM Rules.Monster m JOIN @mon p ON m.MonsterCode=p.MonsterCode
- WHERE m.RulesetCode=N''MentzerBECMI'' AND m.RecordDate=''20261122'' AND m.Active=1 AND m.OccupancyApprovalReference=@ref)<>4
+ WHERE m.RulesetCode=N''MentzerBECMI'' AND m.RecordDate=''20261122'' AND m.Active=1 AND m.OccupancyApprovalReference=@ref AND m.OccupancyShortException=0)<>4
  THROW 57953,''Monster occupancy readback mismatch.'',1;
  ',N'@added int OUTPUT',@addedA OUTPUT;
  INSERT Rules.RuleDecision SELECT d.* FROM @Decision d WHERE NOT EXISTS(SELECT 1 FROM Rules.RuleDecision r WHERE r.RulesetCode=d.RulesetCode AND r.RuleId=d.RuleId AND r.Revision=d.Revision);
@@ -187,7 +192,7 @@ BEGIN TRY
  SELECT DB_NAME() TargetDb, @addedA AddedAppearance, @addedD AddedDecision, @addedP AddedProfile, @addedS AddedMemberships, SYSUTCDATETIME() ReceiptUtc;
  EXEC(N'SELECT RecordDate,CharacterName,Adventure,Active,OccupiedD1Feet,OccupiedD2Feet,OccupiedZFeet,OccupancyApprovalReference
  FROM characters.CharacterAppearance WHERE Adventure=N''B1'' AND RecordDate IN(''20261018'',''20261213'') AND CharacterName IN(N''Alho'',N''Evro'',N''Sho-Rembo'');
- SELECT RecordDate,RulesetCode,MonsterCode,Active,SourceStatus,D1Feet,D2Feet,ZFeet,MovementRoundFeet,OccupancyApprovalReference
+ SELECT RecordDate,RulesetCode,MonsterCode,Active,SourceStatus,D1Feet,D2Feet,ZFeet,MovementRoundFeet,OccupancyApprovalReference,OccupancyShortException
  FROM Rules.Monster WHERE RulesetCode=N''MentzerBECMI'' AND RecordDate=''20261122'' AND MonsterCode IN(N''BANDIT'',N''GNOLL'',N''GOBLIN'',N''HOBGOBLIN'');');
  SELECT * FROM Rules.RuleProfile WHERE RulesetCode=N'MentzerBECMI' AND ProfileCode IN(N'AIDM_BASIC_APPROVED',N'BASIC_SOURCE_ONLY');
  SELECT p.*,d.SelectedValueJson,d.ApprovalReference FROM Rules.RuleProfileDecision p JOIN Rules.RuleDecision d
