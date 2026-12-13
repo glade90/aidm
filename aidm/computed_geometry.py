@@ -408,6 +408,37 @@ class ComputedSpatialProvider(MockSpatialProvider):
                      and len({a.state_version for a in allowances})==1,
                      "Reviewed movement requires one Combat state-version authority")
 
+    def preview_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
+        """Read-only straight approach within budget; same swept contact solver.
+        Returned destination is a candidate, not permission to move or attack.
+        """
+        from aidm.movement import MoveIntent, resolve_moves
+        from math import hypot
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
+            _require(actor_id!=target_id and actor_id in self._nodes and target_id in self._nodes
+                     and self._nodes[actor_id].kind==self._nodes[target_id].kind=="actor",
+                     "Unknown approach actors")
+            grant=next((g for g in allowances if g.actor_id==actor_id),None)
+            _require(grant is not None, "Missing current movement authority")
+            p,q=_point(self._nodes[actor_id]),_point(self._nodes[target_id])
+            distance=hypot(q[0]-p[0],q[1]-p[1])
+            _require(distance>0 and p[2]==q[2], "Unsupported approach")
+            ratio=min(1.0,grant.feet/distance)
+            # Round toward origin if floating-point multiplication would
+            # exceed the allowance by a machine rounding unit.
+            from math import nextafter
+            dest=(p[0]+(q[0]-p[0])*ratio,p[1]+(q[1]-p[1])*ratio,p[2])
+            for _ in range(8):
+                if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
+                    break
+                dest=(nextafter(dest[0],p[0]),nextafter(dest[1],p[1]),p[2])
+            _,receipts=resolve_moves(self._snapshot,self._scene,
+                (MoveIntent(actor_id,dest),),allowances,round_index)
+            return receipts[0]
+
     def preview_move(self, intent, allowances, *, expected_version, round_index):
         """Read-only validation; no geometry/state writes."""
         from aidm.movement import resolve_moves
