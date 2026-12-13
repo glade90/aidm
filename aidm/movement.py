@@ -25,6 +25,22 @@ class MovementAllowance:
                  and type(self.round_index) is int and self.round_index >= 1
                  and _finite(self.feet) and self.feet >= 0, "Invalid authorised allowance")
 
+def fixture_encumbrance_allowance(actor_id, round_index, encumbrance_cn, decision, profile_ref):
+    """Synthetic Bookkeeper adapter consuming an exact approved RI-003 row.
+
+    The supplied coin count is a test input, never a calculated live loadout.
+    No rate constants or fallback are maintained here.
+    """
+    from aidm.rule_profiles import RuleDecision
+    _require(isinstance(decision, RuleDecision) and decision.key==("RI-003","v1.0")
+             and decision.scope==("CHARACTER_MOVEMENT","ENCUMBRANCE_RATE_SOURCE")
+             and decision.kind=="INTERPRETATION" and type(encumbrance_cn) is int
+             and encumbrance_cn>=0, "Explicit RI-003 fixture encumbrance authority required")
+    band=next(b for b in decision.selected_value["bands"]
+              if b["max_cn"] is None or encumbrance_cn<=b["max_cn"])
+    return MovementAllowance(actor_id,round_index,band["feet"],
+                             decision.rule_id+"@"+decision.revision,profile_ref)
+
 @dataclass(frozen=True, slots=True)
 class MoveIntent:
     actor_id: str
@@ -121,7 +137,7 @@ def _contact(p,q,v,w,sa,sb,remaining):
         mid=(lo+hi)/2
         if gap(mid)>CONTACT_FT: lo=mid
         else: hi=mid
-    return lo
+    return hi
 
 def resolve_moves(snapshot,scene,intents,allowances,round_index):
     _require(scene.complete and type(round_index) is int and round_index>=1,
@@ -140,7 +156,6 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     _require({n.entity_id for n in snapshot.nodes if n.kind=="object"}==
              {o.object_id for o in snapshot.objects},"Missing object occupancy")
     positions={k:_point(n) for k,n in nodes.items()}
-    starts=dict(positions)
     for obj in snapshot.objects:
         if not obj.solid: continue
         n=next(n for n in snapshot.nodes if n.entity_id==obj.object_id)
