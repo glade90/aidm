@@ -180,7 +180,8 @@ class CombatEngine:
                  clock_runtime: CombatClockRuntime | None = None,
                  round_intentions: Callable[[int], tuple[AttackIntent, ...]] | None = None,
                  missile_scene: MissileScene | None = None,
-                 managed_rounds: bool = False) -> None:
+                 managed_rounds: bool = False,
+                 round_movement=None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -245,6 +246,14 @@ class CombatEngine:
         if type(managed_rounds) is not bool or (managed_rounds and round_intentions is not None):
             raise CombatError("Managed declarations require exclusive round ownership")
         self._managed_rounds = managed_rounds
+        # Trusted synthetic adapter only; live profile activation remains gated.
+        if round_movement is not None and (not callable(round_movement) or profile.stationary_fixture
+                or definition.battleground.computed_scene is None
+                or not definition.battleground.computed_scene.contact_melee
+                or managed_rounds or round_intentions is None):
+            raise CombatError("Movement requires explicit synthetic round adapter")
+        self._round_movement = round_movement
+        self._movement_done = set()
         self._accepted_intentions: tuple[AttackIntent, ...] | None = None
         self._accepted_targets: dict[str, str | None] = {}
         self._accepted_text: str | None = None
@@ -509,7 +518,9 @@ class CombatEngine:
             label = "READY_MISSILE" if phase is Phase.MISSILE and self._missile_scene else "SCENARIO_RULE_DISABLED"
         elif phase is Phase.MOVEMENT:
             label = "STATIONARY_SCENARIO" if self.profile.stationary_fixture else "BLOCKED_UNIMPLEMENTED"
-            if not self.profile.stationary_fixture:
+            if self._round_movement is not None:
+                label = "READY_MOVEMENT"
+            elif not self.profile.stationary_fixture:
                 self._blocked_reason = "Movement rules not implemented"
         else:
             label = "READY_MELEE"
@@ -736,6 +747,13 @@ class CombatEngine:
                 order = [sides[0].side_id, sides[1].side_id] if raw[0].face > raw[1].face else [sides[1].side_id, sides[0].side_id]
         self._side_order = order
         self._side_index = 0
+        if self._round_movement is not None:
+            try:
+                self._execute_fixture_movement(order, tied=not self._opening and len(set(values.values()))==1)
+            except (SpatialError, UnsupportedRule, CombatError, TypeError, ValueError):
+                self._blocked_reason = "Movement requires a verified ruling"
+                self._round_started = True
+                return
         if self._round_intentions is not None:
             # The opening surprise exchange is outside ordinary initiative.
             # Otherwise each lane commits independently, including ties.
@@ -753,6 +771,42 @@ class CombatEngine:
                 self._simultaneous = False
             self._lane_cursor = 0
         self._round_started = True
+
+    def _execute_fixture_movement(self, order, *, tied):
+        """Consume trusted per-round declarations through the shared graph.
+
+        This adapter is deliberately not exposed to managed/live sessions.
+        Existing attack scheduler runs after the movement checkpoint.
+        """
+        from aidm.movement import MoveIntent, MovementAllowance
+        intents, grants = self._round_movement(self._round)
+        if (not isinstance(intents, tuple) or not isinstance(grants, tuple)
+                or any(not isinstance(i, MoveIntent) for i in intents)
+                or any(not isinstance(g, MovementAllowance) for g in grants)
+                or len({i.actor_id for i in intents}) != len(intents)):
+            raise CombatError("Invalid movement declarations")
+        for i in intents:
+            if (i.actor_id not in self._actors or not self.can_declare(i.actor_id)
+                    or self._actors[i.actor_id].side_id not in order
+                    or (self._round,i.actor_id) in self._movement_done):
+                raise CombatError("Movement not entitled")
+            if i.maneuver == "RETREAT" and self._declared[i.actor_id].action != "HOLD":
+                raise CombatError("Retreat cannot attack")
+        batches = (intents,) if tied else tuple((i,) for side in order for i in intents
+                                                if self._actors[i.actor_id].side_id==side)
+        for batch in batches:
+            if not batch:
+                continue
+            version=self.spatial_provider.snapshot().graph_snapshot_version
+            receipts=self.spatial_provider.move_batch(batch,grants,expected_version=version,
+                                                      round_index=self._round)
+            before=self._version
+            self._version+=1
+            self._movement_done.update((self._round,i.actor_id) for i in batch)
+            self._append(Phase.MOVEMENT,"MOVEMENT_COMMITTED",None,None,
+                         {"receipts":[asdict(r) for r in receipts],
+                          "graph_snapshot_version":self.spatial_provider.snapshot().graph_snapshot_version,
+                          "player_visible":False},before=before)
 
     def _begin_side_turn(self) -> bool:
         if self._round_intentions is not None:
