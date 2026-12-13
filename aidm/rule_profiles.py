@@ -57,6 +57,20 @@ def _enum(value, options):
         raise CatalogueError("Unsupported rule parameter")
 
 
+def _exact_policy(actual,expected):
+    # JSON encoding preserves the distinction between true/false and 1/0.
+    if _canonical(actual)!=_canonical(expected):
+        raise CatalogueError("Unsupported typed movement policy")
+
+
+_MOVEMENT_KEYS = {
+    "ENCUMBRANCE_RATE_SOURCE":("RI-003","v1.0"),
+    "SHORT_CREATURE_EXCEPTION":("RI-004","v1.0"),
+    "MOVE_ATTACK_COMBINATION":("HR-006","v1.0"),
+    "SIMULTANEOUS_CONTACT":("HR-008","v1.0"),
+    "OCCUPANCY":("HR-009","v1.0"),
+}
+
 def _validate(property_code, target, kind, base, selected):
     # Bounded typed data contract for this approved slice; not a rule engine.
     # Numeric rule values come from reviewed records, never from this registry.
@@ -146,6 +160,34 @@ def _validate(property_code, target, kind, base, selected):
             if prior_rate is not None and rate>prior_rate:
                 raise CatalogueError("Increasing encumbered movement")
             prior_rate=rate
+    elif property_code == "SHORT_CREATURE_EXCEPTION" and target == "CREATURE_LOS" and kind == "INTERPRETATION":
+        _exact_policy(base,{"source":"PM54_MARCHING_ORDER"})
+        _exact_policy(selected,{"intervening_classes":["HALFLING","DWARF"],
+                                "requires_taller_observer":True,"allows":["SEE","CAST","SHOOT"]})
+    elif property_code == "MOVE_ATTACK_COMBINATION" and target == "COMBAT_MOVEMENT" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM56_ONE_ACTION_DMRB3_PHASES"})
+        _exact_policy(selected,{"normal_move_then":["MELEE","MISSILE"],
+            "additional_attack_allowance":False,"move_and_cast":False,
+            "withdrawal":"SOURCE_RULE","retreat":"SOURCE_RULE"})
+    elif property_code == "DEFEND_POSITION" and target == "COMBAT_MELEE" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"NO_EXPLICIT_RESERVED_DEFENCE_ALGORITHM"})
+        baseline={"declare_before_initiative":True,"hold_ground":True,
+            "reserve_normal_melee":True,"yield_initiative":True,
+            "approaching_opponent_attacks_first":True,"requires_current_eligibility":True,
+            "expires":"ROUND_END","extra_attacks":False}
+        revised=baseline | {"delayed_approacher_first":True,"tied_approacher_first":True,
+                            "ordinary_lanes":"UNCHANGED"}
+        if _canonical(selected) not in (_canonical(baseline),_canonical(revised)):
+            raise CatalogueError("Unsupported reserved defence policy")
+    elif property_code == "SIMULTANEOUS_CONTACT" and target == "COMBAT_MOVEMENT" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM58_SIMULTANEOUS_INITIATIVE"})
+        _exact_policy(selected,{"priority":"NONE","moving_contact":"STOP_BOTH_AT_FIRST_CONTACT",
+            "overlap":False,"recheck_third_actors":True,"attack_positions":"RESULTING_POSITIONS"})
+    elif property_code == "OCCUPANCY" and target == "CREATURE_GEOMETRY" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM54_MARCHING_ORDER_PM60_WITHDRAWAL_SPACE"})
+        _exact_policy(selected,{"footprint_source":"APPROVED_DATABASE","block_movement":True,
+            "block_los":True,"all_sides":True,"overlap":False,"solid_obstacles_block":True,
+            "los_exception":"RI-004","source_ability_exceptions":True,"runtime_default":False})
     else:
         raise CatalogueError("Unsupported scoped decision")
 
@@ -185,6 +227,12 @@ class RuleDecision:
             raise CatalogueError("Invalid decision dates")
         base, selected = _decode(self.base_json), _decode(self.selected_json)
         _validate(self.property_code, self.target, self.kind, base, selected)
+        if self.property_code in _MOVEMENT_KEYS and self.key!=_MOVEMENT_KEYS[self.property_code]:
+            raise CatalogueError("Wrong movement decision identity/revision")
+        if self.property_code=="DEFEND_POSITION":
+            expected=("HR-007","v1.1" if "delayed_approacher_first" in selected else "v1.0")
+            if self.key!=expected:
+                raise CatalogueError("Reserved defence revision/payload mismatch")
         object.__setattr__(self, "base_json", _canonical(base))
         object.__setattr__(self, "selected_json", _canonical(selected))
 
