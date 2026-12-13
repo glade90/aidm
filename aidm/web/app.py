@@ -210,7 +210,12 @@ def create_chat_app(
             for ident, label, status in fixture_options:
                 option = (f'<option value="{escape(ident, quote=True)}">'
                           f'{escape(label)} — {escape(status)}</option>')
-                if status == "READY":
+                from aidm.movement_live import MOVEMENT_FIXTURE_ID
+                if status == "READY" and ident == MOVEMENT_FIXTURE_ID:
+                    # This separately reviewed optional battle is not a B1
+                    # placeholder. Its absence leaves the original page intact.
+                    options.append(option)
+                elif status == "READY":
                     # Replace only the exact registered B1 placeholder, never
                     # duplicate IDs or enable any other source entry.
                     pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
