@@ -4,8 +4,7 @@ Construct only at trusted encounter bootstrap from verified database records
 and approved scene/party review. No SQL reader, callback, LLM or runtime
 default is retained. DES-018.7.1 owns persisted row validation/readback.
 """
-from dataclasses import dataclass
-from decimal import Decimal
+from dataclasses import dataclass, replace
 from math import isfinite
 from aidm.catalogue import NotPlayable, MonsterSnapshot
 from aidm.computed_geometry import ActorFootprint, REVIEWED_PROVENANCE
@@ -73,6 +72,16 @@ class ReviewedActorMovement:
                      "Exact approved monster movement rate required")
         else:
             raise NotPlayable("Unsupported movement actor origin")
+
+    def grant(self,round_index,state_version,ri003,profile_ref):
+        if self.origin is Origin.CHARACTER:
+            grant=fixture_encumbrance_allowance(self.footprint.actor_id,round_index,
+                self.mock_encumbrance_cn,ri003,profile_ref)
+            grant=replace(grant,source_ref=grant.source_ref+";MOCK_CN:"+self.mock_encumbrance_ref)
+        else:
+            grant=MovementAllowance(self.footprint.actor_id,round_index,self.monster_round_feet,
+                                     self.roster_source_ref,profile_ref)
+        return replace(grant,state_version=state_version)
 
     @classmethod
     def from_monster(cls,actor_id,source,*,occupancy_approval_ref,short_exception,orientation_degrees):
@@ -143,16 +152,5 @@ class ReviewedMovementSnapshot:
         _require(type(state_version) is int and state_version>=0,
                  "Current Combat state version required")
         ri003=self.profile.require("RI-003","v1.0")
-        result=[]
-        from dataclasses import replace
-        for row in self.actors:
-            ident=row.footprint.actor_id
-            if row.origin is Origin.CHARACTER:
-                grant=fixture_encumbrance_allowance(ident,round_index,
-                    row.mock_encumbrance_cn,ri003,self.profile_ref)
-                grant=replace(grant,source_ref=grant.source_ref+";MOCK_CN:"+row.mock_encumbrance_ref)
-            else:
-                grant=MovementAllowance(ident,round_index,row.monster_round_feet,
-                                        row.roster_source_ref,self.profile_ref)
-            result.append(replace(grant,state_version=state_version))
-        return tuple(result)
+        return tuple(row.grant(round_index,state_version,ri003,self.profile_ref)
+                     for row in self.actors)
