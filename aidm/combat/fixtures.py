@@ -195,3 +195,45 @@ def canonical_spatial_three_vs_three() -> FixtureDefinition:
     return replace(base, fixture_id="owner-canonical-3v3-spatial-synthetic-v1",
                    encounter=replace(base.encounter,
                                      battleground=replace(ground, spatial_snapshot=snapshot)))
+
+
+def canonical_object_scene() -> FixtureDefinition:
+    """Explicit synthetic object scene; not selectable B1 data or computed LOS.
+
+    The original spatial fixture and all live legacy fixtures stay unchanged.
+    Object metadata contains no duplicate coordinates.
+    """
+    from dataclasses import replace
+    from aidm.geometry import InanimateDungeonObject, ObjectFootprint, SpatialNode
+
+    base = canonical_spatial_three_vs_three()
+    ground = base.encounter.battleground
+    snap = ground.spatial_snapshot
+    # Reuse existing object node as a table; new object nodes have authored
+    # positions but no invented pair relationships.
+    existing = InanimateDungeonObject(
+        "test-object", "table", "synthetic.table.v1", "DES-018.5 mock scene",
+        publicly_visible=True, player_description="A battered wooden table.",
+        material="wood", physical_condition="battered", footprint=ObjectFootprint(6, 3, 3),
+        solid=True, cover_candidate=True)
+    crate = InanimateDungeonObject(
+        "test-crate", "crate", "synthetic.crate.v1", "DES-018.5 mock scene",
+        publicly_visible=True, player_description="A wooden crate.",
+        material="wood", footprint=ObjectFootprint(2, 2, 2), solid=True)
+    rock = InanimateDungeonObject(
+        "test-rock", "rock", "synthetic.rock.v1", "DES-018.5 mock scene",
+        publicly_visible=True, player_description="A rough rock.",
+        material="stone")  # footprint/solidity/cover deliberately unknown
+    concealed = InanimateDungeonObject(
+        "test-hidden-crate", "crate", "synthetic.crate.v1", "DES-018.5 mock scene",
+        material="wood", footprint=ObjectFootprint(2, 2, 2), solid=True,
+        hidden_traits=("synthetic-hidden-content",), knowledge_ref="synthetic.discovery.pending")
+    nodes = snap.nodes + tuple(
+        SpatialNode(ident, "object", ground.area.area_id, "local-test", x, y, 0)
+        for ident, x, y in (("test-crate", 12, 3), ("test-rock", 14, 5),
+                             ("test-hidden-crate", 18, 8)))
+    snapshot = replace(snap, nodes=nodes, objects=(existing, crate, rock, concealed),
+                       provenance="AUTHORED_TEST_OBJECT_SCENE")
+    return replace(base, fixture_id="owner-canonical-object-scene-synthetic-v1",
+                   encounter=replace(base.encounter,
+                                     battleground=replace(ground, spatial_snapshot=snapshot)))
