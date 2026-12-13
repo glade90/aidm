@@ -98,3 +98,53 @@ def test_unknown_and_overlapping_scene_fails_closed():
         before=g.snapshot()
         with pytest.raises(SpatialError): move(g,MoveIntent("a",(1,0,0)))
         assert g.snapshot() is before
+
+
+from aidm.combat.dice import DiceRoller, FixedRollSource
+from aidm.combat.engine import CombatEngine, CombatCommand, SurpriseKind, SurpriseResult, canonical_dice_kit
+from aidm.combat.fixtures import canonical_computed_scene
+from aidm.combat.initiative import melee_intent
+from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile, PrototypeReferenceProvider
+
+def movement_engine(faces, *, retreat=False, invalid=False, tied=False):
+    base=canonical_computed_scene().encounter
+    profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,stationary_fixture=False)
+    bg=base.battleground
+    snap=replace(bg.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=20) if n.entity_id.startswith("orc-") else n
+        for n in bg.spatial_snapshot.nodes))
+    spec=replace(bg.computed_scene,reach=(),contact_melee=True)
+    d=replace(base,battleground=replace(bg,spatial_snapshot=snap,computed_scene=spec))
+    provider=PrototypeReferenceProvider()
+    intents=tuple(melee_intent(provider,a,profile,"ATTACK_MELEE" if a.encounter_actor_id=="alho" else "HOLD") for a in d.members)
+    moves=(MoveIntent("alho",(15,0,0) if retreat else (40 if invalid else 18,0,0),"RETREAT" if retreat else "NORMAL"),)
+    if tied:
+        moves+=(MoveIntent("orc-01",(0,0,0)),)
+    grants=tuple(MovementAllowance(i.actor_id,1,40,SOURCE,profile.profile_id) for i in moves)
+    src=FixedRollSource(faces)
+    e=CombatEngine(d,surprise=SurpriseResult(SurpriseKind.NONE,d.encounter_id,"ENCOUNTER_AGENT","test",profile.profile_id),
+        roller=DiceRoller(src),dice=canonical_dice_kit(d),profile=profile,session_id="movement-test",
+        round_intentions=lambda _:intents,round_movement=lambda _:(moves,grants))
+    return e,src
+
+@pytest.mark.parametrize("faces,tied",[((6,3,20,1),False),((4,4,20,1),True)])
+def test_engine_moves_before_attack_and_preserves_single_attack(faces,tied):
+    e,s=movement_engine(faces,tied=tied)
+    d=e.next_decision()
+    assert d is not None and d.actor_id=="alho"
+    assert "orc-01" in d.allowed_targets
+    assert s.cursor==2
+    commits=[x for x in e.journal() if x.kind=="MOVEMENT_COMMITTED"]
+    assert len(commits)==1
+    assert commits[0].details["graph_snapshot_version"]==2
+    e.submit(CombatCommand("attack",e.session_id,d.actor_id,d.version,d.token,"ATTACK_MELEE","orc-01"))
+    assert s.cursor==4
+    assert len([x for x in e.journal() if x.kind=="MOVEMENT_COMMITTED"])==1
+
+@pytest.mark.parametrize("kwargs",[{"retreat":True},{"invalid":True}])
+def test_engine_rejects_illegal_movement_without_graph_write(kwargs):
+    e,s=movement_engine((6,3),**kwargs)
+    snap=e.spatial_provider.snapshot()
+    assert e.next_decision() is None and e._blocked_reason
+    assert e.spatial_provider.snapshot() is snap and e.version==0
+    assert not any(x.kind=="MOVEMENT_COMMITTED" for x in e.journal())
