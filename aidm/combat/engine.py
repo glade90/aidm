@@ -182,7 +182,7 @@ class CombatEngine:
                  missile_scene: MissileScene | None = None,
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
-                 fixture_target_immobile=None) -> None:
+                 fixture_target_immobile=None, reviewed_movement=None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -247,7 +247,22 @@ class CombatEngine:
         if type(managed_rounds) is not bool or (managed_rounds and round_intentions is not None):
             raise CombatError("Managed declarations require exclusive round ownership")
         self._managed_rounds = managed_rounds
-        # Explicit synthetic fixture adapter only; no implicit live activation.
+        # Separate typed reviewed authority; synthetic callbacks cannot activate it.
+        from aidm.computed_geometry import REVIEWED_PROVENANCE
+        graph=definition.battleground.spatial_snapshot
+        reviewed_graph=graph is not None and graph.provenance==REVIEWED_PROVENANCE
+        self._reviewed_movement=reviewed_movement
+        if reviewed_graph or reviewed_movement is not None:
+            from aidm.reviewed_movement import ReviewedMovementSnapshot
+            if (not reviewed_graph or not isinstance(reviewed_movement,ReviewedMovementSnapshot)
+                    or not managed_rounds or round_movement is not None
+                    or movement_allowances is not None or fixture_target_immobile is not None):
+                raise CombatError("Explicit reviewed movement authority required")
+            try:
+                reviewed_movement.validate(definition,profile,self.provider)
+            except ValueError as exc:
+                raise CombatError("Reviewed movement preflight failed") from exc
+            movement_allowances=lambda r:reviewed_movement.grants(r,self._version)
         self._movement_enabled = round_movement is not None or movement_allowances is not None
         if self._movement_enabled and (profile.stationary_fixture
                 or definition.battleground.computed_scene is None
@@ -512,8 +527,15 @@ class CombatEngine:
     def _current_shot_facts(self, actor_id,target_id,weapon_ref):
         kwargs={}
         if self._movement_enabled:
-            immobile=(self._fixture_target_immobile(self._round,target_id)
-                      if self._fixture_target_immobile is not None else None)
+            if self._reviewed_movement is not None:
+                # Current HP and committed verified conditions, not whether
+                # the target elected to hold or had a stationary declaration.
+                immobile=self._hp[target_id]<=0 or bool(self._condition_state and any(
+                    c.code in ("ASLEEP","DEAD","PARALYSED")
+                    for c in self._condition_state.get_active(target_id).active))
+            else:
+                immobile=(self._fixture_target_immobile(self._round,target_id)
+                          if self._fixture_target_immobile is not None else None)
             kwargs={"target_immobile":immobile,"profile_ref":self.profile.profile_id}
         return shot_facts(self._missile_scene,self.spatial_provider,actor_id,target_id,
                           weapon_ref,self.provider,**kwargs)
@@ -682,7 +704,10 @@ class CombatEngine:
         if (not isinstance(grants,tuple) or any(not isinstance(g,MovementAllowance)
                 or g.actor_id not in self._actors or g.round_index!=self._round
                 or g.profile_ref!=self.profile.profile_id for g in grants)
-                or len({g.actor_id for g in grants})!=len(grants)):
+                or len({g.actor_id for g in grants})!=len(grants)
+                or (self._reviewed_movement is not None and
+                    (set(g.actor_id for g in grants)!=set(self._actors)
+                     or any(g.state_version!=self._version for g in grants)))):
             raise CombatError("Invalid current movement authority")
         self._grant_snapshot=(self._round,grants)
         return grants
