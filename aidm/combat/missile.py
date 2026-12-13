@@ -6,6 +6,7 @@ from types import MappingProxyType
 from math import isfinite
 
 from aidm.geometry import SpatialError
+from aidm.computed_geometry import ComputedSpatialProvider
 from .initiative import AttackIntent, validate_shield
 from .rules_reference import UnsupportedRule, resolve_wielded_weapon, ModifierContribution
 from .state import Origin
@@ -97,12 +98,27 @@ def range_band(weapon_ref, distance):
     return ("SHORT", 1) if distance <= short else ("MEDIUM", 0) if distance <= medium else ("LONG", -1)
 
 
-def shot_facts(scene, graph, actor_id, target_id, weapon_ref, provider=None):
+def shot_facts(scene, graph, actor_id, target_id, weapon_ref, provider=None, *,
+               target_immobile=None, profile_ref=None):
+    # Computed shots consume the same ordered geometry receipt, not stale
+    # legacy scene.cover rows. A trusted current actor-state mobility fact
+    # and pinned profile are mandatory; no inference from stationary scene.
+    computed = isinstance(graph, ComputedSpatialProvider)
     try:
-        fact = graph.get_relation(actor_id, target_id)
+        fact = (graph.get_facts(actor_id, target_id) if computed else
+                graph.get_relation(actor_id, target_id))
     except SpatialError:
         raise UnsupportedRule("Missing spatial relation") from None
-    cover = next((c for c in scene.cover if (c.attacker, c.target) == (actor_id, target_id)), None)
+    if computed:
+        if (not graph.matches_profile(profile_ref) or type(target_immobile) is not bool
+                or fact.has_line_of_sight is not True
+                or fact.cover_classification not in ("NONE", "PARTIAL")
+                or fact.cover_penalty is None):
+            raise UnsupportedRule("Unverified computed missile context")
+        cover = CoverFact(actor_id, target_id, fact.cover_penalty,
+                          target_immobile=target_immobile)
+    else:
+        cover = next((c for c in scene.cover if (c.attacker, c.target) == (actor_id, target_id)), None)
     if cover is None or cover.blocked or not fact.has_line_of_sight:
         raise UnsupportedRule("Unknown or blocked missile line of sight/cover")
     if callable(getattr(provider, "missile_range", None)):
