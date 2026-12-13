@@ -334,3 +334,205 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
                 process.kill()
                 process.wait(timeout=5)
         assert process.returncode==0
+
+
+def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,tmp_path):
+    from aidm.dm.combat_queries import CombatConversationAgent, DecisionError
+    secret="PRIVATE-MODEL-ANSWER"
+    proposals=[
+        {"route":"ACTION","answer":secret,"evidence":["PRIVATE-CITATION"]},
+        {"route":"ACTION","answer":None,"evidence":["scope"]},
+    ]
+    requests=[]
+    def transport(body,key,timeout):
+        requests.append(json.loads(body))
+        return ProviderResponse(response(json.dumps(proposals.pop(0))),"req_fixture123",200)
+    policy=OpenAIResponsesPolicy(api_key="PRIVATE-API-KEY",model="gpt-4.1-mini",
+                                 transport=transport,trace_directory=tmp_path/"dm-trace")
+    dm=CombatConversationAgent.from_live_policy(policy)
+    with audit_turn("dm-reason","turn-dm-reason"):
+        audit_round("enc-fixture",1)
+        with pytest.raises(DecisionError,match="ACTION_AFTER_REPAIR"):
+            dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{}},trace_id="dm-reason")
+    calls=[r["telemetry"] for r in rows(logs,"llm.call")]
+    validations=[r["telemetry"] for r in rows(logs,"llm.domain_validation")]
+    assert len(requests)==len(calls)==len(validations)==2
+    assert [v["validation_reason"] for v in validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    assert [v["request_id"] for v in validations]==[c["request_id"] for c in calls]
+    assert [v["attempt"] for v in validations]==[1,2]
+    assert all(v["validation"]=="REJECTED" and v["validation_layer"]=="DM_ROUTE" for v in validations)
+    trace=next((tmp_path/"dm-trace").glob("*.telemetry.jsonl"))
+    trace_validations=[v for v in rows(trace) if v["event"]=="llm.domain_validation"]
+    assert [v["validation_reason"] for v in trace_validations]==["ACTION_ANSWER_PRESENT","ACTION_AFTER_REPAIR"]
+    for p in (logs,logs.with_name("technical.log"),trace):
+        data=p.read_text(encoding="utf-8")
+        assert "PRIVATE-" not in data
+
+
+def test_unapproved_domain_validation_reason_is_not_logged(logs):
+    policy=OpenAIResponsesPolicy(api_key="fake",model="fixture-model",
+                                 transport=lambda *args: response("{}"))
+    with audit_turn("unapproved-reason","turn-1"):
+        with provider_task("INTERPRET"):
+            policy._invoke(instructions="private",input_text="private",response_schema={})
+            domain_validation("REJECTED","DM_ROUTE",reason="PRIVATE-ARBITRARY-REASON")
+    value=rows(logs,"llm.domain_validation")[0]["telemetry"]
+    assert "validation_reason" not in value
+    assert "PRIVATE-ARBITRARY-REASON" not in logs.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_explicit_full_trace_replays_exact_dm_payload_and_all_attempts(logs,tmp_path,monkeypatch,full):
+    from aidm.dm.combat_queries import CombatConversationAgent, DecisionError, validate_decision
+    # First response is structurally valid but conflicts with ACTION.
+    rejected='{"route":"ACTION","answer":"EXACT-ANSWER","evidence":["scope"]}'
+    accepted='{"route":"CLARIFY","answer":"EXACT-QUESTION","evidence":[]}'
+    raw_bodies=[json.dumps(response(text),indent=2).encode("utf-8") for text in (rejected,accepted)]
+    captured=[]
+    class Reply:
+        status=200
+        headers={"x-request-id":"req_debug"}
+        def __init__(self,raw): self.raw=raw
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def read(self,n): return self.raw
+    queue=list(raw_bodies)+[raw_bodies[1]]
+    def once(request,timeout):
+        captured.append(request.data)
+        return Reply(queue.pop(0))
+    monkeypatch.setattr(live_policy,"urlopen",once)
+    policy=OpenAIResponsesPolicy(api_key="EXACT-PRIVATE-KEY",model="gpt-4.1-mini",
+        trace_directory=tmp_path/"private",trace_full_payload=full)
+    dm=CombatConversationAgent.from_live_policy(policy)
+    facts={"scope":{"visible":"EXACT-CONTEXT"}}
+    with audit_turn("debug-turn","debug-request"):
+        audit_round("enc-fixture",1)
+        result=dm.interpret(text="EXACT-UTTERANCE",facts=facts,trace_id="debug-turn")
+    assert result.route=="CLARIFY" and len(captured)==2
+    path=next((tmp_path/"private").glob("*.telemetry.jsonl"))
+    trace=rows(path)
+    debug=[r for r in trace if r["event"].startswith("llm.debug.")]
+    if full:
+        req=[r for r in debug if r["event"]=="llm.debug.request"]
+        resp=[r for r in debug if r["event"]=="llm.debug.response"]
+        parsed=[r for r in debug if r["event"]=="llm.debug.extracted"]
+        assert len(req)==len(resp)==len(parsed)==2
+        for i in range(2):
+            body=json.loads(captured[i])
+            assert req[i]["payload"]["request_body"]==captured[i].decode()
+            assert req[i]["payload"]["rendered_instructions"]==body["instructions"]
+            assert req[i]["payload"]["input_text"]==body["input"]
+            assert resp[i]["payload"]["raw_response_body"]==raw_bodies[i].decode()
+            assert parsed[i]["payload"]["extracted_text"]==(rejected,accepted)[i]
+            assert parsed[i]["payload"]["decoded_proposal"]==json.loads((rejected,accepted)[i])
+            assert parsed[i]["request_id"]==req[i]["request_id"]==resp[i]["request_id"]
+            assert req[i]["attempt"]==i+1 and req[i]["task"]=="DM-01"
+        with pytest.raises(DecisionError,match="ACTION_ANSWER_PRESENT"):
+            validate_decision(parsed[0]["payload"]["extracted_text"],facts)
+        assert validate_decision(parsed[1]["payload"]["extracted_text"],facts)==result
+    else:
+        assert not debug
+        assert "EXACT-UTTERANCE" not in path.read_text(encoding="utf-8")
+    with audit_turn("next-turn","next-request"):
+        dm.interpret(text="SECOND-PRIVATE-TURN",facts=facts,trace_id="next-turn")
+    assert len(captured)==3 and len(list((tmp_path/"private").glob("*.telemetry.jsonl")))==1
+    assert "SECOND-PRIVATE-TURN" not in path.read_text(encoding="utf-8")
+    for file in (logs,logs.with_name("technical.log")):
+        assert "EXACT-UTTERANCE" not in file.read_text(encoding="utf-8")
+        assert "EXACT-CONTEXT" not in file.read_text(encoding="utf-8")
+        assert "EXACT-ANSWER" not in file.read_text(encoding="utf-8")
+    assert "EXACT-PRIVATE-KEY" not in path.read_text(encoding="utf-8")
+    outcomes=[r for r in trace if r["event"]=="llm.domain_validation"]
+    assert outcomes[0]["validation_reason"]=="ACTION_ANSWER_PRESENT"
+    assert outcomes[1]["validation"]=="PASSED"
+
+
+def test_full_trace_omits_credential_containing_payload_and_handles_parse_failure(logs,tmp_path):
+    secret="SYNTHETIC-EXACT-CREDENTIAL"
+    def transport(body,key,timeout):
+        return ProviderResponse(response(secret),"req_secret",200)
+    policy=OpenAIResponsesPolicy(api_key=secret,model="fixture-model",transport=transport,
+        trace_directory=tmp_path/"private",trace_full_payload=True)
+    with audit_turn("secret-debug","request"):
+        with provider_task("INTERPRET"):
+            assert policy._invoke(instructions="private",input_text=secret,response_schema={})==secret
+            domain_validation("REJECTED","DM_ROUTE",reason="INVALID_JSON")
+    p=next((tmp_path/"private").glob("*.telemetry.jsonl"))
+    debug=[r for r in rows(p) if r["event"].startswith("llm.debug.")]
+    assert len(debug)==3 and all(r["payload"]=={"capture_status":"SECRET_OMITTED"} for r in debug)
+    assert secret not in p.read_text(encoding="utf-8")
+    assert secret not in logs.read_text(encoding="utf-8")
+
+
+def test_full_trace_captures_bounded_invalid_wire_body_not_http_error_body(logs,tmp_path,monkeypatch):
+    raw=b"{invalid-json-body"
+    class Reply:
+        headers={"x-request-id":"req_invalid"}
+        status=200
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def read(self,n): return raw
+    monkeypatch.setattr(live_policy,"urlopen",lambda *a,**k:Reply())
+    policy=OpenAIResponsesPolicy(api_key="TEST-PRIVATE-KEY",model="fixture-model",
+        trace_directory=tmp_path/"private",trace_full_payload=True)
+    with audit_turn("decode-debug","request"):
+        with provider_task("INTERPRET"):
+            with pytest.raises(ProviderResponseError):
+                policy._invoke(instructions="private",input_text="request",response_schema={})
+    trace=rows(next((tmp_path/"private").glob("*.telemetry.jsonl")))
+    failure=next(r for r in trace if r["event"]=="llm.debug.parse_failure")
+    assert failure["payload"]["raw_response_body"]==raw.decode()
+    assert failure["payload"]["stage"]=="TRANSPORT_OR_WIRE_DECODE"
+    assert raw.decode() not in logs.read_text(encoding="utf-8")
+
+
+def test_full_trace_sink_failure_does_not_retry_completed_call(logs,tmp_path):
+    blocked=tmp_path/"not-directory"
+    blocked.write_text("blocked")
+    calls=[]
+    def transport(*args):
+        calls.append(1)
+        return response("valid")
+    policy=OpenAIResponsesPolicy(api_key="TEST-PRIVATE-KEY",model="fixture-model",
+        transport=transport,trace_directory=blocked,trace_full_payload=True)
+    with audit_turn("failed-debug","request"):
+        assert policy._invoke(instructions="private",input_text="private")=="valid"
+    assert calls==[1]
+
+
+def test_full_trace_captures_dm_to_cb01_same_turn_and_invalid_extraction(logs,tmp_path):
+    from aidm.dm.combat_queries import CombatConversationAgent
+    from aidm.combat.party_plan import PartyPlanAgent, PlanError
+    raw_action='{"route":"ACTION","answer":null,"evidence":["scope"]}'
+    raw_plan='{"status":"UNSUPPORTED","orders":[],"clarify_actor":null,"message":"Not available."}'
+    queue=[response(raw_action),response(raw_plan),response("")]
+    calls=[]
+    def transport(body,key,timeout):
+        calls.append(json.loads(body))
+        return queue.pop(0)
+    policy=OpenAIResponsesPolicy(api_key="TEST-PRIVATE-KEY",model="fixture-model",
+        transport=transport,trace_directory=tmp_path/"private",trace_full_payload=True)
+    dm=CombatConversationAgent.from_live_policy(policy)
+    cb=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(policy))
+    utterance="EXACT-PARTY-DECLARATION"
+    with audit_turn("shared-debug","shared-request"):
+        assert dm.interpret(text=utterance,facts={"scope":{}},trace_id="shared-debug").route=="ACTION"
+        assert cb.propose_plan(operation="HUMAN",text=utterance,context={},
+            repair_reason=None,trace_id="shared-debug").status=="UNSUPPORTED"
+        domain_validation("PASSED","ROUND_PLAN")
+        with provider_task("HUMAN"):
+            with pytest.raises(ValueError):
+                policy._invoke(instructions="private",input_text="private",response_schema={})
+            domain_validation("ERROR","ROUND_PLAN",reason="MODEL_UNAVAILABLE")
+    trace=rows(next((tmp_path/"private").glob("*.telemetry.jsonl")))
+    reqs=[r for r in trace if r["event"]=="llm.debug.request"]
+    assert [r["task"] for r in reqs]==["DM-01","CB-01","CB-01"]
+    assert json.loads(reqs[1]["payload"]["input_text"])["request"]["original_player_text"]==utterance
+    assert len(calls)==3
+    failed=next(r for r in trace if r["event"]=="llm.debug.parse_failure")
+    assert failed["payload"]["stage"]=="OUTPUT_EXTRACTION"
+    assert failed["request_id"]==reqs[2]["request_id"]
+    last=[r for r in trace if r["event"]=="llm.domain_validation"][-1]
+    assert last["validation_reason"]=="MODEL_UNAVAILABLE"
+    assert last["request_id"]==failed["request_id"]
+    assert utterance not in logs.read_text(encoding="utf-8")

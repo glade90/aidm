@@ -376,5 +376,7 @@ def test_advisory_keys_do_not_grant_access_or_authorise_action():
     facts = {"party": {"count": 3}}
     r = validate_decision(json.dumps(reply("INFORMATION", "There are 3.", ("party:count", "private:orc"))), facts)
     assert r.answer == "There are 3." and r.evidence == ()
-    with pytest.raises(DecisionError, match="ACTION_HAS_ANSWER_OR_EVIDENCE"):
-        validate_decision(json.dumps(reply("ACTION", None, ("unknown",))), facts)
+    action = validate_decision(json.dumps(reply("ACTION", None, ("unknown", "party"))), facts)
+    assert action.route == "ACTION" and action.answer == "" and action.evidence == ()
+    with pytest.raises(DecisionError, match="ACTION_ANSWER_PRESENT"):
+        validate_decision(json.dumps(reply("ACTION", "Ambiguous answer", ("unknown",))), facts)

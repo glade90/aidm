@@ -310,7 +310,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
                             p.clarify_actor, p.message)
         except PlanError as exc:
-            domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN")
+            domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN", reason=exc.code)
             reason = {"code": exc.code, "actor_id": exc.actor_id}
             LOG.warning("round_plan operation=%s attempt=%d validation=%s",
                         "HUMAN" if human else "INDEPENDENT", attempt, exc.code)
