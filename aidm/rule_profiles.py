@@ -119,6 +119,33 @@ def _validate(property_code, target, kind, base, selected):
             _int(value, "Duration", minimum=1, maximum=10000)
         if selected["turns"] != base["conflicting_turns"]:
             raise CatalogueError("Unreviewed duration selection")
+    elif property_code == "ENCUMBRANCE_RATE_SOURCE" and target == "CHARACTER_MOVEMENT" and kind == "INTERPRETATION":
+        if base != {"pm56":"SIMPLIFIED_ARMOUR_EXAMPLE","pm61":"BASIC_ENCUMBRANCE_TABLE"}:
+            raise CatalogueError("Invalid movement source provenance")
+        _shape(selected, "source rate_unit encumbrance_unit bands")
+        if (selected["source"]!="PM61_BASIC_ENCUMBRANCE" or selected["rate_unit"]!="FEET_PER_ROUND"
+                or selected["encumbrance_unit"]!="COINS"):
+            raise CatalogueError("Invalid movement units/source")
+        bands=selected["bands"]
+        if type(bands) is not list or not 2<=len(bands)<=20:
+            raise CatalogueError("Invalid encumbrance bands")
+        prior_max=-1
+        prior_rate=None
+        for index, band in enumerate(bands):
+            _shape(band, "max_cn feet")
+            maximum, rate=band["max_cn"],band["feet"]
+            _int(rate,"Movement feet",minimum=0,maximum=10000)
+            if index==len(bands)-1:
+                if maximum is not None or rate!=0:
+                    raise CatalogueError("Missing terminal overloaded band")
+            else:
+                _int(maximum,"Encumbrance coins",minimum=0,maximum=10000000)
+                if maximum<=prior_max:
+                    raise CatalogueError("Nonincreasing encumbrance limits")
+                prior_max=maximum
+            if prior_rate is not None and rate>prior_rate:
+                raise CatalogueError("Increasing encumbered movement")
+            prior_rate=rate
     else:
         raise CatalogueError("Unsupported scoped decision")
 
