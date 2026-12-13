@@ -113,7 +113,7 @@ def test_context_followup_and_reset_isolation():
 
 
 @pytest.mark.parametrize("proposals", [
-    [reply("ACTION","Attack",())]*3,
+    [reply("ACTION",123,())]*3,
     [reply("INFORMATION",None,())]*3,
     [RuntimeError("do not leak credential")]*3,
     ['{"route":"ACTION","route":"INFORMATION","answer":"","evidence":[]}']*3,
@@ -378,5 +378,5 @@ def test_advisory_keys_do_not_grant_access_or_authorise_action():
     assert r.answer == "There are 3." and r.evidence == ()
     action = validate_decision(json.dumps(reply("ACTION", None, ("unknown", "party"))), facts)
     assert action.route == "ACTION" and action.answer == "" and action.evidence == ()
-    with pytest.raises(DecisionError, match="ACTION_ANSWER_PRESENT"):
-        validate_decision(json.dumps(reply("ACTION", "Ambiguous answer", ("unknown",))), facts)
+    mixed = validate_decision(json.dumps(reply("ACTION", "Ambiguous answer", ("unknown",))), facts)
+    assert mixed.route == "ACTION" and mixed.answer == "" and mixed.evidence == ()

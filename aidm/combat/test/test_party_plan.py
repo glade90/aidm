@@ -482,7 +482,7 @@ def test_dm_route_advisory_evidence_reaches_actual_party_specialist(utterance, o
 
 def test_dm_route_evidence_cannot_authorise_illegal_specialist_order():
     from aidm.combat.test.test_read_only_queries import Transport as DMTransport
-    dm=DMTransport([{"route":"ACTION","answer":None,"evidence":["scope","private:foe"]}])
+    dm=DMTransport([{"route":"ACTION","answer":"Alho may use any weapon.","evidence":["scope","private:foe"]}])
     app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="not-owned"),SHO)],
                                   conversation=dm.agent())
     with TestClient(app) as client:
@@ -493,3 +493,63 @@ def test_dm_route_evidence_cannot_authorise_illegal_specialist_order():
         assert result["status"]=="NEEDS_PLAYER_INPUT"
         assert state(active,source)==before and len(dm.calls)==len(t.calls)==1
         assert not events(active.engine,"SIDE_INITIATIVE")
+
+
+# BON R2 trace 7e558031881940308ffdf620781e6ec1: verbatim answer
+# strings and ACTION route from Airtable. Evidence arrays are reconstructed
+# advisory examples, not claimed to be exact private trace payloads.
+@pytest.mark.parametrize("answer", [
+    "Alho and Sho-Rembo will attack the nearest goblin with their melee weapons as ordered.",
+    "Alho and Sho-Rembo will attack the nearest goblin with their melee weapons.",
+    "Alho and Sho-Rembo both attack the nearest goblin with their melee weapons as declared.",
+])
+def test_bon_r2_action_acknowledgement_routes_to_specialist(answer):
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    utterance = "Alho and Sho attack the nearest goblin with their melee weapons"
+    dm = DMTransport([{"route":"ACTION","answer":answer,"evidence":["scope","unrecognised-advisory-key"]}])
+    d = canonical_three_vs_three().encounter
+    force = d.opposing_forces[0]
+    foes = tuple(replace(a, display_name=f"Goblin {i}") for i,a in enumerate(force.side.members,1))
+    d = replace(d, opposing_forces=(replace(force,side=replace(force.side,members=foes)),))
+    app,svc,t,source,policy,_ = make([plan(replace(ALHO,target_id=None),replace(SHO,target_id=None))],
+                                      prototype=d,conversation=dm.agent())
+    with TestClient(app) as client:
+        v = start(client)
+        result = declare(client,v,utterance)
+        assert result["combat"]["current_round"] == 2
+        assert len(dm.calls) == len(t.calls) == 1
+        assert json.loads(t.calls[0]["input"])["request"]["original_player_text"] == utterance
+        assert answer not in t.calls[0]["input"] and answer not in result["message"]
+        assert "unrecognised-advisory-key" not in t.calls[0]["input"]
+        assert source.cursor == 8
+        assert len(events(svc._sessions["s1"].engine,"SIDE_INITIATIVE")) == 1
+
+
+@pytest.mark.parametrize("route,utterance,answer", [
+    ("INFORMATION","How many opponents are there?","Three opponents."),
+    ("CLARIFY","Should we attack or wait?","Which action do you intend?"),
+])
+def test_nonaction_route_never_invokes_party_specialist(route,utterance,answer):
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    dm = DMTransport([{"route":route,"answer":answer,"evidence":["scope"]}])
+    app,svc,t,source,policy,_ = make([],conversation=dm.agent())
+    with TestClient(app) as client:
+        v = start(client)
+        result = declare(client,v,utterance)
+        assert result["status"] == "NEEDS_PLAYER_INPUT"
+        assert source.cursor == 0 and not t.calls
+        assert not events(svc._sessions["s1"].engine,"SIDE_INITIATIVE")
+
+
+def test_action_acknowledgement_cannot_resolve_specialist_ambiguity():
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    dm = DMTransport([{"route":"ACTION","answer":"Both attack Goblin 1.","evidence":["scope"]}])
+    app,svc,t,source,policy,_ = make([plan(SHO,status="CLARIFY",focus="alho",message="Which target?")],
+                                      conversation=dm.agent())
+    with TestClient(app) as client:
+        v = start(client)
+        result = declare(client,v,"Alho attacks it and Sho attacks Orc 2.")
+        assert result["status"] == "NEEDS_PLAYER_INPUT"
+        assert source.cursor == 0 and len(t.calls) == 1
+        assert "Both attack Goblin 1." not in t.calls[0]["input"]
+        assert not events(svc._sessions["s1"].engine,"SIDE_INITIATIVE")

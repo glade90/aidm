@@ -124,8 +124,8 @@ def test_authoritative_projection_uses_override_final_and_unknown():
         "Opponent AC is not known.", ("stat:foe:ac",))), facts)
     assert unavailable.answer == "Opponent AC is not known." and unavailable.evidence == ()
     # Advisory citations on ACTION are discarded, never rendered as stats
-    # or handed to the Combat specialist. Conflicting answer remains invalid.
+    # or handed to the Combat specialist. Ancillary answer is discarded too.
     action = validate_decision(json.dumps(reply("ACTION",None,("stat:pc:ac","stat:foe:ac"))),facts)
     assert action.route == "ACTION" and action.answer == "" and action.evidence == ()
-    with pytest.raises(DecisionError, match="ACTION_ANSWER_PRESENT"):
-        validate_decision(json.dumps(reply("ACTION","PC: AC = 4.",("stat:pc:ac",))),facts)
+    mixed = validate_decision(json.dumps(reply("ACTION","PC: AC = 4.",("stat:pc:ac",))),facts)
+    assert mixed.route == "ACTION" and mixed.answer == "" and mixed.evidence == ()
