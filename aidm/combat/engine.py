@@ -291,7 +291,7 @@ class CombatEngine:
         self._round_intentions = (lambda _: self._accepted_intentions) if managed_rounds else round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
                 or not profile.missile_enabled or self._round_intentions is None
-                or modifier_required or profile.magic_enabled
+                or (modifier_required and reviewed_movement is None) or profile.magic_enabled
                 or (not profile.stationary_fixture and not self._movement_enabled)
                 or definition.battleground.spatial_snapshot is None):
             raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
@@ -645,7 +645,9 @@ class CombatEngine:
             return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
-        if self._modifier_required and weapon_ref != actor.selected_weapon_ref:
+        if (self._modifier_required and weapon_ref != actor.selected_weapon_ref
+                and not (self._reviewed_movement is not None and action=="ATTACK_MISSILE"
+                         and actor.origin is Origin.CHARACTER)):
             raise UnsupportedRule("Reviewed modifier fixture does not yet support weapon switching")
         if action == "ATTACK_MISSILE":
             if self._missile_scene is None:
