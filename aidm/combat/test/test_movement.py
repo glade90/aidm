@@ -378,3 +378,47 @@ def test_defend_movement_and_magic_unsupported_in_stationary_contract():
         row["orders"][0]["action"]=action
         with pytest.raises(PlanError):
             parse_proposal(json.dumps(row),movement_enabled=True)
+
+
+from aidm.combat.fixtures import canonical_movement_scene
+
+def test_owner_approved_character_footprints_in_separate_fixture():
+    fixture=canonical_movement_scene()
+    scene=fixture.encounter.battleground.computed_scene
+    assert scene.contact_melee and not scene.reach
+    shapes={a.actor_id:a for a in scene.actors}
+    assert [(shapes[k].d1_ft,shapes[k].d2_ft,shapes[k].height_ft) for k in
+            ("alho","evro","sho-rembo")]==[(5,5,5.5),(5,5,6.5),(5,5,3)]
+    assert shapes["sho-rembo"].short_exception is True
+    graph=fixture.encounter.battleground.spatial_provider()
+    grants=tuple(MovementAllowance(k,1,40,SOURCE,scene.profile_ref) for k in ("alho","orc-01"))
+    receipts=graph.move_batch((MoveIntent("alho",(25,0,0)),MoveIntent("orc-01",(0,0,0))),grants,
+        expected_version=1,round_index=1)
+    assert [r.actual_feet for r in receipts]==pytest.approx([10,10])
+    assert graph.get_facts("alho","orc-01").melee_eligible is True
+
+@pytest.mark.parametrize("maneuver,action",[("FIGHTING_WITHDRAWAL","ATTACK_MELEE"),("RETREAT","HOLD")])
+def test_maneuver_round_integration(maneuver,action):
+    initial,_=movement_engine(())
+    base=initial.definition
+    ground=base.battleground
+    pos={"orc-01":(2,0),"orc-02":(-4,2)}
+    snap=replace(ground.spatial_snapshot,nodes=tuple(replace(n,x_ft=pos[n.entity_id][0],y_ft=pos[n.entity_id][1])
+         if n.entity_id in pos else n for n in ground.spatial_snapshot.nodes))
+    definition=replace(base,battleground=replace(ground,spatial_snapshot=snap))
+    profile=initial.profile
+    intents=tuple(melee_intent(PrototypeReferenceProvider(),a,profile,
+        action if a.encounter_actor_id=="alho" else "HOLD") for a in definition.members)
+    move=MoveIntent("alho",(-4,0,0),maneuver)
+    grants=(MovementAllowance("alho",1,8,SOURCE,profile.profile_id),)
+    src=FixedRollSource((6,3,1))
+    e=CombatEngine(definition,surprise=SurpriseResult(SurpriseKind.NONE,definition.encounter_id,"ENCOUNTER_AGENT","test",profile.profile_id),
+        roller=DiceRoller(src),dice=canonical_dice_kit(definition),profile=profile,session_id="withdrawal-test",
+        round_intentions=lambda _:intents,round_movement=lambda _:((move,),grants))
+    d=e.next_decision()
+    assert d.actor_id=="alho" and at(e.spatial_provider,"alho").x_ft==pytest.approx(-4)
+    e.submit(CombatCommand("maneuver",e.session_id,d.actor_id,d.version,d.token,action,
+                           "orc-02" if action=="ATTACK_MELEE" else None))
+    assert src.cursor==(3 if action=="ATTACK_MELEE" else 2)
+    assert len([x for x in e.journal() if x.kind=="MELEE_RESOLVED"])==(1 if action=="ATTACK_MELEE" else 0)
+    assert any(x.kind=="MOVEMENT_RESOLVED" and x.actor_id=="alho" for x in e.journal())
