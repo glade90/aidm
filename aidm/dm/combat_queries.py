@@ -151,8 +151,13 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
     answer = (answer or "").strip()
     if route == "ACTION":
-        if answer or refs:
-            raise DecisionError("ACTION_HAS_ANSWER_OR_EVIDENCE")
+        # ACTION is a routing proposal only. Evidence is advisory on every
+        # route: discard it completely rather than rejecting a schema-valid
+        # action because the model attached citations. The specialist still
+        # sees only the original utterance, never these references. A
+        # nonempty answer remains a conflicting mixed-route proposal.
+        if answer:
+            raise DecisionError("ACTION_ANSWER_PRESENT")
         return ConversationDecision(route)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
@@ -246,13 +251,13 @@ class CombatConversationAgent(Braider):
                 else:
                     if decision.route == "ACTION" and attempt != 1:
                         LOG.warning("dm_conversation trace=%s validation=ACTION_AFTER_REPAIR", trace)
-                        domain_validation("REJECTED", "DM_ROUTE")
+                        domain_validation("REJECTED", "DM_ROUTE", reason="ACTION_AFTER_REPAIR")
                         raise DecisionError("ACTION_AFTER_REPAIR")
                     LOG.warning("dm_conversation accepted_route=%s transport=%s trace=%s evidence=%s",
                                 decision.route, transport_kind, trace, list(decision.evidence))
                     domain_validation("PASSED", "DM_ROUTE")
                     return decision
-            domain_validation("ERROR" if result.error_code is not None else "REJECTED", "DM_ROUTE")
+            domain_validation("ERROR" if result.error_code is not None else "REJECTED", "DM_ROUTE", reason=reason)
             LOG.warning("dm_conversation trace=%s attempt=%d validation=%s", trace, attempt, reason)
             if LOG.isEnabledFor(logging.DEBUG):
                 LOG.debug("dm_conversation trace=%s redacted_proposal=%s", trace,
