@@ -317,6 +317,10 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 reach.source_ref if reach else None,cover.source_ref if cover else None)
         return facts
 
+    def matches_profile(self,profile_ref):
+        with self._lock:
+            return profile_ref==self._scene.profile_ref
+
     def get_facts(self,a,b,*,expected_version=None):
         with self._lock:
             if expected_version is not None:
