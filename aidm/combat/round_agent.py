@@ -66,7 +66,7 @@ class ResponsesBraiderRuntime:
             trusted = json.loads(approved_context[ContextItem.TASK_CONTEXT])
             trusted["request"] = json.loads(input_text)
             schema=self._response_schema
-            if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode")=="SYNTHETIC_FIXTURE":
+            if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA
                 schema=MOVEMENT_SCHEMA
             return self._policy._invoke(instructions=instructions,
