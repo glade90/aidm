@@ -83,7 +83,7 @@ def prepare_movement_option(reader,config,source_fixtures):
             sex_source_ref=facts.identity.source_ref,hp_current=entry["hp_current"],hp_max=facts.max_hp,
             ability_scores=tuple(AbilityValue(k,v) for k,v in facts.abilities),scenario_overrides=tuple(overrides),
             equipped_items=tuple(items),attack_profiles=(items[0].item_ref,),armor_class_source=None,
-            wielded_item_ref=None)
+            wielded_weapon_ref=None)
         chars.append(updated)
         position=review["positions"][ident]
         _exact(position,"xyz orientation_degrees")
