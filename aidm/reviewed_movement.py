@@ -53,6 +53,7 @@ class ReviewedActorMovement:
     monster_round_feet: float | None = None
     mock_encumbrance_cn: int | None = None
     mock_encumbrance_ref: str | None = None
+    character_level_record_date: str | None = None
 
     def __post_init__(self):
         _require(isinstance(self.footprint,ActorFootprint)
@@ -64,11 +65,13 @@ class ReviewedActorMovement:
         if self.origin is Origin.CHARACTER:
             _require(self.monster_round_feet is None
                      and type(self.mock_encumbrance_cn) is int and self.mock_encumbrance_cn>=0
-                     and _ref(self.mock_encumbrance_ref),
+                     and _ref(self.mock_encumbrance_ref)
+                     and _ref(self.character_level_record_date),
                      "Explicit reviewed mock character encumbrance required")
         elif self.origin is Origin.CREATURE:
             _require(_feet(self.monster_round_feet) and self.mock_encumbrance_cn is None
-                     and self.mock_encumbrance_ref is None,
+                     and self.mock_encumbrance_ref is None
+                     and self.character_level_record_date is None,
                      "Exact approved monster movement rate required")
         else:
             raise NotPlayable("Unsupported movement actor origin")
