@@ -392,6 +392,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         context["clarification"] = clarification
     reason = None
     repair_choices = None
+    repair_rows = None
     existing = {o.actor_id: o for o in draft}
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
@@ -411,7 +412,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             if human and repair_choices is not None:
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
-                    if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source)!=prior:
+                    if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
+                            getattr(getattr(o,"movement",None),"maneuver",None))!=prior:
                         raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
             for o in p.orders:
                 if o.actor_id in existing and o != existing[o.actor_id]:
@@ -427,6 +429,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             LOG.warning("round_plan accepted_status=%s operation=%s resolved=%d required=%d",
                         p.status, "HUMAN" if human else "INDEPENDENT",
                         len(merged), len(required))
+            if engine._movement_enabled:
+                LOG.warning("movement_plan operation=%s move_rows=%d attack_rows=%d hold_rows=%d",
+                    "HUMAN" if human else "INDEPENDENT",
+                    sum(getattr(o,"movement",None) is not None for o in merged.values()),
+                    sum(o.action!="HOLD" for o in merged.values()),
+                    sum(o.action=="HOLD" for o in merged.values()))
             domain_validation("PASSED", "ROUND_PLAN")
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
                             p.clarify_actor, p.message)
@@ -436,12 +444,18 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             if exc.code=="MOVEMENT_PATH_REJECTED":
                 reason["detail"]=exc.detail
                 if human and repair_choices is None:
-                    repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source)
+                    repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
+                                    getattr(getattr(o,"movement",None),"maneuver",None))
                                     for o in p.orders}
+                    repair_rows=[order_dict(o,movement_enabled=True) for o in p.orders]
                 if human:
                     reason["preserve_action_weapon_target"]=True
+            if repair_rows is not None:
+                reason["prior_orders"]=repair_rows
             LOG.warning("round_plan operation=%s attempt=%d validation=%s",
                         "HUMAN" if human else "INDEPENDENT", attempt, exc.code)
+            if exc.code=="MOVEMENT_PATH_REJECTED":
+                LOG.warning("movement_plan validation_detail=%s",exc.detail)
             # An explicit illegal weapon/target must not be silently replaced
             # by a different legal choice during model repair.
             if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
@@ -449,7 +463,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 raise
             if budget.remaining <= 0:
                 break
-    raise PlanError(reason["code"], reason["actor_id"])
+    raise PlanError(reason["code"], reason["actor_id"],reason.get("detail"))
 
 
 def independent_orders(engine, required, *, bundles, agent, trace_id, budget=None):
