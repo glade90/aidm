@@ -132,7 +132,7 @@ def canonical_three_vs_three() -> FixtureDefinition:
                                            "90'(30')", "F1", 8)
     encounter = EncounterDefinition("owner-canonical-3v3-synthetic", party, (opposing,), battleground,
                                    _RULES_REF, ("owner.house-overlays.not-selected",), (source_def,))
-    return FixtureDefinition("owner-canonical-3v3-fixture-v1", encounter)
+    return FixtureDefinition("owner-canonical-3v3-fixture-v1", encounter, initial_game_seconds=4500)
 
 
 def variable_three_vs_four() -> FixtureDefinition:
