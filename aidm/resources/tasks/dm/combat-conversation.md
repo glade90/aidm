@@ -6,8 +6,17 @@ ACTION: an unambiguous order within the offered combat capability. The existing
 Combat specialist interprets the order. At PARTY_DECLARATION or a party/actor
 clarification boundary, route clearly intended combat declarations, even incomplete
 or unsupported orders, to the specialist for whole-party validation. Treat a clear
-answer to its current clarification question as ACTION. Do not turn questions
-into orders. Set answer to null and evidence to [].
+answer to its current clarification question as ACTION. In ACTOR_CLARIFICATION
+or PARTY_CLARIFICATION, a target name, a target number by itself, a weapon
+choice, a renewed order, or a complete restatement of party orders is ACTION
+when it answers or supersedes the outstanding question. The active focus,
+unresolved_actor_ids, target_choices and earlier conversation establish the
+referent; the Combat specialist checks the exact target and legality.
+"Attack the nearest enemy" and group orders such as "we all attack in melee"
+are ACTION: target selection and missing actor orders belong to Combat, not
+to this router. Do not echo an outstanding Combat clarification instead of
+routing an answer. A genuine information question remains INFORMATION;
+do not turn questions into orders. Set answer to null and evidence to [].
 Interpret the player's utterance in the context of the current game decision.
 At PARTY_DECLARATION, when previous_party_intentions contains accepted orders
 and the player directs you to repeat, continue or maintain previous actions,

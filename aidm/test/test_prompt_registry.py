@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
-DM_CONVERSATION_HASH = "d27e7136b7a848fc6835e8a9a550c6c852f846ca07ac6d40bfc2b516ee728f64"
+DM_CONVERSATION_HASH = "05fa312f1bab289b211f1414749cc8e6123448cadc8358589085e9714b87fa91"
+CB_HUMAN_PLAN_HASH = "07cf7e5669014f64e8dcdc64cb39ab27be34368f9377558755f518060fc4ff98"
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -30,8 +31,11 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.3.0" and b.prompt.revision == "1.3.0"
+            assert b.revision == "1.4.0" and b.prompt.revision == "1.4.0"
             expected = DM_CONVERSATION_HASH
+        elif task == "CB-01":
+            assert b.revision == "1.2.0" and b.prompt.revision == "1.2.0"
+            expected = CB_HUMAN_PLAN_HASH
         assert sha256(text.encode("utf-8")).hexdigest() == expected
         assert text == b.rendered and b.resource.kind == "binding"
         assert text != b.prompt.text and "[[AIDM:" in b.prompt.text
@@ -226,7 +230,9 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     before, prior, after=capture(original),capture(historical),capture(candidate)
     assert before == prior  # DES-042.3 historical exact wire parity unchanged.
     assert set(before)==set(after) and len(before)==19
-    changed = {"EV-DM-01", "EV-DM-02", "EV-DM-01-repair", "DM-01-stats"}
+    dm_changed = {"EV-DM-01", "EV-DM-02", "EV-DM-01-repair", "DM-01-stats"}
+    cb_changed = {"EV-PLAN-01", "EV-PLAN-01-repair"}
+    changed = dm_changed | cb_changed
     for name in before:
         if name not in changed:
             assert before[name] == after[name]
@@ -236,9 +242,14 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
         assert len(old["calls"]) == len(new["calls"])
         for a, b in zip(old["calls"], new["calls"]):
             assert a["wire_sha256"] != b["wire_sha256"]
-            assert b["instructions_sha256"] == DM_CONVERSATION_HASH
-            assert {k:v for k,v in a.items() if k not in ("wire_sha256","instructions_sha256")} == {
-                k:v for k,v in b.items() if k not in ("wire_sha256","instructions_sha256")}
+            assert b["instructions_sha256"] == (DM_CONVERSATION_HASH if name in dm_changed
+                                                else CB_HUMAN_PLAN_HASH)
+            excluded = {"wire_sha256", "instructions_sha256"}
+            if name in cb_changed:
+                # Legal target labels are an intentional human-plan context change.
+                excluded.add("input_sha256")
+            assert {k:v for k,v in a.items() if k not in excluded} == {
+                k:v for k,v in b.items() if k not in excluded}
     assert sum(len(r["calls"]) for r in after.values())==26
     # Compare the actual source package with the current loaded set; then
     # prove a missing resource blocks the real legacy invocation before

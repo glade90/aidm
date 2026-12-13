@@ -199,6 +199,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
+        if human:
+            # Keep exact IDs and player-visible labels adjacent to each legal choice.
+            for option in row["options"]:
+                option["target_choices"] = [
+                    {"target_id": t, "name": names[t]}
+                    for t in option["targets"] if t in names]
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity
@@ -297,6 +303,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 raise PlanError("AUTONOMOUS_AMBIGUITY")
             if p.status == "CLARIFY" and p.clarify_actor in merged:
                 raise PlanError("CLARIFICATION_ALREADY_RESOLVED")
+            LOG.warning("round_plan accepted_status=%s operation=%s resolved=%d required=%d",
+                        p.status, "HUMAN" if human else "INDEPENDENT",
+                        len(merged), len(required))
             domain_validation("PASSED", "ROUND_PLAN")
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
                             p.clarify_actor, p.message)

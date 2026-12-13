@@ -392,3 +392,61 @@ def test_live_web_factory_defaults_to_round_boundary(monkeypatch):
         assert [x.get("text",{}).get("format",{}).get("name") for x in requests[:2]]==[
             "dm_combat_conversation","combat_round_plan"]
         assert len(requests)==3
+
+
+@pytest.mark.parametrize("utterance,orders", [
+    ("we attack melee style against the nearest goblin to each",
+     (replace(ALHO, target_id=None), replace(SHO, target_id=None))),
+    ("Alho attacks Goblin 1 with his melee weapon. Sho-Rembo attacks Goblin 2 with his melee weapon.",
+     (ALHO, SHO)),
+])
+def test_s25_style_complete_declaration_contract(utterance, orders):
+    # Synthetic display names, not a new B1 fixture or live semantic test.
+    d = canonical_three_vs_three().encounter
+    force = d.opposing_forces[0]
+    enemies = tuple(replace(a, display_name=f"Goblin {i}")
+                    for i, a in enumerate(force.side.members, 1))
+    d = replace(d, opposing_forces=(replace(force, side=replace(force.side, members=enemies)),))
+    dm = FixtureConversation({})
+    app, svc, t, source, policy, _ = make([plan(*orders)], prototype=d, conversation=dm)
+    with TestClient(app) as client:
+        v = start(client)
+        result = declare(client, v, utterance)
+        assert result["combat"]["current_round"] == 2
+        ctx = json.loads(t.calls[0]["input"])
+        assert ctx["request"]["original_player_text"] == utterance
+        alho = next(a for a in ctx["actors"] if a["actor_id"] == "alho")
+        melee = next(o for o in alho["options"] if o["action"] == "ATTACK_MELEE")
+        assert {"target_id": "orc-01", "name": "Goblin 1"} in melee["target_choices"]
+        assert "target_id null" in t.calls[0]["instructions"]
+        assert len(events(svc._sessions["s1"].engine, "SIDE_INITIATIVE")) == 1
+        assert source.cursor == 8
+
+
+def test_s25_style_clarification_keeps_language_context_and_draft():
+    question = "Which goblin does Alho intend to attack in melee?"
+    dm = FixtureConversation({"Alho should attack the nearest goblin": question})
+    app, svc, t, source, policy, _ = make([
+        plan(SHO, status="CLARIFY", focus="alho", message=question),
+        plan(ALHO),
+    ], conversation=dm)
+    with TestClient(app) as client:
+        v = start(client)
+        first_text = "we attack melee style against the nearest goblin to each"
+        first = declare(client, v, first_text, ident="first")["combat"]
+        a = svc._sessions["s1"]
+        assert a.round_draft == (SHO,) and source.cursor == 0
+        again = declare(client, first, "Alho should attack the nearest goblin", ident="again")
+        assert again["message"].count(question) == 1
+        assert dm.calls[-1][2][-1] == {"utterance": first_text, "answer": question}
+        scope = dm.calls[-1][1]["scope"]
+        assert scope["unresolved_actor_ids"] == ["alho"]
+        assert scope["pending_actor_name"] == "Alho"
+        assert source.cursor == 0 and a.round_draft == (SHO,)
+        result = declare(client, again["combat"], "1", ident="number")
+        assert result["combat"]["current_round"] == 2
+        ctx = json.loads(t.calls[1]["input"])
+        assert ctx["clarification"]["actor_id"] == "alho"
+        assert ctx["clarification"]["earlier_player_text"] == [first_text]
+        assert ctx["draft"] == [asdict(SHO)]
+        assert len(events(a.engine, "SIDE_INITIATIVE")) == 1
