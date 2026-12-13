@@ -24,7 +24,7 @@ def prepare_movement_option(reader,config,source_fixtures):
     if "movement_review" not in config:
         return ()
     review=config["movement_review"]
-    _exact(review,"source_id scene_review_ref party_review_ref scene actors positions lower upper missile")
+    _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile")
     scene_ref=_receipt(review["scene_review_ref"])
     party_ref=_receipt(review["party_review_ref"])
     matches=[f for f in source_fixtures if getattr(f,"source_id",None)==review["source_id"]]
@@ -49,10 +49,12 @@ def prepare_movement_option(reader,config,source_fixtures):
     qualifying=rules.require("RI-004","v1.0").selected_value["intervening_classes"]
     chars=[]
     inputs=[]
+    party_bundles=[]
+    from aidm.combat.modifiers import RuleBundle
     for actor in original.party.members:
         ident=actor.encounter_actor_id
         entry=review["actors"][ident]
-        _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides")
+        _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides guidance")
         key=_actor_class(actor,class_date)
         facts=read_character_combat_facts(reader,actor.display_name,
             character_record_date=entry["character_record_date"],level=key.level,
@@ -85,6 +87,9 @@ def prepare_movement_option(reader,config,source_fixtures):
             equipped_items=tuple(items),attack_profiles=(items[0].item_ref,),armor_class_source=None,
             wielded_weapon_ref=None)
         chars.append(updated)
+        if not isinstance(entry["guidance"],str) or not entry["guidance"].strip():
+            raise NotPlayable("Explicit reviewed movement party guidance required")
+        party_bundles.append(RuleBundle("movement.party."+ident,party_ref,entry["guidance"],(ident,)))
         position=review["positions"][ident]
         _exact(position,"xyz orientation_degrees")
         inputs.append(ReviewedActorMovement(ActorFootprint(ident,d.source_ref,float(d.d1_ft),
@@ -126,8 +131,14 @@ def prepare_movement_option(reader,config,source_fixtures):
         spatial_snapshot=graph,computed_scene=scene))
     # Keep reviewed combat-only source guidance and actor roles. New scene
     # receipt explicitly confirms original nonspatial facts still apply.
+    if (not isinstance(review["facts"],dict) or set(review["facts"])!=set(dict(source.melee_plan.facts))
+            or any(type(v) is not bool for v in review["facts"].values())):
+        raise NotPlayable("Explicit reviewed nonspatial facts required")
+    # These are approved environmental/source facts, not dynamic spatial
+    # facts. Melee eligibility remains current graph authority in Combat.
     plan=replace(source.melee_plan,actor_sources=tuple((a.encounter_actor_id,a.source_ref)
-        for a in definition.members),scene=review["scene"])
+        for a in definition.members),scene=review["scene"],facts=tuple(sorted(review["facts"].items())),
+        bundles=tuple(party_bundles)+tuple(b for b in source.melee_plan.bundles if not party_ids.intersection(b.actor_ids)))
     missile=None
     if review["missile"] is not None:
         from aidm.combat.missile import MissileScene
