@@ -16,3 +16,20 @@ Ordinary technical.jsonl and restricted trace domain receipt now include allowli
 
 ## Release and retest
 Central main correction only after exact regression and acceptance under owner instruction. Bring current main into combined PR78 and refresh exact-source regression before BON retest. Do not merge superseded PR77 independently. Future branches start at corrected main. Verify actual provider/DM_ROUTE first attempt/CB-01/committed round and original question/no-action cases. Record each of 041.4/041.5/041.6 independently; no synthetic UAT substitution. DES-004.3.4 is not closed until actual live failure diagnosed and retested; if another reason occurs, inspect that exact code rather than change prompts or retry again.
+
+
+## 13 Dec R2 — authority review (supersedes the earlier answer restriction)
+BON recorded three ACTION proposals with nonempty acknowledgements and advisory evidence, each rejected ACTION_ANSWER_PRESENT before CB-01, trace 7e558031881940308ffdf620781e6ec1. Remove that rejection; all structurally valid ACTION ancillary fields are discarded. Exact answer strings and original utterance are in Airtable; fixture citations are representative because exact arrays remain on PEQUOD. No full trace copied or new provider call.
+
+| Condition | Purpose / decision |
+|---|---|
+| RESPONSE_SIZE | Bound input/resource use; retain. |
+| INVALID_JSON / DUPLICATE_FIELD | Unambiguous parse; retain. |
+| RESPONSE_SHAPE / INVALID_ROUTE | Closed typed routing contract; retain. |
+| INVALID_ANSWER / INVALID_EVIDENCE_TYPE | Field type and bounded size; retain, even on ACTION. Numeric size limits are operational bounds beyond schema, not semantic authority. |
+| ACTION_ANSWER_PRESENT | Non-authoritative acknowledgement is not a routing conflict; remove. |
+| ANSWER_REQUIRED | Non-action must supply a usable message or trusted rendered stat; retain. |
+| ACTION_AFTER_REPAIR | Prevent uncertain or failed first interpretation from being promoted into action by repair feedback. This is a conservative intent guard, not a mechanical validator. It may block genuine actions after transport/structural failure; retain pending separate acceptance of revised repair policy because specialist legality alone does not prove player intent. |
+| MODEL_CALL_FAILED / SEMANTIC_UNAVAILABLE | Fail closed on unavailable interpretation; retain. |
+
+Known/unknown citations are filtered on non-action; trusted stat rendering remains deterministic. No prompt, model, retry or engine changes. Historical reason labels remain readable in telemetry. Regression covers first-pass action handoff, non-action question and ambiguity, specialist clarification and illegal weapon; existing repair-to-action negative tests retained. Offline specialist replies are controlled fixtures, not proof of live semantics.
