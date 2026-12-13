@@ -189,3 +189,126 @@ def test_readback_cli_rejects_other_host(monkeypatch,capsys):
     monkeypatch.setenv("COMPUTERNAME","OTHER")
     assert receipt.main(["--database","DnD_0031_Test"])==1
     assert "local PEQUOD" in capsys.readouterr().out
+
+
+from aidm.catalogue import CHARACTER_COMBAT_FACT_SQL, CHARACTER_LEVEL_FACT_SQL
+from aidm.catalogue_combat import prepare_reviewed_movement_battle
+from aidm.character_identity import CharacterSex
+from aidm.combat.fixtures import canonical_movement_scene
+from aidm.combat.rules_reference import RuleProfile, FLAIL_RULE
+from aidm.combat.engine import CombatCommand
+from aidm.combat.dice import FixedRollSource
+from aidm.combat.session import CombatSessionService
+from aidm.combat.party_plan import plan_context
+from aidm.combat.test.test_party_plan import Transport, NarrationPolicy
+from aidm.combat.state import Origin
+from aidm.computed_geometry import REVIEWED_PROVENANCE, ActorFootprint
+from aidm.reviewed_movement import ReviewedActorMovement
+from aidm.movement import MoveIntent
+from aidm.test.test_catalogue import monster_row, FakeQuery
+from aidm.test.test_pequod_combat_rules import Reader as RulesReader, roster, VERSION, CLASS_VERSION
+
+def offline_reviewed_battle():
+    """Full positive handoff using fixture DB rows, not actual PEQUOD data."""
+    original=canonical_movement_scene().encounter
+    rule_profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,
+        stationary_fixture=False,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.1")
+    ref="Rules.Monster:MentzerBECMI:GOBLIN:2026-11-22"
+    approval=receipt._APPROVAL
+    party_ref="offline.party.review"
+    scene_ref="offline.scene.review"
+    chars=[]
+    inputs=[]
+    heights=dict(receipt._CHARACTERS)
+    for a in roster()[:3]:
+        name=a.display_name
+        source=f"characters.Character:{name}:2026-10-18"
+        actor=replace(a,source_ref=source,sex=CharacterSex.FEMALE,sex_source_ref=source,
+            armor_class_source=None,equipped_items=tuple(replace(i,source_ref=party_ref,
+                verification="REVIEWED_TEST_LOADOUT") for i in a.equipped_items))
+        chars.append(actor)
+        inputs.append(ReviewedActorMovement(
+            ActorFootprint(a.encounter_actor_id,f"characters.CharacterAppearance:{name}:B1:2026-12-13",
+                5,5,0,heights[name],name=="Sho-Rembo"),source,approval,Origin.CHARACTER,
+            mock_encumbrance_cn=400,mock_encumbrance_ref="offline.approved.cn",
+            character_level_record_date="2026-10-18"))
+    force=original.opposing_forces[0]
+    foes=tuple(replace(a,source_ref=ref,monster_hd_ref="1",save_profile_ref="F1",
+        armor_class_source=6) for a in force.side.members)
+    for a in foes:
+        inputs.append(ReviewedActorMovement(ActorFootprint(a.encounter_actor_id,ref,5,5,0,4,False),
+                      ref,approval,Origin.CREATURE,monster_round_feet=30))
+    force=replace(force,side=replace(force.side,members=foes),
+                  groups=tuple(replace(g,monster_definition_ref=ref) for g in force.groups))
+    bg=original.battleground
+    scene=replace(bg.computed_scene,actors=tuple(a.footprint for a in inputs),
+        profile_ref=rule_profile.profile_id,reviewed_scene_ref=scene_ref)
+    definition=replace(original,party=replace(original.party,side=replace(original.party.side,members=tuple(chars))),
+        opposing_forces=(force,),monster_definitions=(),rules_profile_ref=rule_profile.profile_id,
+        house_rule_overlay_refs=rule_profile.house_rule_overlays,
+        battleground=replace(bg,spatial_snapshot=replace(bg.spatial_snapshot,provenance=REVIEWED_PROVENANCE),
+                            computed_scene=scene))
+    existing=RulesReader()
+    profiles=MovementProfileReader()
+    cat=FakeQuery(monsters=[monster_row(code="GOBLIN",record="2026-11-22",
+          D1Feet=Decimal("5"),D2Feet=Decimal("5"),ZFeet=Decimal("4"))])
+    by_name={a.display_name:a for a in chars}
+    closed=False
+    def query(sql,params):
+        assert not closed,"SQL must not cross into Combat"
+        if sql in (RULE_PROFILE_SQL,RULE_SELECTION_SQL): return profiles(sql,params)
+        if sql==CHARACTER_OCCUPANCY_SQL:
+            return [character(CharacterName=params[0],OccupiedZFeet=Decimal(str(heights[params[0]])),
+                              OccupancyApprovalReference=approval)]
+        if sql==MONSTER_OCCUPANCY_SQL: return [monster(OccupancyApprovalReference=approval)]
+        if sql==CHARACTER_COMBAT_FACT_SQL:
+            actor=by_name[params[0]]
+            abilities={v.name:v.source_value for v in actor.ability_scores}
+            return [dict(RecordDate=params[1],CharacterName=params[0],Active=1,
+                Race="Halfling" if params[0]=="Sho-Rembo" else "Human",Sex="Female",
+                **{field:abilities[code] for code,field in zip(
+                  ("STR","INT","WIS","CON","DEX","CHA"),
+                  ("Strength","Intelligence","Wisdom","Constitution","Dexterity","Charisma"))})]
+        if sql==CHARACTER_LEVEL_FACT_SQL:
+            actor=by_name[params[0]]
+            return [dict(RecordDate=params[1],CharacterName=params[0],Level=params[2],Active=1,
+                CharacterRecordDate="2026-10-18",ClassLevelRecordDate=CLASS_VERSION,
+                RulesetCode="MentzerBECMI",Class="Halfling" if params[0]=="Sho-Rembo" else "Fighter",
+                MaxHP=actor.hp_max)]
+        if "[Rules].[Monster]" in sql: return cat(sql,params)
+        return existing(sql,params)
+    fixture=prepare_reviewed_movement_battle(query,fixture_id="reviewed-movement-offline",
+        definition=definition,profile=rule_profile,actors=tuple(inputs),
+        scene_review_ref=scene_ref,party_review_ref=party_ref,record_date=VERSION,
+        class_level_record_date=CLASS_VERSION,chart_record_date="2026-11-29",initial_game_seconds=4500)
+    closed=True
+    return fixture
+
+def test_complete_reviewed_handoff_consumes_pinned_inputs_and_receipts_without_sql():
+    fixture=offline_reviewed_battle()
+    dice=FixedRollSource((6,3,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),require_authoritative_rules=True)
+    engine=svc._fresh_encounter("reviewed-s1",fixture.fixture_id).engine
+    assert engine.spatial_provider.snapshot().provenance==REVIEWED_PROVENANCE
+    context=plan_context(engine,("alho",))
+    assert context["movement_mode"]=="REVIEWED_DATABASE"
+    assert context["actors"][0]["movement"]["allowance_ft"]==40
+    assert {g.feet for g in engine.current_movement_grants()}=={30,40}
+    intents=tuple(engine.preflight_attack(a.encounter_actor_id,
+        "ATTACK_MELEE" if a.encounter_actor_id=="alho" else "HOLD",
+        "flail" if a.encounter_actor_id=="alho" else None) for a in engine.definition.members)
+    targets={a.encounter_actor_id:("orc-01" if a.encounter_actor_id=="alho" else None)
+             for a in engine.definition.members}
+    engine.accept_managed_round(intents,targets,original_text="offline advance",
+        correlation_id="offline-round",moves=(MoveIntent("alho",(20,0,0)),))
+    d=engine.next_decision()
+    assert d is not None and d.actor_id=="alho" and "orc-01" in d.allowed_targets
+    engine.submit(CombatCommand("offline-attack",engine.session_id,d.actor_id,d.version,d.token,"ATTACK_MELEE","orc-01"))
+    receipts=[e for e in engine.journal() if e.kind=="MOVEMENT_AUTHORITY_PINNED"]
+    assert len(receipts)==1 and receipts[0].details["profile_ref"]==fixture.profile.profile_id
+    assert len(receipts[0].details["decision_pins"])==13
+    assert receipts[0].details["player_visible"] is False
+    assert len(receipts[0].details["occupied_inputs"])==6
+    assert dice.cursor==3
