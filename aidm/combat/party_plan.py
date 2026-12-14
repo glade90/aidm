@@ -297,7 +297,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible_ids={v["actor_id"] for v in visible}
             targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
                                   for t in opt["targets"] if t in visible_ids)
-            if grant is not None and grant.feet>0:
+            currently_engaged=any(opt.get("currently_legal_targets") for opt in row["options"]
+                                  if opt["action"]=="ATTACK_MELEE")
+            if grant is not None and grant.feet>0 and not currently_engaged:
                 for target in targets:
                     if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
                         continue
@@ -347,6 +349,20 @@ def bind_movement_order(engine, order, *, human):
     """
     if not engine._movement_enabled or not isinstance(order,MovementOrder):
         return order
+    if not human and not order.tactical_reason:
+        # Null rationale is ordinary engagement, not a deliberate guard
+        # instruction. Only use a verified already-wielded melee weapon.
+        if order.action=="HOLD" and order.movement is None:
+            options=[o for o in options_for(engine,order.actor_id)
+                if o["action"]=="ATTACK_MELEE" and o["weapon_ref"]==engine._wielded_refs[order.actor_id]]
+            if options:
+                order=replace(order,action="ATTACK_MELEE",weapon_ref=options[0]["weapon_ref"],
+                    target_id=None,approach=True)
+        elif order.action=="ATTACK_MELEE" and (order.movement is None or order.movement.maneuver=="NORMAL"):
+            # Ordinary autonomous attack intent is dynamic, not a copied
+            # numerical destination. Purposeful alternatives retain their
+            # explicit rationale and manoeuvre.
+            order=replace(order,target_id=None,approach=True,movement=None)
     if order.action!="ATTACK_MELEE" or not order.approach:
         return order
     try:
@@ -410,17 +426,19 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
                     "Destination outside planar footprint bounds":"DESTINATION_OUTSIDE_BOUNDS",
                     "Retreat cannot attack":"RETREAT_CANNOT_ATTACK",
                     "Defend position cannot move":"DEFEND_CANNOT_MOVE",
-                    "Defend position requires normal melee allowance":"DEFEND_REQUIRES_MELEE"}.get(str(exc),"MOVEMENT_NOT_VERIFIED")
+                    "Defend position requires normal melee allowance":"DEFEND_REQUIRES_MELEE",
+                    "Normal movement cannot disengage from melee":"WITHDRAWAL_OR_RETREAT_REQUIRED"}.get(str(exc),"MOVEMENT_NOT_VERIFIED")
             raise PlanError("MOVEMENT_PATH_REJECTED",ident,reason) from None
     try:
-        legal = engine.legal_intent_targets(intent,prospective=move is not None)
+        legal = engine.legal_intent_targets(intent,prospective=move is not None or (
+            engine._movement_enabled and order.action=="ATTACK_MELEE" and order.target_id is None))
     except (UnsupportedRule, ValueError):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
     if order.action == "HOLD":
         if not human and engine._movement_enabled and move is None and not getattr(order,"tactical_reason",None):
             # A passive model response is not automatically a valid tactical
             # decision. Require a reason if an ordinary attack/approach exists.
-            if any(o["action"]!="HOLD" for o in options_for(engine,ident)):
+            if any(o.get("currently_legal_targets") for o in options_for(engine,ident) if o["action"]!="HOLD"):
                 raise PlanError("UNJUSTIFIED_HOLD",ident)
         if order.target_id is not None:
             raise PlanError("HOLD_HAS_TARGET", ident)
