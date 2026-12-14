@@ -334,13 +334,10 @@ class CombatSessionService:
     def handle(self, request: InternalRequest) -> InternalResult:
         started=perf_counter()
         try:
-            return self._handle(request)
+            with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
+                return self._handle(request)
         finally:
             _TIMING_LOG.info("combat_turn_wall_ms=%.3f",(perf_counter()-started)*1000)
-
-    def _handle(self, request: InternalRequest) -> InternalResult:
-        with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
-            return self._handle(request)
 
     def _handle(self, request: InternalRequest) -> InternalResult:
         if request.capability != "combat" or request.operation != "combat_turn" or request.is_mutation:
