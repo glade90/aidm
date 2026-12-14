@@ -85,6 +85,35 @@ def audit_turn(correlation_id, request_id):
         _TURN.reset(token)
 
 
+def prepare_parallel_audit(audit):
+    """Initialize the parent workflow in its owning context before fan-out."""
+    parent=_TURN.get()
+    if parent is not None:
+        parent.get_workflow(audit)
+    return parent
+
+
+@contextmanager
+def independent_audit_branch(parent):
+    """Isolate attempts and validation receipts; share only the scoped sink.
+
+    Caller must join all branches before the parent workflow exits. No
+    provider trace is re-armed and no parallel branch closes the shared sink.
+    """
+    if parent is None:
+        yield
+        return
+    child=_Turn(parent.correlation_id,parent.request_id)
+    child.encounter_id=parent.encounter_id
+    child.round_index=parent.round_index
+    child.workflow=parent.workflow
+    token=_TURN.set(child)
+    try:
+        yield
+    finally:
+        _TURN.reset(token)
+
+
 def audit_round(encounter_id, round_index):
     turn = _TURN.get()
     if turn is not None:
@@ -120,7 +149,7 @@ _ROUND_PLAN_REASONS = frozenset((
     "ILLEGAL_TARGET", "UNTYPED_PROPOSAL", "INVALID_CLARIFICATION_ACTOR",
     "DRAFT_ACTOR_CHANGED", "INCOMPLETE_PLAN", "AUTONOMOUS_AMBIGUITY",
     "CLARIFICATION_ALREADY_RESOLVED", "INDEPENDENT_RULE_UNRESOLVED",
-    "INDEPENDENT_ACTION_UNAVAILABLE",
+    "INDEPENDENT_ACTION_UNAVAILABLE", "UNJUSTIFIED_HOLD",
 ))
 
 
