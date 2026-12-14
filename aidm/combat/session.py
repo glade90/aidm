@@ -734,7 +734,12 @@ class CombatSessionService:
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
-                target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
+                if engine._movement_enabled and kind=="ATTACK_MELEE":
+                    strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
+                    target=(strict if strict in eligible else engine.nearest_target(decision.actor_id,eligible)
+                            if strict is None else None)
+                else:
+                    target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
                 if target is None:
                     engine.pause_managed_round("NO_VERIFIED_CURRENT_TARGET", decision.actor_id)
                     return
@@ -1294,7 +1299,7 @@ class CombatSessionService:
                 event for event in public_log
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
-                    "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
+                    "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
                     "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
@@ -1336,7 +1341,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",
