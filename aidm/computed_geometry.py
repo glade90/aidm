@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from itertools import permutations
 from math import cos, dist, hypot, radians, sin
 from aidm.geometry import (
-    MockSpatialProvider, SpatialSnapshot, SpatialRelation, SpatialErrorCode,
+    MockSpatialProvider, SpatialSnapshot, SpatialRelation, SpatialError, SpatialErrorCode,
     SpatialNode, _finite, _label, _require, _same_frame,
 )
 
