@@ -287,10 +287,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible=[]
             for target in names:
                 if target==ident or target not in nodes: continue
-                if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).has_line_of_sight is not True:
+                direct=graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).has_line_of_sight is True
+                if not direct and (human or not engine.side_observes(ident,target)):
                     continue
                 n=nodes[target]
-                visible.append({"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft]})
+                visible.append({"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft],
+                                "observation":"DIRECT" if direct else "OWN_SIDE"})
             approaches=[]
             # Only observed targets and actual offered melee options. The
             # read-only Geometry tool computes a bounded straight path.
@@ -374,7 +376,7 @@ def bind_movement_order(engine, order, *, human):
             if legal:
                 target=engine.nearest_target(order.actor_id,legal)
             elif target is None:
-                target=engine.nearest_target(order.actor_id,engine.legal_intent_targets(intent,prospective=True))
+                target=engine.nearest_target(order.actor_id,engine.legal_intent_targets(intent,prospective=True),require_los=False)
         if target is None or target not in engine.legal_intent_targets(intent,prospective=True):
             raise PlanError("ILLEGAL_TARGET",order.actor_id)
         # Retain an explicit automatic approach even when zero travel is
