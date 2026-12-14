@@ -578,10 +578,11 @@ def test_bon_three_round_semantic_replay_with_reviewed_authority():
     # A constant low roll makes all attacks miss and isolates movement/targeting
     # from damage, mortality and morale. Initiative outcomes use the reported
     # BON faces, injected before each round, not a fixed count of attack dice.
-    class RoundDice:
+    from aidm.combat.dice import SystemRandomSource, SourceFace
+    class RoundDice(SystemRandomSource):
         def __init__(self): self.values=[]
-        def roll(self,sides):
-            return self.values.pop(0) if self.values else 1
+        def roll_sequence(self,sides):
+            return tuple(SourceFace(self.values.pop(0) if self.values else 1) for _ in sides)
     dice=RoundDice()
     svc=CombatSessionService(whole_party=True,party_plan_agent=agent,intent_policy=NarrationPolicy(),
         roll_source_factory=lambda:dice,battle_fixtures=(fixture,),require_authoritative_rules=True,
