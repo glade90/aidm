@@ -13,6 +13,10 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 """
 
 from __future__ import annotations
+from time import perf_counter
+import logging
+
+_TIMING_LOG=logging.getLogger(__name__)
 from aidm.provider_audit import audit_turn, audit_round
 
 from collections.abc import Callable, Mapping
@@ -328,6 +332,13 @@ class CombatSessionService:
         return self.handle(request)
 
     def handle(self, request: InternalRequest) -> InternalResult:
+        started=perf_counter()
+        try:
+            return self._handle(request)
+        finally:
+            _TIMING_LOG.info("combat_turn_wall_ms=%.3f",(perf_counter()-started)*1000)
+
+    def _handle(self, request: InternalRequest) -> InternalResult:
         with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
             return self._handle(request)
 
@@ -669,7 +680,8 @@ class CombatSessionService:
                 if move is not None:
                     moves.append(move)
                 if intent.action != "HOLD":
-                    legal = engine.legal_intent_targets(intent,prospective=move is not None)
+                    legal = engine.legal_intent_targets(intent,prospective=move is not None or (
+                        engine._movement_enabled and intent.action=="ATTACK_MELEE" and preference is None))
                     if preference not in legal and (not legal or (move is None and self._nearest_target(engine, ident, legal) is None)):
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
@@ -706,6 +718,14 @@ class CombatSessionService:
             return None
 
     def _advance_managed(self, active):
+        started=perf_counter()
+        try:
+            return self._execute_managed_round(active)
+        finally:
+            if active.engine._movement_enabled:
+                _TIMING_LOG.warning("movement_timing execution_ms=%.3f",(perf_counter()-started)*1000)
+
+    def _execute_managed_round(self, active):
         engine = active.engine
         # Surprise with no entitled human, or all humans incapacitated,
         # remains an authorised independent exchange. Never prompt a fake PC.
@@ -1358,7 +1378,12 @@ class CombatSessionService:
             if narratable:
                 try:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
-                    flavour = self._policy.narrate(verified_events=narratable)
+                    narration_started=perf_counter()
+                    try:
+                        flavour = self._policy.narrate(verified_events=narratable)
+                    finally:
+                        if engine._movement_enabled:
+                            _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)
                 except Exception:
                     flavour = None
                 if isinstance(flavour, str) and flavour.strip():
