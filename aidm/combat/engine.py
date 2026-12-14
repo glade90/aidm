@@ -668,6 +668,24 @@ class CombatEngine:
             raise UnsupportedRule("Unsupported declared action")
         return replace(intent, provenance=provenance)
 
+    def side_observes(self, actor_id, target_id):
+        """Shared current observations of the actor's own side, no plans."""
+        actor=self._actors[actor_id]
+        target=self._actors[target_id]
+        if actor.side_id==self._party and not target.publicly_visible and target.side_id!=actor.side_id:
+            return False
+        if actor.side_id==target.side_id:
+            return self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True
+        fled=self._morale.escaped_actor_ids if self._morale else ()
+        return any(a.side_id==actor.side_id and self._hp[a.encounter_actor_id]>0
+            and a.encounter_actor_id not in fled and not self._verified_unable_to_observe(a.encounter_actor_id)
+            and self.spatial_provider.get_facts(a.encounter_actor_id,target_id).has_line_of_sight is True
+            for a in self.definition.members)
+
+    def _verified_unable_to_observe(self, actor_id):
+        return bool(self._condition_state is not None and any(c.code in ("ASLEEP","DEAD")
+                    for c in self._condition_state.get_active(actor_id).active))
+
     def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
         if intent.action == "HOLD":
             return ()
@@ -681,8 +699,8 @@ class CombatEngine:
                          (self._movement_enabled and actor.side_id==self._party)) and not target.publicly_visible)):
                 continue
             try:
-                if prospective and self._movement_enabled and actor.side_id!=self._party:
-                    if self.spatial_provider.get_facts(intent.actor_id,ident).has_line_of_sight is not True:
+                if prospective and self._movement_enabled and actor.controller is Controller.AGENT:
+                    if not self.side_observes(intent.actor_id,ident):
                         continue
                 if not (prospective and self._movement_enabled):
                     if intent.action == "ATTACK_MELEE":
@@ -715,7 +733,7 @@ class CombatEngine:
         self._grant_snapshot=(self._round,grants)
         return grants
 
-    def nearest_target(self, actor_id, eligible):
+    def nearest_target(self, actor_id, eligible, *, require_los=True):
         """Stable roster-order ties, current version, centre distance."""
         if not eligible: return None
         version=self.spatial_provider.snapshot().graph_snapshot_version
@@ -727,7 +745,7 @@ class CombatEngine:
                 t=a.encounter_actor_id
                 if t in eligible:
                     fact=read(actor_id,t,expected_version=version)
-                    if fact.has_line_of_sight is True:
+                    if fact.has_line_of_sight is True or (not require_los and self.side_observes(actor_id,t)):
                         ranked.append((fact.distance_ft,t))
             return min(ranked,key=lambda r:r[0])[1] if ranked else None
         except SpatialError:
@@ -1021,7 +1039,7 @@ class CombatEngine:
                             else self.nearest_target(actor_id,legal))
                 prospective=self.legal_intent_targets(intent,prospective=True)
                 if target not in prospective and self._strict_melee_target(actor_id,()) is None:
-                    target=self.nearest_target(actor_id,prospective)
+                    target=self.nearest_target(actor_id,prospective,require_los=False)
                 if target not in prospective:
                     node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
                     destination=(node.x_ft,node.y_ft,node.z_ft)
