@@ -170,3 +170,178 @@ def test_registered_synthetic_adapter_does_not_activate_default_battle():
         battle_fixtures=(fixture,),movement_allowance_factory=allowance)
     assert svc._fresh_encounter("generic",fixture.fixture_id).engine._movement_enabled
     assert not svc._fresh_encounter("default").engine._movement_enabled
+
+
+# Live corrective oracles: semantic proposals are controlled doubles;
+# actual target binding, geometry, initiative, dice and execution are real.
+from aidm.combat.party_plan import ask_plan, independent_orders, PlanError
+from aidm.combat.engine import CombatCommand
+from aidm.provider_audit import audit_turn, audit_round
+from threading import Lock
+from time import sleep, perf_counter
+from statistics import median
+
+class SemanticTransport(OfferedOptionsTransport):
+    def __init__(self, *, latency=0, human_target=None, retreat_actor=None, deliberately_hold=False):
+        super().__init__()
+        self.latency=latency
+        self.human_target=human_target
+        self.retreat_actor=retreat_actor
+        self.deliberately_hold=deliberately_hold
+        self.lock=Lock()
+        self.active=0
+        self.peak=0
+
+    def __call__(self,body,key,timeout):
+        ctx=json.loads(json.loads(body)["input"])
+        with self.lock:
+            self.contexts.append(ctx)
+            self.active+=1
+            self.peak=max(self.peak,self.active)
+        try:
+            if self.latency: sleep(self.latency)
+            orders=[]
+            human=ctx["request"]["operation"]=="HUMAN"
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                if human:
+                    opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
+                    # Relative target is intentionally null, not an ID supplied
+                    # by the oracle. Host determines the actual target.
+                    order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],
+                        self.human_target,"EXPLICIT",None,None,approach=False)
+                elif ident==self.retreat_actor:
+                    x,y,z=row["movement"]["position_ft"]
+                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                        MoveIntent(ident,(x+7,y,z),"RETREAT"),tactical_reason="Purposeful retreat.")
+                else:
+                    # An unreasoned passive proposal should bind ordinary
+                    # engagement; deliberate tactical holds remain legal.
+                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                        tactical_reason="Guard this position deliberately." if self.deliberately_hold else None)
+                orders.append(order_dict(order,movement_enabled=True))
+            response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+        finally:
+            with self.lock: self.active-=1
+
+
+def run_semantic_round(fixture,allowance,transport,faces,text):
+    source=FixedRollSource((*faces,*([1]*64)))
+    policy=NarrationPolicy()
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=policy,roll_source_factory=lambda:source,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        reply=declare(client,view,text)
+        engine=svc._sessions["s1"].engine
+        assert not engine._blocked_reason,reply
+        assert reply["combat"]["current_round"]==2,reply
+        return engine,source,reply,policy
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+@pytest.mark.parametrize("n,diameters",[(1,(4,2)),(2,(6,4)),(3,(2,8))])
+def test_relative_nearest_contact_and_ordinary_autonomous_attacks_all_initiatives(faces,n,diameters):
+    fixture,allowance=general_battle(n,n,sum(diameters)/2,diameters,(23,14))
+    transport=SemanticTransport()
+    e,source,reply,_=run_semantic_round(fixture,allowance,transport,faces,
+        "Each person in the party attacks its nearest enemy with melee.")
+    attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+    assert len(attacks)==2*n and source.cursor==2+2*n
+    assert {x.actor_id for x in attacks}=={a.encounter_actor_id for a in e.definition.members}
+    for event in attacks:
+        side,index=event.actor_id.split("-")
+        assert event.details["target_id"]==("wild-" if side=="exp" else "exp-")+index
+        assert event.details.get("simultaneous",False)==(faces[0]==faces[1])
+    assert all(x.details["actual_feet"]==0 for x in e.journal() if x.kind=="MOVEMENT_RESOLVED")
+    assert not any(x.kind in ("ACTION_HELD","NO_LEGAL_MELEE_TARGET") for x in e.journal())
+    assert e.clock_runtime.player_clock()["completed_combat_rounds"]==1
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+@pytest.mark.parametrize("relative",[True,False])
+def test_named_target_loss_vs_relative_current_contact(faces,relative):
+    fixture,allowance=general_battle(1,2,3,(4,2),(20,15))
+    ground=fixture.definition.battleground
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=0,y_ft=3) if n.entity_id=="wild-1" else n
+        for n in ground.spatial_snapshot.nodes))
+    fixture=replace(fixture,definition=replace(fixture.definition,
+        battleground=replace(ground,spatial_snapshot=snapshot)))
+    transport=SemanticTransport(human_target=None if relative else "wild-0",
+        retreat_actor="wild-0",deliberately_hold=True)
+    e,source,reply,policy=run_semantic_round(fixture,allowance,transport,faces,
+        "Explorer 0 attacks the nearest enemy." if relative else "Explorer 0 attacks Creature 0.")
+    attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+    skips=[x for x in e.journal() if x.kind=="NO_LEGAL_MELEE_TARGET"]
+    if relative:
+        assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("exp-0","wild-1")]
+        assert source.cursor==3 and not skips
+    else:
+        assert not attacks and source.cursor==2
+        assert len(skips)==1 and skips[0].actor_id=="exp-0"
+        assert skips[0].details["reason"]=="DECLARED_TARGET_NOT_IN_CONTACT"
+        assert "declared target unavailable" in skips[0].public_message
+        assert any("declared target unavailable" in text for texts in policy.calls for text in texts)
+    assert len([x for x in e.journal() if x.kind=="ACTION_HELD"])==2
+    assert e.clock_runtime.player_clock()["completed_combat_rounds"]==1
+
+
+def test_semantic_approach_rejects_unauthorised_disengagement_and_preserves_contact():
+    fixture,allowance=general_battle(1,1,3,(4,2),(20,15))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=SemanticTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    e=svc._fresh_encounter("contact",fixture.fixture_id).engine
+    intent=e.preflight_attack("exp-0","ATTACK_MELEE","longsword")
+    with pytest.raises(ValueError,match="Normal movement cannot disengage"):
+        e.preflight_move(MoveIntent("exp-0",(-5,0,0)),intent,e.current_movement_grants())
+    receipt=e.preflight_move(MoveIntent("exp-0",(-5,0,0),"FIGHTING_WITHDRAWAL"),
+        intent,e.current_movement_grants())
+    assert receipt.actual_feet==5
+
+
+def test_independent_provider_parallel_latency_and_audit_isolation(monkeypatch,tmp_path,capsys):
+    fixture,allowance=general_battle(2,2,18,(4,2),(15,9))
+    results={}
+    for parallel in (False,True):
+        monkeypatch.setattr(OpenAIResponsesPolicy,"allows_parallel_planning",property(lambda self:parallel))
+        samples=[]
+        for i in range(5):
+            transport=SemanticTransport(latency=0.075)
+            trace_dir=tmp_path/("parallel" if parallel else "serial")/str(i)
+            agent=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(
+                OpenAIResponsesPolicy(api_key="test-only",model="configured-test-model",
+                    transport=transport,trace_directory=trace_dir)))
+            svc=CombatSessionService(whole_party=True,party_plan_agent=agent,
+                battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+            active=svc._fresh_encounter("bench",fixture.fixture_id)
+            e=active.engine
+            with audit_turn("bench-"+str(i),"bench-request"):
+                audit_round(e.definition.encounter_id,e.round_index)
+                t=perf_counter()
+                orders=independent_orders(e,("exp-1","wild-0","wild-1"),bundles=(),
+                    agent=agent,trace_id="bench-"+str(i))
+                samples.append((perf_counter()-t)*1000)
+            assert len(orders)==3 and len(transport.contexts)==2
+            assert transport.peak==(2 if parallel else 1)
+            assert {frozenset(r["actor_id"] for r in x["actors"]) for x in transport.contexts}=={
+                frozenset(("exp-1",)),frozenset(("wild-0","wild-1"))}
+            trace,=trace_dir.glob("*.telemetry.jsonl")
+            rows=[json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            completed=[r for r in rows if r["event"]=="llm.completed"]
+            validated=[r for r in rows if r["event"]=="llm.domain_validation"]
+            assert len(completed)==len(validated)==2
+            assert {r["request_id"] for r in completed}=={r["request_id"] for r in validated}
+            assert [r["sequence"] for r in rows]==list(range(1,len(rows)+1))
+            assert all(r["validation"]=="PASSED" for r in validated)
+            assert next(r for r in rows if r["event"]=="workflow.summary")["llm_calls"]==2
+            assert not any(x.kind=="SIDE_INITIATIVE" for x in e.journal())
+        results["parallel" if parallel else "serial"]=(median(samples),max(samples))
+    with capsys.disabled():
+        print("MOVEMENT_LATENCY_CONTROLLED_MS serial_median=%.3f serial_max=%.3f parallel_median=%.3f parallel_max=%.3f injected_provider_ms=75 trials=5" %
+            (*results["serial"],*results["parallel"]))
