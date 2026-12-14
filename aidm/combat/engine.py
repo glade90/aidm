@@ -745,6 +745,14 @@ class CombatEngine:
             return preferred
         return None
 
+    def _engaged(self, actor_id):
+        actor=self._actors[actor_id]
+        fled=self._morale.escaped_actor_ids if self._morale else ()
+        return any(t.side_id!=actor.side_id and self._hp[t.encounter_actor_id]>0
+                   and t.encounter_actor_id not in fled
+                   and self._melee_eligible(actor_id,t.encounter_actor_id)
+                   for t in self.definition.members)
+
     def preflight_move(self, move, intent, grants):
         from aidm.movement import MoveIntent
         if (not self._movement_enabled or not isinstance(move,MoveIntent)
@@ -755,7 +763,10 @@ class CombatEngine:
         if move.maneuver=="DEFEND_POSITION" and intent.action!="ATTACK_MELEE":
             raise CombatError("Defend position requires normal melee allowance")
         version=self.spatial_provider.snapshot().graph_snapshot_version
-        return self.spatial_provider.preview_move(move,grants,expected_version=version,round_index=self._round)
+        receipt=self.spatial_provider.preview_move(move,grants,expected_version=version,round_index=self._round)
+        if (move.maneuver=="NORMAL" and receipt.actual_feet>0 and self._engaged(move.actor_id)):
+            raise CombatError("Normal movement cannot disengage from melee")
+        return receipt
 
     def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None):
         """Freeze complete validated plan. No initiative or mechanics here."""
@@ -792,7 +803,8 @@ class CombatEngine:
                 if intent != self.preflight_attack(ident, intent.action, intent.weapon_ref,
                         delay_source=intent.inherent_delay_source, provenance=intent.provenance):
                     raise UnsupportedRule("Intent changed during preflight")
-                legal = self.legal_intent_targets(intent,prospective=ident in move_by_actor)
+                legal = self.legal_intent_targets(intent,prospective=ident in move_by_actor or (
+                    self._movement_enabled and intent.action=="ATTACK_MELEE" and targets[ident] is None))
                 preference = targets[ident]
                 if not legal or (preference is not None and preference not in legal and not (
                         intent.provenance == "INHERITED" and preference in self._actors
@@ -991,17 +1003,26 @@ class CombatEngine:
             # still computed entirely from the same starting snapshot.
             resolved=[]
             for move in batch:
+                actor_id=move.actor_id
+                if move.maneuver=="NORMAL" and self._engaged(actor_id):
+                    # Contact established earlier in this phase prevents an
+                    # undeclared disengagement. No second move or extra attack.
+                    node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
+                    resolved.append(replace(move,destination=(node.x_ft,node.y_ft,node.z_ft)))
+                    continue
                 if move.approach_target is None:
                     resolved.append(move)
                     continue
-                actor_id=move.actor_id
                 intent=self._declared[actor_id]
                 target=move.approach_target
                 legal=self.legal_intent_targets(intent)
                 if self._strict_melee_target(actor_id,()) is None and legal:
                     target=(target if actor_id in self._accepted_tactics and target in legal
                             else self.nearest_target(actor_id,legal))
-                if target not in self.legal_intent_targets(intent,prospective=True):
+                prospective=self.legal_intent_targets(intent,prospective=True)
+                if target not in prospective and self._strict_melee_target(actor_id,()) is None:
+                    target=self.nearest_target(actor_id,prospective)
+                if target not in prospective:
                     node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
                     destination=(node.x_ft,node.y_ft,node.z_ft)
                 else:
