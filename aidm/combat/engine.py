@@ -714,6 +714,34 @@ class CombatEngine:
         self._grant_snapshot=(self._round,grants)
         return grants
 
+    def nearest_target(self, actor_id, eligible):
+        """Stable roster-order ties, current version, centre distance."""
+        if not eligible: return None
+        version=self.spatial_provider.snapshot().graph_snapshot_version
+        try:
+            read=(self.spatial_provider.get_facts if self.definition.battleground.computed_scene is not None
+                  else self.spatial_provider.get_relation)
+            ranked=[]
+            for a in self.definition.members:
+                t=a.encounter_actor_id
+                if t in eligible:
+                    fact=read(actor_id,t,expected_version=version)
+                    if fact.has_line_of_sight is True:
+                        ranked.append((fact.distance_ft,t))
+            return min(ranked,key=lambda r:r[0])[1] if ranked else None
+        except SpatialError:
+            return None
+
+    def _strict_melee_target(self, actor_id, fled):
+        preferred=self._accepted_targets.get(actor_id)
+        # Human named targets stay bound. Autonomous selections are tactical
+        # preferences, not player instructions. Preserve prior fallen-target
+        # fallback only where the existing inheritance contract permits it.
+        if (self._actors[actor_id].controller is Controller.HUMAN
+                and preferred in self._actors and self._hp[preferred]>0 and preferred not in fled):
+            return preferred
+        return None
+
     def preflight_move(self, move, intent, grants):
         from aidm.movement import MoveIntent
         if (not self._movement_enabled or not isinstance(move,MoveIntent)
@@ -948,7 +976,29 @@ class CombatEngine:
             if not batch:
                 continue
             version=self.spatial_provider.snapshot().graph_snapshot_version
-            receipts=self.spatial_provider.move_batch(batch,grants,expected_version=version,
+            # Re-evaluate semantic approaches against the currently committed
+            # graph, not against future/opposing intentions. Tied batch is
+            # still computed entirely from the same starting snapshot.
+            resolved=[]
+            for move in batch:
+                if move.approach_target is None:
+                    resolved.append(move)
+                    continue
+                actor_id=move.actor_id
+                intent=self._declared[actor_id]
+                target=move.approach_target
+                legal=self.legal_intent_targets(intent)
+                if self._strict_melee_target(actor_id,()) is None and legal:
+                    target=self.nearest_target(actor_id,legal)
+                if target not in self.legal_intent_targets(intent,prospective=True):
+                    node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
+                    destination=(node.x_ft,node.y_ft,node.z_ft)
+                else:
+                    preview=self.spatial_provider.best_approach(actor_id,target,grants,
+                        expected_version=version,round_index=self._round)
+                    destination=preview.destination
+                resolved.append(replace(move,destination=destination,approach_target=target))
+            receipts=self.spatial_provider.move_batch(tuple(resolved),grants,expected_version=version,
                                                       round_index=self._round)
             before=self._version
             self._version+=1
@@ -1311,8 +1361,8 @@ class CombatEngine:
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
                     if actor_id in self._reserved_defenders:
                         eligible=tuple(t for t in eligible if t in self._reserved_defenders[actor_id])
-                        preferred=self._accepted_targets.get(actor_id)
-                        if preferred in self._actors and self._hp[preferred]>0 and preferred not in fled:
+                        preferred=self._strict_melee_target(actor_id,fled)
+                        if preferred is not None:
                             eligible=tuple(t for t in eligible if t==preferred)
                         if not eligible:
                             self._append(Phase.MELEE,"DEFENCE_EXPIRED",actor.side_id,actor_id,
@@ -1323,8 +1373,8 @@ class CombatEngine:
                             and actor_id not in self._reserved_defenders):
                         # An explicit live target is not silently replaced by a
                         # different target merely because a move stopped short.
-                        preferred=self._accepted_targets.get(actor_id)
-                        if preferred in self._actors and self._hp[preferred]>0 and preferred not in fled:
+                        preferred=self._strict_melee_target(actor_id,fled)
+                        if preferred is not None:
                             eligible=tuple(t for t in eligible if t==preferred)
                         if not eligible:
                             candidates=self.legal_intent_targets(self._declared[actor_id],prospective=True)
@@ -1335,9 +1385,17 @@ class CombatEngine:
                                    for f in facts):
                                 self._blocked_reason="Unknown post-movement melee eligibility"
                                 return None
+                            reason="DECLARED_TARGET_NOT_IN_CONTACT" if preferred is not None else "NO_CURRENT_ELIGIBLE_CONTACT"
                             self._append(Phase.MELEE,"NO_LEGAL_MELEE_TARGET",actor.side_id,actor_id,
-                                {"dice_consumed":False},
-                                f"{actor.display_name} has no legal melee target" if actor.side_id==self._party or actor.publicly_visible else None)
+                                {"dice_consumed":False,"reason":reason,
+                                 "private_target_preference":self._accepted_targets.get(actor_id),
+                                 "private_graph_version":self.spatial_provider.snapshot().graph_snapshot_version,
+                                 "private_candidate_facts":[{"target":t,"distance_ft":f.distance_ft,
+                                     "contact":f.melee_eligible,"los":f.has_line_of_sight}
+                                     for t,f in zip(candidates,facts)]},
+                                (f"{actor.display_name} has no legal melee target"
+                                 + (" (declared target unavailable)" if preferred is not None else " (no eligible contact)"))
+                                if actor.side_id==self._party or actor.publicly_visible else None)
                             continue
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._managed_rounds:
