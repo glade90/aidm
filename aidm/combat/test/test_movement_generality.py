@@ -143,3 +143,29 @@ def test_general_managed_round_uses_actor_data_not_fixture_identity(party_count,
         assert not engine._blocked_reason
         assert reply["combat"]["current_round"]==2
         assert engine.clock_runtime.player_clock()["completed_combat_rounds"]==1
+
+
+@pytest.mark.parametrize("fault",["authoritative","stationary","legacy_geometry","mixed_prototype"])
+def test_general_synthetic_adapter_does_not_bypass_authority(fault):
+    fixture,allowance=general_battle(2,1,18,(4,2),(15,9))
+    kwargs={}
+    if fault=="authoritative":
+        kwargs["require_authoritative_rules"]=True
+    elif fault=="stationary":
+        fixture=replace(fixture,profile=replace(fixture.profile,stationary_fixture=True))
+    elif fault=="legacy_geometry":
+        ground=fixture.definition.battleground
+        fixture=replace(fixture,definition=replace(fixture.definition,battleground=replace(
+            ground,computed_scene=None)))
+    else:
+        kwargs["prototype_encounter"]=fixture.definition
+    with pytest.raises(ValueError):
+        CombatSessionService(whole_party=True,party_plan_agent=OfferedOptionsTransport().agent(),
+            battle_fixtures=(fixture,),movement_allowance_factory=allowance,**kwargs)
+
+def test_registered_synthetic_adapter_does_not_activate_default_battle():
+    fixture,allowance=general_battle(2,1,18,(4,2),(15,9))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=OfferedOptionsTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    assert svc._fresh_encounter("generic",fixture.fixture_id).engine._movement_enabled
+    assert not svc._fresh_encounter("default").engine._movement_enabled
