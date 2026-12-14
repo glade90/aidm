@@ -1,0 +1,161 @@
+"""DES-018.7 protected optional movement battle composition.
+
+An additional explicit review, never an automatic upgrade of a B1 battle.
+Existing READY source fixture supplies reviewed monster roster/mechanics only.
+No SQL access after the immutable BattleFixture is returned.
+"""
+from dataclasses import replace
+
+from aidm.b1_live import _exact, _receipt
+from aidm.catalogue import (NotPlayable, MonsterCatalogue, read_character_combat_facts,
+    read_character_occupancy, read_monster_occupancy)
+from aidm.catalogue_combat import prepare_reviewed_movement_battle
+from aidm.combat.state import AbilityValue, ScenarioOverride, EquipmentRef
+from aidm.combat.pequod_rules import _actor_class
+from aidm.computed_geometry import ActorFootprint, ComputedScene, REVIEWED_PROVENANCE
+from aidm.geometry import SpatialSnapshot, SpatialNode
+from aidm.reviewed_movement import ReviewedActorMovement
+from aidm.rule_profiles import RuleProfileRepository
+
+MOVEMENT_FIXTURE_ID="reviewed-movement-v1"
+
+def prepare_movement_option(reader,config,source_fixtures):
+    """Optional sixth test battle; exact persisted facts, explicit review only."""
+    if "movement_review" not in config:
+        return ()
+    review=config["movement_review"]
+    _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile")
+    scene_ref=_receipt(review["scene_review_ref"])
+    party_ref=_receipt(review["party_review_ref"])
+    matches=[f for f in source_fixtures if getattr(f,"source_id",None)==review["source_id"]]
+    if len(matches)!=1 or matches[0].status!="READY" or matches[0].rules_snapshot is None:
+        raise NotPlayable("Exact reviewed READY B1 source required")
+    source=matches[0]
+    original=source.definition
+    if source.melee_plan is None:
+        raise NotPlayable("Reviewed source mechanics required")
+    if not isinstance(review["scene"],str) or not review["scene"].strip():
+        raise NotPlayable("Explicit reviewed open-space scene required")
+    versions=config["combat_reference"]
+    class_date=versions["class_level_record_date"]
+    rules=RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.1")
+    profile=replace(source.profile,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.1",
+        stationary_fixture=False,missile_enabled=review["missile"] is not None)
+    party_ids={a.encounter_actor_id for a in original.party.members}
+    all_ids={a.encounter_actor_id for a in original.members}
+    if (not isinstance(review["actors"],dict) or set(review["actors"])!=party_ids
+            or not isinstance(review["positions"],dict) or set(review["positions"])!=all_ids):
+        raise NotPlayable("Complete explicit movement roster and positions required")
+    qualifying=rules.require("RI-004","v1.0").selected_value["intervening_classes"]
+    chars=[]
+    inputs=[]
+    party_bundles=[]
+    from aidm.combat.modifiers import RuleBundle
+    for actor in original.party.members:
+        ident=actor.encounter_actor_id
+        entry=review["actors"][ident]
+        _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides guidance")
+        key=_actor_class(actor,class_date)
+        facts=read_character_combat_facts(reader,actor.display_name,
+            character_record_date=entry["character_record_date"],level=key.level,
+            level_record_date=entry["level_record_date"],class_level_record_date=class_date)
+        if facts.class_code!=key.character_class or type(entry["hp_current"]) is not int or not 1<=entry["hp_current"]<=facts.max_hp:
+            raise NotPlayable("Reviewed current HP or attained class differs from source")
+        occ=read_character_occupancy(reader,actor.display_name,"B1",record_date=entry["appearance_record_date"])
+        d=occ.dimensions
+        if not isinstance(entry["equipment"],list) or not entry["equipment"]:
+            raise NotPlayable("Explicit reviewed movement loadout required")
+        items=[]
+        for item in entry["equipment"]:
+            _exact(item,"item_ref label")
+            items.append(EquipmentRef(_receipt(item["item_ref"]),item["label"],party_ref,"REVIEWED_TEST_LOADOUT"))
+        if not isinstance(entry["overrides"],list):
+            raise NotPlayable("Explicit scenario override list required")
+        abilities=dict(facts.abilities)
+        overrides=[]
+        for override in entry["overrides"]:
+            _exact(override,"ability value approval_ref")
+            name=override["ability"]
+            if name not in abilities or type(override["value"]) is not int or not 3<=override["value"]<=18:
+                raise NotPlayable("Invalid reviewed ability override")
+            overrides.append(ScenarioOverride(name,abilities[name],override["value"],_receipt(override["approval_ref"])))
+        if len({o.field_name for o in overrides})!=len(overrides):
+            raise NotPlayable("Duplicate reviewed override")
+        updated=replace(actor,source_ref=facts.identity.source_ref,sex=facts.identity.sex,
+            sex_source_ref=facts.identity.source_ref,hp_current=entry["hp_current"],hp_max=facts.max_hp,
+            ability_scores=tuple(AbilityValue(k,v) for k,v in facts.abilities),scenario_overrides=tuple(overrides),
+            equipped_items=tuple(items),attack_profiles=(items[0].item_ref,),armor_class_source=None,
+            wielded_weapon_ref=None)
+        chars.append(updated)
+        if not isinstance(entry["guidance"],str) or not entry["guidance"].strip():
+            raise NotPlayable("Explicit reviewed movement party guidance required")
+        party_bundles.append(RuleBundle("movement.party."+ident,party_ref,entry["guidance"],(ident,)))
+        position=review["positions"][ident]
+        _exact(position,"xyz orientation_degrees")
+        inputs.append(ReviewedActorMovement(ActorFootprint(ident,d.source_ref,float(d.d1_ft),
+            float(d.d2_ft),position["orientation_degrees"],float(d.height_ft),
+            facts.race.upper() in qualifying),updated.source_ref,d.approval_ref,updated.origin,
+            mock_encumbrance_cn=entry["mock_encumbrance_cn"],mock_encumbrance_ref=_receipt(entry["mock_encumbrance_ref"]),
+            character_level_record_date=entry["level_record_date"]))
+    catalogue=MonsterCatalogue(reader)
+    for actor in original.members:
+        if actor.encounter_actor_id in party_ids:
+            continue
+        parts=actor.source_ref.split(":")
+        if len(parts)!=4 or parts[0]!="Rules.Monster":
+            raise NotPlayable("Exact reviewed monster source required")
+        _,rs,code,version=parts
+        mon=catalogue.resolve(rs,code,record_date=version)
+        occ=read_monster_occupancy(reader,rs,code,record_date=version)
+        position=review["positions"][actor.encounter_actor_id]
+        _exact(position,"xyz orientation_degrees")
+        inputs.append(ReviewedActorMovement.from_monster(actor.encounter_actor_id,mon,
+            occupancy_approval_ref=occ.dimensions.approval_ref,short_exception=occ.short_exception,
+            orientation_degrees=position["orientation_degrees"]))
+    party=replace(original.party,side=replace(original.party.side,members=tuple(chars)))
+    definition=replace(original,encounter_id=MOVEMENT_FIXTURE_ID,party=party,rules_profile_ref=profile.profile_id)
+    ground=definition.battleground
+    nodes=[]
+    for actor in definition.members:
+        position=review["positions"][actor.encounter_actor_id]["xyz"]
+        if not isinstance(position,list) or len(position)!=3:
+            raise NotPlayable("Exact local coordinates required")
+        nodes.append(SpatialNode(actor.encounter_actor_id,"actor",ground.area.area_id,
+            "reviewed-movement-local",*position))
+    # Explicit object-free planar test room; no invented wall/cover facts.
+    scene=ComputedScene(tuple(review["lower"]),tuple(review["upper"]),True,profile.profile_id,
+        scene_ref,actors=tuple(x.footprint for x in inputs),contact_melee=True,
+        open_space_no_cover=True,reviewed_scene_ref=scene_ref)
+    graph=SpatialSnapshot(1,tuple(nodes),(),REVIEWED_PROVENANCE)
+    definition=replace(definition,battleground=replace(ground,zone_relations=(),melee_relations=(),
+        spatial_snapshot=graph,computed_scene=scene))
+    # Keep reviewed combat-only source guidance and actor roles. New scene
+    # receipt explicitly confirms original nonspatial facts still apply.
+    if (not isinstance(review["facts"],dict) or set(review["facts"])!=set(dict(source.melee_plan.facts))
+            or any(type(v) is not bool for v in review["facts"].values())):
+        raise NotPlayable("Explicit reviewed nonspatial facts required")
+    # These are approved environmental/source facts, not dynamic spatial
+    # facts. Melee eligibility remains current graph authority in Combat.
+    plan=replace(source.melee_plan,actor_sources=tuple((a.encounter_actor_id,a.source_ref)
+        for a in definition.members),scene=review["scene"],facts=tuple(sorted(review["facts"].items())),
+        bundles=tuple(party_bundles)+tuple(b for b in source.melee_plan.bundles if not party_ids.intersection(b.actor_ids)))
+    missile=None
+    if review["missile"] is not None:
+        from aidm.combat.missile import MissileScene
+        spec=review["missile"]
+        _exact(spec,"ordinary_character_shot_review_ref ammunition")
+        ref=_receipt(spec["ordinary_character_shot_review_ref"])
+        if not isinstance(spec["ammunition"],list) or not spec["ammunition"]:
+            raise NotPlayable("Explicit reviewed ordinary missile ammunition required")
+        rows=[]
+        for row in spec["ammunition"]:
+            _exact(row,"actor_id weapon_ref count")
+            if row["actor_id"] not in party_ids:
+                raise NotPlayable("Monster missile modifiers not supported")
+            rows.append((row["actor_id"],row["weapon_ref"],row["count"]))
+        missile=MissileScene(tuple(rows),(),ref)
+    return (prepare_reviewed_movement_battle(reader,fixture_id=MOVEMENT_FIXTURE_ID,
+        definition=definition,profile=profile,actors=tuple(inputs),scene_review_ref=scene_ref,
+        party_review_ref=party_ref,record_date=versions["record_date"],
+        class_level_record_date=class_date,chart_record_date=config["chart_version"],
+        initial_game_seconds=source.initial_game_seconds,melee_plan=plan,reviewed_missile_scene=missile),)

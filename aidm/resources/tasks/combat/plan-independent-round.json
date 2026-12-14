@@ -1,6 +1,6 @@
 {
   "task_id": "CB-02",
-  "revision": "1.1.0",
+  "revision": "1.2.0",
   "prompt": "TASK-CB-02@1.1.0",
   "persona": "PER-02@1.1.0",
   "skills": [
@@ -19,7 +19,9 @@
     "ENGINE_EXECUTE"
   ],
   "composition": "DECOMPOSED_EXACT",
-  "compatibility_fragments": {},
+  "compatibility_fragments": {
+    "movement_contract": "FRAG-MOVEMENT-ROUND@1.0.0"
+  },
   "components": {
     "PERSONA": "ROUND-PLANNER",
     "SK-01": "AUTONOMOUS-GUIDANCE",

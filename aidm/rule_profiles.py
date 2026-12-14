@@ -57,6 +57,33 @@ def _enum(value, options):
         raise CatalogueError("Unsupported rule parameter")
 
 
+def _exact_policy(actual,expected):
+    # JSON encoding preserves the distinction between true/false and 1/0.
+    try:
+        matches=_canonical(actual)==_canonical(expected)
+    except (ValueError,TypeError):
+        matches=False
+    if not matches:
+        raise CatalogueError("Unsupported typed movement policy")
+
+
+MOVEMENT_PROFILE = ("MentzerBECMI","AIDM_BASIC_APPROVED","v1.1")
+MOVEMENT_PINS = frozenset({
+    ("HR-001","v1.0"),("HR-002","v1.1"),("HR-003","v1.1"),
+    ("HR-004","v1.0"),("HR-005","v1.0"),("HR-006","v1.0"),
+    ("HR-007","v1.1"),("HR-008","v1.0"),("HR-009","v1.0"),
+    ("RI-001","v1.0"),("RI-002","v1.0"),("RI-003","v1.0"),("RI-004","v1.0"),
+})
+
+
+_MOVEMENT_KEYS = {
+    "ENCUMBRANCE_RATE_SOURCE":("RI-003","v1.0"),
+    "SHORT_CREATURE_EXCEPTION":("RI-004","v1.0"),
+    "MOVE_ATTACK_COMBINATION":("HR-006","v1.0"),
+    "SIMULTANEOUS_CONTACT":("HR-008","v1.0"),
+    "OCCUPANCY":("HR-009","v1.0"),
+}
+
 def _validate(property_code, target, kind, base, selected):
     # Bounded typed data contract for this approved slice; not a rule engine.
     # Numeric rule values come from reviewed records, never from this registry.
@@ -146,6 +173,38 @@ def _validate(property_code, target, kind, base, selected):
             if prior_rate is not None and rate>prior_rate:
                 raise CatalogueError("Increasing encumbered movement")
             prior_rate=rate
+    elif property_code == "SHORT_CREATURE_EXCEPTION" and target == "CREATURE_LOS" and kind == "INTERPRETATION":
+        _exact_policy(base,{"source":"PM54_MARCHING_ORDER"})
+        _exact_policy(selected,{"intervening_classes":["HALFLING","DWARF"],
+                                "requires_taller_observer":True,"allows":["SEE","CAST","SHOOT"]})
+    elif property_code == "MOVE_ATTACK_COMBINATION" and target == "COMBAT_MOVEMENT" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM56_ONE_ACTION_DMRB3_PHASES"})
+        _exact_policy(selected,{"normal_move_then":["MELEE","MISSILE"],
+            "additional_attack_allowance":False,"move_and_cast":False,
+            "withdrawal":"SOURCE_RULE","retreat":"SOURCE_RULE"})
+    elif property_code == "DEFEND_POSITION" and target == "COMBAT_MELEE" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"NO_EXPLICIT_RESERVED_DEFENCE_ALGORITHM"})
+        baseline={"declare_before_initiative":True,"hold_ground":True,
+            "reserve_normal_melee":True,"yield_initiative":True,
+            "approaching_opponent_attacks_first":True,"requires_current_eligibility":True,
+            "expires":"ROUND_END","extra_attacks":False}
+        revised=baseline | {"delayed_approacher_first":True,"tied_approacher_first":True,
+                            "ordinary_lanes":"UNCHANGED"}
+        try:
+            valid=_canonical(selected) in (_canonical(baseline),_canonical(revised))
+        except (ValueError,TypeError):
+            valid=False
+        if not valid:
+            raise CatalogueError("Unsupported reserved defence policy")
+    elif property_code == "SIMULTANEOUS_CONTACT" and target == "COMBAT_MOVEMENT" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM58_SIMULTANEOUS_INITIATIVE"})
+        _exact_policy(selected,{"priority":"NONE","moving_contact":"STOP_BOTH_AT_FIRST_CONTACT",
+            "overlap":False,"recheck_third_actors":True,"attack_positions":"RESULTING_POSITIONS"})
+    elif property_code == "OCCUPANCY" and target == "CREATURE_GEOMETRY" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"PM54_MARCHING_ORDER_PM60_WITHDRAWAL_SPACE"})
+        _exact_policy(selected,{"footprint_source":"APPROVED_DATABASE","block_movement":True,
+            "block_los":True,"all_sides":True,"overlap":False,"solid_obstacles_block":True,
+            "los_exception":"RI-004","source_ability_exceptions":True,"runtime_default":False})
     else:
         raise CatalogueError("Unsupported scoped decision")
 
@@ -185,6 +244,12 @@ class RuleDecision:
             raise CatalogueError("Invalid decision dates")
         base, selected = _decode(self.base_json), _decode(self.selected_json)
         _validate(self.property_code, self.target, self.kind, base, selected)
+        if self.property_code in _MOVEMENT_KEYS and self.key!=_MOVEMENT_KEYS[self.property_code]:
+            raise CatalogueError("Wrong movement decision identity/revision")
+        if self.property_code=="DEFEND_POSITION":
+            expected=("HR-007","v1.1" if "delayed_approacher_first" in selected else "v1.0")
+            if self.key!=expected:
+                raise CatalogueError("Reserved defence revision/payload mismatch")
         object.__setattr__(self, "base_json", _canonical(base))
         object.__setattr__(self, "selected_json", _canonical(selected))
 
@@ -245,6 +310,11 @@ class RuleProfileSnapshot:
                 or len({(d.scope, d.kind) for d in self.decisions}) != len(self.decisions)
                 or len({d.legacy_ref for d in self.decisions}) != len(self.decisions)):
             raise CatalogueError("Conflicting or duplicate selected decisions")
+        if (self.ruleset,self.profile_code,self.revision)==MOVEMENT_PROFILE:
+            if (frozenset(d.key for d in self.decisions)!=MOVEMENT_PINS
+                    or len(self.decisions)!=len(MOVEMENT_PINS)
+                    or self.damage_mode!="VARIABLE_DAMAGE"):
+                raise CatalogueError("Exact approved movement profile pins required")
         # Current supported Basic interpretation contract is mandatory.
         if not {("NORMAL_MAN_RSW", "SAVE_TARGET"), ("SPELL_MU_L1_MAGIC_MISSILE", "DURATION")} <= {
                 d.scope for d in self.decisions if d.kind == "INTERPRETATION"}:

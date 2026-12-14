@@ -179,6 +179,22 @@ SPELL_VERSION_SQL = _select(_SPELL_COLS, "[Rules].[Spells]",
                             "[RulesetCode] = ? AND [SpellClass] = ? AND [SpellLevel] = ? AND [SpellCode] = ? AND [RecordDate] = ? AND [Active] = 1")
 CHARACTER_IDENTITY_SQL = _select(("RecordDate", "CharacterName", "Active", "Sex"),
                                  "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
+_CHARACTER_COMBAT_COLS = ("RecordDate","CharacterName","Active","Race","Sex",
+    "Strength","Intelligence","Wisdom","Constitution","Dexterity","Charisma")
+_CHARACTER_LEVEL_FACT_COLS = ("RecordDate","CharacterName","Level","Active",
+    "CharacterRecordDate","ClassLevelRecordDate","RulesetCode","Class","MaxHP")
+CHARACTER_COMBAT_FACT_SQL = _select(_CHARACTER_COMBAT_COLS, "[characters].[Character]",
+    "[CharacterName] = ? AND [RecordDate] = ? AND [Active] = 1")
+CHARACTER_LEVEL_FACT_SQL = _select(_CHARACTER_LEVEL_FACT_COLS, "[characters].[CharacterLevel]",
+    "[CharacterName] = ? AND [RecordDate] = ? AND [Level] = ? AND [Active] = 1")
+_APPEARANCE_OCCUPANCY_COLS = ("RecordDate","CharacterName","Adventure","Active",
+    "OccupiedD1Feet","OccupiedD2Feet","OccupiedZFeet","OccupancyApprovalReference")
+CHARACTER_OCCUPANCY_SQL = _select(_APPEARANCE_OCCUPANCY_COLS,"[characters].[CharacterAppearance]",
+    "[CharacterName] = ? AND [Adventure] = ? AND [RecordDate] = ? AND [Active] = 1")
+_MONSTER_OCCUPANCY_COLS = ("RecordDate","RulesetCode","MonsterCode","Active","SourceStatus",
+    "D1Feet","D2Feet","ZFeet","MovementRoundFeet","OccupancyApprovalReference","OccupancyShortException")
+MONSTER_OCCUPANCY_SQL = _select(_MONSTER_OCCUPANCY_COLS,"[Rules].[Monster]",
+    "[RulesetCode] = ? AND [MonsterCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
 SPELL_CHARACTER_SQL = _select(("RecordDate", "CharacterName", "Active"),
                               "[characters].[Character]", "[CharacterName] = ? AND [Active] = 1")
 SPELL_BOOK_SQL = ("SELECT " + ", ".join("b.[" + c + "]" for c in _BOOK_COLS)
@@ -243,7 +259,7 @@ COMBAT_PARAMETER_SQL = _select(_COMBAT_PARAMETER_COLS, "[Rules].[CombatRuleParam
 
 
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly EIGHTEEN fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly twenty-three fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -274,6 +290,10 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[SPELL_GROUP_SQL] = ("RulesetCode", "SpellClass", "SpellLevel")
     contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
     contracts[CHARACTER_IDENTITY_SQL] = ("CharacterName",)
+    contracts[CHARACTER_COMBAT_FACT_SQL] = ("CharacterName","RecordDate")
+    contracts[CHARACTER_LEVEL_FACT_SQL] = ("CharacterName","RecordDate","Level")
+    contracts[CHARACTER_OCCUPANCY_SQL] = ("CharacterName","Adventure","RecordDate")
+    contracts[MONSTER_OCCUPANCY_SQL] = ("RulesetCode","MonsterCode","RecordDate")
     contracts[SPELL_CHARACTER_SQL] = ("CharacterName",)
     contracts[SPELL_BOOK_SQL] = ("CharacterName",)
     contracts[RULE_PROFILE_SQL] = ("RulesetCode", "ProfileCode", "ProfileRevision")
@@ -283,7 +303,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[EQUIPMENT_SQL] = ("RulesetCode", "RecordDate", "RuntimeAlias")
     contracts[EQUIPMENT_CLASS_SQL] = ("RulesetCode", "RecordDate", "EquipmentCode")
     contracts[COMBAT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
-    assert len(contracts) == 19, "Reviewed read-only contract must remain explicit"
+    assert len(contracts) == 23, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -355,6 +375,141 @@ def read_character_identity(reader: RowReader, character_name: str) -> Character
            CharacterSex.MALE if value == "male" else
            CharacterSex.OTHER if value else None)
     return CharacterIdentity(name, _date(row["RecordDate"]), sex)
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterCombatFacts:
+    identity: CharacterIdentity
+    race: str
+    abilities: tuple[tuple[str,int],...]
+    level: int
+    level_record_date: str
+    class_level_record_date: str
+    class_code: str
+    max_hp: int
+
+    @property
+    def level_source_ref(self):
+        return f"characters.CharacterLevel:{self.identity.name}:{self.level}:{self.level_record_date}"
+
+
+def read_character_combat_facts(reader: RowReader, character_name, *,
+                                character_record_date, level, level_record_date,
+                                class_level_record_date) -> CharacterCombatFacts:
+    """Read exact active identity/attained-level records; current HP and
+    carried equipment remain explicitly reviewed encounter state, not inferred.
+    """
+    name=_character_name(character_name)
+    dates=tuple(_date(d) for d in (character_record_date,level_record_date,class_level_record_date))
+    if dates!=(character_record_date,level_record_date,class_level_record_date):
+        raise CatalogueError("Exact character combat versions required")
+    _int(level,"Level",minimum=1,maximum=3)
+    rows=reader(CHARACTER_COMBAT_FACT_SQL,(name,character_record_date))
+    levels=reader(CHARACTER_LEVEL_FACT_SQL,(name,level_record_date,level))
+    if len(rows)!=1 or len(levels)!=1:
+        raise CatalogueError("Missing or ambiguous exact character combat facts")
+    row,lr=rows[0],levels[0]
+    _fields(row,_CHARACTER_COMBAT_COLS)
+    _fields(lr,_CHARACTER_LEVEL_FACT_COLS)
+    if (row["CharacterName"]!=name or lr["CharacterName"]!=name
+            or not _bit(row["Active"],"Active") or not _bit(lr["Active"],"Active")
+            or _date(row["RecordDate"])!=character_record_date
+            or _date(lr["RecordDate"])!=level_record_date
+            or _date(lr["CharacterRecordDate"])!=character_record_date
+            or _date(lr["ClassLevelRecordDate"])!=class_level_record_date
+            or _int(lr["Level"],"Level",minimum=1,maximum=3)!=level
+            or lr["RulesetCode"]!="MentzerBECMI"):
+        raise CatalogueError("Foreign, stale or inactive character/level facts")
+    sex_raw=row["Sex"]
+    if sex_raw is not None and (not isinstance(sex_raw,str) or len(sex_raw)>20):
+        raise CatalogueError("Invalid character Sex")
+    value=sex_raw.strip().casefold() if sex_raw is not None else ""
+    sex=(CharacterSex.FEMALE if value=="female" else CharacterSex.MALE if value=="male"
+         else CharacterSex.OTHER if value else None)
+    abilities=tuple((code,_int(row[field],field,minimum=3,maximum=18))
+        for code,field in zip(("STR","INT","WIS","CON","DEX","CHA"),_CHARACTER_COMBAT_COLS[5:]))
+    return CharacterCombatFacts(CharacterIdentity(name,character_record_date,sex),
+        _text(row["Race"],"Race"),abilities,level,level_record_date,class_level_record_date,
+        _text(lr["Class"],"Class"),_int(lr["MaxHP"],"MaxHP",minimum=1,maximum=32767))
+
+
+@dataclass(frozen=True,slots=True)
+class OccupiedDimensions:
+    d1_ft: Decimal
+    d2_ft: Decimal
+    height_ft: Decimal
+    approval_ref: str
+    source_ref: str
+
+    def __post_init__(self):
+        for value in (self.d1_ft,self.d2_ft,self.height_ft):
+            if type(value) is not Decimal or not value.is_finite() or not 0<value<=Decimal("9999999.99"):
+                raise CatalogueError("Invalid occupied dimensions")
+        if self.d1_ft<self.d2_ft:
+            raise CatalogueError("Occupied diameter order")
+        for ref in (self.approval_ref,self.source_ref):
+            if not isinstance(ref,str) or not ref.strip() or len(ref)>600:
+                raise CatalogueError("Missing occupancy provenance")
+
+
+@dataclass(frozen=True,slots=True)
+class CharacterOccupancy:
+    name: str
+    adventure: str
+    record_date: str
+    dimensions: OccupiedDimensions
+
+
+@dataclass(frozen=True,slots=True)
+class MonsterOccupancy:
+    identity: tuple[str,str,str]
+    dimensions: OccupiedDimensions
+    movement_round_ft: Decimal
+    short_exception: bool
+
+
+def read_character_occupancy(reader: RowReader, name, adventure, *, record_date):
+    """Exact approved active appearance revision; never infer from prose."""
+    name=_character_name(name)
+    adventure=_id(adventure,"Adventure")
+    version=_date(record_date)
+    rows=reader(CHARACTER_OCCUPANCY_SQL,(name,adventure,version))
+    if len(rows)!=1:
+        raise CatalogueError("Missing or ambiguous character occupancy")
+    row=rows[0]
+    _fields(row,_APPEARANCE_OCCUPANCY_COLS)
+    if (row["CharacterName"]!=name or row["Adventure"]!=adventure
+            or _date(row["RecordDate"])!=version or not _bit(row["Active"],"Active")):
+        raise CatalogueError("Foreign or inactive appearance revision")
+    ref=f"characters.CharacterAppearance:{name}:{adventure}:{version}"
+    dims=OccupiedDimensions(*(_number(row[k],k,nullable=False)
+        for k in ("OccupiedD1Feet","OccupiedD2Feet","OccupiedZFeet")),
+        row["OccupancyApprovalReference"],ref)
+    return CharacterOccupancy(name,adventure,version,dims)
+
+
+def read_monster_occupancy(reader: RowReader, ruleset, code, *, record_date):
+    """Read approved occupancy provenance separately from descriptive monster dimensions."""
+    if ruleset!="MentzerBECMI":
+        raise CatalogueError("Unsupported movement ruleset")
+    code=_id(code,"MonsterCode")
+    version=_date(record_date)
+    rows=reader(MONSTER_OCCUPANCY_SQL,(ruleset,code,version))
+    if len(rows)!=1:
+        raise CatalogueError("Missing or ambiguous monster occupancy")
+    row=rows[0]
+    _fields(row,_MONSTER_OCCUPANCY_COLS)
+    if ((row["RulesetCode"],row["MonsterCode"],_date(row["RecordDate"]))!=(ruleset,code,version)
+            or not _bit(row["Active"],"Active") or row["SourceStatus"]!="Approved"):
+        raise CatalogueError("Foreign or unapproved monster occupancy")
+    ref=f"Rules.Monster:{ruleset}:{code}:{version}"
+    dims=OccupiedDimensions(*(_number(row[k],k,nullable=False)
+        for k in ("D1Feet","D2Feet","ZFeet")),row["OccupancyApprovalReference"],ref)
+    rate=_number(row["MovementRoundFeet"],"MovementRoundFeet",nullable=False,allow_zero=True)
+    if rate>Decimal("9999999.99"):
+        raise CatalogueError("Invalid approved movement rate")
+    return MonsterOccupancy((ruleset,code,version),dims,rate,
+        _bit(row["OccupancyShortException"],"OccupancyShortException"))
 
 
 class SqlServerReader:

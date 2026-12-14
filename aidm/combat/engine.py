@@ -182,7 +182,7 @@ class CombatEngine:
                  missile_scene: MissileScene | None = None,
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
-                 fixture_target_immobile=None) -> None:
+                 fixture_target_immobile=None, reviewed_movement=None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -247,7 +247,22 @@ class CombatEngine:
         if type(managed_rounds) is not bool or (managed_rounds and round_intentions is not None):
             raise CombatError("Managed declarations require exclusive round ownership")
         self._managed_rounds = managed_rounds
-        # Explicit synthetic fixture adapter only; no implicit live activation.
+        # Separate typed reviewed authority; synthetic callbacks cannot activate it.
+        from aidm.computed_geometry import REVIEWED_PROVENANCE
+        graph=definition.battleground.spatial_snapshot
+        reviewed_graph=graph is not None and graph.provenance==REVIEWED_PROVENANCE
+        self._reviewed_movement=reviewed_movement
+        if reviewed_graph or reviewed_movement is not None:
+            from aidm.reviewed_movement import ReviewedMovementSnapshot
+            if (not reviewed_graph or not isinstance(reviewed_movement,ReviewedMovementSnapshot)
+                    or not managed_rounds or round_movement is not None
+                    or movement_allowances is not None or fixture_target_immobile is not None):
+                raise CombatError("Explicit reviewed movement authority required")
+            try:
+                reviewed_movement.validate(definition,profile,self.provider)
+            except ValueError as exc:
+                raise CombatError("Reviewed movement preflight failed") from exc
+            movement_allowances=lambda r:reviewed_movement.grants(r,self._version)
         self._movement_enabled = round_movement is not None or movement_allowances is not None
         if self._movement_enabled and (profile.stationary_fixture
                 or definition.battleground.computed_scene is None
@@ -255,7 +270,7 @@ class CombatEngine:
                 or (managed_rounds and (round_movement is not None or not callable(movement_allowances)))
                 or (not managed_rounds and (not callable(round_movement)
                                             or round_intentions is None or movement_allowances is not None))):
-            raise CombatError("Movement requires explicit synthetic round adapter")
+            raise CombatError("Movement requires explicit trusted round authority")
         if fixture_target_immobile is not None and (not self._movement_enabled or not callable(fixture_target_immobile)):
             raise CombatError("Explicit synthetic mobility authority required")
         self._fixture_target_immobile=fixture_target_immobile
@@ -276,7 +291,7 @@ class CombatEngine:
         self._round_intentions = (lambda _: self._accepted_intentions) if managed_rounds else round_intentions
         if missile_scene is not None and (not isinstance(missile_scene, MissileScene)
                 or not profile.missile_enabled or self._round_intentions is None
-                or modifier_required or profile.magic_enabled
+                or (modifier_required and reviewed_movement is None) or profile.magic_enabled
                 or (not profile.stationary_fixture and not self._movement_enabled)
                 or definition.battleground.spatial_snapshot is None):
             raise CombatError("Missile scene requires typed intentions and supported ordinary attacks")
@@ -512,8 +527,15 @@ class CombatEngine:
     def _current_shot_facts(self, actor_id,target_id,weapon_ref):
         kwargs={}
         if self._movement_enabled:
-            immobile=(self._fixture_target_immobile(self._round,target_id)
-                      if self._fixture_target_immobile is not None else None)
+            if self._reviewed_movement is not None:
+                # Current HP and committed verified conditions, not whether
+                # the target elected to hold or had a stationary declaration.
+                immobile=self._hp[target_id]<=0 or bool(self._condition_state and any(
+                    c.code in ("ASLEEP","DEAD")
+                    for c in self._condition_state.get_active(target_id).active))
+            else:
+                immobile=(self._fixture_target_immobile(self._round,target_id)
+                          if self._fixture_target_immobile is not None else None)
             kwargs={"target_immobile":immobile,"profile_ref":self.profile.profile_id}
         return shot_facts(self._missile_scene,self.spatial_provider,actor_id,target_id,
                           weapon_ref,self.provider,**kwargs)
@@ -623,7 +645,9 @@ class CombatEngine:
             return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
-        if self._modifier_required and weapon_ref != actor.selected_weapon_ref:
+        if (self._modifier_required and weapon_ref != actor.selected_weapon_ref
+                and not (self._reviewed_movement is not None and action=="ATTACK_MISSILE"
+                         and actor.origin is Origin.CHARACTER)):
             raise UnsupportedRule("Reviewed modifier fixture does not yet support weapon switching")
         if action == "ATTACK_MISSILE":
             if self._missile_scene is None:
@@ -682,7 +706,10 @@ class CombatEngine:
         if (not isinstance(grants,tuple) or any(not isinstance(g,MovementAllowance)
                 or g.actor_id not in self._actors or g.round_index!=self._round
                 or g.profile_ref!=self.profile.profile_id for g in grants)
-                or len({g.actor_id for g in grants})!=len(grants)):
+                or len({g.actor_id for g in grants})!=len(grants)
+                or (self._reviewed_movement is not None and
+                    (set(g.actor_id for g in grants)!=set(self._actors)
+                     or any(g.state_version!=self._version for g in grants)))):
             raise CombatError("Invalid current movement authority")
         self._grant_snapshot=(self._round,grants)
         return grants
@@ -766,7 +793,9 @@ class CombatEngine:
                                                    target_preference=self._accepted_targets.get(i.actor_id))
                                               for i in declared.values()], "player_visible": False,
                                   "private_original_player_text": self._accepted_text,
-                                  "private_correlation_id": self._accepted_correlation})
+                                  "private_correlation_id": self._accepted_correlation,
+                                  **({"movement_intentions":[asdict(m) for m in self._accepted_moves]}
+                                     if self._movement_enabled else {})})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
@@ -787,6 +816,27 @@ class CombatEngine:
                         raise CombatError("Unknown movement actor")
                     self.preflight_move(move,self._declared[move.actor_id],grants)
                 self._movement_plan=(moves,grants)
+                if self._reviewed_movement is not None:
+                    reviewed=self._reviewed_movement
+                    self._append(Phase.PRE_INITIATIVE,"MOVEMENT_AUTHORITY_PINNED",None,None,
+                        {"player_visible":False,"profile_ref":reviewed.profile_ref,
+                         "scene_review_ref":reviewed.scene_review_ref,
+                         "party_review_ref":reviewed.party_review_ref,
+                         "decision_pins":[list(d.key) for d in reviewed.profile.decisions],
+                         "graph_snapshot_version":self.spatial_provider.snapshot().graph_snapshot_version,
+                         "grants":[asdict(g) for g in grants],
+                         "occupied_inputs":[{"actor_id":row.footprint.actor_id,
+                             "source_ref":row.footprint.source_ref,
+                             "approval_ref":row.occupancy_approval_ref,
+                             "d1_ft":row.footprint.d1_ft,"d2_ft":row.footprint.d2_ft,
+                             "height_ft":row.footprint.height_ft,
+                             "orientation_degrees":row.footprint.orientation_degrees,
+                             "short_exception":row.footprint.short_exception,
+                             "mock_encumbrance_cn":row.mock_encumbrance_cn,
+                             "mock_encumbrance_ref":row.mock_encumbrance_ref,
+                             "monster_round_feet":row.monster_round_feet,
+                             "character_level_record_date":row.character_level_record_date}
+                             for row in reviewed.actors]})
             except (SpatialError,UnsupportedRule,CombatError,TypeError,ValueError):
                 self._blocked_reason="Movement requires a verified ruling"
                 self._round_started=True
@@ -913,8 +963,13 @@ class CombatEngine:
                 actor=self._actors[receipt.actor_id]
                 if actor.side_id==self._party or actor.publicly_visible:
                     self._append(Phase.MOVEMENT,"MOVEMENT_RESOLVED",actor.side_id,receipt.actor_id,
-                        {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver},
-                        f"{actor.display_name} moves {receipt.actual_feet:.6g} ft")
+                        {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver,
+                         "origin":receipt.origin,"destination":receipt.destination,
+                         "stopped_at_contact":receipt.stopped_at_contact},
+                        f"{actor.display_name} moves {receipt.actual_feet:.6g} ft: "
+                        + "("+", ".join(f"{v:.6g}" for v in receipt.origin)+") -> "
+                        + "("+", ".join(f"{v:.6g}" for v in receipt.destination)+")"
+                        + (f" ({receipt.maneuver.replace('_',' ').lower()})" if receipt.maneuver!="NORMAL" else ""))
         for a in self._reserved_defenders:
             self._reserved_defenders[a]=tuple(t for t in self.legal_intent_targets(self._declared[a]) if t in moved)
 

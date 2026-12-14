@@ -271,9 +271,28 @@ class CombatSessionService:
         if missile_context_factory is not None and not callable(missile_context_factory):
             raise ValueError("Missile context factory must be trusted")
         self._missile_context_factory = missile_context_factory
-        if movement_allowance_factory is not None and (not callable(movement_allowance_factory)
-                or prototype_encounter is None or not whole_party or battle_fixtures or require_authoritative_rules):
-            raise ValueError("Movement is available only in an explicit synthetic prototype")
+        # Explicit test-only movement authority may be attached to any
+        # separately registered synthetic encounter, not just the legacy
+        # prototype. Never mix this adapter with database-backed authority.
+        self._synthetic_movement_ids = frozenset()
+        if movement_allowance_factory is not None:
+            from aidm.computed_geometry import PROVENANCE
+            def synthetic_movement(definition):
+                ground=definition.battleground
+                return (ground.spatial_snapshot is not None
+                    and ground.spatial_snapshot.provenance==PROVENANCE
+                    and ground.computed_scene is not None
+                    and ground.computed_scene.contact_melee
+                    and ground.computed_scene.reviewed_scene_ref is None)
+            if (not callable(movement_allowance_factory) or not whole_party or require_authoritative_rules
+                    or (prototype_encounter is None and not battle_fixtures)
+                    or (prototype_encounter is not None and bool(battle_fixtures))
+                    or (prototype_encounter is not None and not synthetic_movement(prototype_encounter))
+                    or any(f.status!="TEST_ONLY" or f.rules_snapshot is not None
+                           or f.movement_snapshot is not None or f.profile.stationary_fixture
+                           or not synthetic_movement(f.definition) for f in battle_fixtures)):
+                raise ValueError("Movement is available only in an explicit synthetic prototype or test fixture")
+            self._synthetic_movement_ids=frozenset(f.fixture_id for f in battle_fixtures) if battle_fixtures else frozenset((APPROVED_TEST_FIXTURE_ID,))
         self._movement_allowance_factory=movement_allowance_factory
         if fixture_target_immobile is not None and (movement_allowance_factory is None or not callable(fixture_target_immobile)):
             raise ValueError("Explicit synthetic target mobility required")
@@ -286,6 +305,8 @@ class CombatSessionService:
             raise ValueError("Trusted DM semantic interpreter required")
         if type(whole_party) is not bool:
             raise ValueError("Invalid whole-party mode")
+        if any(f.movement_snapshot is not None for f in battle_fixtures) and not whole_party:
+            raise ValueError("Reviewed movement requires the existing whole-party specialist")
         self._whole_party = whole_party
         self._party_agent = party_plan_agent if party_plan_agent is not None else (
             PartyPlanAgent.from_specialist(self._policy) if whole_party else None)
@@ -404,13 +425,17 @@ class CombatSessionService:
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
+        if selected is not None and selected.movement_snapshot is not None:
+            scene=selected.reviewed_missile_scene
         engine = CombatEngine(
             definition, surprise=surprise,
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
             managed_rounds=self._whole_party,
             movement_allowances=(self._movement_allowance_factory(definition)
-                                 if self._movement_allowance_factory else None),
-            fixture_target_immobile=self._fixture_target_immobile,
+                                 if fixture_id in self._synthetic_movement_ids else None),
+            fixture_target_immobile=(self._fixture_target_immobile
+                                     if fixture_id in self._synthetic_movement_ids else None),
+            reviewed_movement=selected.movement_snapshot if selected is not None else None,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
@@ -579,7 +604,10 @@ class CombatSessionService:
                 trace_id=request.correlation_id, budget=budget)
         except PlanError as exc:
             return self._result(request, active, body,
-                message=f"The round was not accepted ({exc.code}). No initiative was rolled.",
+                message=(f"The movement could not be verified ({exc.detail or exc.code}). "
+                         "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
+                         if exc.code=="MOVEMENT_PATH_REJECTED" else
+                         f"The round was not accepted ({exc.code}). No initiative was rolled."),
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
@@ -1265,7 +1293,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED",
+                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
@@ -1308,7 +1336,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "ACTION_HELD",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",

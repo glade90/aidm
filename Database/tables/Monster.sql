@@ -179,7 +179,7 @@ BEGIN
             (N'XPValue'), (N'NumberAppearingText'), (N'TreasureType'),
             (N'GeneralDescription'), (N'SpecialAttacksFeatures'),
             (N'SpecialEncounterFeatures'),
-            (N'SizeXFeet'), (N'SizeYFeet'), (N'SizeZFeet'), (N'SizeBasis'),
+            (N'D1Feet'), (N'D2Feet'), (N'ZFeet'), (N'SizeBasis'),
             (N'IllustrationPath'), (N'MapIconPath'), (N'NotesMarkdown')
         ) AS required([ColumnName])
         WHERE COL_LENGTH(N'Rules.Monster', required.[ColumnName]) IS NULL

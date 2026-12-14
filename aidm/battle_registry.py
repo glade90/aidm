@@ -39,6 +39,8 @@ class BattleFixture:
     hit_chart: MonsterHitChart | None = field(default=None, kw_only=True)
     melee_plan: FixtureMeleePlan | None = field(default=None, kw_only=True, repr=False)
     rules_snapshot: object | None = field(default=None, kw_only=True, repr=False)
+    movement_snapshot: object | None = field(default=None, kw_only=True, repr=False)
+    reviewed_missile_scene: object | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
@@ -60,6 +62,28 @@ class BattleFixture:
             if not isinstance(self.rules_snapshot, CombatRulesSnapshot) or self.rules_snapshot.hit_chart != self.hit_chart:
                 raise NotPlayable("Invalid authoritative rules snapshot")
             self.rules_snapshot.validate_encounter(self.definition.members, self.profile, self.dice)
+        from aidm.computed_geometry import REVIEWED_PROVENANCE
+        graph=self.definition.battleground.spatial_snapshot
+        reviewed=graph is not None and graph.provenance==REVIEWED_PROVENANCE
+        if reviewed or self.movement_snapshot is not None:
+            from aidm.reviewed_movement import ReviewedMovementSnapshot
+            if not reviewed or not isinstance(self.movement_snapshot,ReviewedMovementSnapshot):
+                raise NotPlayable("Reviewed movement requires complete typed authority")
+            self.movement_snapshot.validate(self.definition,self.profile,self.rules_snapshot)
+        if self.reviewed_missile_scene is not None or (reviewed and self.profile.missile_enabled):
+            from aidm.combat.missile import MissileScene
+            if not reviewed or not self.profile.missile_enabled or not isinstance(self.reviewed_missile_scene,MissileScene):
+                raise NotPlayable("Explicit reviewed missile loadout required")
+            from aidm.combat.missile import missile_intent
+            from aidm.combat.state import Origin
+            by_actor={a.encounter_actor_id:a for a in self.definition.members}
+            if (not self.reviewed_missile_scene.ammunition or self.reviewed_missile_scene.cover
+                    or not self.definition.battleground.computed_scene.open_space_no_cover
+                    or any(a not in by_actor or by_actor[a].origin is not Origin.CHARACTER
+                           or n<=0 for a,w,n in self.reviewed_missile_scene.ammunition)):
+                raise NotPlayable("Only reviewed ordinary character shots in open space supported")
+            for a,w,n in self.reviewed_missile_scene.ammunition:
+                missile_intent(self.rules_snapshot,by_actor[a],self.profile,w)
         if self.melee_plan is not None:
             if not isinstance(self.melee_plan, FixtureMeleePlan):
                 raise NotPlayable("Invalid trusted melee plan")
@@ -67,12 +91,13 @@ class BattleFixture:
 
     @property
     def status(self) -> str:
-        return "TEST_ONLY"
+        return "READY" if self.movement_snapshot is not None else "TEST_ONLY"
 
     @property
     def label(self) -> str:
         """Do not project DB descriptions, origins, hidden HP or source details."""
-        return f"Source-pinned synthetic test {self.fixture_id}"
+        return (f"Reviewed DB-backed movement test {self.fixture_id}" if self.movement_snapshot is not None
+                else f"Source-pinned synthetic test {self.fixture_id}")
 
 
 def prepare_test_battle(

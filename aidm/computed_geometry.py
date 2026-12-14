@@ -13,6 +13,7 @@ from aidm.geometry import (
 )
 
 PROVENANCE = "SYNTHETIC_COMPUTED_TEST"
+REVIEWED_PROVENANCE = "REVIEWED_DATABASE_COMPUTED"
 CONTACT_FT = 1e-9
 
 
@@ -120,6 +121,7 @@ class ComputedScene:
     cover: tuple[CoverInput, ...] = ()
     contact_melee: bool = False
     open_space_no_cover: bool = False
+    reviewed_scene_ref: str | None = None
 
     def __post_init__(self):
         _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
@@ -133,6 +135,8 @@ class ComputedScene:
         _require(type(self.open_space_no_cover) is bool and (not self.open_space_no_cover or (
                  self.contact_melee and self.complete and not self.cover)),
                  "Explicit complete movement no-cover scene required")
+        _require(self.reviewed_scene_ref is None or (_label(self.reviewed_scene_ref)
+                 and self.complete and self.contact_melee), "Invalid reviewed movement scene receipt")
         for records, cls, key in (
                 (self.actors, ActorFootprint, lambda r:r.actor_id),
                 (self.optics, ObjectOptics, lambda r:r.object_id),
@@ -241,14 +245,20 @@ class ComputedSpatialProvider(MockSpatialProvider):
 
     @staticmethod
     def _build(snapshot,scene):
-        _require(isinstance(scene, ComputedScene) and snapshot.provenance == PROVENANCE
-                 and not snapshot.edges, "Explicit synthetic computed scene required")
+        _require(isinstance(scene, ComputedScene) and not snapshot.edges and (
+                 (snapshot.provenance==PROVENANCE and scene.reviewed_scene_ref is None)
+                 or (snapshot.provenance==REVIEWED_PROVENANCE and scene.reviewed_scene_ref is not None)),
+                 "Explicit synthetic or reviewed computed scene required")
         nodes = {n.entity_id:n for n in snapshot.nodes}
         _require(len({(n.area_id,n.frame_id) for n in nodes.values()}) <= 1,
                  "Computed scene requires one frame", SpatialErrorCode.FRAME_MISMATCH)
         _require(all(all(lo <= v <= hi for lo,v,hi in zip(scene.lower,_point(n),scene.upper))
                      for n in nodes.values()), "Node outside authored bounds")
         actors = {r.actor_id:r for r in scene.actors}
+        if snapshot.provenance==REVIEWED_PROVENANCE:
+            _require(set(actors)=={n.entity_id for n in snapshot.nodes if n.kind=="actor"}
+                and all(a.height_ft is not None and type(a.short_exception) is bool for a in actors.values()),
+                "Complete reviewed occupied dimensions and stature required")
         optics = {r.object_id:r for r in scene.optics}
         objects = {o.object_id:o for o in snapshot.objects}
         _require(not scene.open_space_no_cover or not any(n.kind=="object" for n in nodes.values()),
@@ -331,7 +341,8 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 distance,clear,adjacency,
                 classification,penalty,snapshot.graph_snapshot_version,
                 reach.source_ref if reach else None,cover.source_ref if cover else (
-                    "SYNTHETIC_EXPLICIT_OPEN_SPACE" if scene.open_space_no_cover and clear is True else None))
+                    (scene.reviewed_scene_ref or "SYNTHETIC_EXPLICIT_OPEN_SPACE") if scene.open_space_no_cover and clear is True else None),
+                provenance=snapshot.provenance)
         return facts
 
     def matches_profile(self,profile_ref):
@@ -372,13 +383,61 @@ class ComputedSpatialProvider(MockSpatialProvider):
                      {(n.area_id,n.frame_id) for n in self._snapshot.nodes},
                      "Computed fixture refresh requires same frame")
             _require(isinstance(scene,ComputedScene) and scene.profile_ref==self._scene.profile_ref
-                     and scene.reach_context_ref==self._scene.reach_context_ref,
+                     and scene.reach_context_ref==self._scene.reach_context_ref
+                     and scene.reviewed_scene_ref==self._scene.reviewed_scene_ref
+                     and snapshot.provenance==self._snapshot.provenance
+                     and scene.contact_melee==self._scene.contact_melee,
                      "Computed fixture refresh requires same rule context")
+            if snapshot.provenance==REVIEWED_PROVENANCE:
+                _require((scene.actors,scene.lower,scene.upper,scene.optics,scene.open_space_no_cover,
+                          snapshot.objects)==(self._scene.actors,self._scene.lower,self._scene.upper,
+                          self._scene.optics,self._scene.open_space_no_cover,self._snapshot.objects),
+                         "Reviewed occupied facts and scene review are immutable during combat")
             # Build and validate before any mutation, under the same lock.
             candidate = self._build(snapshot,scene)
             self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
             return snapshot
+
+    def _check_reviewed_grants(self, allowances):
+        if self._snapshot.provenance==REVIEWED_PROVENANCE:
+            from aidm.movement import MovementAllowance
+            _require(isinstance(allowances,tuple) and bool(allowances)
+                     and all(isinstance(a,MovementAllowance) and a.state_version is not None
+                             for a in allowances)
+                     and len({a.state_version for a in allowances})==1,
+                     "Reviewed movement requires one Combat state-version authority")
+
+    def preview_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
+        """Read-only straight approach within budget; same swept contact solver.
+        Returned destination is a candidate, not permission to move or attack.
+        """
+        from aidm.movement import MoveIntent, resolve_moves
+        from math import hypot
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
+            _require(actor_id!=target_id and actor_id in self._nodes and target_id in self._nodes
+                     and self._nodes[actor_id].kind==self._nodes[target_id].kind=="actor",
+                     "Unknown approach actors")
+            grant=next((g for g in allowances if g.actor_id==actor_id),None)
+            _require(grant is not None, "Missing current movement authority")
+            p,q=_point(self._nodes[actor_id]),_point(self._nodes[target_id])
+            distance=hypot(q[0]-p[0],q[1]-p[1])
+            _require(distance>0 and p[2]==q[2], "Unsupported approach")
+            ratio=min(1.0,grant.feet/distance)
+            # Round toward origin if floating-point multiplication would
+            # exceed the allowance by a machine rounding unit.
+            from math import nextafter
+            dest=(p[0]+(q[0]-p[0])*ratio,p[1]+(q[1]-p[1])*ratio,p[2])
+            for _ in range(8):
+                if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
+                    break
+                dest=(nextafter(dest[0],p[0]),nextafter(dest[1],p[1]),p[2])
+            _,receipts=resolve_moves(self._snapshot,self._scene,
+                (MoveIntent(actor_id,dest),),allowances,round_index)
+            return receipts[0]
 
     def preview_move(self, intent, allowances, *, expected_version, round_index):
         """Read-only validation; no geometry/state writes."""
@@ -386,6 +445,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         with self._lock:
             self._check_version(expected_version)
             _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
             return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
 
     def move_batch(self, intents, allowances, *, expected_version, round_index):
@@ -394,6 +454,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         with self._lock:
             self._check_version(expected_version)
             _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
             snapshot, receipts = resolve_moves(self._snapshot,self._scene,intents,allowances,round_index)
             if snapshot is not self._snapshot:
                 scene = replace(self._scene,cover=(),reach=())
