@@ -271,9 +271,28 @@ class CombatSessionService:
         if missile_context_factory is not None and not callable(missile_context_factory):
             raise ValueError("Missile context factory must be trusted")
         self._missile_context_factory = missile_context_factory
-        if movement_allowance_factory is not None and (not callable(movement_allowance_factory)
-                or prototype_encounter is None or not whole_party or battle_fixtures or require_authoritative_rules):
-            raise ValueError("Movement is available only in an explicit synthetic prototype")
+        # Explicit test-only movement authority may be attached to any
+        # separately registered synthetic encounter, not just the legacy
+        # prototype. Never mix this adapter with database-backed authority.
+        self._synthetic_movement_ids = frozenset()
+        if movement_allowance_factory is not None:
+            from aidm.computed_geometry import PROVENANCE
+            def synthetic_movement(definition):
+                ground=definition.battleground
+                return (ground.spatial_snapshot is not None
+                    and ground.spatial_snapshot.provenance==PROVENANCE
+                    and ground.computed_scene is not None
+                    and ground.computed_scene.contact_melee
+                    and ground.computed_scene.reviewed_scene_ref is None)
+            if (not callable(movement_allowance_factory) or not whole_party or require_authoritative_rules
+                    or (prototype_encounter is None and not battle_fixtures)
+                    or (prototype_encounter is not None and bool(battle_fixtures))
+                    or (prototype_encounter is not None and not synthetic_movement(prototype_encounter))
+                    or any(f.status!="TEST_ONLY" or f.rules_snapshot is not None
+                           or f.movement_snapshot is not None or f.profile.stationary_fixture
+                           or not synthetic_movement(f.definition) for f in battle_fixtures)):
+                raise ValueError("Movement is available only in an explicit synthetic prototype or test fixture")
+            self._synthetic_movement_ids=frozenset(f.fixture_id for f in battle_fixtures) if battle_fixtures else frozenset((APPROVED_TEST_FIXTURE_ID,))
         self._movement_allowance_factory=movement_allowance_factory
         if fixture_target_immobile is not None and (movement_allowance_factory is None or not callable(fixture_target_immobile)):
             raise ValueError("Explicit synthetic target mobility required")
@@ -413,8 +432,9 @@ class CombatSessionService:
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
             managed_rounds=self._whole_party,
             movement_allowances=(self._movement_allowance_factory(definition)
-                                 if self._movement_allowance_factory else None),
-            fixture_target_immobile=self._fixture_target_immobile,
+                                 if fixture_id in self._synthetic_movement_ids else None),
+            fixture_target_immobile=(self._fixture_target_immobile
+                                     if fixture_id in self._synthetic_movement_ids else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
