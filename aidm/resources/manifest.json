@@ -666,7 +666,7 @@
       "type": "fragment",
       "revision": "1.1.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "c5248e2b76572974287e9e4e30b64060daaaaa086208fdf86019eb79251aa9e2",
+      "sha256": "135060cfcf45989df423aa65ba86619956ce9d85e54ae3f0982baa37ceb22cbe",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 UAT movement planning repair",
