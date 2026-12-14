@@ -242,6 +242,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         super().__init__(snapshot)
         self._scene = scene
         self._facts = self._build(snapshot,scene)
+        self._approach_cache = {}
 
     @staticmethod
     def _build(snapshot,scene):
@@ -397,6 +398,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
             candidate = self._build(snapshot,scene)
             self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
+            self._approach_cache.clear()
             return snapshot
 
     def _check_reviewed_grants(self, allowances):
@@ -429,7 +431,15 @@ class ComputedSpatialProvider(MockSpatialProvider):
             ratio=min(1.0,grant.feet/distance)
             # Round toward origin if floating-point multiplication would
             # exceed the allowance by a machine rounding unit.
-            from math import nextafter
+            from math import nextafter, pi
+            from aidm.movement import _support
+            shape=next(a for a in self._scene.actors if a.actor_id==actor_id)
+            for axis in (0,1):
+                delta=q[axis]-p[axis]
+                if delta==0: continue
+                extent=_support(shape,axis*pi/2)
+                limit=(self._scene.upper[axis]-extent if delta>0 else self._scene.lower[axis]+extent)
+                ratio=min(ratio,max(0.0,(limit-p[axis])/delta))
             dest=(p[0]+(q[0]-p[0])*ratio,p[1]+(q[1]-p[1])*ratio,p[2])
             for _ in range(8):
                 if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
@@ -440,6 +450,16 @@ class ComputedSpatialProvider(MockSpatialProvider):
             return receipts[0]
 
     def best_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
+        with self._lock:
+            self._check_version(expected_version)
+            self._check_reviewed_grants(allowances)
+            key=(actor_id,target_id,allowances,expected_version,round_index)
+            if key not in self._approach_cache:
+                self._approach_cache[key]=self._search_approach(actor_id,target_id,allowances,
+                    expected_version=expected_version,round_index=round_index)
+            return self._approach_cache[key]
+
+    def _search_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
         """Bounded open-space search for a useful straight segment.
 
         This is not general pathfinding. Test the direct path first, then
