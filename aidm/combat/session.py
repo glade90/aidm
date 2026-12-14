@@ -646,7 +646,7 @@ class CombatSessionService:
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
-        intents, targets, moves = [], {}, []
+        intents, targets, moves, tactics = [], {}, [], {}
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -663,6 +663,8 @@ class CombatSessionService:
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
                     history=tuple(active.round_history), human=human, bundles=active.round_bundles)
                 preference = order.target_id
+                if not human and getattr(order,"tactical_reason",None):
+                    tactics[ident]=order.tactical_reason
                 move=getattr(order,"movement",None)
                 if move is not None:
                     moves.append(move)
@@ -672,7 +674,7 @@ class CombatSessionService:
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves))
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics)
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
@@ -736,8 +738,9 @@ class CombatSessionService:
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
                 if engine._movement_enabled and kind=="ATTACK_MELEE":
                     strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
-                    target=(strict if strict in eligible else engine.nearest_target(decision.actor_id,eligible)
-                            if strict is None else None)
+                    target=(strict if strict in eligible else
+                            preference if strict is None and decision.actor_id in engine._accepted_tactics and preference in eligible else
+                            engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
                 else:
                     target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
                 if target is None:
@@ -1299,7 +1302,7 @@ class CombatSessionService:
                 event for event in public_log
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
-                    "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
+                    "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
                     "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
@@ -1341,7 +1344,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",
