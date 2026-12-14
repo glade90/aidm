@@ -49,11 +49,14 @@ class MoveIntent:
     actor_id: str
     destination: tuple[float,float,float]
     maneuver: str = "NORMAL"
+    approach_target: str | None = None
 
     def __post_init__(self):
         _require(_label(self.actor_id) and isinstance(self.destination,tuple)
                  and len(self.destination)==3 and all(_finite(x) for x in self.destination)
-                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"),
+                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION")
+                 and (self.approach_target is None or (_label(self.approach_target)
+                      and self.approach_target!=self.actor_id and self.maneuver=="NORMAL")),
                  "Invalid movement intent")
 
 @dataclass(frozen=True, slots=True)
