@@ -14,7 +14,10 @@ import json
 import logging
 import hashlib
 
-from aidm.provider_audit import begin_attempt, domain_validation
+from aidm.provider_audit import begin_attempt, domain_validation, prepare_parallel_audit, independent_audit_branch
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from time import perf_counter
 from braider import Braider, ContextItem, ModelChoice
 from .round_agent import CombatRoundAgent, ResponsesBraiderRuntime
 from .rules_reference import UnsupportedRule
@@ -196,6 +199,10 @@ class PartyPlanAgent(Braider):
                 max_text_chars=12000, response_schema=SCHEMA,
                 response_schema_name="combat_round_plan")
         return cls(runtime=runtime, model_target=specialist._model_targets[specialist.model_choice])
+
+    @property
+    def parallel_planning(self):
+        return isinstance(self._runtime,ResponsesBraiderRuntime) and self._runtime._policy.allows_parallel_planning
 
     def propose_plan(self, *, operation, text, context, repair_reason, trace_id):
         task = {"operation": operation, "original_player_text": text}
@@ -432,7 +439,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False):
     """At most three attempts; partial rows are not committed intentions."""
+    started=perf_counter()
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
+    context_ms=(perf_counter()-started)*1000
     if active_combat and not human:
         # DES-004.3.2: the host has entered an active opposed battle. Supply
         # its purpose, not the player's secret orders or an invented target.
@@ -497,6 +506,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     sum(o.action!="HOLD" for o in merged.values()),
                     sum(o.action=="HOLD" for o in merged.values()))
             domain_validation("PASSED", "ROUND_PLAN")
+            if engine._movement_enabled:
+                LOG.warning("movement_timing operation=%s context_ms=%.3f plan_and_validation_ms=%.3f attempts=%d actors=%d",
+                    "HUMAN" if human else "INDEPENDENT",context_ms,(perf_counter()-started)*1000-context_ms,attempt,len(required))
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
                             p.clarify_actor, p.message)
         except PlanError as exc:
@@ -541,14 +553,34 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
             groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side) for side in sides)
             if budget is None:
                 budget=ProposalBudget()
-        for group in groups:
-            proposal = ask_plan(agent, engine, text="", required=group, bundles=bundles,
-                         human=False, trace_id=trace_id,
-                         budget=ProposalBudget() if engine._reviewed_movement is not None else budget,
-                         active_combat=True)
-            if proposal.status != "PLAN":
+        started=perf_counter()
+        parallel=(engine._movement_enabled and len(groups)>1
+                  and getattr(agent,"parallel_planning",False))
+        def propose(group, group_budget):
+            proposal=ask_plan(agent,engine,text="",required=group,bundles=bundles,
+                human=False,trace_id=trace_id,budget=group_budget,active_combat=True)
+            if proposal.status!="PLAN":
                 raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
-            result.extend(proposal.orders)
+            return proposal.orders
+        if parallel:
+            # Immutable pre-initiative facts and grants only. Do not share
+            # a proposal, repair state, or human history across sides.
+            engine.current_movement_grants()
+            parent=prepare_parallel_audit(agent._runtime._policy._audit)
+            def worker(group):
+                with independent_audit_branch(parent):
+                    return propose(group,ProposalBudget())
+            with ThreadPoolExecutor(max_workers=len(groups),thread_name_prefix="combat-plan") as pool:
+                futures=[pool.submit(copy_context().run,worker,group) for group in groups]
+                # Stable side order on return; no game-state mutation in a worker.
+                for future in futures:
+                    result.extend(future.result())
+        else:
+            for group in groups:
+                result.extend(propose(group,ProposalBudget() if engine._reviewed_movement is not None else budget))
+        if engine._movement_enabled:
+            LOG.warning("movement_timing independent_groups=%d parallel=%s elapsed_ms=%.3f",
+                        len(groups),parallel,(perf_counter()-started)*1000)
     for ident in required:
         if ident in guided:
             continue
