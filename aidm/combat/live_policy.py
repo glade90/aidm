@@ -72,6 +72,12 @@ class OpenAIResponsesPolicy:
         self._audit = ProviderAudit(trace_directory, full_payload=trace_full_payload,
                                     secret=api_key if trace_full_payload else None)
 
+    @property
+    def allows_parallel_planning(self):
+        # Only the stateless, existing HTTPS transport. Injected evaluators
+        # and guarded probes keep their original ordered invocation contract.
+        return self._transport is _post_json and urlopen is _REAL_URLOPEN and self._request_guard is None
+
     def __repr__(self) -> str:
         return f"OpenAIResponsesPolicy(model={self.model!r}, api_key=<redacted>)"
 
