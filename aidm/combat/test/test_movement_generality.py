@@ -95,7 +95,8 @@ class OfferedOptionsTransport:
                     MoveIntent(ident,tuple(chosen["destination"])))
             else:
                 order=MovementOrder(ident,"HOLD",None,None,
-                    "EXPLICIT" if ctx["request"]["operation"]=="HUMAN" else "AGENT",None,None,None)
+                    "EXPLICIT" if ctx["request"]["operation"]=="HUMAN" else "AGENT",None,None,None,
+                    tactical_reason="Deliberate test guard position.")
             orders.append(order_dict(order,movement_enabled=True))
         response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
         return {"status":"completed","output":[{"type":"message","content":[
