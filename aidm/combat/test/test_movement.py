@@ -457,3 +457,37 @@ def test_tied_public_movement_receipts_use_actual_positions():
         assert x.details["destination"]==(at(e.spatial_provider,x.actor_id).x_ft,at(e.spatial_provider,x.actor_id).y_ft,at(e.spatial_provider,x.actor_id).z_ft)
         assert " -> " in x.public_message
         assert x.details["actual_feet"]<20
+
+
+def test_alternate_approach_improves_on_obstructed_direct_path_and_is_cached():
+    from math import hypot
+    g=scene((node("a",0),node("b",25),node("block",10)))
+    grants=(grant("a",40),)
+    before=g.snapshot()
+    direct=g.preview_approach("a","b",grants,expected_version=1,round_index=1)
+    best=g.best_approach("a","b",grants,expected_version=1,round_index=1)
+    assert direct.destination==pytest.approx((5,0,0))
+    assert best.actual_feet<=40
+    assert hypot(best.destination[0]-25,best.destination[1]) < hypot(direct.destination[0]-25,direct.destination[1])
+    assert g.snapshot() is before
+    assert g.best_approach("a","b",grants,expected_version=1,round_index=1) is best
+    committed,=g.move_batch((MoveIntent("a",best.destination),),grants,expected_version=1,round_index=1)
+    assert committed.destination==pytest.approx(best.destination)
+    assert not g._approach_cache
+    assert g.snapshot().graph_snapshot_version==2
+    with pytest.raises(SpatialError):
+        g.best_approach("a","b",grants,expected_version=1,round_index=1)
+
+def test_full_precision_diagonal_contact_consistent_both_directions():
+    from math import hypot
+    g=scene((node("a",0),node("b",17,11)))
+    grants=(grant("a",40),)
+    path=g.best_approach("a","b",grants,expected_version=1,round_index=1)
+    receipt,=g.move_batch((MoveIntent("a",path.destination),),grants,expected_version=1,round_index=1)
+    assert receipt.destination==pytest.approx(path.destination,abs=1e-12)
+    assert hypot(receipt.destination[0]-17,receipt.destination[1]-11)==pytest.approx(5,abs=1e-9)
+    for a,b in (("a","b"),("b","a")):
+        f=g.get_facts(a,b,expected_version=2)
+        assert f.melee_eligible is True and f.has_line_of_sight is True
+    # A distinct geometry version must never reuse a prior approach.
+    assert not g._approach_cache
