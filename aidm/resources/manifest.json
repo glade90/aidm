@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.7.0",
+  "revision": "1.8.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -306,12 +306,12 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "5cae64e2b3745771c6d6db9f8d007cdddb3f85f9878e652f2a370a5b580439d7",
+      "sha256": "03391d673cfb2f973abead7b9bf7ab13369bad5dc7f3c9f3339a41ae0eba8b8e",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-018.7 autonomous tactical feedback and multi-round movement",
       "allowed_tasks": [
         "CB-02"
       ],
@@ -321,9 +321,9 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-05@1.1.0",
-        "FRAG-MOVEMENT-ROUND@1.2.0"
+        "FRAG-AUTONOMOUS-MOVEMENT@1.0.0"
       ],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner-directed DES-018.7 UAT correction candidate"
     },
     {
       "id": "TASK-CB-03",
@@ -672,6 +672,22 @@
       "purpose": "DES-018.7 UAT movement planning repair",
       "allowed_tasks": [
         "CB-01",
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "Owner-directed DES-018.7 UAT correction candidate"
+    },
+    {
+      "id": "FRAG-AUTONOMOUS-MOVEMENT",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "fragments/autonomous-movement-round.md",
+      "sha256": "c6a2061e3db5884ce475923c8657e8c93bde39ee40c3d5e17ef28ecf5c47e348",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-018.7 autonomous per-round tactical reassessment",
+      "allowed_tasks": [
         "CB-02"
       ],
       "role": "PER-02",
