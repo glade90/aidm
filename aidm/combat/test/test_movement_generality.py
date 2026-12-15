@@ -349,3 +349,69 @@ def test_independent_provider_parallel_latency_and_audit_isolation(monkeypatch,t
     with capsys.disabled():
         print("MOVEMENT_LATENCY_CONTROLLED_MS serial_median=%.3f serial_max=%.3f parallel_median=%.3f parallel_max=%.3f injected_provider_ms=75 trials=5" %
             (*results["serial"],*results["parallel"]))
+
+
+def test_enemy_wire_packet_and_repair_are_observation_only():
+    """Inspect actual serialized Responses request at the injected transport seam."""
+    fixture,allowance=general_battle(2,2,18,(4,2),(15,9))
+    service=CombatSessionService(whole_party=True,party_plan_agent=SemanticTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    e=service._fresh_encounter("privacy",fixture.fixture_id).engine
+    # Hidden metadata deliberately contains recognizable canaries. No changes
+    # to observed geometry, wielded equipment, or authority are made.
+    from dataclasses import replace
+    party=e.definition.party.members
+    for a in party:
+        e._actors[a.encounter_actor_id]=replace(a,hidden_traits=("PRIVATE_ABILITY_CANARY",),
+            special_action_refs=("PRIVATE_SPELL_CANARY",),
+            class_level_ref="PRIVATE_CLASS_CANARY")
+    private_text="PRIVATE_PLAYER_INTENTION_CANARY"
+    packets=[]
+    class RetryTransport:
+        def __call__(self,body,key,timeout):
+            packet=json.loads(body)
+            packets.append(packet)
+            ctx=json.loads(packet["input"])
+            orders=[]
+            for row in ctx["actors"]:
+                orders.append(order_dict(MovementOrder(row["actor_id"],"HOLD",None,None,
+                    "AGENT",None,None,tactical_reason=None if len(packets)==1 else "Guard position."),
+                    movement_enabled=True))
+            result={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(result)}]}]}
+    agent=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(
+        OpenAIResponsesPolicy(api_key="test-only",model="configured-test-model",transport=RetryTransport())))
+    ids=tuple(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members)
+    proposal=ask_plan(agent,e,text=private_text,required=ids,human=False,active_combat=True)
+    assert len(packets)==2 and all(o.action=="HOLD" and o.movement is None for o in proposal.orders)
+    for raw in packets:
+        ctx=json.loads(raw["input"])
+        assert ctx["request"]["original_player_text"]==""
+        assert ctx["accepted_history"]==ctx["draft"]==[]
+        assert {a["actor_id"] for a in ctx["actors"]}==set(ids)
+        wire=json.dumps(raw)
+        for secret in ("PRIVATE_ABILITY_CANARY","PRIVATE_SPELL_CANARY","PRIVATE_CLASS_CANARY",private_text):
+            assert secret not in wire
+        for a in ctx["actors"]:
+            assert "own_current_hp" in a and "own_max_hp" in a
+            assert "nearest_melee_target" not in a["movement"]
+            assert all(set(v)<= {"actor_id","position_ft","observation","relationship","apparent_height_ft","apparent_wielded_weapon"}
+                       for v in a["movement"]["visible_actor_positions"])
+        assert all(ctx["target_names"].get(a.encounter_actor_id) in (None,"Observed opponent") for a in party)
+    assert json.loads(packets[1]["input"])["request"]["repair_reason"]["code"]=="UNJUSTIFIED_HOLD"
+
+
+def test_autonomous_explicit_tactic_is_never_normalized_to_nearest():
+    from aidm.combat.party_plan import bind_movement_order
+    fixture,allowance=general_battle(2,1,18,(4,2),(15,9))
+    service=CombatSessionService(whole_party=True,party_plan_agent=SemanticTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    e=service._fresh_encounter("tactic",fixture.fixture_id).engine
+    ident="wild-0"
+    chosen=MovementOrder(ident,"ATTACK_MELEE","handaxe","exp-1","AGENT",None,None,approach=True)
+    bound=bind_movement_order(e,chosen,human=False)
+    assert bound.action==chosen.action and bound.target_id=="exp-1"
+    assert bound.movement.approach_target=="exp-1"
+    hold=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,tactical_reason="Cover the exit")
+    assert bind_movement_order(e,hold,human=False)==hold
