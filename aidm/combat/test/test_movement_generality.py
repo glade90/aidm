@@ -700,3 +700,83 @@ def test_multiple_autonomous_actors_reassess_and_execute_different_tactics_each_
         assert dice.cursor==6
         assert not e._blocked_reason
         assert view["clock"]["completed_combat_rounds"]==3
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+@pytest.mark.parametrize("target_only",[False,True])
+def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,target_only):
+    """Two combatants share a named preference; only a committed death releases it."""
+    fixture,allowance=general_battle(2,2,5,(5,5),(20,15))
+    d=fixture.definition
+    party=replace(d.party,side=replace(d.party.side,members=tuple(
+        replace(a,hp_current=1) if a.encounter_actor_id=="exp-1" else a
+        for a in d.party.members)))
+    opposing=d.opposing_forces[0]
+    opposing=replace(opposing,side=replace(opposing.side,members=tuple(
+        replace(a,hp_current=1) if a.encounter_actor_id=="wild-0" else a
+        for a in opposing.side.members)))
+    # Every opponent is at exact five-foot footprint contact; allies do not overlap.
+    points={"exp-0":(0,0),"exp-1":(0,6),"wild-0":(4,3),"wild-1":(-4,3)}
+    ground=d.battleground
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=points[n.entity_id][0],y_ft=points[n.entity_id][1])
+        for n in ground.spatial_snapshot.nodes))
+    fixture=replace(fixture,definition=replace(d,party=party,opposing_forces=(opposing,),
+        battleground=replace(ground,spatial_snapshot=snapshot)))
+    class NamedTransport(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            self.contexts.append(ctx)
+            human=ctx["request"]["operation"]=="HUMAN"
+            orders=[]
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                ally=ident.startswith("exp-")
+                opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
+                chosen="wild-0" if ally else "exp-1"
+                assert chosen in opt["currently_legal_targets"]
+                orders.append(order_dict(MovementOrder(ident,"ATTACK_MELEE",
+                    opt["weapon_ref"],chosen,"EXPLICIT" if human else "AGENT",None,None,
+                    target_only=target_only),movement_enabled=True))
+            response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+    transport=NamedTransport()
+    # First attack hits and kills the 1-HP preference; all subsequent attacks miss.
+    dice=FixedRollSource((*faces,20,1,*([1]*8)))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        reply=declare(client,view,"Attack the named opponent only." if target_only else
+                      "Attack the named opponent.",ident="named-death")
+        e=svc._sessions["s1"].engine
+        assert reply["combat"]["current_round"]==2,reply
+        assert not e._blocked_reason
+        attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+        hits={x.actor_id:x.details["target_id"] for x in attacks}
+        if faces[0]==faces[1]:
+            assert hits=={"exp-0":"wild-0","exp-1":"wild-0",
+                          "wild-0":"exp-1","wild-1":"exp-1"}
+            assert all(x.details.get("simultaneous") for x in attacks)
+            assert dice.cursor==7
+        else:
+            winner_party=faces[0]>faces[1]
+            follower="exp-1" if winner_party else "wild-1"
+            replacement="wild-1" if winner_party else "exp-0"
+            corpse="wild-0" if winner_party else "exp-1"
+            assert e._is_dead(corpse)
+            if target_only:
+                assert follower not in hits
+                assert dice.cursor==5
+            else:
+                assert hits[follower]==replacement
+                assert dice.cursor==6
+            assert len([x for x in attacks if x.details["target_id"]==corpse])==1
+            assert corpse not in hits
+        assert len(hits)==len(attacks)
+        assert not [x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED"]
+        assert reply["combat"]["clock"]["completed_combat_rounds"]==1
