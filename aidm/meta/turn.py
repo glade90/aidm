@@ -304,6 +304,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             previous = pending.get(session_key)
             if previous is not None and not previous.done():
                 return _json(boundary, make_result(boundary, ResultStatus.BLOCKED,
+                    error_code=ErrorCode.TIMEOUT,
                     safe_summary="A combat request is still running. Your last verified journal remains available. Check the combat log again before issuing another action."))
         started=perf_counter()
         def timing(event, **fields):
