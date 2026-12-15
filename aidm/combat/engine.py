@@ -1060,7 +1060,8 @@ class CombatEngine:
                 self._side_phase_steps.append((side,Phase(phase),InitiativeLane(phase,delayed,ids,False)))
         deferred_missiles=actors(winner,"MISSILE",True)
         losing_normal_missiles=actors(loser,"MISSILE",False)
-        if deferred_missiles and losing_normal_missiles and actors(winner,"MELEE",False):
+        if (deferred_missiles and losing_normal_missiles and any(
+                self._declared[a].action=="ATTACK_MELEE" for a in actors(winner,"MELEE",False))):
             self._blocked_reason="Delayed missile and side-phase ordering require an explicit ruling"
             self._append(Phase.INITIATIVE,"PHASE_ORDER_RULING_REQUIRED",None,None,
                          {"player_visible":False,"rule_id":DELAY_RULE})
