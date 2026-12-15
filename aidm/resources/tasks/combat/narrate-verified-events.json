@@ -1,6 +1,6 @@
 {
   "task_id": "CB-05",
-  "revision": "1.1.0",
+  "revision": "1.2.0",
   "prompt": "TASK-CB-05@1.1.0",
   "persona": "PER-02@1.1.0",
   "skills": [
@@ -15,7 +15,9 @@
     "PARSE_NARRATION"
   ],
   "composition": "DECOMPOSED_EXACT",
-  "compatibility_fragments": {},
+  "compatibility_fragments": {
+    "identity_contract": "FRAG-CB-05-IDENTITY@1.0.0"
+  },
   "components": {
     "PERSONA": "ROUND-SPECIALIST",
     "SK-04": "VERIFIED-NARRATION"
