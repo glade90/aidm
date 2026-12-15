@@ -491,3 +491,29 @@ def test_full_precision_diagonal_contact_consistent_both_directions():
         assert f.melee_eligible is True and f.has_line_of_sight is True
     # A distinct geometry version must never reuse a prior approach.
     assert not g._approach_cache
+
+
+@pytest.mark.parametrize("diameters",[(5,5,5),(2,6,4),(4,2,8)])
+def test_nonblocking_occupancy_preserves_corpse_position_and_living_obstacles(diameters):
+    a,b,d=diameters
+    g=scene((node("mover",0),node("body",10),node("opponent",25)),
+        shapes=tuple(actor(k,d1=w,d2=w) for k,w in zip(("mover","body","opponent"),diameters)))
+    assert g.get_facts("mover","opponent").has_line_of_sight is False
+    old=g.best_approach("mover","opponent",(grant("mover"),),expected_version=1,round_index=1)
+    pos=at(g,"body")
+    assert g.refresh_nonblocking(frozenset(("body",)),expected_version=1).graph_snapshot_version==2
+    assert at(g,"body")==pos and not g._approach_cache
+    assert g.get_facts("mover","opponent").has_line_of_sight is True
+    assert g.get_facts("mover","body").melee_eligible is False
+    r=g.best_approach("mover","opponent",(grant("mover"),),expected_version=2,round_index=1)
+    assert r.actual_feet>=old.actual_feet
+    through,=move(g,MoveIntent("mover",(10,0,0)),version=2)
+    assert through.actual_feet==pytest.approx(10) and at(g,"body")==pos
+    assert not g.get_facts("mover","body").melee_eligible
+    with pytest.raises(SpatialError):
+        g.refresh_nonblocking(frozenset(),expected_version=3)
+    with pytest.raises(SpatialError):
+        move(g,MoveIntent("body",(11,0,0)),version=3)
+    end,=move(g,MoveIntent("mover",(25,0,0)),version=3)
+    assert end.stopped_at_contact and g.get_facts("mover","opponent").melee_eligible
+    assert at(g,"body")==pos
