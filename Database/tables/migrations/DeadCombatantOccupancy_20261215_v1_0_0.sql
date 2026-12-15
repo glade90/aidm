@@ -19,8 +19,8 @@ IF OBJECT_ID(N'Rules.RuleDecision',N'U') IS NULL
  OR OBJECT_ID(N'Rules.RuleProfileDecision',N'U') IS NULL
  THROW 57943,'Existing rules schema required.',1;
 DECLARE @Old nvarchar(4000)=N'{"footprint_source":"APPROVED_DATABASE","block_movement":true,"block_los":true,"all_sides":true,"overlap":false,"solid_obstacles_block":true,"los_exception":"RI-004","source_ability_exceptions":true,"runtime_default":false}';
-DECLARE @New nvarchar(4000)=N'{"footprint_source":"APPROVED_DATABASE","block_movement":true,"block_los":true,"all_sides":true,"overlap":false,"solid_obstacles_block":true,"los_exception":"RI-004","source_ability_exceptions":true,"runtime_default":false,"dead_combatants":{"block_movement":false,"block_los":false,"melee_engagement":false,"retain_body_position":true}}';
-DECLARE @Approval nvarchar(600)=N'Owner 15 Dec 2026; DES-018.7; dead combatants are not obstacles';
+DECLARE @New nvarchar(4000)=N'{"footprint_source":"APPROVED_DATABASE","block_movement":true,"block_los":true,"all_sides":true,"overlap":false,"solid_obstacles_block":true,"los_exception":"RI-004","source_ability_exceptions":true,"runtime_default":false,"dead_combatants":{"block_movement":false,"block_los":false,"melee_engagement":false,"targetable_in_combat":false,"retain_body_position":true}}';
+DECLARE @Approval nvarchar(600)=N'Owner 15 Dec 2026; DES-018.7; dead combatants are not obstacles or combat targets; nearest means nearest living eligible opponent';
 BEGIN TRY
  BEGIN TRAN;
  DECLARE @lock int;
