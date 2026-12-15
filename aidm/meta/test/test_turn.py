@@ -219,3 +219,57 @@ def test_readiness_health_docs_and_shutdown_are_owned_by_meta():
         assert client.post("/api/turn", json={"message": "hello"}).status_code == 200
         assert client.get("/status").json()["capabilities"] == ["dispatcher", "dm", "mock_tool"]
     assert app.state.meta_runtime.state.value == "STOPPED"
+
+
+def test_typed_combat_timeout_keeps_worker_registered_until_completion():
+    """A blocked read/replay/reset must not queue or invoke the DM twice."""
+    from time import monotonic, sleep
+    started, release, finished = Event(), Event(), Event()
+    calls = []
+
+    class SlowCombat:
+        def __call__(self, request):
+            kind = request.payload["combat"]["kind"]
+            calls.append(kind)
+            if kind == "DECLARE":
+                started.set()
+                try:
+                    release.wait(timeout=10)
+                finally:
+                    finished.set()
+            return make_result(request, ResultStatus.NEEDS_PLAYER_INPUT,
+                               safe_summary="Authoritative response")
+
+    app = injected(SlowCombat(), timeout="0.5")
+    with TestClient(app) as client:
+        def post(kind):
+            body = {"kind": kind, "encounter_id": "enc-1"}
+            payload = {"session_id": "test-combat", "combat": body}
+            if kind == "DECLARE":
+                body.update(decision_token="decision-1",
+                            expected_encounter_version=0, client_action_id="action-1")
+                payload["message"] = "attack"
+            return client.post("/api/turn", json=payload)
+
+        try:
+            assert post("DECLARE").status_code == 504
+            assert started.is_set() and not finished.is_set()
+            for kind in ("VIEW_LOG", "DECLARE", "RESET"):
+                result = post(kind)
+                assert result.status_code == 200
+                assert result.json()["status"] == "BLOCKED"
+                assert "still running" in result.json()["message"]
+                assert result.json()["combat"] is None
+            assert calls == ["DECLARE"]
+        finally:
+            release.set()
+        assert finished.wait(timeout=5)
+        deadline = monotonic() + 5
+        while True:
+            result = post("VIEW_LOG")
+            if result.json()["status"] != "BLOCKED":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result.json()["status"] == "NEEDS_PLAYER_INPUT"
+        assert calls == ["DECLARE", "VIEW_LOG"]
