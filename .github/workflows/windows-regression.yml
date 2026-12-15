@@ -13,6 +13,11 @@ on:
         description: "Exact 40-character Git commit SHA to test (e.g. PR head)"
         required: true
         type: string
+      movement_benchmark:
+        description: "Run optional source-matched performance benchmark (requires equivalent scheduling semantics)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -87,7 +92,7 @@ jobs:
       - name: DES-018.7 exact-source offline performance comparison
         id: movement_benchmark
         continue-on-error: true
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.movement_benchmark
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force reports | Out-Null
