@@ -262,7 +262,7 @@ def _own_previous_round(engine, required):
     if engine.round_index<=1:
         return {}
     rows={i:{"round":engine.round_index-1,"declared_action":None,
-             "declared_movement":False,"actual_movement_ft":0.0,
+             "declared_target":None,"declared_movement":False,"actual_movement_ft":0.0,
              "attack_outcome":None,"tactical_reason":None} for i in required}
     for event in reversed(engine.journal()):
         if event.round_index<engine.round_index-1:
@@ -274,6 +274,7 @@ def _own_previous_round(engine, required):
                 ident=intent.get("actor_id")
                 if ident in rows:
                     rows[ident]["declared_action"]=intent.get("action")
+                    rows[ident]["declared_target"]=intent.get("target_preference")
                     rows[ident]["tactical_reason"]=intent.get("tactical_reason")
             for move in event.details.get("movement_intentions",()):
                 if move.get("actor_id") in rows:
@@ -408,7 +409,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible_ids={v["actor_id"] for v in visible}
             targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
                                   for t in opt["targets"] if t in visible_ids)
-            currently_engaged=engine._engaged(ident)
+            currently_engaged=(any(opt.get("currently_legal_targets") for opt in row["options"]
+                                  if opt["action"]=="ATTACK_MELEE") if human else engine._engaged(ident))
             from aidm.movement import footprint_gap
             from aidm.computed_geometry import CONTACT_FT
             shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
