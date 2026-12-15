@@ -10,7 +10,7 @@ authorise mutation. This adapter has no default real-network execution.
 """
 
 from __future__ import annotations
-from aidm.prompt_registry import instructions_for
+from aidm.prompt_registry import instructions_for, fragment_for
 
 import json
 from urllib.request import Request, urlopen
@@ -155,13 +155,20 @@ class OpenAIResponsesPolicy:
         domain_validation("PASSED" if kind == "NEEDS_CLARIFICATION" and target is None else "REJECTED", "INTENT")
         return "NEEDS_CLARIFICATION", None
 
-    def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
+    supports_verified_actor_identity = True
+
+    def narrate(self, *, verified_events: tuple[str, ...],
+                verified_actor_pronouns: tuple[dict[str, Any], ...] = ()) -> str | None:
         """Decorative narration only from already-redacted controller events."""
         if not verified_events:
             return None
         instructions = instructions_for("LG-02")
+        task={"verified_public_events": verified_events}
+        if verified_actor_pronouns:
+            task["verified_actor_pronouns"]=verified_actor_pronouns
+            task["identity_contract"]=fragment_for("LG-02","identity_contract")
         with provider_task("DIRECT_NARRATION"):
             value = self._invoke(instructions=instructions,
-                input_text=json.dumps({"verified_public_events": verified_events}))[:500]
+                input_text=json.dumps(task))[:500]
         domain_validation("PASSED", "NARRATION")
         return value
