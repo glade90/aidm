@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.6.0",
+  "revision": "1.7.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -268,9 +268,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "df20a756d8e72d7694c8cba83378637f4f2847aaf40b9f0b4a24b8bd9c8dfcda",
+      "sha256": "43991ce5a6b03f3aa6c292f0c13f18a0f0690023555ad8c014cb05803aec3fe4",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
@@ -283,7 +283,7 @@
         "PER-02@1.1.0",
         "SK-03@1.1.0",
         "SK-05@1.1.0",
-        "FRAG-MOVEMENT-ROUND@1.1.0"
+        "FRAG-MOVEMENT-ROUND@1.2.0"
       ],
       "approval": "Owner directive / DES-004.3.4 candidate"
     },
@@ -306,9 +306,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.3.0",
+      "revision": "1.4.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "c0ced6cc2a8d26e5732d13b59665baf387b98122647920b4c82b78cf42563379",
+      "sha256": "5cae64e2b3745771c6d6db9f8d007cdddb3f85f9878e652f2a370a5b580439d7",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -321,7 +321,7 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-05@1.1.0",
-        "FRAG-MOVEMENT-ROUND@1.1.0"
+        "FRAG-MOVEMENT-ROUND@1.2.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
@@ -664,9 +664,9 @@
     {
       "id": "FRAG-MOVEMENT-ROUND",
       "type": "fragment",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "135060cfcf45989df423aa65ba86619956ce9d85e54ae3f0982baa37ceb22cbe",
+      "sha256": "d9ef3acbd682a6702cb3a9a843577bd051adf502f51cae7f461724029f70542a",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 UAT movement planning repair",

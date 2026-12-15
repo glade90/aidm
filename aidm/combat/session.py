@@ -756,7 +756,6 @@ class CombatSessionService:
                 if engine._movement_enabled and kind=="ATTACK_MELEE":
                     strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
                     target=(strict if strict in eligible else
-                            preference if strict is None and decision.actor_id in engine._accepted_tactics and preference in eligible else
                             engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
                 else:
                     target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)

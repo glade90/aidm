@@ -12,6 +12,8 @@ strictly an allowlisted projection; an injected Combat Session owns state.
 from __future__ import annotations
 
 import asyncio
+from time import perf_counter
+from aidm.logging import log
 import re
 from typing import Any, Literal
 
@@ -289,17 +291,35 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         if not callable(handler):
             return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+        started=perf_counter()
+        def timing(event, **fields):
+            try:
+                log.event(event,{"request_id":boundary.request_id,
+                    "elapsed_ms":round((perf_counter()-started)*1000,3),**fields})
+            except Exception:
+                # Diagnostics must not change the authoritative turn outcome.
+                pass
+
+        def worker():
+            timing("turn.worker.started")
+            try:
+                return safe_call(boundary,handler,supported_operations=("player_turn",))
+            finally:
+                timing("turn.worker.finished")
+
         try:
             # Thread offload keeps ASGI responsive. State-changing combat work
             # may CONTINUE after timeout: no rollback/retry is implied. Clients
             # must VIEW_LOG before reissuing a potentially completed action.
             result = await asyncio.wait_for(
-                asyncio.to_thread(safe_call, boundary, handler, supported_operations=("player_turn",)),
+                asyncio.to_thread(worker),
                 timeout=runtime.settings.request_timeout_seconds,
             )
         except TimeoutError:
+            timing("turn.http.deadline",deadline_seconds=runtime.settings.request_timeout_seconds)
             result = safe_failure(boundary, ErrorCode.TIMEOUT)
         except Exception:
             result = safe_failure(boundary, ErrorCode.INTERNAL_ERROR)
+        timing("turn.http.finished",status=result.status.value)
         # The shared safe_call rejects mismatched IDs and fabricated write receipts.
         return _json(boundary, result)

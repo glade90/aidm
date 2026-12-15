@@ -259,7 +259,7 @@ def managed_order(ident, *, agent=False, weapon=None, target=None, destination=N
     return MovementOrder(ident,"ATTACK_MELEE" if weapon else "HOLD",weapon,target,
         "AGENT" if agent else "EXPLICIT",None,None,
         movement=None if destination is None else MoveIntent(ident,destination,maneuver),
-        tactical_reason="Deliberate guard position for this test." if agent and not weapon and destination is None else None)
+        tactical_reason="Deliberate guard or reposition for this test." if agent and not weapon else None)
 
 def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
     initial,_=movement_engine(())
@@ -491,3 +491,69 @@ def test_full_precision_diagonal_contact_consistent_both_directions():
         assert f.melee_eligible is True and f.has_line_of_sight is True
     # A distinct geometry version must never reuse a prior approach.
     assert not g._approach_cache
+
+
+@pytest.mark.parametrize("diameters",[(5,5,5),(2,6,4),(4,2,8)])
+def test_nonblocking_occupancy_preserves_corpse_position_and_living_obstacles(diameters):
+    a,b,d=diameters
+    g=scene((node("mover",0),node("body",10),node("opponent",25)),
+        shapes=tuple(actor(k,d1=w,d2=w) for k,w in zip(("mover","body","opponent"),diameters)))
+    assert g.get_facts("mover","opponent").has_line_of_sight is False
+    old=g.best_approach("mover","opponent",(grant("mover"),),expected_version=1,round_index=1)
+    pos=at(g,"body")
+    assert g.refresh_nonblocking(frozenset(("body",)),expected_version=1).graph_snapshot_version==2
+    assert at(g,"body")==pos and not g._approach_cache
+    assert g.get_facts("mover","opponent").has_line_of_sight is True
+    assert g.get_facts("mover","body").melee_eligible is False
+    r=g.best_approach("mover","opponent",(grant("mover"),),expected_version=2,round_index=1)
+    # A clear direct approach may travel less than an obstructed detour.
+    assert r.destination==pytest.approx((25-(a+d)/2,0,0))
+    assert r.stopped_at_contact and r.destination!=old.destination
+    through,=move(g,MoveIntent("mover",(10,0,0)),version=2)
+    assert through.actual_feet==pytest.approx(10) and at(g,"body")==pos
+    assert not g.get_facts("mover","body").melee_eligible
+    with pytest.raises(SpatialError):
+        g.refresh_nonblocking(frozenset(),expected_version=3)
+    with pytest.raises(SpatialError):
+        move(g,MoveIntent("body",(11,0,0)),version=3)
+    end,=move(g,MoveIntent("mover",(25,0,0)),version=3)
+    assert end.stopped_at_contact and g.get_facts("mover","opponent").melee_eligible
+    assert at(g,"body")==pos
+
+
+@pytest.mark.parametrize("diameters",[(5,5,5),(2,4,8),(8,2,4)])
+def test_nonblocking_projection_keeps_corpse_position_and_living_obstruction(diameters):
+    # Generic distinct occupancy, no encounter-specific code.
+    from aidm.computed_geometry import ActorFootprint
+    from aidm.movement import footprint_gap
+    d1,d2,d3=diameters
+    g=scene((node("a",0),node("b",12),node("c",30)),
+        shapes=tuple(ActorFootprint(k,"test.occupancy",d,d,0,6,False)
+                     for k,d in zip(("a","b","c"),diameters)))
+    before=g.snapshot()
+    grant_a=(grant("a",40),)
+    old=g.preview_approach("a","c",grant_a,expected_version=1,round_index=1)
+    assert old.destination[0] < 12
+    assert g.get_facts("a","c").has_line_of_sight is False
+    g.best_approach("a","c",grant_a,expected_version=1,round_index=1)
+    g.refresh_nonblocking(frozenset(("b",)),expected_version=1)
+    assert g.snapshot().nodes==before.nodes
+    assert not g._approach_cache
+    assert g.snapshot().graph_snapshot_version==2
+    assert g.get_facts("a","c",expected_version=2).has_line_of_sight is True
+    assert g.get_facts("a","b").melee_eligible is False
+    with pytest.raises(SpatialError):
+        g.preview_approach("a","b",grant_a,expected_version=2,round_index=1)
+    with pytest.raises(SpatialError):
+        g.best_approach("a","c",grant_a,expected_version=1,round_index=1)
+    # Ending exactly over the retained body is legal.
+    receipt,=g.move_batch((MoveIntent("a",(12,0,0)),),grant_a,expected_version=2,round_index=1)
+    assert receipt.actual_feet==12
+    assert at(g,"b").x_ft==12
+    assert g.get_facts("a","b").melee_eligible is False
+    with pytest.raises(SpatialError):
+        g.refresh_nonblocking(frozenset(),expected_version=3)
+    # Next move can traverse the body but still stops at the living enemy.
+    receipt,=g.move_batch((MoveIntent("a",(30,0,0)),),grant_a,expected_version=3,round_index=1)
+    assert receipt.destination[0]==pytest.approx(30-(d1+d3)/2)
+    assert g.get_facts("a","c").melee_eligible is True

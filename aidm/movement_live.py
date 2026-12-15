@@ -24,7 +24,8 @@ def prepare_movement_option(reader,config,source_fixtures):
     if "movement_review" not in config:
         return ()
     review=config["movement_review"]
-    _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile")
+    _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile"+
+           (" profile_revision" if "profile_revision" in review else ""))
     scene_ref=_receipt(review["scene_review_ref"])
     party_ref=_receipt(review["party_review_ref"])
     matches=[f for f in source_fixtures if getattr(f,"source_id",None)==review["source_id"]]
@@ -38,8 +39,10 @@ def prepare_movement_option(reader,config,source_fixtures):
         raise NotPlayable("Explicit reviewed open-space scene required")
     versions=config["combat_reference"]
     class_date=versions["class_level_record_date"]
-    rules=RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.1")
-    profile=replace(source.profile,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.1",
+    from aidm.reviewed_movement import require_movement_profile
+    revision=review.get("profile_revision","v1.1")
+    rules=RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED",revision)
+    profile=replace(source.profile,profile_id=require_movement_profile(rules),
         stationary_fixture=False,missile_enabled=review["missile"] is not None)
     party_ids={a.encounter_actor_id for a in original.party.members}
     all_ids={a.encounter_actor_id for a in original.members}

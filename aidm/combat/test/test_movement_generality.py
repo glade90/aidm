@@ -215,10 +215,14 @@ class SemanticTransport(OfferedOptionsTransport):
                     order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
                         MoveIntent(ident,(x+7,y,z),"RETREAT"),tactical_reason="Purposeful retreat.")
                 else:
-                    # An unreasoned passive proposal should bind ordinary
-                    # engagement; deliberate tactical holds remain legal.
-                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
-                        tactical_reason="Guard this position deliberately." if self.deliberately_hold else None)
+                    # The model double chooses the tactic, not the referee.
+                    if self.deliberately_hold:
+                        order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                            tactical_reason="Guard this position deliberately.")
+                    else:
+                        opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
+                        order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],None,
+                            "AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
@@ -345,3 +349,196 @@ def test_independent_provider_parallel_latency_and_audit_isolation(monkeypatch,t
     with capsys.disabled():
         print("MOVEMENT_LATENCY_CONTROLLED_MS serial_median=%.3f serial_max=%.3f parallel_median=%.3f parallel_max=%.3f injected_provider_ms=75 trials=5" %
             (*results["serial"],*results["parallel"]))
+
+
+def test_enemy_wire_packet_and_repair_are_observation_only():
+    """Inspect actual serialized Responses request at the injected transport seam."""
+    fixture,allowance=general_battle(2,2,18,(4,2),(15,9))
+    service=CombatSessionService(whole_party=True,party_plan_agent=SemanticTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    e=service._fresh_encounter("privacy",fixture.fixture_id).engine
+    # Hidden metadata deliberately contains recognizable canaries. No changes
+    # to observed geometry, wielded equipment, or authority are made.
+    from dataclasses import replace
+    party=e.definition.party.members
+    for a in party:
+        e._actors[a.encounter_actor_id]=replace(a,hidden_traits=("PRIVATE_ABILITY_CANARY",),
+            special_action_refs=("PRIVATE_SPELL_CANARY",),
+            class_level_ref="PRIVATE_CLASS_CANARY")
+    private_text="PRIVATE_PLAYER_INTENTION_CANARY"
+    packets=[]
+    class RetryTransport:
+        def __call__(self,body,key,timeout):
+            packet=json.loads(body)
+            packets.append(packet)
+            ctx=json.loads(packet["input"])
+            orders=[]
+            for row in ctx["actors"]:
+                orders.append(order_dict(MovementOrder(row["actor_id"],"HOLD",None,None,
+                    "AGENT",None,None,tactical_reason=None if len(packets)==1 else "Guard position."),
+                    movement_enabled=True))
+            result={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(result)}]}]}
+    agent=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(
+        OpenAIResponsesPolicy(api_key="test-only",model="configured-test-model",transport=RetryTransport())))
+    ids=tuple(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members)
+    proposal=ask_plan(agent,e,text=private_text,required=ids,human=False,active_combat=True)
+    assert len(packets)==2 and all(o.action=="HOLD" and o.movement is None for o in proposal.orders)
+    for raw in packets:
+        ctx=json.loads(raw["input"])
+        assert ctx["request"]["original_player_text"]==""
+        assert ctx["accepted_history"]==ctx["draft"]==[]
+        assert {a["actor_id"] for a in ctx["actors"]}==set(ids)
+        wire=json.dumps(raw)
+        for secret in ("PRIVATE_ABILITY_CANARY","PRIVATE_SPELL_CANARY","PRIVATE_CLASS_CANARY",private_text):
+            assert secret not in wire
+        for a in ctx["actors"]:
+            assert "own_current_hp" in a and "own_max_hp" in a
+            assert "nearest_melee_target" not in a["movement"]
+            assert all(set(v)<= {"actor_id","position_ft","observation","relationship","apparent_height_ft","apparent_wielded_weapon"}
+                       for v in a["movement"]["visible_actor_positions"])
+        assert all(ctx["target_names"].get(a.encounter_actor_id) in (None,"Observed opponent") for a in party)
+    assert json.loads(packets[1]["input"])["request"]["repair_reason"]["code"]=="UNJUSTIFIED_HOLD"
+
+
+def test_autonomous_explicit_tactic_is_never_normalized_to_nearest():
+    from aidm.combat.party_plan import bind_movement_order
+    fixture,allowance=general_battle(2,1,18,(4,2),(15,9))
+    service=CombatSessionService(whole_party=True,party_plan_agent=SemanticTransport().agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    e=service._fresh_encounter("tactic",fixture.fixture_id).engine
+    ident="wild-0"
+    chosen=MovementOrder(ident,"ATTACK_MELEE","handaxe","exp-1","AGENT",None,None,approach=True)
+    bound=bind_movement_order(e,chosen,human=False)
+    assert bound.action==chosen.action and bound.target_id=="exp-1"
+    assert bound.movement.approach_target=="exp-1"
+    hold=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,tactical_reason="Cover the exit")
+    assert bind_movement_order(e,hold,human=False)==hold
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+def test_tactician_named_non_nearest_choice_and_wire_privacy_across_repair(faces):
+    fixture,allowance=general_battle(2,1,3,(4,2),(20,15))
+    definition=fixture.definition
+    party=definition.party
+    ground=definition.battleground
+    members=tuple(replace(a,source_ref="PRIVATE_CHARACTER_SHEET_SENTINEL",
+        hp_current=71+i,hp_max=93+i) for i,a in enumerate(party.members))
+    party=replace(party,side=replace(party.side,members=members))
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=3,y_ft=4) if n.entity_id=="exp-1" else n
+        for n in ground.spatial_snapshot.nodes))
+    computed=replace(ground.computed_scene,actors=tuple(
+        replace(a,d1_ft=6,d2_ft=6) if a.actor_id=="exp-1" else a
+        for a in ground.computed_scene.actors))
+    fixture=replace(fixture,definition=replace(definition,party=party,
+        battleground=replace(ground,spatial_snapshot=snapshot,computed_scene=computed)))
+    class ChoiceTransport(OfferedOptionsTransport):
+        def __init__(self):
+            super().__init__()
+            self.enemy_packets=[]
+        def __call__(self,body,key,timeout):
+            wire=json.loads(body)
+            ctx=json.loads(wire["input"])
+            human=ctx["request"]["operation"]=="HUMAN"
+            enemy=any(row["actor_id"]=="wild-0" for row in ctx["actors"])
+            if enemy:
+                self.enemy_packets.append(wire)
+            rows=[]
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                if enemy and len(self.enemy_packets)>1:
+                    # Deliberately choose the farther, still adjacent target.
+                    order=MovementOrder(ident,"ATTACK_MELEE","handaxe","exp-1","AGENT",None,None)
+                else:
+                    order=MovementOrder(ident,"HOLD",None,None,
+                        "EXPLICIT" if human else "AGENT",None,None,
+                        tactical_reason=None if enemy or human else "Guard deliberately")
+                rows.append(order_dict(order,movement_enabled=True))
+            response={"status":"PLAN","orders":rows,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+    transport=ChoiceTransport()
+    # Reviewed runtime has separate per-side budgets; directly exercise the
+    # actual serialized proposal/repair path on the generic fixture first.
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    engine=svc._fresh_encounter("privacy",fixture.fixture_id).engine
+    assert engine.nearest_target("wild-0",("exp-0","exp-1"))=="exp-0"
+    proposal=ask_plan(transport.agent(),engine,text="PRIVATE_PLAYER_INTENTION_SENTINEL",
+        required=("wild-0",),human=False,active_combat=True)
+    assert proposal.orders[0].target_id=="exp-1" and proposal.orders[0].movement is None
+    assert len(transport.enemy_packets)==2
+    for wire in transport.enemy_packets:
+        ctx=json.loads(wire["input"])
+        assert wire["store"] is False
+        assert "PRIVATE_CHARACTER_SHEET_SENTINEL" not in wire["input"]
+        assert "PRIVATE_PLAYER_INTENTION_SENTINEL" not in wire["input"]
+        assert ctx["accepted_history"]==ctx["draft"]==[]
+        assert ctx["request"]["original_player_text"]==""
+        assert [r["actor_id"] for r in ctx["actors"]]==["wild-0"]
+        assert ctx["target_names"]["exp-0"]=="Observed opponent"
+        assert ctx["target_names"]["exp-1"]=="Observed opponent"
+        assert ctx["actors"][0]["own_current_hp"]==6
+        assert ctx["actors"][0]["own_max_hp"]==6
+        assert "nearest_melee_target" not in ctx["actors"][0]["movement"]
+        assert "class_level_ref" not in wire["input"] and "armor_class_source" not in wire["input"]
+        assert "ability_scores" not in wire["input"] and "effective_abilities" not in wire["input"]
+        assert ":71" not in wire["input"] and ":93" not in wire["input"]
+    assert json.loads(transport.enemy_packets[1]["input"])["request"]["repair_reason"]["code"]=="UNJUSTIFIED_HOLD"
+    # Reuse the now-correct model response (no repair budget contention in
+    # this synthetic session), and execute one real attack through the host.
+    e,source,_,_=run_semantic_round(fixture,allowance,transport,faces,"Hold position.")
+    attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+    assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("wild-0","exp-1")]
+    assert source.cursor==3
+
+
+def test_movement_http_timeout_unknown_outcome_reconciles_without_duplicate_action():
+    from threading import Event
+    from aidm.combat.test.test_combat_session import log
+    fixture,allowance=general_battle(1,1,3,(4,2),(20,15))
+    class SlowOnce(SemanticTransport):
+        def __init__(self):
+            super().__init__()
+            self.started,self.release=Event(),Event()
+        def __call__(self,body,key,timeout):
+            if not self.started.is_set():
+                self.started.set()
+                self.release.wait(timeout=10)
+            return super().__call__(body,key,timeout)
+    transport=SlowOnce()
+    dice=FixedRollSource((6,3,1,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test",
+        "AIDM_REQUEST_TIMEOUT_SECONDS":"1.0"}),logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        decision=view["next_decision"]
+        body={"kind":"DECLARE","encounter_id":view["encounter_id"],
+            "decision_token":decision["decision_token"],
+            "expected_encounter_version":view["state_version"],
+            "client_action_id":"timed-plan","log_since_sequence":view["log_next_cursor"]}
+        if decision["actor_id"] is not None: body["actor_id"]=decision["actor_id"]
+        request={"session_id":"s1","correlation_id":"timed-plan",
+            "message":"Attack nearest.","combat":body}
+        try:
+            failed=client.post("/api/turn",json=request)
+            assert transport.started.is_set() and failed.status_code==504
+            assert failed.json()["error"]["code"]=="TIMEOUT"
+            assert dice.cursor==0
+        finally:
+            transport.release.set()
+        # This read acquires the encounter lock; it observes the committed
+        # result only after the worker is done. Never retry the timed command.
+        checked=log(client,view)
+        assert checked["combat"]["current_round"]==2,checked
+        assert dice.cursor==4 and len(transport.contexts)==2
+        e=svc._sessions["s1"].engine
+        before=e.snapshot(),e.journal(),e.spatial_provider.snapshot()
+        duplicate=client.post("/api/turn",json=request).json()
+        assert duplicate["status"]=="BLOCKED"
+        assert dice.cursor==4 and before==(e.snapshot(),e.journal(),e.spatial_provider.snapshot())

@@ -160,7 +160,13 @@ class CombatEngine:
     The owner accepted separate permanent event/Bookkeeper implementations.
     """
 
+    def _is_dead(self, actor_id):
+        return self._hp[actor_id]<=0 or bool(self._condition_state and any(
+            c.code=="DEAD" for c in self._condition_state.get_active(actor_id).active))
+
     def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
+        if self._is_dead(actor_id) or self._is_dead(target_id):
+            return False
         try:
             if self.definition.battleground.computed_scene is not None:
                 fact = self.spatial_provider.get_facts(actor_id, target_id)
@@ -252,6 +258,7 @@ class CombatEngine:
         graph=definition.battleground.spatial_snapshot
         reviewed_graph=graph is not None and graph.provenance==REVIEWED_PROVENANCE
         self._reviewed_movement=reviewed_movement
+        self._dead_occupancy_policy=None
         if reviewed_graph or reviewed_movement is not None:
             from aidm.reviewed_movement import ReviewedMovementSnapshot
             if (not reviewed_graph or not isinstance(reviewed_movement,ReviewedMovementSnapshot)
@@ -332,6 +339,8 @@ class CombatEngine:
             raise CombatError("Invalid or duplicate clock composition")
         self.clock_runtime = condition_runtime if condition_runtime is not None else clock_runtime
         self._condition_state = condition_state
+        self._dead_occupancy_policy = reviewed_movement.dead_occupancy_policy if reviewed_movement is not None else None
+        self._refresh_dead_occupancy()
         # The specialist Combat Agent supplies a typed proposal BEFORE submit;
         # this deterministic engine never calls an LLM or parses narratives.
         if type(modifier_required) is not bool:
@@ -543,7 +552,7 @@ class CombatEngine:
 
     def _missile_eligible(self, actor_id: str, target_id: str) -> bool:
         intent = self._declared.get(actor_id)
-        if self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
+        if self._is_dead(actor_id) or self._is_dead(target_id) or self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
             return False
         try:
             self._current_shot_facts(actor_id,target_id,intent.weapon_ref)
@@ -677,7 +686,7 @@ class CombatEngine:
         if actor.side_id==target.side_id:
             return self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(a.side_id==actor.side_id and self._hp[a.encounter_actor_id]>0
+        return any(a.side_id==actor.side_id and not self._is_dead(a.encounter_actor_id)
             and a.encounter_actor_id not in fled and not self._verified_unable_to_observe(a.encounter_actor_id)
             and self.spatial_provider.get_facts(a.encounter_actor_id,target_id).has_line_of_sight is True
             for a in self.definition.members)
@@ -693,7 +702,7 @@ class CombatEngine:
         result = []
         for target in self.definition.members:
             ident = target.encounter_actor_id
-            if (target.side_id == actor.side_id or self._hp[ident] <= 0
+            if (target.side_id == actor.side_id or self._is_dead(ident)
                     or (self._morale and ident in self._morale.escaped_actor_ids)
                     or ((actor.controller is Controller.HUMAN or
                          (self._movement_enabled and actor.side_id==self._party)) and not target.publicly_visible)):
@@ -743,7 +752,8 @@ class CombatEngine:
             ranked=[]
             for a in self.definition.members:
                 t=a.encounter_actor_id
-                if t in eligible:
+                if (t in eligible and a.side_id!=self._actors[actor_id].side_id and not self._is_dead(t)
+                        and not (self._morale and t in self._morale.escaped_actor_ids)):
                     fact=read(actor_id,t,expected_version=version)
                     if fact.has_line_of_sight is True or (not require_los and self.side_observes(actor_id,t)):
                         ranked.append((fact.distance_ft,t))
@@ -751,14 +761,21 @@ class CombatEngine:
         except SpatialError:
             return None
 
+    def _refresh_dead_occupancy(self):
+        # Exact approved persisted rule projection; legacy profile unchanged.
+        policy=self._dead_occupancy_policy
+        if policy is not None and not policy["block_movement"] and not policy["block_los"]:
+            dead=frozenset(k for k in self._actors if self._is_dead(k))
+            version=self.spatial_provider.snapshot().graph_snapshot_version
+            self.spatial_provider.refresh_nonblocking(dead,expected_version=version)
+
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
-        # Human named targets stay bound. Autonomous selections are tactical
-        # preferences, not player instructions. Preserve prior fallen-target
-        # fallback only where the existing inheritance contract permits it.
-        if self._actors[actor_id].controller is Controller.HUMAN and preferred in self._actors:
+        # Named targets from either controller remain bound. Only an explicit
+        # relative choice or authorised inherited fallen-target rule retargets.
+        if preferred in self._actors:
             declared=self._declared.get(actor_id)
-            if declared and declared.provenance=="INHERITED" and self._hp[preferred]==0:
+            if self._actors[actor_id].controller is Controller.HUMAN and declared and declared.provenance=="INHERITED" and self._is_dead(preferred):
                 return None
             return preferred
         return None
@@ -766,7 +783,7 @@ class CombatEngine:
     def _engaged(self, actor_id):
         actor=self._actors[actor_id]
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(t.side_id!=actor.side_id and self._hp[t.encounter_actor_id]>0
+        return any(t.side_id!=actor.side_id and not self._is_dead(t.encounter_actor_id)
                    and t.encounter_actor_id not in fled
                    and self._melee_eligible(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)
@@ -1035,10 +1052,9 @@ class CombatEngine:
                 target=move.approach_target
                 legal=self.legal_intent_targets(intent)
                 if self._strict_melee_target(actor_id,()) is None and legal:
-                    target=(target if actor_id in self._accepted_tactics and target in legal
-                            else self.nearest_target(actor_id,legal))
+                    target=self.nearest_target(actor_id,legal)
                 prospective=self.legal_intent_targets(intent,prospective=True)
-                if target not in prospective and self._strict_melee_target(actor_id,()) is None:
+                if self._strict_melee_target(actor_id,()) is None and not legal:
                     target=self.nearest_target(actor_id,prospective,require_los=False)
                 if target not in prospective:
                     node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
@@ -1224,6 +1240,7 @@ class CombatEngine:
         try:
             result = self.condition_runtime.after_committed_hit(event)
             if result is not None:
+                self._refresh_dead_occupancy()
                 self._append(Phase.MELEE, "CONDITION_TRANSITION_COMMITTED", None,
                              result.receipt.actor_id,
                              {"receipt": asdict(result.receipt),
@@ -1311,6 +1328,7 @@ class CombatEngine:
         before_version = self._version
         self._version += 1
         self._hp = after_hp
+        self._refresh_dead_occupancy()
         committed_attacks = []
         for effect in effects:
             actor_id = effect["actor_id"]
@@ -1360,6 +1378,7 @@ class CombatEngine:
                 return None
             if self._pending:
                 return self._pending
+            self._refresh_dead_occupancy()
             self._check_outcome()
             if self._outcome:
                 return None
@@ -1407,7 +1426,7 @@ class CombatEngine:
                         continue
                     actor = self._actors[actor_id]
                     eligible = tuple(target.encounter_actor_id for target in self.definition.members
-                                     if target.side_id != actor.side_id and self._hp[target.encounter_actor_id] > 0
+                                     if target.side_id != actor.side_id and not self._is_dead(target.encounter_actor_id)
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)
@@ -1452,6 +1471,16 @@ class CombatEngine:
                                  + (" (declared target unavailable)" if preferred is not None else " (no eligible contact)"))
                                 if actor.side_id==self._party or actor.publicly_visible else None)
                             continue
+                    if self._movement_enabled and self._managed_rounds and self._active_phase is Phase.MISSILE:
+                        preferred=self._strict_melee_target(actor_id,fled)
+                        if preferred is not None:
+                            eligible=tuple(t for t in eligible if t==preferred)
+                            if not eligible and (self._is_dead(preferred) or preferred in fled):
+                                self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
+                                    {"dice_consumed":False,"ammo_spent":False,"reason":"DECLARED_TARGET_UNAVAILABLE"},
+                                    f"{actor.display_name} has no legal missile target (declared target unavailable)"
+                                    if actor.side_id==self._party or actor.publicly_visible else None)
+                                continue
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._managed_rounds:
                             self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
@@ -1826,6 +1855,8 @@ class CombatEngine:
                         ("MELEE_TO_HIT", "MELEE_DAMAGE") if hit else ("MELEE_TO_HIT",)))
             if not self._simultaneous:
                 self._hp[target.encounter_actor_id] = hp_after
+                if hp_before>0 and hp_after==0:
+                    self._refresh_dead_occupancy()
             self._version += 1
             self._processed_ids.add(command.command_id)
             self._pending = None
@@ -1993,6 +2024,8 @@ class CombatEngine:
                           "target_id": command.target_id, "pending_round_resolution": True}, before=before)
         else:
             self._hp[command.target_id] = hp_after
+            if hp_before>0 and hp_after==0:
+                self._refresh_dead_occupancy()
             self._append(Phase.MISSILE, "MISSILE_RESOLVED", actor.side_id, command.actor_id, details, msg, before=before)
             if hp_after != hp_before:
                 self._observe_morale(f"combat{len(self._events)}")

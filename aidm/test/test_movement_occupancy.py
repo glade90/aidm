@@ -35,14 +35,22 @@ def movement_rows():
     return rows
 
 class MovementProfileReader:
-    def __init__(self):
+    def __init__(self,dead_rule=False):
         self.rows=[r for r in movement_rows() if (r["RuleId"],r["Revision"])!=("HR-007","v1.0")]
         self.header=dict(RulesetCode="MentzerBECMI",ProfileCode="AIDM_BASIC_APPROVED",
             ProfileRevision="v1.1",BaseEditionCode="MENTZER_BASIC_1983",
             SourcePrecedenceCode="BASIC_DMRB_OVER_PM",DamageMode="VARIABLE_DAMAGE",
             SelectedCount=13,ApprovalReference="SQL migration seed",ApprovalStatus="APPROVED")
+        if dead_rule:
+            migration=(ROOT/"DeadCombatantOccupancy_20261215_v1_0_0.sql").read_text(encoding="utf-8")
+            payload=re.search(r"DECLARE @New nvarchar\(4000\)=N'([^']+)'",migration).group(1)
+            old=next(r for r in self.rows if r["RuleId"]=="HR-009")
+            self.rows[self.rows.index(old)]=dict(old,Revision="v1.1",SelectedValueJson=payload,
+                ApprovalReference="Owner 15 Dec test readback",ApprovedOn=datetime(2026,12,15).date(),
+                RecordDate=datetime(2026,12,15).date())
+            self.header["ProfileRevision"]="v1.2"
     def __call__(self,sql,params):
-        assert params==("MentzerBECMI","AIDM_BASIC_APPROVED","v1.1")
+        assert params==("MentzerBECMI","AIDM_BASIC_APPROVED",self.header["ProfileRevision"])
         if sql==RULE_PROFILE_SQL: return [dict(self.header)]
         if sql==RULE_SELECTION_SQL: return [dict(r) for r in self.rows]
         raise AssertionError("unexpected SQL")
@@ -208,11 +216,11 @@ from aidm.movement import MoveIntent
 from aidm.test.test_catalogue import monster_row, FakeQuery
 from aidm.test.test_pequod_combat_rules import Reader as RulesReader, roster, VERSION, CLASS_VERSION
 
-def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=False):
+def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=False, dead_rule=False):
     """Full positive handoff using fixture DB rows, not actual PEQUOD data."""
     original=canonical_movement_scene().encounter
     rule_profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,
-        stationary_fixture=False,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:v1.1")
+        stationary_fixture=False,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:"+("v1.2" if dead_rule else "v1.1"))
     ref="Rules.Monster:MentzerBECMI:GOBLIN:2026-11-22"
     approval=receipt._APPROVAL
     party_ref="offline.party.review"
@@ -267,7 +275,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
         battleground=replace(bg,spatial_snapshot=replace(bg.spatial_snapshot,provenance=REVIEWED_PROVENANCE),
                             computed_scene=scene))
     existing=RulesReader()
-    profiles=MovementProfileReader()
+    profiles=MovementProfileReader(dead_rule=dead_rule)
     cat=FakeQuery(monsters=[monster_row(code="GOBLIN",record="2026-11-22",
           D1Feet=Decimal("5"),D2Feet=Decimal("5"),ZFeet=Decimal("4"))])
     by_name={a.display_name:a for a in chars}
@@ -324,6 +332,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
                  "equipment":[{"item_ref":i.item_ref,"label":i.label} for i in a.equipped_items],
                  "overrides":[],"guidance":"Ordinary character attacks; no extra modifiers."}
                  for a in chars},"missile":None}}
+        if dead_rule: config["movement_review"]["profile_revision"]="v1.2"
         if missile:
             config["movement_review"]["actors"]["alho"]["equipment"].append(
                 {"item_ref":"shortbow","label":"Shortbow"})
@@ -565,7 +574,8 @@ def test_bon_three_round_semantic_replay_with_reviewed_authority():
                     order=MovementOrder(ident,"ATTACK_MELEE",weapon,explicit[ident] if advance else None,
                         "EXPLICIT",None,None,approach=advance)
                 else:
-                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None)
+                    opt=next(o for o in actor["options"] if o["action"]=="ATTACK_MELEE")
+                    order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],None,"AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             result={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
@@ -613,3 +623,89 @@ def test_bon_three_round_semantic_replay_with_reviewed_authority():
                                and e.details["actual_feet"]>0 for e in events)
             view=result["combat"]
         assert engine.clock_runtime.player_clock()["completed_combat_rounds"]==3
+
+
+def test_dead_rule_exact_profile_selection_and_revision_guard():
+    reader=MovementProfileReader(dead_rule=True)
+    p=RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.2")
+    assert require_movement_profile(p)=="MentzerBECMI:AIDM_BASIC_APPROVED:v1.2"
+    assert p.require("HR-009","v1.1").selected_value["dead_combatants"]["retain_body_position"] is True
+    assert "dead_combatants" not in profile().require("HR-009","v1.0").selected_value
+    bad=next(r for r in reader.rows if r["RuleId"]=="HR-009")
+    bad["Revision"]="v1.0"
+    with pytest.raises(CatalogueError): RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.2")
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+@pytest.mark.parametrize("dead_rule",[False,True])
+def test_committed_casualty_retains_body_and_refreshes_occupancy(faces,dead_rule):
+    from aidm.combat.engine import CombatCommand
+    fixture=offline_reviewed_battle(dead_rule=dead_rule)
+    dice=FixedRollSource((*faces,20,8,*([1]*16)))
+    service=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),require_authoritative_rules=True)
+    e=service._fresh_encounter("death-check",fixture.fixture_id).engine
+    actor=e.definition.party.members[0]
+    foe=e.definition.opposing_forces[0].side.members[0]
+    attacker,target=actor.encounter_actor_id,foe.encounter_actor_id
+    # Only the declared attacker acts; remaining combatants hold. Tied
+    # damage must not remove occupancy until the simultaneous exchange commits.
+    intents=tuple(e.preflight_attack(a.encounter_actor_id,
+        "ATTACK_MELEE" if a.encounter_actor_id==attacker else "HOLD",
+        "flail" if a.encounter_actor_id==attacker else None,
+        provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT") for a in e.definition.members)
+    e.accept_managed_round(intents,{a.encounter_actor_id:target if a.encounter_actor_id==attacker else None
+        for a in e.definition.members},original_text="fixture advance",correlation_id="death-test",
+        moves=(MoveIntent(attacker,(20,0,0)),))
+    graph=e.spatial_provider
+    corpse=next(n for n in graph.snapshot().nodes if n.entity_id==target)
+    for i in range(len(e.definition.members)):
+        d=e.next_decision()
+        assert d is not None
+        kind=e.declared_action(d.actor_id)
+        e.submit(CombatCommand("death-"+str(i),e.session_id,d.actor_id,d.version,d.token,
+            kind,target if d.actor_id==attacker else None))
+        if d.actor_id==attacker and faces[0]==faces[1]:
+            assert not e._is_dead(target)
+            assert target not in graph._scene.nonblocking_actor_ids
+        if e._is_dead(target) and faces[0]!=faces[1]:
+            assert (target in graph._scene.nonblocking_actor_ids)==dead_rule
+            break
+    if faces[0]==faces[1]:
+        e.next_decision()
+    assert e._is_dead(target)
+    assert (target in graph._scene.nonblocking_actor_ids)==dead_rule
+    assert next(n for n in graph.snapshot().nodes if n.entity_id==target)==corpse
+    assert not e._melee_eligible(attacker,target)
+    assert target not in e.legal_intent_targets(e.preflight_attack(attacker,"ATTACK_MELEE","flail"),prospective=True)
+    # Nearest is calculated against living opponents even when an obsolete
+    # candidate list still contains the closer body.
+    assert e.nearest_target(attacker,(target,)) is None
+    living=tuple(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members
+                 if a.encounter_actor_id!=target and not e._is_dead(a.encounter_actor_id))
+    if dead_rule:
+        from math import dist
+        positions={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in graph.snapshot().nodes}
+        assert all(dist(positions[attacker],positions[target])<dist(positions[attacker],positions[t])
+                   for t in living)
+        visible=tuple(t for t in living if graph.get_facts(attacker,t).has_line_of_sight)
+        assert visible
+        assert e.nearest_target(attacker,(target,*living))==min(visible,
+            key=lambda t:dist(positions[attacker],positions[t]))
+
+
+
+def test_readback_v12_preserves_previous_profile_and_selects_only_new_occupancy():
+    previous,calls=receipt_reader()
+    new=MovementProfileReader(dead_rule=True)
+    def query(sql,params):
+        if sql in (RULE_PROFILE_SQL,RULE_SELECTION_SQL) and params[-1]=="v1.2":
+            return new(sql,params)
+        return previous(sql,params)
+    result=receipt.readback(query,profile_revision="v1.2")
+    assert result["profile"]["revision"]=="v1.2"
+    assert [x["count"] for x in result["historical_profiles"]]==[2,7,13]
+    assert len(result["profile"]["decisions"])==13
+    assert [d["revision"] for d in result["profile"]["decisions"] if d["rule_id"]=="HR-009"]==["v1.1"]
+    with pytest.raises(CatalogueError): receipt.readback(query,profile_revision="v1.3")

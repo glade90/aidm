@@ -9,11 +9,10 @@ from math import isfinite
 from aidm.catalogue import NotPlayable, MonsterSnapshot
 from aidm.computed_geometry import ActorFootprint, REVIEWED_PROVENANCE
 from aidm.movement import MovementAllowance, fixture_encumbrance_allowance
-from aidm.rule_profiles import RuleProfileSnapshot, MOVEMENT_PROFILE, MOVEMENT_PINS
+from aidm.rule_profiles import RuleProfileSnapshot, MOVEMENT_PROFILE, MOVEMENT_PROFILE_PINS
 from aidm.combat.state import Origin
 
 _PROFILE = MOVEMENT_PROFILE
-_PINS = MOVEMENT_PINS
 
 def _require(test,message):
     if not test:
@@ -26,12 +25,12 @@ def _feet(value):
     return type(value) in (int,float) and isfinite(value) and value>=0
 
 def require_movement_profile(profile):
-    _require(isinstance(profile,RuleProfileSnapshot)
-             and (profile.ruleset,profile.profile_code,profile.revision)==_PROFILE
-             and frozenset(d.key for d in profile.decisions)==_PINS
-             and len(profile.decisions)==len(_PINS),
+    identity=(profile.ruleset,profile.profile_code,profile.revision) if isinstance(profile,RuleProfileSnapshot) else None
+    pins=MOVEMENT_PROFILE_PINS.get(identity)
+    _require(pins is not None and frozenset(d.key for d in profile.decisions)==pins
+             and len(profile.decisions)==len(pins),
              "Exact approved movement profile and thirteen decisions required")
-    return ":".join(_PROFILE)
+    return ":".join(identity)
 
 @dataclass(frozen=True,slots=True)
 class ReviewedActorMovement:
@@ -115,6 +114,11 @@ class ReviewedMovementSnapshot:
     def profile_ref(self):
         return require_movement_profile(self.profile)
 
+    @property
+    def dead_occupancy_policy(self):
+        decision=self.profile.resolve("CREATURE_GEOMETRY","OCCUPANCY")
+        return decision.value.get("dead_combatants")
+
     def validate(self,definition,profile,rules_snapshot):
         from aidm.combat.pequod_rules import CombatRulesSnapshot
         ground=definition.battleground
@@ -130,6 +134,7 @@ class ReviewedMovementSnapshot:
                  and graph.graph_snapshot_version==1 and scene is not None
                  and scene.reviewed_scene_ref==self.scene_review_ref
                  and scene.profile_ref==self.profile_ref and scene.complete and scene.contact_melee
+                 and not scene.nonblocking_actor_ids
                  and {a.footprint for a in self.actors}==set(scene.actors),
                  "Reviewed movement scene/occupancy mismatch")
         members={a.encounter_actor_id:a for a in definition.members}

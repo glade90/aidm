@@ -122,6 +122,8 @@ class ComputedScene:
     contact_melee: bool = False
     open_space_no_cover: bool = False
     reviewed_scene_ref: str | None = None
+    # Trusted dynamic Combat state, never a model-supplied geometry input.
+    nonblocking_actor_ids: frozenset[str] = frozenset()
 
     def __post_init__(self):
         _require(all(isinstance(v, tuple) and len(v) == 3 and all(_finite(x) for x in v)
@@ -137,6 +139,9 @@ class ComputedScene:
                  "Explicit complete movement no-cover scene required")
         _require(self.reviewed_scene_ref is None or (_label(self.reviewed_scene_ref)
                  and self.complete and self.contact_melee), "Invalid reviewed movement scene receipt")
+        _require(type(self.nonblocking_actor_ids) is frozenset and
+                 self.nonblocking_actor_ids <= {a.actor_id for a in self.actors},
+                 "Invalid nonblocking occupancy membership")
         for records, cls, key in (
                 (self.actors, ActorFootprint, lambda r:r.actor_id),
                 (self.optics, ObjectOptics, lambda r:r.object_id),
@@ -281,7 +286,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
             unknown = not scene.complete
             observer = actors.get(a.entity_id)
             for n in nodes.values():
-                if n.entity_id in (a.entity_id,b.entity_id) or n.kind=="area_origin":
+                if n.entity_id in (a.entity_id,b.entity_id) or n.entity_id in scene.nonblocking_actor_ids or n.kind=="area_origin":
                     continue
                 if n.kind=="object":
                     obj,opt = objects.get(n.entity_id),optics.get(n.entity_id)
@@ -331,6 +336,8 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 from aidm.movement import footprint_gap
                 gap = footprint_gap(_point(a),actors[a.entity_id],_point(b),actors[b.entity_id])
                 adjacency = None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
+            if a.entity_id in scene.nonblocking_actor_ids or b.entity_id in scene.nonblocking_actor_ids:
+                adjacency=False
             cover = covers.get((a.entity_id,b.entity_id))
             classification,penalty = ("UNKNOWN",None) if cover is None else (
                 cover.classification,cover.penalty)
@@ -345,6 +352,25 @@ class ComputedSpatialProvider(MockSpatialProvider):
                     (scene.reviewed_scene_ref or "SYNTHETIC_EXPLICIT_OPEN_SPACE") if scene.open_space_no_cover and clear is True else None),
                 provenance=snapshot.provenance)
         return facts
+
+    def refresh_nonblocking(self, actor_ids, *, expected_version):
+        """Host-only occupancy refresh; preserve node positions and provenance.
+
+        The Combat rule resolver supplies the exact membership, not Geometry.
+        Publish rebuilt edges and invalidate previews under the same lock.
+        """
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee and type(actor_ids) is frozenset and actor_ids <= {
+                a.actor_id for a in self._scene.actors},"Invalid nonblocking actor set")
+            if actor_ids==self._scene.nonblocking_actor_ids:
+                return self._snapshot
+            scene=replace(self._scene,nonblocking_actor_ids=actor_ids,cover=(),reach=())
+            snapshot=replace(self._snapshot,graph_snapshot_version=expected_version+1)
+            # No resurrection capability is implemented. Do not revive a
+            # footprint implicitly under a living combatant or solid object.
+            _require(self._scene.nonblocking_actor_ids <= actor_ids,"Resurrection requires reviewed placement")
+            return self.replace_scene(snapshot,scene,expected_version=expected_version)
 
     def matches_profile(self,profile_ref):
         with self._lock:
@@ -421,7 +447,9 @@ class ComputedSpatialProvider(MockSpatialProvider):
             _require(self._scene.contact_melee, "Explicit movement fixture required")
             self._check_reviewed_grants(allowances)
             _require(actor_id!=target_id and actor_id in self._nodes and target_id in self._nodes
-                     and self._nodes[actor_id].kind==self._nodes[target_id].kind=="actor",
+                     and self._nodes[actor_id].kind==self._nodes[target_id].kind=="actor"
+                     and actor_id not in self._scene.nonblocking_actor_ids
+                     and target_id not in self._scene.nonblocking_actor_ids,
                      "Unknown approach actors")
             grant=next((g for g in allowances if g.actor_id==actor_id),None)
             _require(grant is not None, "Missing current movement authority")
