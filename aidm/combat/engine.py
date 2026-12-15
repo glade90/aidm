@@ -164,13 +164,6 @@ class CombatEngine:
         return self._hp[actor_id]<=0 or bool(self._condition_state and any(
             c.code=="DEAD" for c in self._condition_state.get_active(actor_id).active))
 
-    def _refresh_dead_occupancy(self):
-        policy=self._dead_occupancy_policy
-        if policy is not None and not policy["block_movement"] and not policy["block_los"]:
-            graph=self.spatial_provider
-            graph.retire_occupancy(frozenset(a for a in self._actors if self._is_dead(a)),
-                expected_version=graph.snapshot().graph_snapshot_version)
-
     def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
         if self._is_dead(actor_id) or self._is_dead(target_id):
             return False
@@ -276,8 +269,6 @@ class CombatEngine:
                 reviewed_movement.validate(definition,profile,self.provider)
             except ValueError as exc:
                 raise CombatError("Reviewed movement preflight failed") from exc
-            self._dead_occupancy_policy=reviewed_movement.dead_occupancy_policy
-            self._refresh_dead_occupancy()
             movement_allowances=lambda r:reviewed_movement.grants(r,self._version)
         self._movement_enabled = round_movement is not None or movement_allowances is not None
         if self._movement_enabled and (profile.stationary_fixture
@@ -695,7 +686,7 @@ class CombatEngine:
         if actor.side_id==target.side_id:
             return self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(a.side_id==actor.side_id and self._hp[a.encounter_actor_id]>0
+        return any(a.side_id==actor.side_id and not self._is_dead(a.encounter_actor_id)
             and a.encounter_actor_id not in fled and not self._verified_unable_to_observe(a.encounter_actor_id)
             and self.spatial_provider.get_facts(a.encounter_actor_id,target_id).has_line_of_sight is True
             for a in self.definition.members)
@@ -773,15 +764,14 @@ class CombatEngine:
         # Exact approved persisted rule projection; legacy profile unchanged.
         policy=self._dead_occupancy_policy
         if policy is not None and not policy["block_movement"] and not policy["block_los"]:
-            dead=frozenset(k for k,hp in self._hp.items() if hp==0)
+            dead=frozenset(k for k in self._actors if self._is_dead(k))
             version=self.spatial_provider.snapshot().graph_snapshot_version
             self.spatial_provider.refresh_nonblocking(dead,expected_version=version)
 
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
-        # Human named targets stay bound. Autonomous selections are tactical
-        # preferences, not player instructions. Preserve prior fallen-target
-        # fallback only where the existing inheritance contract permits it.
+        # Named targets from either controller remain bound. Only an explicit
+        # relative choice or authorised inherited fallen-target rule retargets.
         if preferred in self._actors:
             declared=self._declared.get(actor_id)
             if self._actors[actor_id].controller is Controller.HUMAN and declared and declared.provenance=="INHERITED" and self._is_dead(preferred):
@@ -792,7 +782,7 @@ class CombatEngine:
     def _engaged(self, actor_id):
         actor=self._actors[actor_id]
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(t.side_id!=actor.side_id and self._hp[t.encounter_actor_id]>0
+        return any(t.side_id!=actor.side_id and not self._is_dead(t.encounter_actor_id)
                    and t.encounter_actor_id not in fled
                    and self._melee_eligible(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)
