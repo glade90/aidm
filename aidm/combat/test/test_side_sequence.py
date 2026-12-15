@@ -39,7 +39,7 @@ def test_winner_kills_losing_mover_before_their_checkpoint(faces):
     fixture,allowance=general_battle(2,2,5,(5,5),(20,15))
     d=fixture.definition
     party=replace(d.party,side=replace(d.party.side,members=tuple(
-        replace(a,hp_current=1) if a.encounter_actor_id=="exp-0" else a
+        replace(a,hp_current=1) if a.encounter_actor_id=="exp-0" else replace(a,controller=Controller.HUMAN)
         for a in d.party.members)))
     foe=d.opposing_forces[0]
     foe=replace(foe,side=replace(foe.side,members=tuple(
@@ -146,3 +146,89 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
         assert result["combat"]["clock"]["completed_combat_rounds"]==2
         assert len([c for c in transport.contexts if c["request"]["operation"]=="HUMAN"
                     and c["round"]==2])==2
+
+
+def test_winner_delayed_melee_remains_after_loser_ordinary_melee():
+    """HR-003 exception: don't give a delayed winner an ordinary first strike."""
+    from aidm.combat.engine import CombatCommand
+    fixture,allowance=general_battle(2,2,5,(5,5),(20,15))
+    d=fixture.definition
+    party=replace(d.party,side=replace(d.party.side,members=tuple(
+        replace(a,hp_current=1) if a.encounter_actor_id=="exp-0" else a
+        for a in d.party.members)))
+    fixture=replace(fixture,definition=replace(d,party=party))
+    svc,_,dice=service(fixture,allowance,OfferedOptionsTransport(),(6,3,20,1))
+    e=svc._fresh_encounter("delayed-side",fixture.fixture_id).engine
+    actions={"exp-0":"ATTACK_MELEE","wild-0":"ATTACK_MELEE"}
+    intentions=tuple(e.preflight_attack(a.encounter_actor_id,
+        actions.get(a.encounter_actor_id,"HOLD"),
+        a.selected_weapon_ref if a.encounter_actor_id in actions else None,
+        delay_source="test.approved.inherent-delay" if a.encounter_actor_id=="exp-0" else None,
+        provenance="EXPLICIT" if a.controller is Controller.HUMAN else "AGENT")
+        for a in e.definition.members)
+    e.accept_managed_round(intentions,{"exp-0":"wild-0","wild-0":"exp-0",
+        "exp-1":None,"wild-1":None},original_text="Controlled delayed attack",
+        correlation_id="delay-test")
+    for i in range(4):
+        decision=e.next_decision()
+        if decision is None:
+            break
+        kind=e.declared_action(decision.actor_id)
+        e.submit(CombatCommand("delayed-"+str(i),e.session_id,decision.actor_id,
+            decision.version,decision.token,kind,"exp-0" if decision.actor_id=="wild-0" else None))
+    assert e.next_decision() is None
+    assert not e._blocked_reason
+    j=e.journal()
+    assert [x.actor_id for x in j if x.kind=="MELEE_RESOLVED"]==["wild-0"]
+    assert any(x.kind=="INCAPACITATED_SKIP" and x.actor_id=="exp-0" for x in j)
+    assert e._is_dead("exp-0") and dice.cursor==4
+    assert e.round_index==2
+
+
+def test_reviewed_corpse_is_nonblocking_for_losing_side_movement():
+    """Persisted HR-009 v1.1: death changes real graph before losing movement."""
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle
+    from aidm.combat.engine import CombatCommand
+    from aidm.combat.test.test_party_plan import Transport
+    fixture=offline_reviewed_battle(dead_rule=True)
+    dice=FixedRollSource((6,3,20,8))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),require_authoritative_rules=True)
+    e=svc._fresh_encounter("corpse-side",fixture.fixture_id).engine
+    attacker=e.definition.party.members[0].encounter_actor_id
+    target,following=(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members[:2])
+    graph=e.spatial_provider
+    points={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in graph.snapshot().nodes}
+    # The loser has declared a real move before initiative; the second mover
+    # declares the very same location as the first actor's future corpse.
+    intended=(points[target][0]-5,points[target][1],points[target][2])
+    moves=(MoveIntent(attacker,(20,0,0)),MoveIntent(target,intended),
+           MoveIntent(following,points[target]))
+    intentions=tuple(e.preflight_attack(a.encounter_actor_id,
+        "ATTACK_MELEE" if a.encounter_actor_id==attacker else "HOLD",
+        "flail" if a.encounter_actor_id==attacker else None,
+        provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT")
+        for a in e.definition.members)
+    e.accept_managed_round(intentions,{a.encounter_actor_id:target if a.encounter_actor_id==attacker else None
+        for a in e.definition.members},original_text="Advance and attack",
+        correlation_id="corpse-side",moves=moves)
+    for i in range(len(e.definition.members)+1):
+        decision=e.next_decision()
+        if decision is None:
+            break
+        kind=e.declared_action(decision.actor_id)
+        e.submit(CombatCommand("corpse-side-"+str(i),e.session_id,decision.actor_id,
+            decision.version,decision.token,kind,target if decision.actor_id==attacker else None))
+    assert not e._blocked_reason
+    assert e.round_index==2 and dice.cursor==4
+    assert e._is_dead(target) and target in graph._scene.nonblocking_actor_ids
+    j=e.journal()
+    hit=next(x for x in j if x.kind=="MELEE_RESOLVED" and x.actor_id==attacker)
+    moved=next(x for x in j if x.kind=="MOVEMENT_RESOLVED" and x.actor_id==following)
+    assert hit.seq<moved.seq
+    assert moved.details["destination"]==pytest.approx(points[target])
+    assert any(x.kind=="MOVEMENT_INCAPACITATED_SKIP" and x.actor_id==target for x in j)
+    assert not any(x.kind=="MOVEMENT_RESOLVED" and x.actor_id==target for x in j)
+    final={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in graph.snapshot().nodes}
+    assert final[target]==points[target] and final[following]==pytest.approx(points[target])
