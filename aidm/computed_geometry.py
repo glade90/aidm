@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from itertools import permutations
 from math import cos, dist, hypot, radians, sin
 from aidm.geometry import (
-    MockSpatialProvider, SpatialSnapshot, SpatialRelation, SpatialErrorCode,
+    MockSpatialProvider, SpatialSnapshot, SpatialRelation, SpatialError, SpatialErrorCode,
     SpatialNode, _finite, _label, _require, _same_frame,
 )
 
@@ -242,6 +242,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
         super().__init__(snapshot)
         self._scene = scene
         self._facts = self._build(snapshot,scene)
+        self._approach_cache = {}
 
     @staticmethod
     def _build(snapshot,scene):
@@ -397,6 +398,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
             candidate = self._build(snapshot,scene)
             self._snapshot,self._nodes,self._edges,self._scene,self._facts = (
                 snapshot,{n.entity_id:n for n in snapshot.nodes},{},scene,candidate)
+            self._approach_cache.clear()
             return snapshot
 
     def _check_reviewed_grants(self, allowances):
@@ -429,7 +431,15 @@ class ComputedSpatialProvider(MockSpatialProvider):
             ratio=min(1.0,grant.feet/distance)
             # Round toward origin if floating-point multiplication would
             # exceed the allowance by a machine rounding unit.
-            from math import nextafter
+            from math import nextafter, pi
+            from aidm.movement import _support
+            shape=next(a for a in self._scene.actors if a.actor_id==actor_id)
+            for axis in (0,1):
+                delta=q[axis]-p[axis]
+                if delta==0: continue
+                extent=_support(shape,axis*pi/2)
+                limit=(self._scene.upper[axis]-extent if delta>0 else self._scene.lower[axis]+extent)
+                ratio=min(ratio,max(0.0,(limit-p[axis])/delta))
             dest=(p[0]+(q[0]-p[0])*ratio,p[1]+(q[1]-p[1])*ratio,p[2])
             for _ in range(8):
                 if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
@@ -438,6 +448,88 @@ class ComputedSpatialProvider(MockSpatialProvider):
             _,receipts=resolve_moves(self._snapshot,self._scene,
                 (MoveIntent(actor_id,dest),),allowances,round_index)
             return receipts[0]
+
+    def best_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
+        with self._lock:
+            self._check_version(expected_version)
+            self._check_reviewed_grants(allowances)
+            key=(actor_id,target_id,allowances,expected_version,round_index)
+            if key not in self._approach_cache:
+                self._approach_cache[key]=self._search_approach(actor_id,target_id,allowances,
+                    expected_version=expected_version,round_index=round_index)
+            return self._approach_cache[key]
+
+    def _search_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
+        """Bounded open-space search for a useful straight segment.
+
+        This is not general pathfinding. Test the direct path first, then
+        sampled bearings around obstacles using the same continuous swept
+        footprint solver. Rank by remaining target gap, then travel cost;
+        never offer movement away from an already adjacent target.
+        """
+        from aidm.movement import MoveIntent, resolve_moves, footprint_gap, _support
+        from math import atan2, cos, sin, pi, hypot, nextafter
+        with self._lock:
+            self._check_version(expected_version)
+            direct=self.preview_approach(actor_id,target_id,allowances,
+                expected_version=expected_version,round_index=round_index)
+            p,q=_point(self._nodes[actor_id]),_point(self._nodes[target_id])
+            shapes={a.actor_id:a for a in self._scene.actors}
+            sa,sb=shapes[actor_id],shapes[target_id]
+            initial=footprint_gap(p,sa,q,sb)
+            def gap(receipt):
+                return footprint_gap(receipt.destination,sa,q,sb)
+            if initial<=CONTACT_FT or gap(direct)<=CONTACT_FT:
+                return direct
+            grant=next(g for g in allowances if g.actor_id==actor_id)
+            if grant.feet<=0:
+                return direct
+            # If the unobstructed direct path uses its entire allowance,
+            # no other segment can reduce centre separation more for circles.
+            if (sa.d1_ft==sa.d2_ft and sb.d1_ft==sb.d2_ft
+                    and not direct.stopped_at_contact and
+                    direct.actual_feet>=grant.feet-CONTACT_FT):
+                return direct
+            bearing=atan2(q[1]-p[1],q[0]-p[0])
+            best=direct
+            best_score=(max(0.0,gap(direct)),direct.actual_feet)
+            # Geometry-derived bearings, not encounter coordinates. Limit
+            # work independent of roster size; each segment is validated.
+            for step in (1,-1,2,-2,3,-3,4,-4,5,-5,6,-6,7,-7,8,-8):
+                angle=bearing+step*pi/16
+                dx,dy=cos(angle),sin(angle)
+                length=grant.feet
+                for axis,direction in enumerate((dx,dy)):
+                    if direction==0: continue
+                    extent=_support(sa,axis*pi/2)
+                    limit=(self._scene.upper[axis]-extent if direction>0
+                           else self._scene.lower[axis]+extent)
+                    length=min(length,(limit-p[axis])/direction)
+                if length<=CONTACT_FT: continue
+                # Choose a point on the ray nearest the target, capped at
+                # allowance and full-footprint bounds.
+                length=min(length,max(0.0,(q[0]-p[0])*dx+(q[1]-p[1])*dy))
+                if length<=CONTACT_FT: continue
+                length=nextafter(length,0.0)
+                dest=(p[0]+dx*length,p[1]+dy*length,p[2])
+                for _ in range(8):
+                    if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet: break
+                    dest=(nextafter(dest[0],p[0]),nextafter(dest[1],p[1]),p[2])
+                try:
+                    _,receipts=resolve_moves(self._snapshot,self._scene,
+                        (MoveIntent(actor_id,dest),),allowances,round_index)
+                except SpatialError:
+                    continue
+                candidate=receipts[0]
+                residual=gap(candidate)
+                if residual is None or residual>initial-CONTACT_FT: continue
+                score=(max(0.0,residual),candidate.actual_feet)
+                if score[0]<best_score[0]-CONTACT_FT or (
+                        abs(score[0]-best_score[0])<=CONTACT_FT and score[1]<best_score[1]):
+                    best,best_score=candidate,score
+                if best_score[0]<=CONTACT_FT:
+                    break
+            return best
 
     def preview_move(self, intent, allowances, *, expected_version, round_index):
         """Read-only validation; no geometry/state writes."""

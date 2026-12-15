@@ -49,11 +49,14 @@ class MoveIntent:
     actor_id: str
     destination: tuple[float,float,float]
     maneuver: str = "NORMAL"
+    approach_target: str | None = None
 
     def __post_init__(self):
         _require(_label(self.actor_id) and isinstance(self.destination,tuple)
                  and len(self.destination)==3 and all(_finite(x) for x in self.destination)
-                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"),
+                 and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION")
+                 and (self.approach_target is None or (_label(self.approach_target)
+                      and self.approach_target!=self.actor_id and self.maneuver=="NORMAL")),
                  "Invalid movement intent")
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +106,12 @@ def footprint_gap(a,sa,b,sb):
 def _circle_contact(p,q,v,w,r,remaining):
     dx,dy=p[0]-q[0],p[1]-q[1]
     vx,vy=v[0]-w[0],v[1]-w[1]
-    c=dx*dx+dy*dy-r*r
+    separation=hypot(dx,dy)
+    gap=separation-r
+    c=gap*(separation+r)
     dot=dx*vx+dy*vy
     speed=vx*vx+vy*vy
-    if c<=CONTACT_FT*max(1,r):
+    if gap<=CONTACT_FT:
         return 0.0 if dot<0 else None
     if speed==0 or dot>=0: return None
     disc=dot*dot-speed*c
@@ -201,6 +206,7 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     while remaining>0:
         contacts=[]
         for a,b in pairs:
+            if velocities[a]==velocities[b]==(0.0,0.0): continue
             t=_contact(positions[a],positions[b],velocities[a],velocities[b],
                        shapes[a],shapes[b],remaining)
             if t is not None: contacts.append((t,a,b))

@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sys
 from time import perf_counter
+from threading import RLock
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
@@ -228,6 +229,7 @@ class WorkflowTelemetry:
         self._tools = 0
         self._failed = 0
         self._reported_tools = []
+        self._lock = RLock()
 
     @contextmanager
     def scope(self):
@@ -318,18 +320,19 @@ class WorkflowTelemetry:
             raise RuntimeError("Telemetry workflow must be scoped")
 
     def _trace(self, event, fields, payload=None, *, full_provider_payload=False):
-        try:
-            self._write_trace(event, fields, payload, full_provider_payload=full_provider_payload)
-        except Exception:
-            if not self.best_effort:
-                raise
-            self._diagnostic_failure()
-            if self._file is not None:
-                try:
-                    self._file.close()
-                except Exception:
-                    pass
-                self._file = None
+        with self._lock:
+            try:
+                self._write_trace(event, fields, payload, full_provider_payload=full_provider_payload)
+            except Exception:
+                if not self.best_effort:
+                    raise
+                self._diagnostic_failure()
+                if self._file is not None:
+                    try:
+                        self._file.close()
+                    except Exception:
+                        pass
+                    self._file = None
 
     def _write_trace(self, event, fields, payload=None, *, full_provider_payload=False):
         if self._file is None:
@@ -347,7 +350,8 @@ class WorkflowTelemetry:
                    validate: Callable[[Mapping[str, Any]], bool] | None = None,
                    receipt: Callable[[], Mapping[str, Any]] | None = None) -> ModelResult:
         self._require_active()
-        self._models += 1
+        with self._lock:
+            self._models += 1
         fields = {**task.fields(), "instruction_chars": len(request.instructions),
                   "instruction_sha256": hashlib.sha256(request.instructions.encode("utf-8")).hexdigest(),
                   "prompt_chars": len(request.instructions) + len(json.dumps(dict(request.payload), ensure_ascii=False, separators=(",", ":"), allow_nan=False)),
@@ -373,11 +377,13 @@ class WorkflowTelemetry:
         except Exception as exc:
             error_type = type(exc).__name__
             outcome = "REJECTED" if isinstance(exc, ValidationRejected) else "ERROR"
-            self._failed += 1
+            with self._lock:
+                self._failed += 1
             raise
         finally:
-            self._usage.append(usage)
-            self._reported_tools.append(count)
+            with self._lock:
+                self._usage.append(usage)
+                self._reported_tools.append(count)
             final = {**fields, **usage.fields(), "tool_call_count": _reported(count),
                      "outcome": outcome, "validation": validation,
                      "exception_type": error_type, "elapsed_ms": round((self.clock()-start)*1000, 3)}
@@ -396,7 +402,8 @@ class WorkflowTelemetry:
             raise ValueError("Invalid tool request")
         fields = {"tool": _identifier(tool), "request_id": _identifier(request_id),
                   "correlation_id": self.correlation_id}
-        self._tools += 1
+        with self._lock:
+            self._tools += 1
         self._trace("tool.request", fields, request)
         start = self.clock()
         outcome, error_type = "ERROR", None
@@ -407,7 +414,8 @@ class WorkflowTelemetry:
             return result
         except Exception as exc:
             error_type = type(exc).__name__
-            self._failed += 1
+            with self._lock:
+                self._failed += 1
             raise
         finally:
             final = {**fields, "outcome": outcome, "exception_type": error_type,

@@ -535,3 +535,81 @@ def test_bon_committed_coordinates_in_main_summary_and_public_journal():
     public,_=CombatSessionService._public_events(e,0)
     assert any(x["text"]=="Alho moves 20 ft: (0, 0, 0) -> (20, 0, 0)" for x in public)
     assert not any(x["kind"] in ("MOVEMENT_AUTHORITY_PINNED","MOVEMENT_COMMITTED") for x in public)
+
+
+def test_bon_three_round_semantic_replay_with_reviewed_authority():
+    """Reproduce the actual command sequence, without pretending to replay the live LLM.
+
+    Only the fixture and explicit human semantics are specific to BON's case.
+    All NPC engagement, target selection, geometry and attack mechanics are real.
+    """
+    import json
+    from aidm.combat.party_plan import MovementOrder, order_dict, PartyPlanAgent
+    from aidm.combat.round_agent import CombatRoundAgent
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    fixture=offline_reviewed_battle(protected=True,uat=True)
+    foes=fixture.definition.opposing_forces[0].side.members
+    explicit={"alho":foes[0].encounter_actor_id,"sho-rembo":foes[2].encounter_actor_id}
+    commands=(BON_ADVANCE,"each person in the party attacks its nearest goblin with melee",
+              "Alho attacks the nearest goblin.  Sho attacks the nearest goblin to her")
+    class ReplayTransport:
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            human=ctx["request"]["operation"]=="HUMAN"
+            advance=human and ctx["request"]["original_player_text"]==commands[0]
+            orders=[]
+            for actor in ctx["actors"]:
+                ident=actor["actor_id"]
+                if human:
+                    weapon=next(o["weapon_ref"] for o in actor["options"] if o["action"]=="ATTACK_MELEE")
+                    order=MovementOrder(ident,"ATTACK_MELEE",weapon,explicit[ident] if advance else None,
+                        "EXPLICIT",None,None,approach=advance)
+                else:
+                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None)
+                orders.append(order_dict(order,movement_enabled=True))
+            result={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(result)}]}]}
+    class VerifiedOrdinaryModifierDouble:
+        def interpret(self,ctx):
+            return ModifierDecision(ctx,"NO_MODIFIER","Controlled ordinary attack oracle",(),contract="melee-v4")
+    agent=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(
+        OpenAIResponsesPolicy(api_key="test-only",model="configured-test-model",transport=ReplayTransport())))
+    # A constant low roll makes all attacks miss and isolates movement/targeting
+    # from damage, mortality and morale. Initiative outcomes use the reported
+    # BON faces, injected before each round, not a fixed count of attack dice.
+    from aidm.combat.dice import SystemRandomSource, SourceFace
+    class RoundDice(SystemRandomSource):
+        def __init__(self): self.values=[]
+        def roll_sequence(self,sides):
+            return tuple(SourceFace(self.values.pop(0) if self.values else 1) for _ in sides)
+    dice=RoundDice()
+    svc=CombatSessionService(whole_party=True,party_plan_agent=agent,intent_policy=NarrationPolicy(),
+        roll_source_factory=lambda:dice,battle_fixtures=(fixture,),require_authoritative_rules=True,
+        fixture_modifier_policy=VerifiedOrdinaryModifierDouble())
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        engine=svc._sessions["s1"].engine
+        for index,(faces,command) in enumerate(zip(((5,4),(4,4),(1,2)),commands),1):
+            dice.values=list(faces)
+            before=len(engine.journal())
+            result=declare(client,view,command,ident=f"bon-replay-{index}")
+            assert result["combat"]["current_round"]==index+1,result
+            assert not engine._blocked_reason
+            events=engine.journal()[before:]
+            attacks=[e for e in events if e.kind=="MELEE_RESOLVED"]
+            skips=[e for e in events if e.kind=="NO_LEGAL_MELEE_TARGET"]
+            assert attacks and any(e.actor_id not in explicit for e in attacks)
+            assert not any(e.kind=="ACTION_HELD" for e in events)
+            assert len(attacks)+len(skips)==len(fixture.definition.members)
+            assert len({e.actor_id for e in attacks+skips})==len(fixture.definition.members)
+            if index==1:
+                assert all(any(e.actor_id==ident and e.details["target_id"]==target for e in attacks)
+                           for ident,target in explicit.items())
+            else:
+                assert not any(e.kind=="MOVEMENT_RESOLVED" and e.actor_id in explicit
+                               and e.details["actual_feet"]>0 for e in events)
+            view=result["combat"]
+        assert engine.clock_runtime.player_clock()["completed_combat_rounds"]==3

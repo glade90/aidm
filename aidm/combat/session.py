@@ -13,6 +13,10 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 """
 
 from __future__ import annotations
+from time import perf_counter
+import logging
+
+_TIMING_LOG=logging.getLogger(__name__)
 from aidm.provider_audit import audit_turn, audit_round
 
 from collections.abc import Callable, Mapping
@@ -328,8 +332,12 @@ class CombatSessionService:
         return self.handle(request)
 
     def handle(self, request: InternalRequest) -> InternalResult:
-        with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
-            return self._handle(request)
+        started=perf_counter()
+        try:
+            with audit_turn(request.correlation_id, request.parent_request_id or request.request_id):
+                return self._handle(request)
+        finally:
+            _TIMING_LOG.info("combat_turn_wall_ms=%.3f",(perf_counter()-started)*1000)
 
     def _handle(self, request: InternalRequest) -> InternalResult:
         if request.capability != "combat" or request.operation != "combat_turn" or request.is_mutation:
@@ -646,7 +654,7 @@ class CombatSessionService:
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
-        intents, targets, moves = [], {}, []
+        intents, targets, moves, tactics = [], {}, [], {}
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -663,16 +671,19 @@ class CombatSessionService:
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
                     history=tuple(active.round_history), human=human, bundles=active.round_bundles)
                 preference = order.target_id
+                if not human and getattr(order,"tactical_reason",None):
+                    tactics[ident]=order.tactical_reason
                 move=getattr(order,"movement",None)
                 if move is not None:
                     moves.append(move)
                 if intent.action != "HOLD":
-                    legal = engine.legal_intent_targets(intent,prospective=move is not None)
+                    legal = engine.legal_intent_targets(intent,prospective=move is not None or (
+                        engine._movement_enabled and intent.action=="ATTACK_MELEE" and preference is None))
                     if preference not in legal and (not legal or (move is None and self._nearest_target(engine, ident, legal) is None)):
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves))
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics)
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
@@ -704,6 +715,14 @@ class CombatSessionService:
             return None
 
     def _advance_managed(self, active):
+        started=perf_counter()
+        try:
+            return self._execute_managed_round(active)
+        finally:
+            if active.engine._movement_enabled:
+                _TIMING_LOG.warning("movement_timing execution_ms=%.3f",(perf_counter()-started)*1000)
+
+    def _execute_managed_round(self, active):
         engine = active.engine
         # Surprise with no entitled human, or all humans incapacitated,
         # remains an authorised independent exchange. Never prompt a fake PC.
@@ -734,7 +753,13 @@ class CombatSessionService:
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
-                target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
+                if engine._movement_enabled and kind=="ATTACK_MELEE":
+                    strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
+                    target=(strict if strict in eligible else
+                            preference if strict is None and decision.actor_id in engine._accepted_tactics and preference in eligible else
+                            engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
+                else:
+                    target = preference if preference in eligible else self._nearest_target(engine, decision.actor_id, eligible)
                 if target is None:
                     engine.pause_managed_round("NO_VERIFIED_CURRENT_TARGET", decision.actor_id)
                     return
@@ -1294,7 +1319,7 @@ class CombatSessionService:
                 event for event in public_log
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
-                    "ACTION_HELD", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
+                    "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
                     "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
@@ -1336,7 +1361,7 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",
@@ -1350,7 +1375,12 @@ class CombatSessionService:
             if narratable:
                 try:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
-                    flavour = self._policy.narrate(verified_events=narratable)
+                    narration_started=perf_counter()
+                    try:
+                        flavour = self._policy.narrate(verified_events=narratable)
+                    finally:
+                        if engine._movement_enabled:
+                            _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)
                 except Exception:
                     flavour = None
                 if isinstance(flavour, str) and flavour.strip():
