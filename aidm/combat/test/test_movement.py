@@ -506,7 +506,9 @@ def test_nonblocking_occupancy_preserves_corpse_position_and_living_obstacles(di
     assert g.get_facts("mover","opponent").has_line_of_sight is True
     assert g.get_facts("mover","body").melee_eligible is False
     r=g.best_approach("mover","opponent",(grant("mover"),),expected_version=2,round_index=1)
-    assert r.actual_feet>=old.actual_feet
+    # A clear direct approach may travel less than an obstructed detour.
+    assert r.destination==pytest.approx((25-(a+d)/2,0,0))
+    assert r.stopped_at_contact and r.destination!=old.destination
     through,=move(g,MoveIntent("mover",(10,0,0)),version=2)
     assert through.actual_feet==pytest.approx(10) and at(g,"body")==pos
     assert not g.get_facts("mover","body").melee_eligible
