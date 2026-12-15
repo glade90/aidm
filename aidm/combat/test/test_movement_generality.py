@@ -636,3 +636,67 @@ def test_autonomous_reposition_previews_are_legal_but_not_forced():
         tactical_reason="Guard the vulnerable position rather than advance.")
     assert validate_order(e,hold,allowed=("wild-0",),human=False).action=="HOLD"
     assert (e.journal(),e.spatial_provider.snapshot())==before
+
+
+def test_multiple_autonomous_actors_reassess_and_execute_different_tactics_each_round():
+    """Partial advances and a chosen flank reposition are not stationary HOLD."""
+    fixture,allowance=general_battle(1,2,40,(4,2),(15,5))
+    class SideTactician(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            self.contexts.append(ctx)
+            orders=[]
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                if ctx["request"]["operation"]=="HUMAN":
+                    order=MovementOrder(ident,"HOLD",None,None,"EXPLICIT",None,None)
+                elif ctx["round"]==2 and ident=="wild-0":
+                    previous=row["own_previous_round"]
+                    assert previous["declared_action"]=="ATTACK_MELEE"
+                    assert previous["declared_target"]=="exp-0"
+                    assert previous["actual_movement_ft"]>0
+                    y=row["movement"]["position_ft"][1]
+                    lateral=next(o for o in row["movement"]["reposition_options"]
+                                 if o["destination"][1]<y-1)
+                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                        MoveIntent(ident,tuple(lateral["destination"])),
+                        tactical_reason="Move laterally to change the approach bearing.")
+                else:
+                    if ctx["round"]==3 and ident=="wild-0":
+                        previous=row["own_previous_round"]
+                        assert previous["declared_action"]=="HOLD"
+                        assert previous["declared_movement"]
+                        assert previous["actual_movement_ft"]>0
+                        assert previous["attack_outcome"]=="ACTION_HELD"
+                    opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
+                    order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],
+                        opt["targets"][0],"AGENT",None,None,approach=True)
+                orders.append(order_dict(order,movement_enabled=True))
+            response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+    transport=SideTactician()
+    dice=FixedRollSource((6,3,3,6,4,4))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        e=svc._sessions["s1"].engine
+        for round_index in (1,2,3):
+            reply=declare(client,view,"Explorer 0 holds position.",ident=f"mixed-{round_index}")
+            assert reply["combat"]["current_round"]==round_index+1,reply
+            view=reply["combat"]
+        events=e.journal()
+        moves=[x for x in events if x.kind=="MOVEMENT_RESOLVED"]
+        assert {(x.round_index,x.actor_id) for x in moves}=={
+            (r,a) for r in (1,2,3) for a in ("wild-0","wild-1")}
+        assert all(0<x.details["actual_feet"]<=5+1e-9 for x in moves)
+        lateral=next(x for x in moves if x.round_index==2 and x.actor_id=="wild-0")
+        assert lateral.details["destination"][1]<lateral.details["origin"][1]-1
+        assert not any(x.kind=="MELEE_RESOLVED" for x in events)
+        assert dice.cursor==6
+        assert not e._blocked_reason
+        assert view["clock"]["completed_combat_rounds"]==3
