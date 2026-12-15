@@ -232,3 +232,56 @@ def test_reviewed_corpse_is_nonblocking_for_losing_side_movement():
     assert not any(x.kind=="MOVEMENT_RESOLVED" and x.actor_id==target for x in j)
     final={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in graph.snapshot().nodes}
     assert final[target]==points[target] and final[following]==pytest.approx(points[target])
+
+
+def test_bon_exact_player_correction_on_reviewed_roster():
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle,OrdinaryModifierPolicy,BON_ADVANCE
+    fixture=offline_reviewed_battle(protected=True,uat=True,dead_rule=True)
+    foes=fixture.definition.opposing_forces[0].side.members
+    named={"alho":foes[0].encounter_actor_id,"sho-rembo":foes[2].encounter_actor_id}
+    class ReviewedClarifyingTransport(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            self.contexts.append(ctx)
+            if ctx["request"]["operation"]=="INDEPENDENT":
+                return response([MovementOrder(r["actor_id"],"HOLD",None,None,"AGENT",None,None,
+                    tactical_reason="Controlled stationary opponent.") for r in ctx["actors"]])
+            if ctx["round"]==1:
+                return response([MovementOrder(r["actor_id"],"ATTACK_MELEE",
+                    next(o["weapon_ref"] for o in r["options"] if o["action"]=="ATTACK_MELEE"),
+                    named[r["actor_id"]],"EXPLICIT",None,None,approach=True) for r in ctx["actors"]])
+            assert "latest original_player_text" in ctx["movement_contract"]
+            return response([MovementOrder("alho","ATTACK_MELEE","flail",named["alho"],
+                "INHERITED",1,None,approach=True)],status="CLARIFY",actor="sho-rembo",
+                message="Sho-Rembo’s previous approach movement must be withdrawal or retreat.")
+    transport=ReviewedClarifyingTransport()
+    dice=FixedRollSource((6,3,1,1,6,3,1,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),require_authoritative_rules=True,
+        fixture_modifier_policy=OrdinaryModifierPolicy())
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        first=declare(client,view,BON_ADVANCE,ident="reviewed-first")
+        assert first["combat"]["current_round"]==2,first
+        before=dice.cursor
+        a=declare(client,first["combat"],"Ok alho and sho repeat the previous instructions",ident="reviewed-repeat")
+        assert a["combat"]["next_decision"]["actor_id"]=="sho-rembo"
+        b=declare(client,a["combat"],"Sho should move to goblin2 and attack with axe",ident="reviewed-move")
+        assert b["combat"]["next_decision"]["actor_id"]=="sho-rembo"
+        assert dice.cursor==before
+        final=declare(client,b["combat"],"No. Sho Attacks nearest goblin",ident="reviewed-correction")
+        assert final["combat"]["current_round"]==3,final
+        e=svc._sessions["s1"].engine
+        assert not e._blocked_reason
+        accepted=[x for x in e.journal() if x.kind=="ROUND_INTENTIONS_ACCEPTED"][-1]
+        rows={r["actor_id"]:r for r in accepted.details["intents"]}
+        assert rows["alho"]["provenance"]=="INHERITED"
+        assert rows["sho-rembo"]["target_preference"] is None
+        assert rows["sho-rembo"]["provenance"]=="EXPLICIT"
+        assert not any(r["actor_id"]=="sho-rembo" for r in accepted.details["movement_intentions"])
+        assert final["combat"]["clock"]["completed_combat_rounds"]==2
+        assert any(x.kind=="MELEE_RESOLVED" and x.actor_id=="sho-rembo" and x.round_index==2 for x in e.journal())
+        assert dice.cursor==before+4
