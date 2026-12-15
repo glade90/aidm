@@ -519,8 +519,9 @@ def explicit_stationary_correction(engine, text, required):
     if target_text=="nearest" or target_text.startswith("nearest "):
         qualifier=target_text.removeprefix("nearest").strip()
         # A relative target cannot silently change the requested enemy type.
-        if qualifier and not all(t in names and re.sub(r"[\s-]+\d+$","",names[t].casefold())==qualifier
-                                 for t in opt["targets"]):
+        if qualifier not in ("","enemy","opponent","foe") and not all(
+                t in names and re.sub(r"[\s-]+\d+$","",names[t].casefold())==qualifier
+                for t in opt["targets"]):
             return None
         target=None
     else:
