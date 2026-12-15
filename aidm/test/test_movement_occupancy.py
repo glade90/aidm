@@ -565,7 +565,8 @@ def test_bon_three_round_semantic_replay_with_reviewed_authority():
                     order=MovementOrder(ident,"ATTACK_MELEE",weapon,explicit[ident] if advance else None,
                         "EXPLICIT",None,None,approach=advance)
                 else:
-                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None)
+                    opt=next(o for o in actor["options"] if o["action"]=="ATTACK_MELEE")
+                    order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],None,"AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             result={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
