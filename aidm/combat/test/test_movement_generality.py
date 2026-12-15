@@ -493,3 +493,52 @@ def test_tactician_named_non_nearest_choice_and_wire_privacy_across_repair(faces
     attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
     assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("wild-0","exp-1")]
     assert source.cursor==3
+
+
+def test_movement_http_timeout_unknown_outcome_reconciles_without_duplicate_action():
+    from threading import Event
+    from aidm.combat.test.test_combat_session import log
+    fixture,allowance=general_battle(1,1,3,(4,2),(20,15))
+    class SlowOnce(SemanticTransport):
+        def __init__(self):
+            super().__init__()
+            self.started,self.release=Event(),Event()
+        def __call__(self,body,key,timeout):
+            if not self.started.is_set():
+                self.started.set()
+                self.release.wait(timeout=10)
+            return super().__call__(body,key,timeout)
+    transport=SlowOnce()
+    dice=FixedRollSource((6,3,1,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test",
+        "AIDM_REQUEST_TIMEOUT_SECONDS":"1.0"}),logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        decision=view["next_decision"]
+        body={"kind":"DECLARE","encounter_id":view["encounter_id"],
+            "decision_token":decision["decision_token"],
+            "expected_encounter_version":view["state_version"],
+            "client_action_id":"timed-plan","log_since_sequence":view["log_next_cursor"]}
+        if decision["actor_id"] is not None: body["actor_id"]=decision["actor_id"]
+        request={"session_id":"s1","correlation_id":"timed-plan",
+            "message":"Attack nearest.","combat":body}
+        try:
+            failed=client.post("/api/turn",json=request)
+            assert transport.started.is_set() and failed.status_code==504
+            assert failed.json()["error"]["code"]=="TIMEOUT"
+            assert dice.cursor==0
+        finally:
+            transport.release.set()
+        # This read acquires the encounter lock; it observes the committed
+        # result only after the worker is done. Never retry the timed command.
+        checked=log(client,view)
+        assert checked["combat"]["current_round"]==2,checked
+        assert dice.cursor==4 and len(transport.contexts)==2
+        e=svc._sessions["s1"].engine
+        before=e.snapshot(),e.journal(),e.spatial_provider.snapshot()
+        duplicate=client.post("/api/turn",json=request).json()
+        assert duplicate["status"]=="BLOCKED"
+        assert dice.cursor==4 and before==(e.snapshot(),e.journal(),e.spatial_provider.snapshot())
