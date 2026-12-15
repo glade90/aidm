@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.9.0",
+  "revision": "1.10.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -415,12 +415,12 @@
     {
       "id": "BIND-CB-05",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/narrate-verified-events.json",
-      "sha256": "80a664a56ec0f4f1225bf5fa3c0462e80683428c2f64fb5a4f58f5f930f859ba",
+      "sha256": "c11b64f8fe5c446f1c061f25edfb75e121186bd1c7ac2662eb2a1551ad9ee69b",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-018.7 authoritative identity narration context",
       "allowed_tasks": [
         "CB-05"
       ],
@@ -428,7 +428,8 @@
       "dependencies": [
         "TASK-CB-05@1.1.0",
         "PER-02@1.1.0",
-        "SK-04@1.1.0"
+        "SK-04@1.1.0",
+        "FRAG-CB-05-IDENTITY@1.0.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
@@ -644,12 +645,12 @@
     {
       "id": "BIND-LG-02",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/legacy/direct-narration.json",
-      "sha256": "b0104de038313622659581242245d9c886116b8a7d9e132380b9f0c0f684a82d",
+      "sha256": "ba862a0dde521784b255a2d259be3144278e56822a4c78de3e9d6b02a771e728",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-018.7 authoritative identity narration context",
       "allowed_tasks": [
         "LG-02"
       ],
@@ -657,7 +658,8 @@
       "dependencies": [
         "TASK-LG-02@1.1.0",
         "PER-01@1.1.0",
-        "SK-04@1.1.0"
+        "SK-04@1.1.0",
+        "FRAG-LG-02-IDENTITY@1.0.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
@@ -693,6 +695,38 @@
       "role": "PER-02",
       "dependencies": [],
       "approval": "Owner-directed DES-018.7 UAT correction candidate"
+    },
+    {
+      "id": "FRAG-CB-05-IDENTITY",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "fragments/cb-05-narration-identity.md",
+      "sha256": "26ce316b990600c67413fffeb9e7177de771118c2d9096b634f42387fa3276e9",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "Source-backed narration identity guidance",
+      "allowed_tasks": [
+        "CB-05"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "DES-018.7 defect correction"
+    },
+    {
+      "id": "FRAG-LG-02-IDENTITY",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "fragments/lg-02-narration-identity.md",
+      "sha256": "26ce316b990600c67413fffeb9e7177de771118c2d9096b634f42387fa3276e9",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "Source-backed narration identity guidance",
+      "allowed_tasks": [
+        "LG-02"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "DES-018.7 defect correction"
     }
   ]
 }
