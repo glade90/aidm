@@ -654,7 +654,7 @@ class CombatSessionService:
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
-        intents, targets, moves, tactics = [], {}, [], {}
+        intents, targets, moves, tactics, target_only = [], {}, [], {}, set()
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -671,6 +671,8 @@ class CombatSessionService:
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
                     history=tuple(active.round_history), human=human, bundles=active.round_bundles)
                 preference = order.target_id
+                if getattr(order,"target_only",False):
+                    target_only.add(ident)
                 if not human and getattr(order,"tactical_reason",None):
                     tactics[ident]=order.tactical_reason
                 move=getattr(order,"movement",None)
@@ -683,7 +685,7 @@ class CombatSessionService:
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics)
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only))
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
@@ -753,7 +755,7 @@ class CombatSessionService:
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
-                if engine._movement_enabled and kind=="ATTACK_MELEE":
+                if engine._movement_enabled and kind in ("ATTACK_MELEE","ATTACK_MISSILE"):
                     strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
                     target=(strict if strict in eligible else
                             engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
