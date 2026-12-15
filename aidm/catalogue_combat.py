@@ -283,7 +283,7 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
             party_facts[actor.encounter_actor_id]=facts
     rules=load_combat_rules_snapshot(reader,record_date=record_date,
         class_level_record_date=class_level_record_date,chart_record_date=chart_record_date,
-        profile_code="AIDM_BASIC_APPROVED",profile_revision="v1.1",actors=definition.members)
+        profile_code="AIDM_BASIC_APPROVED",profile_revision=profile.profile_id.rsplit(":",1)[-1],actors=definition.members)
     movement=ReviewedMovementSnapshot(rules.profile,scene_review_ref,party_review_ref,actors)
     qualifying=rules.profile.require("RI-004","v1.0").selected_value["intervening_classes"]
     for row in actors:
