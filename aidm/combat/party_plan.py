@@ -257,6 +257,77 @@ def source_guidance(engine, bundles, ident):
             and b.source_status == "Approved" and not b.test_only}
 
 
+def _own_previous_round(engine, required):
+    """Actor's own previous choices and results, not opposing plans or HP."""
+    if engine.round_index<=1:
+        return {}
+    rows={i:{"round":engine.round_index-1,"declared_action":None,
+             "declared_movement":False,"actual_movement_ft":0.0,
+             "attack_outcome":None,"tactical_reason":None} for i in required}
+    for event in reversed(engine.journal()):
+        if event.round_index<engine.round_index-1:
+            break
+        if event.round_index!=engine.round_index-1:
+            continue
+        if event.kind=="ROUND_INTENTIONS_ACCEPTED":
+            for intent in event.details.get("intents",()):
+                ident=intent.get("actor_id")
+                if ident in rows:
+                    rows[ident]["declared_action"]=intent.get("action")
+                    rows[ident]["tactical_reason"]=intent.get("tactical_reason")
+            for move in event.details.get("movement_intentions",()):
+                if move.get("actor_id") in rows:
+                    rows[move["actor_id"]]["declared_movement"]=True
+        elif event.kind=="MOVEMENT_COMMITTED":
+            for receipt in event.details.get("receipts",()):
+                if receipt.get("actor_id") in rows:
+                    rows[receipt["actor_id"]]["actual_movement_ft"]+=receipt["actual_feet"]
+        elif event.actor_id in rows and event.kind in (
+                "MELEE_RESOLVED","MISSILE_RESOLVED","ACTION_HELD",
+                "NO_LEGAL_MELEE_TARGET","NO_LEGAL_MISSILE_TARGET","INCAPACITATED_SKIP"):
+            rows[event.actor_id]["attack_outcome"]=event.kind
+    return rows
+
+
+def _reposition_options(engine, ident, grant, grants, snapshot, here):
+    """Bounded legal straight segments; offers options, never chooses a tactic."""
+    from math import cos, sin, pi, nextafter, hypot
+    from aidm.movement import _support
+    from aidm.computed_geometry import CONTACT_FT
+    scene=engine.definition.battleground.computed_scene
+    shape=next(a for a in scene.actors if a.actor_id==ident)
+    p=(here.x_ft,here.y_ft,here.z_ft)
+    graph=engine.spatial_provider
+    options=[]
+    for bearing in range(8):
+        angle=bearing*pi/4
+        dx,dy=cos(angle),sin(angle)
+        length=grant.feet
+        for axis,direction in enumerate((dx,dy)):
+            if abs(direction)<1e-12:
+                continue
+            extent=_support(shape,axis*pi/2)
+            limit=scene.upper[axis]-extent if direction>0 else scene.lower[axis]+extent
+            length=min(length,(limit-p[axis])/direction)
+        if length<=CONTACT_FT:
+            continue
+        length=nextafter(length,0.0)
+        dest=(p[0]+dx*length,p[1]+dy*length,p[2])
+        for _ in range(8):
+            if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
+                break
+            dest=(nextafter(dest[0],p[0]),nextafter(dest[1],p[1]),p[2])
+        try:
+            receipt=graph.preview_move(MoveIntent(ident,dest),grants,
+                expected_version=snapshot.graph_snapshot_version,round_index=engine.round_index)
+        except SpatialError:
+            continue
+        if receipt.actual_feet>CONTACT_FT:
+            options.append({"destination":list(receipt.destination),
+                            "distance_ft":receipt.actual_feet})
+    return options
+
+
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True):
     movement=engine._movement_enabled
     if not human and movement:
@@ -279,6 +350,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
         names={a["actor_id"]:a["name"] for a in public}
     actors = []
+    own_previous=_own_previous_round(engine,required) if movement and not human else {}
     if movement:
         try:
             grants={g.actor_id:g for g in engine.current_movement_grants()}
@@ -301,6 +373,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             row["own_current_hp"]=engine._hp[ident]
             row["own_max_hp"]=engine._actors[ident].hp_max
             row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
+            row["own_previous_round"]=own_previous.get(ident)
         if human:
             # Keep exact IDs and player-visible labels adjacent to each legal choice.
             for option in row["options"]:
@@ -335,8 +408,10 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible_ids={v["actor_id"] for v in visible}
             targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
                                   for t in opt["targets"] if t in visible_ids)
-            currently_engaged=any(opt.get("currently_legal_targets") for opt in row["options"]
-                                  if opt["action"]=="ATTACK_MELEE")
+            currently_engaged=engine._engaged(ident)
+            from aidm.movement import footprint_gap
+            from aidm.computed_geometry import CONTACT_FT
+            shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
             if grant is not None and grant.feet>0 and not currently_engaged:
                 for target in targets:
                     if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
@@ -347,9 +422,22 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     except SpatialError:
                         continue
                     if receipt.actual_feet>0:
-                        approaches.append({"target_id":target,"destination":list(receipt.destination),
-                            "distance_ft":receipt.actual_feet})
+                        option={"target_id":target,"destination":list(receipt.destination),
+                                "distance_ft":receipt.actual_feet}
+                        if not human:
+                            other=nodes[target]
+                            gap=footprint_gap(receipt.destination,shapes[ident],
+                                (other.x_ft,other.y_ft,other.z_ft),shapes[target])
+                            option["remaining_footprint_gap_ft"]=gap
+                            option["reaches_footprint_contact"]=gap is not None and gap<=CONTACT_FT
+                        approaches.append(option)
+            reposition=[]
+            if (not human and grant is not None and grant.feet>0 and not currently_engaged
+                    and not any(o["reaches_footprint_contact"] for o in approaches)):
+                reposition=_reposition_options(engine,ident,grant,tuple(grants.values()),snapshot,here)
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
+                 **({"currently_engaged":currently_engaged,"reposition_options":reposition}
+                    if not human else {}),
                 "approach_options":approaches,
                 **({"nearest_melee_target":engine.nearest_target(ident,tuple(dict.fromkeys(
                     t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
