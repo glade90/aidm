@@ -283,7 +283,14 @@ def test_named_target_loss_vs_relative_current_contact(faces,relative):
         "Explorer 0 attacks the nearest enemy." if relative else "Explorer 0 attacks Creature 0.")
     attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
     skips=[x for x in e.journal() if x.kind=="NO_LEGAL_MELEE_TARGET"]
-    if relative:
+    if faces[0]>faces[1]:
+        # The winning ordinary attack sees the original contact. Losing
+        # retreat is not yet committed, regardless of relative/named order.
+        assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("exp-0","wild-0")]
+        retreat=next(x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED" and x.actor_id=="wild-0")
+        assert attacks[0].seq<retreat.seq and retreat.details["actual_feet"]>0
+        assert source.cursor==3 and not skips
+    elif relative:
         assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("exp-0","wild-1")]
         assert source.cursor==3 and not skips
     else:
