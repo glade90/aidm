@@ -319,11 +319,25 @@ raise SystemExit(serve(app,int(sys.argv[2]),root/"stop",root/"ready.json"))
             assert all(r["correlation_id"]=="corr-two" for r in receipts[len(receipt1):])
             assert len(list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl")))==1
             assert len(receipts)==len((runtime/"calls.jsonl").read_text().splitlines())
-            before=structured.stat().st_size
+            before=rows(structured)
+            calls_before=(runtime/"calls.jsonl").read_bytes()
             http("/api/turn",{"session_id":"audit","combat":{"kind":"VIEW_LOG","encounter_id":v3["encounter_id"]}})
             assert http("/api/turn",first)["status"]=="BLOCKED"
-            assert structured.stat().st_size==before
+            after=rows(structured)
+            assert after[:len(before)]==before
+            # HTTP lifecycle diagnostics are permitted for read-only/rejected
+            # requests; neither operation may add any provider or game event.
+            tail=after[len(before):]
+            assert len(tail)==6
+            for index in (0,3):
+                group=tail[index:index+3]
+                assert [r["telemetry"]["event"] for r in group]==[
+                    "turn.worker.started","turn.worker.finished","turn.http.finished"]
+                assert len({r["correlation_id"] for r in group})==1
+                assert len({r["telemetry"]["request_id"] for r in group})==1
+            assert (runtime/"calls.jsonl").read_bytes()==calls_before
             assert len(rows(structured,"llm.call"))==len(receipts)
+            assert len(list((runtime/"logs"/"provider-traces").glob("*.telemetry.jsonl")))==1
             assert "FAKE-PRIVATE-KEY" not in human.read_text(encoding="utf-8")
             assert "FAKE-PRIVATE-KEY" not in structured.read_text(encoding="utf-8")
         finally:
