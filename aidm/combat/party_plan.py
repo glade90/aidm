@@ -269,11 +269,7 @@ def _own_previous_round(engine, required):
     rows={i:{"round":engine.round_index-1,"declared_action":None,
              "declared_target":None,"declared_movement":False,"actual_movement_ft":0.0,
              "attack_outcome":None,"tactical_reason":None} for i in required}
-    for event in reversed(engine.journal()):
-        if event.round_index<engine.round_index-1:
-            break
-        if event.round_index!=engine.round_index-1:
-            continue
+    for event in reversed(engine.journal_for_round(engine.round_index-1)):
         if event.kind=="ROUND_INTENTIONS_ACCEPTED":
             for intent in event.details.get("intents",()):
                 ident=intent.get("actor_id")
@@ -365,6 +361,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         graph=engine.spatial_provider
         snapshot=graph.snapshot()
         nodes={n.entity_id:n for n in snapshot.nodes}
+        shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
+        grant_tuple=tuple(grants.values())
     for ident in required:
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
@@ -401,7 +399,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 if not human:
                     other=engine._actors[target]
                     observation["relationship"]="ALLY" if other.side_id==engine._actors[ident].side_id else "OPPONENT"
-                    shape=next((a for a in engine.definition.battleground.computed_scene.actors if a.actor_id==target),None)
+                    shape=shapes.get(target)
                     if shape is not None and shape.height_ft is not None:
                         observation["apparent_height_ft"]=shape.height_ft
                     item=next((x for x in other.equipped_items if x.item_ref==engine._wielded_refs[target]),None)
@@ -418,13 +416,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                                   if opt["action"]=="ATTACK_MELEE") if human else engine._engaged(ident))
             from aidm.movement import footprint_gap
             from aidm.computed_geometry import CONTACT_FT
-            shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
             if grant is not None and grant.feet>0 and not currently_engaged:
                 for target in targets:
                     if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
                         continue
                     try:
-                        receipt=graph.best_approach(ident,target,tuple(grants.values()),
+                        receipt=graph.best_approach(ident,target,grant_tuple,
                             expected_version=snapshot.graph_snapshot_version,round_index=engine.round_index)
                     except SpatialError:
                         continue
@@ -441,7 +438,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             reposition=[]
             if (not human and grant is not None and grant.feet>0 and not currently_engaged
                     and not any(o["reaches_footprint_contact"] for o in approaches)):
-                reposition=_reposition_options(engine,ident,grant,tuple(grants.values()),snapshot,here)
+                reposition=_reposition_options(engine,ident,grant,grant_tuple,snapshot,here)
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
                  **({"currently_engaged":currently_engaged,"reposition_options":reposition}
                     if not human else {}),
