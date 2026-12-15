@@ -679,6 +679,21 @@ def test_committed_casualty_retains_body_and_refreshes_occupancy(faces,dead_rule
     assert next(n for n in graph.snapshot().nodes if n.entity_id==target)==corpse
     assert not e._melee_eligible(attacker,target)
     assert target not in e.legal_intent_targets(e.preflight_attack(attacker,"ATTACK_MELEE","flail"),prospective=True)
+    # Nearest is calculated against living opponents even when an obsolete
+    # candidate list still contains the closer body.
+    assert e.nearest_target(attacker,(target,)) is None
+    living=tuple(a.encounter_actor_id for a in e.definition.opposing_forces[0].side.members
+                 if a.encounter_actor_id!=target and not e._is_dead(a.encounter_actor_id))
+    if dead_rule:
+        from math import dist
+        positions={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in graph.snapshot().nodes}
+        assert all(dist(positions[attacker],positions[target])<dist(positions[attacker],positions[t])
+                   for t in living)
+        visible=tuple(t for t in living if graph.get_facts(attacker,t).has_line_of_sight)
+        assert visible
+        assert e.nearest_target(attacker,(target,*living))==min(visible,
+            key=lambda t:dist(positions[attacker],positions[t]))
+
 
 
 def test_readback_v12_preserves_previous_profile_and_selects_only_new_occupancy():
