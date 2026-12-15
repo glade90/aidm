@@ -84,6 +84,17 @@ jobs:
           }
           & './scripts/reader-infra/Test-ReaderPrincipal.ps1'
 
+      - name: DES-018.7 exact-source offline performance comparison
+        id: movement_benchmark
+        continue-on-error: true
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          if (Test-Path "scripts/benchmark_combat_movement.py") {
+            python scripts/benchmark_combat_movement.py | Tee-Object -FilePath reports/movement-benchmark.json
+            if ($LASTEXITCODE -ne 0) { throw "Movement comparison failed" }
+          }
       - name: Focused Python regression
         id: focused
         continue-on-error: true
@@ -150,6 +161,7 @@ jobs:
             reports/focused.txt
             reports/node-tap.txt
             reports/ci-receipt.md
+            reports/movement-benchmark.json
           if-no-files-found: warn
           retention-days: 30
 

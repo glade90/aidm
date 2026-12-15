@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_request,
-    safe_call, safe_failure,
+    safe_call, safe_failure, make_result,
 )
 from aidm.meta.runtime import MissingServiceError
 
@@ -291,6 +291,21 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         if not callable(handler):
             return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+        # Keep the real worker task alive across the HTTP deadline. A timeout
+        # cancels waiting, not the synchronous combat operation. Serialize typed
+        # combat requests per session at the HTTP boundary so a journal read can
+        # report a pending worker immediately rather than queue behind its lock.
+        # Combat remains the sole owner of state, decision IDs and roll receipts.
+        pending = getattr(request.app.state, "combat_turn_workers", None)
+        if pending is None:
+            pending = request.app.state.combat_turn_workers = {}
+        session_key = boundary.session_id if payload.combat is not None else None
+        if session_key is not None:
+            previous = pending.get(session_key)
+            if previous is not None and not previous.done():
+                return _json(boundary, make_result(boundary, ResultStatus.BLOCKED,
+                    error_code=ErrorCode.TIMEOUT,
+                    safe_summary="A combat request is still running. Your last verified journal remains available. Check the combat log again before issuing another action."))
         started=perf_counter()
         def timing(event, **fields):
             try:
@@ -311,8 +326,21 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             # Thread offload keeps ASGI responsive. State-changing combat work
             # may CONTINUE after timeout: no rollback/retry is implied. Clients
             # must VIEW_LOG before reissuing a potentially completed action.
+            task = asyncio.create_task(asyncio.to_thread(worker))
+            if session_key is not None:
+                pending[session_key] = task
+
+                def release(completed):
+                    # Identity check prevents an old completion from removing a
+                    # subsequent request. Consume any exception even if HTTP left.
+                    if pending.get(session_key) is completed:
+                        pending.pop(session_key, None)
+                    if not completed.cancelled():
+                        completed.exception()
+
+                task.add_done_callback(release)
             result = await asyncio.wait_for(
-                asyncio.to_thread(worker),
+                asyncio.shield(task) if session_key is not None else task,
                 timeout=runtime.settings.request_timeout_seconds,
             )
         except TimeoutError:

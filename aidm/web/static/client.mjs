@@ -39,9 +39,11 @@ export class ChatApiClient {
     this.sessionId = sessionId ?? this.idFactory("session");
     this.combatState = null;
     this.actionUncertain = false; // Must inspect trusted state before retry.
+    this.uncertainAction = false; // Unlike RESET, cannot be reconciled by START.
   }
 
   async startCombat(fixtureId) {
+    if (this.uncertainAction) return this.recoveryRequired();
     const result = await this._send("", {
       kind: "START", log_since_sequence: 0,
       ...(fixtureId === undefined ? {} : { fixture_id: fixtureId }),
@@ -53,6 +55,7 @@ export class ChatApiClient {
   }
 
   async resetCombat(fixtureId) {
+    if (this.uncertainAction) return this.recoveryRequired();
     if (!this.combatState) {
       return {
         status: "NEEDS_PLAYER_INPUT", message: "Start a combat encounter first.",
@@ -87,21 +90,24 @@ export class ChatApiClient {
       kind: "VIEW_LOG", encounter_id: this.combatState.encounter_id,
       log_since_sequence: 0,
     });
-    if (result.combat && result.status !== "ERROR") {
+    if (result.combat && result.status !== "ERROR" && result.status !== "BLOCKED") {
       this.actionUncertain = false;
+      this.uncertainAction = false;
     }
     return result;
   }
 
+  recoveryRequired() {
+    return {
+      status: "BLOCKED",
+      message: "A previous combat outcome may still be completing. View the full combat log before another action.",
+      combat: null, simulated: false,
+    };
+  }
+
   async send(message) {
     if (!this.combatState) return this._send(message, null);
-    if (this.actionUncertain) {
-      return {
-        status: "BLOCKED",
-        message: "A previous combat outcome may still be completing. View the full combat log before another action.",
-        combat: null, simulated: false,
-      };
-    }
+    if (this.actionUncertain) return this.recoveryRequired();
     if (this.combatState.terminal) {
       return {
         status: "BLOCKED", message: "Combat has ended. View the log for the outcome.",
@@ -125,7 +131,10 @@ export class ChatApiClient {
       client_action_id: this.idFactory("action"),
       log_since_sequence: this.combatState.log_next_cursor,
     });
-    if (result.status === "ERROR") this.actionUncertain = true;
+    if (result.status === "ERROR" || (result.status === "BLOCKED" && !result.combat)) {
+      this.actionUncertain = true;
+      this.uncertainAction = true;
+    }
     return result;
   }
 

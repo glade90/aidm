@@ -34,12 +34,16 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.4.0" and b.prompt.revision == "1.4.0"
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.5.0" and b.prompt.revision == "1.2.0"
+            assert b.revision == "1.6.0" and b.prompt.revision == "1.2.0"
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-02":
-            assert b.revision == "1.4.0" and b.prompt.revision == "1.1.0"
+            assert b.revision == "1.6.0" and b.prompt.revision == "1.1.0"
+            assert "Autonomous movement on EVERY round" in fragment_for(task,"movement_contract")
+            assert "own_previous_round" in fragment_for(task,"movement_contract")
+            assert "reposition_options" in fragment_for(task,"movement_contract")
         if task in ("CB-01","CB-02"):
             assert "approach_options" in fragment_for(task,"movement_contract")
+            assert "target_only" in fragment_for(task,"movement_contract")
         assert sha256(text.encode("utf-8")).hexdigest() == expected
         assert text == b.rendered and b.resource.kind == "binding"
         assert text != b.prompt.text and "[[AIDM:" in b.prompt.text

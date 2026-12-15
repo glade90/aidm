@@ -27,6 +27,7 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.character_identity import pronouns
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for)
@@ -654,7 +655,7 @@ class CombatSessionService:
         autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
-        intents, targets, moves, tactics = [], {}, [], {}
+        intents, targets, moves, tactics, target_only = [], {}, [], {}, set()
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -671,6 +672,8 @@ class CombatSessionService:
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
                     history=tuple(active.round_history), human=human, bundles=active.round_bundles)
                 preference = order.target_id
+                if getattr(order,"target_only",False):
+                    target_only.add(ident)
                 if not human and getattr(order,"tactical_reason",None):
                     tactics[ident]=order.tactical_reason
                 move=getattr(order,"movement",None)
@@ -683,7 +686,7 @@ class CombatSessionService:
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics)
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only))
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
@@ -753,7 +756,7 @@ class CombatSessionService:
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
-                if engine._movement_enabled and kind=="ATTACK_MELEE":
+                if engine._movement_enabled and kind in ("ATTACK_MELEE","ATTACK_MISSILE"):
                     strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
                     target=(strict if strict in eligible else
                             engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
@@ -1166,6 +1169,27 @@ class CombatSessionService:
                 allowed.append(item)
         return allowed, events[-1].seq if events else 0
 
+    @staticmethod
+    def _narration_identities(engine: CombatEngine, events: tuple[str, ...]) -> tuple[dict[str, Any], ...]:
+        """Only named, player-visible participants and pinned identity facts.
+
+        Keep unknown identities neutral. Never reveal source refs, hidden
+        combatants, or any character statistics to the narrator.
+        """
+        rows=[]
+        for visible in engine.player_view()["actors"]:
+            ident=visible["actor_id"]
+            name=visible["name"]
+            if not any(re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",event,re.IGNORECASE)
+                       for event in events):
+                continue
+            actor=engine._actors[ident]
+            forms=pronouns(actor.sex) if actor.sex_source_ref else None
+            rows.append({"name":name,"subject_pronoun":forms[0] if forms else None,
+                         "possessive_pronoun":forms[1] if forms else None,
+                         "use_name_only":forms is None})
+        return tuple(rows)
+
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
                 body: Mapping[str, Any], *, message: str = "",
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
@@ -1376,7 +1400,11 @@ class CombatSessionService:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
                     narration_started=perf_counter()
                     try:
-                        flavour = self._policy.narrate(verified_events=narratable)
+                        if getattr(self._policy,"supports_verified_actor_identity",False):
+                            flavour = self._policy.narrate(verified_events=narratable,
+                                verified_actor_pronouns=self._narration_identities(engine,narratable))
+                        else:
+                            flavour = self._policy.narrate(verified_events=narratable)
                     finally:
                         if engine._movement_enabled:
                             _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)

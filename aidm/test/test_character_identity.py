@@ -162,3 +162,74 @@ def test_missile_event_pronouns_preserve_original_weapon_and_roll(face,hit):
     assert event.details["attack_display_context"]["weapon_ref"]=="shortbow"
     assert event.public_message.startswith("Sho-Rembo "+("hits" if hit else "misses"))
     assert source.cursor==(4 if hit else 3)
+
+
+def test_round_narrator_receives_source_pronouns_without_private_identity_data():
+    from aidm.combat.test.test_round_agent import fake_agent
+    from aidm.combat.test.test_combat_session import WIN_FACES
+    definition=enrich(canonical_three_vs_three().encounter,
+        {"alho":CharacterSex.FEMALE,"evro":CharacterSex.MALE,"sho-rembo":CharacterSex.FEMALE})
+    specialist,runtime=fake_agent('{"narration":"The party regroups."}')
+    source=FixedRollSource(WIN_FACES)
+    service=CombatSessionService(prototype_encounter=definition,
+        roll_source_factory=lambda:source,intent_policy=specialist)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),
+        combat_session_handler=service)
+    with TestClient(app) as client:
+        first=start(client)["combat"]
+        a=act(client,first,"HOLD",action_id="identity-first")
+        b=act(client,a["combat"],"HOLD",action_id="identity-second")
+        assert len(runtime.calls)==1
+        packet=json.loads(runtime.calls[0][0])
+        assert packet["task"]=="NARRATE"
+        rows={r["name"]:r for r in packet["verified_actor_pronouns"]}
+        for name,subject,possessive in (("Alho","she","her"),("Evro","he","his"),("Sho-Rembo","she","her")):
+            assert rows[name]=={"name":name,"subject_pronoun":subject,
+                                "possessive_pronoun":possessive,"use_name_only":False}
+        for name,row in rows.items():
+            if name.startswith("Orc"):
+                assert row["use_name_only"] and row["subject_pronoun"] is None
+        assert "Never infer gender" in packet["identity_contract"]
+        assert "TEST_ONLY" not in json.dumps(packet)
+        assert "sex_source_ref" not in json.dumps(packet)
+        assert "verified_actor_pronouns" not in json.dumps(b)
+        assert "Narrative (non-authoritative): The party regroups." in b["message"]
+        engine=service._sessions["s1"].engine
+        before=(engine.snapshot(),engine.journal(),source.cursor,len(runtime.calls))
+        log(client,b["combat"])
+        assert (engine.snapshot(),engine.journal(),source.cursor,len(runtime.calls))==before
+
+
+def test_narration_identity_is_generic_visible_and_source_backed():
+    definition=enrich(canonical_three_vs_three().encounter,
+        {"alho":CharacterSex.MALE,"evro":CharacterSex.FEMALE,"sho-rembo":CharacterSex.OTHER})
+    engine,_=make_engine([],definition=definition)
+    # Same roster, reversed source values; never infer from canonical name.
+    rows=CombatSessionService._narration_identities(engine,
+        ("Alho holds. Evro holds. Sho-Rembo holds. Orc 1 holds.",))
+    by_name={r["name"]:r for r in rows}
+    assert by_name["Alho"]["subject_pronoun"]=="he"
+    assert by_name["Evro"]["possessive_pronoun"]=="her"
+    assert by_name["Sho-Rembo"]["use_name_only"]
+    assert all(r["subject_pronoun"] is None for r in rows if r["name"].startswith("Orc"))
+    assert {r["name"] for r in CombatSessionService._narration_identities(engine,
+        ("Evro holds.",))}=={"Evro"}
+
+
+def test_legacy_live_narration_uses_the_same_identity_contract():
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    packets=[]
+    def transport(body,key,timeout):
+        packets.append(json.loads(body))
+        return {"status":"completed","output":[{"type":"message","content":[
+            {"type":"output_text","text":"The adventurer holds position."}]}]}
+    policy=OpenAIResponsesPolicy(api_key="test-only",model="test-model",transport=transport)
+    rows=({"name":"Unnamed Adventurer","subject_pronoun":"she",
+           "possessive_pronoun":"her","use_name_only":False},)
+    answer=policy.narrate(verified_events=("Unnamed Adventurer holds.",),
+        verified_actor_pronouns=rows)
+    assert answer=="The adventurer holds position."
+    assert len(packets)==1
+    ctx=json.loads(packets[0]["input"])
+    assert ctx["verified_actor_pronouns"]==list(rows)
+    assert "Never infer gender" in ctx["identity_contract"]

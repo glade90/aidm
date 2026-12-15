@@ -50,8 +50,9 @@ SCHEMA = {
 # Movement fields are enabled only by trusted fixture capability.
 MOVEMENT_SCHEMA = deepcopy(SCHEMA)
 _movement_row = MOVEMENT_SCHEMA["properties"]["orders"]["items"]
-_movement_row["required"].extend(("movement","approach","tactical_reason"))
+_movement_row["required"].extend(("movement","approach","tactical_reason","target_only"))
 _movement_row["properties"]["approach"]={"type":"boolean","description":"True for host-resolved ordinary melee approach; movement must be null. False for exact coordinates or no movement."}
+_movement_row["properties"]["target_only"]={"type":"boolean","description":"True only for a strict named-target-only order. False allows nearest living eligible fallback if the named target dies before execution."}
 _movement_row["properties"]["tactical_reason"]={"type":["string","null"],"description":"Explicit bounded rationale for purposeful autonomous hold or non-routine movement; null for ordinary engagement."}
 _movement_row["properties"]["movement"] = {
     "anyOf":[{"type":"null"},{"type":"object","additionalProperties":False,
@@ -97,15 +98,18 @@ class MovementOrder(Order):
     movement: MoveIntent | None = None
     approach: bool = False
     tactical_reason: str | None = None
+    target_only: bool = False
 
 def order_dict(order, *, movement_enabled=False):
     row=asdict(order)
     move=row.pop("movement",None)
     approach=row.pop("approach",False)
     reason=row.pop("tactical_reason",None)
+    target_only=row.pop("target_only",False)
     if movement_enabled:
         row["approach"]=approach
         row["tactical_reason"]=reason
+        row["target_only"]=target_only
         row["movement"]=None if move is None or approach else {
             "destination":move["destination"],"maneuver":move["maneuver"]}
     return row
@@ -147,7 +151,7 @@ def parse_proposal(raw, *, movement_enabled=False):
         raise PlanError("UNSUPPORTED_HAS_ORDERS")
     orders = []
     for row in rows:
-        expected=set(Order.__dataclass_fields__) | ({"movement","approach","tactical_reason"} if movement_enabled else set())
+        expected=set(Order.__dataclass_fields__) | ({"movement","approach","tactical_reason","target_only"} if movement_enabled else set())
         if not isinstance(row, dict) or set(row) != expected:
             raise PlanError("ORDER_SHAPE")
         if (not isinstance(row["actor_id"], str) or not row["actor_id"]
@@ -161,7 +165,8 @@ def parse_proposal(raw, *, movement_enabled=False):
         if movement_enabled:
             row=dict(row)
             movement=row.pop("movement")
-            if (type(row["approach"]) is not bool
+            if (type(row["approach"]) is not bool or type(row["target_only"]) is not bool
+                    or (row["target_only"] and (row["target_id"] is None or row["action"]=="HOLD"))
                     or (row["tactical_reason"] is not None and
                         (not isinstance(row["tactical_reason"],str) or not row["tactical_reason"].strip()
                          or len(row["tactical_reason"])>240))
@@ -257,6 +262,74 @@ def source_guidance(engine, bundles, ident):
             and b.source_status == "Approved" and not b.test_only}
 
 
+def _own_previous_round(engine, required):
+    """Actor's own previous choices and results, not opposing plans or HP."""
+    if engine.round_index<=1:
+        return {}
+    rows={i:{"round":engine.round_index-1,"declared_action":None,
+             "declared_target":None,"declared_movement":False,"actual_movement_ft":0.0,
+             "attack_outcome":None,"tactical_reason":None} for i in required}
+    for event in reversed(engine.journal_for_round(engine.round_index-1)):
+        if event.kind=="ROUND_INTENTIONS_ACCEPTED":
+            for intent in event.details.get("intents",()):
+                ident=intent.get("actor_id")
+                if ident in rows:
+                    rows[ident]["declared_action"]=intent.get("action")
+                    rows[ident]["declared_target"]=intent.get("target_preference")
+                    rows[ident]["tactical_reason"]=intent.get("tactical_reason")
+            for move in event.details.get("movement_intentions",()):
+                if move.get("actor_id") in rows:
+                    rows[move["actor_id"]]["declared_movement"]=True
+        elif event.kind=="MOVEMENT_COMMITTED":
+            for receipt in event.details.get("receipts",()):
+                if receipt.get("actor_id") in rows:
+                    rows[receipt["actor_id"]]["actual_movement_ft"]+=receipt["actual_feet"]
+        elif event.actor_id in rows and event.kind in (
+                "MELEE_RESOLVED","MISSILE_RESOLVED","ACTION_HELD",
+                "NO_LEGAL_MELEE_TARGET","NO_LEGAL_MISSILE_TARGET","INCAPACITATED_SKIP"):
+            rows[event.actor_id]["attack_outcome"]=event.kind
+    return rows
+
+
+def _reposition_options(engine, ident, grant, grants, snapshot, here):
+    """Bounded legal straight segments; offers options, never chooses a tactic."""
+    from math import cos, sin, pi, nextafter, hypot
+    from aidm.movement import _support
+    from aidm.computed_geometry import CONTACT_FT
+    scene=engine.definition.battleground.computed_scene
+    shape=next(a for a in scene.actors if a.actor_id==ident)
+    p=(here.x_ft,here.y_ft,here.z_ft)
+    graph=engine.spatial_provider
+    options=[]
+    for bearing in range(8):
+        angle=bearing*pi/4
+        dx,dy=cos(angle),sin(angle)
+        length=grant.feet
+        for axis,direction in enumerate((dx,dy)):
+            if abs(direction)<1e-12:
+                continue
+            extent=_support(shape,axis*pi/2)
+            limit=scene.upper[axis]-extent if direction>0 else scene.lower[axis]+extent
+            length=min(length,(limit-p[axis])/direction)
+        if length<=CONTACT_FT:
+            continue
+        length=nextafter(length,0.0)
+        dest=(p[0]+dx*length,p[1]+dy*length,p[2])
+        for _ in range(8):
+            if hypot(dest[0]-p[0],dest[1]-p[1])<=grant.feet:
+                break
+            dest=(nextafter(dest[0],p[0]),nextafter(dest[1],p[1]),p[2])
+        try:
+            receipt=graph.preview_move(MoveIntent(ident,dest),grants,
+                expected_version=snapshot.graph_snapshot_version,round_index=engine.round_index)
+        except SpatialError:
+            continue
+        if receipt.actual_feet>CONTACT_FT:
+            options.append({"destination":list(receipt.destination),
+                            "distance_ft":receipt.actual_feet})
+    return options
+
+
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True):
     movement=engine._movement_enabled
     if not human and movement:
@@ -279,6 +352,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
         names={a["actor_id"]:a["name"] for a in public}
     actors = []
+    own_previous=_own_previous_round(engine,required) if movement and not human else {}
     if movement:
         try:
             grants={g.actor_id:g for g in engine.current_movement_grants()}
@@ -287,6 +361,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         graph=engine.spatial_provider
         snapshot=graph.snapshot()
         nodes={n.entity_id:n for n in snapshot.nodes}
+        shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
+        grant_tuple=tuple(grants.values())
     for ident in required:
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
@@ -301,6 +377,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             row["own_current_hp"]=engine._hp[ident]
             row["own_max_hp"]=engine._actors[ident].hp_max
             row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
+            row["own_previous_round"]=own_previous.get(ident)
         if human:
             # Keep exact IDs and player-visible labels adjacent to each legal choice.
             for option in row["options"]:
@@ -322,7 +399,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 if not human:
                     other=engine._actors[target]
                     observation["relationship"]="ALLY" if other.side_id==engine._actors[ident].side_id else "OPPONENT"
-                    shape=next((a for a in engine.definition.battleground.computed_scene.actors if a.actor_id==target),None)
+                    shape=shapes.get(target)
                     if shape is not None and shape.height_ft is not None:
                         observation["apparent_height_ft"]=shape.height_ft
                     item=next((x for x in other.equipped_items if x.item_ref==engine._wielded_refs[target]),None)
@@ -335,21 +412,36 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible_ids={v["actor_id"] for v in visible}
             targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
                                   for t in opt["targets"] if t in visible_ids)
-            currently_engaged=any(opt.get("currently_legal_targets") for opt in row["options"]
-                                  if opt["action"]=="ATTACK_MELEE")
+            currently_engaged=(any(opt.get("currently_legal_targets") for opt in row["options"]
+                                  if opt["action"]=="ATTACK_MELEE") if human else engine._engaged(ident))
+            from aidm.movement import footprint_gap
+            from aidm.computed_geometry import CONTACT_FT
             if grant is not None and grant.feet>0 and not currently_engaged:
                 for target in targets:
                     if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
                         continue
                     try:
-                        receipt=graph.best_approach(ident,target,tuple(grants.values()),
+                        receipt=graph.best_approach(ident,target,grant_tuple,
                             expected_version=snapshot.graph_snapshot_version,round_index=engine.round_index)
                     except SpatialError:
                         continue
                     if receipt.actual_feet>0:
-                        approaches.append({"target_id":target,"destination":list(receipt.destination),
-                            "distance_ft":receipt.actual_feet})
+                        option={"target_id":target,"destination":list(receipt.destination),
+                                "distance_ft":receipt.actual_feet}
+                        if not human:
+                            other=nodes[target]
+                            gap=footprint_gap(receipt.destination,shapes[ident],
+                                (other.x_ft,other.y_ft,other.z_ft),shapes[target])
+                            option["remaining_footprint_gap_ft"]=gap
+                            option["reaches_footprint_contact"]=gap is not None and gap<=CONTACT_FT
+                        approaches.append(option)
+            reposition=[]
+            if (not human and grant is not None and grant.feet>0 and not currently_engaged
+                    and not any(o["reaches_footprint_contact"] for o in approaches)):
+                reposition=_reposition_options(engine,ident,grant,grant_tuple,snapshot,here)
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
+                 **({"currently_engaged":currently_engaged,"reposition_options":reposition}
+                    if not human else {}),
                 "approach_options":approaches,
                 **({"nearest_melee_target":engine.nearest_target(ident,tuple(dict.fromkeys(
                     t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
@@ -400,7 +492,7 @@ def bind_movement_order(engine, order, *, human):
             delay_source=order.delay_source,provenance=order.provenance)
         legal=engine.legal_intent_targets(intent)
         target=order.target_id
-        if target is None or (human and order.provenance=="INHERITED" and target in engine._actors and engine._is_dead(target)):
+        if target is None or (human and order.provenance=="INHERITED" and not order.target_only and target in engine._actors and engine._is_dead(target)):
             if legal:
                 target=engine.nearest_target(order.actor_id,legal)
             else:
@@ -424,6 +516,9 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     move=getattr(order,"movement",None)
     if move is not None and (not engine._movement_enabled or not isinstance(move,MoveIntent) or move.actor_id!=ident):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION",ident)
+    target_only=getattr(order,"target_only",False)
+    if type(target_only) is not bool or (target_only and (not engine._movement_enabled or order.target_id is None or order.action=="HOLD")):
+        raise PlanError("INVALID_TARGET_POLICY",ident)
     if ident not in allowed:
         raise PlanError("ACTOR_NOT_AUTHORISED")
     if human:
@@ -433,7 +528,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
             previous = next((o for n, rows in history if n == order.inherit_round
                              for o in rows if o.actor_id == ident), None)
             if previous is None or (previous.action, previous.weapon_ref, previous.target_id,
-                    getattr(previous,"approach",False)) != (order.action, order.weapon_ref, order.target_id,getattr(order,"approach",False)) or (
+                    getattr(previous,"approach",False),getattr(previous,"target_only",False)) != (order.action, order.weapon_ref, order.target_id,getattr(order,"approach",False),target_only) or (
                         not getattr(order,"approach",False) and getattr(previous,"movement",None)!=move):
                 raise PlanError("INHERITANCE_NOT_EXACT", ident)
         elif order.inherit_round is not None:
@@ -473,7 +568,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     elif not legal or (order.target_id is not None and order.target_id not in legal):
         # A dead target from a previous accepted plan may be inherited as a
         # preference only if a legal, graph-backed fallback exists now.
-        if not (human and order.provenance == "INHERITED" and legal
+        if not (human and order.provenance == "INHERITED" and not target_only and legal
                 and order.target_id in engine._actors
                 and engine._actors[order.target_id].side_id != engine._actors[ident].side_id
                 and engine._is_dead(order.target_id)):
@@ -528,7 +623,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
                     if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False))!=prior:
+                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))!=prior:
                         raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
             for raw in p.orders:
                 if raw.actor_id not in required:
@@ -566,7 +661,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 reason["detail"]=exc.detail
                 if human and repair_choices is None:
                     repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False))
+                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))
                                     for o in p.orders}
                     repair_rows=[order_dict(o,movement_enabled=True) for o in p.orders]
                 if human:

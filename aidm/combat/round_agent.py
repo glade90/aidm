@@ -8,7 +8,7 @@ A single-party-round planner is NOT implemented by this first slice; that is a
 separate BON-designated Build. Existing per-decision interface is preserved.
 """
 from __future__ import annotations
-from aidm.prompt_registry import instructions_for
+from aidm.prompt_registry import instructions_for, fragment_for
 
 import json
 from collections.abc import Mapping
@@ -206,14 +206,21 @@ class CombatRoundAgent(Braider):
         domain_validation("PASSED" if decision == candidate else "REJECTED", "CONDITION")
         return decision
 
-    def narrate(self, *, verified_events: tuple[str, ...]) -> str | None:
+    supports_verified_actor_identity = True
+
+    def narrate(self, *, verified_events: tuple[str, ...],
+                verified_actor_pronouns: tuple[dict[str, Any], ...] = ()) -> str | None:
         if not isinstance(verified_events, tuple) or not verified_events:
             return None
         if any(not isinstance(e, str) for e in verified_events):
             return None
         # Only the trusted Engine's player-safe projection may be passed here.
         # The model cannot write effects or replace the authoritative log.
-        raw = self._call({"task": "NARRATE", "verified_public_events": verified_events})
+        task={"task": "NARRATE", "verified_public_events": verified_events}
+        if verified_actor_pronouns:
+            task["verified_actor_pronouns"]=verified_actor_pronouns
+            task["identity_contract"]=fragment_for("CB-05","identity_contract")
+        raw = self._call(task)
         try:
             value = parse_narration_response(raw)
         except Exception:

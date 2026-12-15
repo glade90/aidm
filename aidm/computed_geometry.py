@@ -333,9 +333,13 @@ class ComputedSpatialProvider(MockSpatialProvider):
             reach = reaches.get((a.entity_id,b.entity_id))
             adjacency = None if reach is None else distance<=reach.reach_ft
             if scene.contact_melee and a.entity_id in actors and b.entity_id in actors and a.z_ft==b.z_ft:
-                from aidm.movement import footprint_gap
-                gap = footprint_gap(_point(a),actors[a.entity_id],_point(b),actors[b.entity_id])
-                adjacency = None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
+                from aidm.movement import footprint_gap, _axis_separated, _circle
+                sa,sb=actors[a.entity_id],actors[b.entity_id]
+                if not (_circle(sa) and _circle(sb)) and _axis_separated(_point(a),_point(b),sa,sb):
+                    adjacency=False
+                else:
+                    gap=footprint_gap(_point(a),sa,_point(b),sb)
+                    adjacency=None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
             if a.entity_id in scene.nonblocking_actor_ids or b.entity_id in scene.nonblocking_actor_ids:
                 adjacency=False
             cover = covers.get((a.entity_id,b.entity_id))

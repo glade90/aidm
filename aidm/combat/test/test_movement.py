@@ -557,3 +557,33 @@ def test_nonblocking_projection_keeps_corpse_position_and_living_obstruction(dia
     receipt,=g.move_batch((MoveIntent("a",(30,0,0)),),grant_a,expected_version=3,round_index=1)
     assert receipt.destination[0]==pytest.approx(30-(d1+d3)/2)
     assert g.get_facts("a","c").melee_eligible is True
+
+
+@pytest.mark.parametrize("angle", [0,37,90])
+def test_swept_axis_fast_rejection_agrees_with_exact_solver(angle,monkeypatch):
+    import aidm.movement as movement
+    sa,sb=actor("a",d1=6,d2=2,angle=angle),actor("b",d1=4,d2=2,angle=17)
+    cases=[
+        ((0,0),(30,10),(5,0),(0,0)),       # provably separated
+        ((0,0),(10,0),(20,0),(0,0)),       # actual collision
+        ((0,0),(10,2),(20,0),(0,0)),       # grazing/oblique
+        ((0,0),(10,0),(12,0),(-5,0)),      # moving pair
+        ((0,0),(20,20),(10,10),(0,0)),     # diagonal
+    ]
+    expected=[]
+    for p,q,v,w in cases:
+        expected.append(movement._contact(p,q,v,w,sa,sb,1.0))
+    monkeypatch.setattr(movement,"_axis_separated",lambda *a,**k:False)
+    exact=[movement._contact(p,q,v,w,sa,sb,1.0) for p,q,v,w in cases]
+    assert expected==exact
+
+
+def test_static_axis_separation_never_rejects_touch_or_overlap():
+    from aidm.movement import _axis_separated
+    a,b=actor("a",d1=6,d2=2,angle=90),actor("b",d1=4,d2=2)
+    assert _axis_separated((0,0),(30,0),a,b)
+    assert not _axis_separated((0,0),(3,0),a,b)
+    assert not _axis_separated((0,0),(2,0),a,b)
+    assert not _axis_separated((0,0),(3+CONTACT_FT/2,0),a,b)
+    # A fast sweep crosses the separation interval, so exact solver must run.
+    assert not _axis_separated((0,0),(30,0),a,b,(40,0),1)

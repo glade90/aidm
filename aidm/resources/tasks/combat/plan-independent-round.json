@@ -1,6 +1,6 @@
 {
   "task_id": "CB-02",
-  "revision": "1.4.0",
+  "revision": "1.6.0",
   "prompt": "TASK-CB-02@1.1.0",
   "persona": "PER-02@1.1.0",
   "skills": [
@@ -20,7 +20,7 @@
   ],
   "composition": "DECOMPOSED_EXACT",
   "compatibility_fragments": {
-    "movement_contract": "FRAG-MOVEMENT-ROUND@1.2.0"
+    "movement_contract": "FRAG-AUTONOMOUS-MOVEMENT@1.1.0"
   },
   "components": {
     "PERSONA": "ROUND-PLANNER",
