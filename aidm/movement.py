@@ -7,7 +7,7 @@ all involved moving actors; recompute subsequent contacts after each stop.
 Convex occupied footprints use deterministic continuous contact.
 """
 from dataclasses import dataclass, replace
-from math import hypot, sqrt, radians, cos, sin, pi
+from math import hypot, sqrt, radians, cos, sin, pi, isfinite, ulp
 from types import SimpleNamespace
 from aidm.geometry import _require, _finite, _label
 from aidm.computed_geometry import CONTACT_FT, _point
@@ -77,6 +77,26 @@ def _support(s,t):
 def _circle(s):
     return not getattr(s,"box",False) and s.d1_ft==s.d2_ft
 
+def _axis_separated(p,q,sa,sb,relative_velocity=(0.0,0.0),remaining=0.0):
+    """Conservative swept-axis rejection only; exact solver owns near contact.
+
+    On either cardinal separating axis, the projected relative segment must
+    remain wholly outside the sum of both support radii. The rounding guard
+    also covers large coordinates; ambiguous and nonfinite cases fall through.
+    """
+    for i,angle in enumerate((0,pi/2)):
+        start=p[i]-q[i]
+        end=start+relative_velocity[i]*remaining
+        extent=_support(sa,angle)+_support(sb,angle)
+        scale=max(abs(p[i]),abs(q[i]),abs(start),abs(end),extent,1.0)
+        if not isfinite(scale):
+            continue
+        margin=CONTACT_FT+16*ulp(scale)
+        if min(start,end)>extent+margin or max(start,end)<-extent-margin:
+            return True
+    return False
+
+
 def footprint_gap(a,sa,b,sb):
     """Signed separating support gap for planar convex ellipses.
 
@@ -124,6 +144,8 @@ def _contact(p,q,v,w,sa,sb,remaining):
         return _circle_contact(p,q,v,w,(sa.d1_ft+sb.d1_ft)/2,remaining)
     vx,vy=v[0]-w[0],v[1]-w[1]
     if vx==vy==0: return None
+    if _axis_separated(p,q,sa,sb,(vx,vy),remaining):
+        return None
     def gap(t):
         return footprint_gap((p[0]+vx*t,p[1]+vy*t),sa,q,sb)
     # The separation support maximum is convex along a straight path.
@@ -179,14 +201,17 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     velocities={k:(0.0,0.0) for k in positions}
     pairs=[(a,b) for i,a in enumerate(positions) for b in tuple(positions)[i+1:]
            if a in nodes or b in nodes]
-    def gap(a,b):
-        return footprint_gap(positions[a],shapes[a],positions[b],shapes[b])
+    def nonoverlapping(a,b):
+        # Disjoint projections prove no overlap; near pairs retain exact gap.
+        return ((not (_circle(shapes[a]) and _circle(shapes[b]))
+                 and _axis_separated(positions[a],positions[b],shapes[a],shapes[b]))
+                or footprint_gap(positions[a],shapes[a],positions[b],shapes[b])>=-CONTACT_FT)
     def inside(k,p):
         shape=shapes[k]
         return all(lo+_support(shape,t)<=v<=hi-_support(shape,t)
                    for lo,v,hi,t in zip(scene.lower[:2],p[:2],scene.upper[:2],(0,pi/2)))
     for a,b in pairs:
-        _require(gap(a,b)>=-CONTACT_FT,"Initial occupied overlap")
+        _require(nonoverlapping(a,b),"Initial occupied overlap")
     for k in nodes:
         _require(inside(k,positions[k]),"Initial footprint outside bounds")
     for i in intents:
@@ -225,7 +250,7 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
         for k in affected: velocities[k]=(0.0,0.0)
         stopped.update(affected)
     for a,b in pairs:
-        _require(gap(a,b)>=-CONTACT_FT,"Unresolved final occupied overlap")
+        _require(nonoverlapping(a,b),"Unresolved final occupied overlap")
     receipts=tuple(MoveReceipt(i.actor_id,starts[i.actor_id],positions[i.actor_id],
                    hypot(positions[i.actor_id][0]-starts[i.actor_id][0],
                          positions[i.actor_id][1]-starts[i.actor_id][1]),
