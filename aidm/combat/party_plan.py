@@ -50,8 +50,9 @@ SCHEMA = {
 # Movement fields are enabled only by trusted fixture capability.
 MOVEMENT_SCHEMA = deepcopy(SCHEMA)
 _movement_row = MOVEMENT_SCHEMA["properties"]["orders"]["items"]
-_movement_row["required"].extend(("movement","approach","tactical_reason"))
+_movement_row["required"].extend(("movement","approach","tactical_reason","target_only"))
 _movement_row["properties"]["approach"]={"type":"boolean","description":"True for host-resolved ordinary melee approach; movement must be null. False for exact coordinates or no movement."}
+_movement_row["properties"]["target_only"]={"type":"boolean","description":"True only for a strict named-target-only order. False allows nearest living eligible fallback if the named target dies before execution."}
 _movement_row["properties"]["tactical_reason"]={"type":["string","null"],"description":"Explicit bounded rationale for purposeful autonomous hold or non-routine movement; null for ordinary engagement."}
 _movement_row["properties"]["movement"] = {
     "anyOf":[{"type":"null"},{"type":"object","additionalProperties":False,
@@ -97,15 +98,18 @@ class MovementOrder(Order):
     movement: MoveIntent | None = None
     approach: bool = False
     tactical_reason: str | None = None
+    target_only: bool = False
 
 def order_dict(order, *, movement_enabled=False):
     row=asdict(order)
     move=row.pop("movement",None)
     approach=row.pop("approach",False)
     reason=row.pop("tactical_reason",None)
+    target_only=row.pop("target_only",False)
     if movement_enabled:
         row["approach"]=approach
         row["tactical_reason"]=reason
+        row["target_only"]=target_only
         row["movement"]=None if move is None or approach else {
             "destination":move["destination"],"maneuver":move["maneuver"]}
     return row
@@ -147,7 +151,7 @@ def parse_proposal(raw, *, movement_enabled=False):
         raise PlanError("UNSUPPORTED_HAS_ORDERS")
     orders = []
     for row in rows:
-        expected=set(Order.__dataclass_fields__) | ({"movement","approach","tactical_reason"} if movement_enabled else set())
+        expected=set(Order.__dataclass_fields__) | ({"movement","approach","tactical_reason","target_only"} if movement_enabled else set())
         if not isinstance(row, dict) or set(row) != expected:
             raise PlanError("ORDER_SHAPE")
         if (not isinstance(row["actor_id"], str) or not row["actor_id"]
@@ -161,7 +165,8 @@ def parse_proposal(raw, *, movement_enabled=False):
         if movement_enabled:
             row=dict(row)
             movement=row.pop("movement")
-            if (type(row["approach"]) is not bool
+            if (type(row["approach"]) is not bool or type(row["target_only"]) is not bool
+                    or (row["target_only"] and (row["target_id"] is None or row["action"]=="HOLD"))
                     or (row["tactical_reason"] is not None and
                         (not isinstance(row["tactical_reason"],str) or not row["tactical_reason"].strip()
                          or len(row["tactical_reason"])>240))
@@ -490,7 +495,7 @@ def bind_movement_order(engine, order, *, human):
             delay_source=order.delay_source,provenance=order.provenance)
         legal=engine.legal_intent_targets(intent)
         target=order.target_id
-        if target is None or (human and order.provenance=="INHERITED" and target in engine._actors and engine._is_dead(target)):
+        if target is None or (human and order.provenance=="INHERITED" and not order.target_only and target in engine._actors and engine._is_dead(target)):
             if legal:
                 target=engine.nearest_target(order.actor_id,legal)
             else:
@@ -514,6 +519,9 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     move=getattr(order,"movement",None)
     if move is not None and (not engine._movement_enabled or not isinstance(move,MoveIntent) or move.actor_id!=ident):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION",ident)
+    target_only=getattr(order,"target_only",False)
+    if type(target_only) is not bool or (target_only and (not engine._movement_enabled or order.target_id is None or order.action=="HOLD")):
+        raise PlanError("INVALID_TARGET_POLICY",ident)
     if ident not in allowed:
         raise PlanError("ACTOR_NOT_AUTHORISED")
     if human:
@@ -523,7 +531,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
             previous = next((o for n, rows in history if n == order.inherit_round
                              for o in rows if o.actor_id == ident), None)
             if previous is None or (previous.action, previous.weapon_ref, previous.target_id,
-                    getattr(previous,"approach",False)) != (order.action, order.weapon_ref, order.target_id,getattr(order,"approach",False)) or (
+                    getattr(previous,"approach",False),getattr(previous,"target_only",False)) != (order.action, order.weapon_ref, order.target_id,getattr(order,"approach",False),target_only) or (
                         not getattr(order,"approach",False) and getattr(previous,"movement",None)!=move):
                 raise PlanError("INHERITANCE_NOT_EXACT", ident)
         elif order.inherit_round is not None:
@@ -563,7 +571,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     elif not legal or (order.target_id is not None and order.target_id not in legal):
         # A dead target from a previous accepted plan may be inherited as a
         # preference only if a legal, graph-backed fallback exists now.
-        if not (human and order.provenance == "INHERITED" and legal
+        if not (human and order.provenance == "INHERITED" and not target_only and legal
                 and order.target_id in engine._actors
                 and engine._actors[order.target_id].side_id != engine._actors[ident].side_id
                 and engine._is_dead(order.target_id)):
@@ -618,7 +626,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
                     if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False))!=prior:
+                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))!=prior:
                         raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
             for raw in p.orders:
                 if raw.actor_id not in required:
@@ -656,7 +664,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 reason["detail"]=exc.detail
                 if human and repair_choices is None:
                     repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False))
+                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))
                                     for o in p.orders}
                     repair_rows=[order_dict(o,movement_enabled=True) for o in p.orders]
                 if human:
