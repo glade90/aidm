@@ -161,7 +161,6 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     # Preserve original corpse nodes while excluding retired occupancy.
     nodes={k:n for k,n in nodes.items() if k not in scene.nonblocking_actor_ids}
     _require(bool(nodes),"No active occupancy")
-    nodes={k:v for k,v in nodes.items() if k not in scene.nonblocking_actor_ids}
     shapes={k:v for k,v in shapes.items() if k in nodes}
     _require(len({n.z_ft for n in nodes.values()})==1,"Nonplanar movement unavailable")
     _require(all(o.solid is not None and (not o.solid or o.footprint is not None)
