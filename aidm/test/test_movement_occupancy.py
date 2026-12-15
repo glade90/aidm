@@ -679,3 +679,18 @@ def test_committed_casualty_retains_body_and_refreshes_occupancy(faces,dead_rule
     assert next(n for n in graph.snapshot().nodes if n.entity_id==target)==corpse
     assert not e._melee_eligible(attacker,target)
     assert target not in e.legal_intent_targets(e.preflight_attack(attacker,"ATTACK_MELEE","flail"),prospective=True)
+
+
+def test_readback_v12_preserves_previous_profile_and_selects_only_new_occupancy():
+    previous,calls=receipt_reader()
+    new=MovementProfileReader(dead_rule=True)
+    def query(sql,params):
+        if sql in (RULE_PROFILE_SQL,RULE_SELECTION_SQL) and params[-1]=="v1.2":
+            return new(sql,params)
+        return previous(sql,params)
+    result=receipt.readback(query,profile_revision="v1.2")
+    assert result["profile"]["revision"]=="v1.2"
+    assert [x["count"] for x in result["historical_profiles"]]==[2,7,13]
+    assert len(result["profile"]["decisions"])==13
+    assert [d["revision"] for d in result["profile"]["decisions"] if d["rule_id"]=="HR-009"]==["v1.1"]
+    with pytest.raises(CatalogueError): receipt.readback(query,profile_revision="v1.3")
