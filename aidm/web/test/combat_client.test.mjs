@@ -733,7 +733,7 @@ test("visible clock follows authoritative START, read/clarify, round, settlement
   assert.ok(calls.every(x=>!Object.hasOwn(x.combat,"clock")&&!Object.hasOwn(x.combat,"elapsed_game_seconds")));
 });
 
-test("uncertain response without combat projection clears clock until authoritative readback", async () => {
+test("uncertain response retains explicitly stale clock until authoritative readback", async () => {
   const dom=makeDom();
   let n=0;
   const client=new ChatApiClient({idFactory:ids(),fetcher:async (url,options)=>{
@@ -746,8 +746,35 @@ test("uncertain response without combat projection clears clock until authoritat
   assert.match(dom.controls["game-clock"].textContent,/01:15:00/);
   dom.controls["player-message"].value="Attack";
   await dom.controls["chat-form"].requestSubmit();
-  assert.match(dom.controls["game-clock"].textContent,/Unavailable/);
+  assert.match(dom.controls["game-clock"].textContent,/01:15:00.*Last verified — outcome uncertain/);
   await dom.controls["combat-log"].listeners.click();
   assert.match(dom.controls["game-clock"].textContent,/01:15:00/);
+  assert.doesNotMatch(dom.controls["game-clock"].textContent,/uncertain/);
   assert.equal(n,3);
+});
+
+test("pending journal status retains uncertainty and forbids reset or replay", async () => {
+  const calls = [];
+  let reads = 0;
+  const client = new ChatApiClient({idFactory:ids(), fetcher:async (url, options) => {
+    const data = JSON.parse(options.body);
+    calls.push(data.combat.kind);
+    if (data.combat.kind === "ACTION") return fakeReply(data, null, "ERROR");
+    if (data.combat.kind === "VIEW_LOG" && ++reads === 1)
+      return fakeReply(data, null, "BLOCKED");
+    return fakeReply(data, view(reads >= 2 ? 1 : 0), "NEEDS_PLAYER_INPUT");
+  }});
+  await client.startCombat();
+  await client.send("attack");
+  assert.equal((await client.viewCombatLog()).status, "BLOCKED");
+  assert.equal(client.actionUncertain, true);
+  assert.equal((await client.send("attack")).status, "BLOCKED");
+  assert.equal((await client.resetCombat()).status, "BLOCKED");
+  assert.equal((await client.startCombat()).status, "BLOCKED");
+  assert.deepEqual(calls, ["START","ACTION","VIEW_LOG"]);
+  const resolved = await client.viewCombatLog();
+  assert.equal(resolved.combat.state_version, 1);
+  assert.equal(client.actionUncertain, false);
+  assert.equal(client.uncertainAction, false);
+  assert.deepEqual(calls, ["START","ACTION","VIEW_LOG","VIEW_LOG"]);
 });
