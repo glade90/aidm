@@ -418,6 +418,17 @@ class CombatEngine:
         with self._lock:
             return tuple(deepcopy(self._events))
 
+    def journal_for_round(self, round_index: int) -> tuple[CombatEvent, ...]:
+        """Bounded defensive projection of a single round, newest first scan."""
+        with self._lock:
+            selected=[]
+            for event in reversed(self._events):
+                if event.round_index<round_index:
+                    break
+                if event.round_index==round_index:
+                    selected.append(event)
+            return tuple(deepcopy(selected[::-1]))
+
     def record_modifier_attempt_warning(
             self, context: ModifierContext, attempt: int,
             max_attempts: int, error_code: str) -> None:
