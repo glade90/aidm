@@ -517,3 +517,41 @@ def test_nonblocking_occupancy_preserves_corpse_position_and_living_obstacles(di
     end,=move(g,MoveIntent("mover",(25,0,0)),version=3)
     assert end.stopped_at_contact and g.get_facts("mover","opponent").melee_eligible
     assert at(g,"body")==pos
+
+
+@pytest.mark.parametrize("diameters",[(5,5,5),(2,4,8),(8,2,4)])
+def test_nonblocking_projection_keeps_corpse_position_and_living_obstruction(diameters):
+    # Generic distinct occupancy, no encounter-specific code.
+    from aidm.computed_geometry import ActorFootprint
+    from aidm.movement import footprint_gap
+    d1,d2,d3=diameters
+    g=scene((node("a",0),node("b",12),node("c",30)),
+        shapes=tuple(ActorFootprint(k,"test.occupancy",d,d,0,6,False)
+                     for k,d in zip(("a","b","c"),diameters)))
+    before=g.snapshot()
+    grant_a=(grant("a",40),)
+    old=g.preview_approach("a","c",grant_a,expected_version=1,round_index=1)
+    assert old.destination[0] < 12
+    assert g.get_facts("a","c").has_line_of_sight is False
+    g.best_approach("a","c",grant_a,expected_version=1,round_index=1)
+    g.refresh_nonblocking(frozenset(("b",)),expected_version=1)
+    assert g.snapshot().nodes==before.nodes
+    assert not g._approach_cache
+    assert g.snapshot().graph_snapshot_version==2
+    assert g.get_facts("a","c",expected_version=2).has_line_of_sight is True
+    assert g.get_facts("a","b").melee_eligible is False
+    with pytest.raises(SpatialError):
+        g.preview_approach("a","b",grant_a,expected_version=2,round_index=1)
+    with pytest.raises(SpatialError):
+        g.best_approach("a","c",grant_a,expected_version=1,round_index=1)
+    # Ending exactly over the retained body is legal.
+    receipt,=g.move_batch((MoveIntent("a",(12,0,0)),),grant_a,expected_version=2,round_index=1)
+    assert receipt.actual_feet==12
+    assert at(g,"b").x_ft==12
+    assert g.get_facts("a","b").melee_eligible is False
+    with pytest.raises(SpatialError):
+        g.refresh_nonblocking(frozenset(),expected_version=3)
+    # Next move can traverse the body but still stops at the living enemy.
+    receipt,=g.move_batch((MoveIntent("a",(30,0,0)),),grant_a,expected_version=3,round_index=1)
+    assert receipt.destination[0]==pytest.approx(30-(d1+d3)/2)
+    assert g.get_facts("a","c").melee_eligible is True
