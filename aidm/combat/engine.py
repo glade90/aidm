@@ -752,7 +752,8 @@ class CombatEngine:
             ranked=[]
             for a in self.definition.members:
                 t=a.encounter_actor_id
-                if t in eligible:
+                if (t in eligible and a.side_id!=self._actors[actor_id].side_id and not self._is_dead(t)
+                        and not (self._morale and t in self._morale.escaped_actor_ids)):
                     fact=read(actor_id,t,expected_version=version)
                     if fact.has_line_of_sight is True or (not require_los and self.side_observes(actor_id,t)):
                         ranked.append((fact.distance_ft,t))
