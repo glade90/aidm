@@ -770,13 +770,18 @@ class CombatEngine:
             version=self.spatial_provider.snapshot().graph_snapshot_version
             self.spatial_provider.refresh_nonblocking(dead,expected_version=version)
 
+    def _fallen_target_fallback(self, actor_id):
+        preferred=self._accepted_targets.get(actor_id)
+        return (self._movement_enabled and preferred in self._actors
+                and actor_id not in self._target_only and self._is_dead(preferred))
+
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
         # A living named target remains binding, even if out of reach.
         # Only authoritative death releases an ordinary named preference.
         # The model can explicitly keep a target-only order binding.
         if preferred in self._actors:
-            if actor_id not in self._target_only and self._is_dead(preferred):
+            if self._fallen_target_fallback(actor_id):
                 return None
             return preferred
         return None
@@ -1440,6 +1445,9 @@ class CombatEngine:
                                      and (actor.controller is not Controller.HUMAN or target.publicly_visible)
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
+                    if self._fallen_target_fallback(actor_id):
+                        current=self.legal_intent_targets(self._declared[actor_id])
+                        eligible=tuple(t for t in eligible if t in current)
                     if actor_id in self._reserved_defenders:
                         eligible=tuple(t for t in eligible if t in self._reserved_defenders[actor_id])
                         preferred=self._strict_melee_target(actor_id,fled)
@@ -1468,7 +1476,9 @@ class CombatEngine:
                                    for f in facts):
                                 self._blocked_reason="Unknown post-movement melee eligibility"
                                 return None
-                            reason="DECLARED_TARGET_NOT_IN_CONTACT" if preferred is not None else "NO_CURRENT_ELIGIBLE_CONTACT"
+                            reason=("DECLARED_TARGET_NOT_IN_CONTACT" if preferred is not None else
+                                    "FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT" if self._fallen_target_fallback(actor_id)
+                                    else "NO_CURRENT_ELIGIBLE_CONTACT")
                             self._append(Phase.MELEE,"NO_LEGAL_MELEE_TARGET",actor.side_id,actor_id,
                                 {"dice_consumed":False,"reason":reason,
                                  "private_target_preference":self._accepted_targets.get(actor_id),
@@ -1491,6 +1501,12 @@ class CombatEngine:
                                     if actor.side_id==self._party or actor.publicly_visible else None)
                                 continue
                     if self._active_phase is Phase.MISSILE and not eligible:
+                        if self._fallen_target_fallback(actor_id):
+                            self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
+                                {"dice_consumed":False,"ammo_spent":False,"reason":"FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT"},
+                                f"{actor.display_name} has no legal missile target (no eligible replacement)"
+                                if actor.side_id==self._party or actor.publicly_visible else None)
+                            continue
                         if self._managed_rounds:
                             self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
                             return None
