@@ -1471,6 +1471,16 @@ class CombatEngine:
                                  + (" (declared target unavailable)" if preferred is not None else " (no eligible contact)"))
                                 if actor.side_id==self._party or actor.publicly_visible else None)
                             continue
+                    if self._movement_enabled and self._managed_rounds and self._active_phase is Phase.MISSILE:
+                        preferred=self._strict_melee_target(actor_id,fled)
+                        if preferred is not None:
+                            eligible=tuple(t for t in eligible if t==preferred)
+                            if not eligible and (self._is_dead(preferred) or preferred in fled):
+                                self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
+                                    {"dice_consumed":False,"ammo_spent":False,"reason":"DECLARED_TARGET_UNAVAILABLE"},
+                                    f"{actor.display_name} has no legal missile target (declared target unavailable)"
+                                    if actor.side_id==self._party or actor.publicly_visible else None)
+                                continue
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._managed_rounds:
                             self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
