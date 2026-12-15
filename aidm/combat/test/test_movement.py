@@ -259,7 +259,7 @@ def managed_order(ident, *, agent=False, weapon=None, target=None, destination=N
     return MovementOrder(ident,"ATTACK_MELEE" if weapon else "HOLD",weapon,target,
         "AGENT" if agent else "EXPLICIT",None,None,
         movement=None if destination is None else MoveIntent(ident,destination,maneuver),
-        tactical_reason="Deliberate guard position for this test." if agent and not weapon and destination is None else None)
+        tactical_reason="Deliberate guard or reposition for this test." if agent and not weapon else None)
 
 def test_movement_schema_and_managed_player_monster_commit_clock_and_replay():
     initial,_=movement_engine(())
