@@ -291,6 +291,7 @@ class CombatEngine:
         self._reserved_defenders = {}
         self._accepted_intentions: tuple[AttackIntent, ...] | None = None
         self._accepted_targets: dict[str, str | None] = {}
+        self._target_only: frozenset[str] = frozenset()
         self._accepted_tactics = {}
         self._accepted_text: str | None = None
         self._accepted_correlation: str | None = None
@@ -771,11 +772,11 @@ class CombatEngine:
 
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
-        # Named targets from either controller remain bound. Only an explicit
-        # relative choice or authorised inherited fallen-target rule retargets.
+        # A living named target remains binding, even if out of reach.
+        # Only authoritative death releases an ordinary named preference.
+        # The model can explicitly keep a target-only order binding.
         if preferred in self._actors:
-            declared=self._declared.get(actor_id)
-            if self._actors[actor_id].controller is Controller.HUMAN and declared and declared.provenance=="INHERITED" and self._is_dead(preferred):
+            if actor_id not in self._target_only and self._is_dead(preferred):
                 return None
             return preferred
         return None
@@ -803,7 +804,7 @@ class CombatEngine:
             raise CombatError("Normal movement cannot disengage from melee")
         return receipt
 
-    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None):
+    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset()):
         """Freeze complete validated plan. No initiative or mechanics here."""
         with self._lock:
             if not self.awaiting_round_declaration():
@@ -811,6 +812,11 @@ class CombatEngine:
             declared = self.validate_round_intentions(supplied)
             if set(targets) != set(declared):
                 raise UnsupportedRule("Complete target preferences required")
+            if (not isinstance(target_only,frozenset) or
+                    any(i not in declared or targets[i] not in self._actors or
+                        declared[i].action=="HOLD" for i in target_only) or
+                    (target_only and not self._movement_enabled)):
+                raise UnsupportedRule("Invalid strict target policy")
             from aidm.movement import MoveIntent
             if (not isinstance(moves,tuple) or (moves and not self._movement_enabled)
                     or any(not isinstance(m,MoveIntent) for m in moves)
@@ -842,9 +848,9 @@ class CombatEngine:
                     self._movement_enabled and intent.action=="ATTACK_MELEE" and targets[ident] is None))
                 preference = targets[ident]
                 if not legal or (preference is not None and preference not in legal and not (
-                        intent.provenance == "INHERITED" and preference in self._actors
+                        intent.provenance == "INHERITED" and ident not in target_only and preference in self._actors
                         and self._actors[preference].side_id != intent.side_id
-                        and self._hp[preference] == 0)):
+                        and self._is_dead(preference))):
                     raise UnsupportedRule("No legal declared attack target")
                 wielded[ident] = intent.weapon_ref
                 rule = self.provider.weapon(intent.weapon_ref, self.profile)
@@ -857,6 +863,7 @@ class CombatEngine:
             self._wielded_refs = wielded
             self._accepted_intentions = tuple(declared.values())
             self._accepted_targets = dict(targets)
+            self._target_only = target_only
             self._accepted_tactics = dict(tactics)
             self._accepted_moves = moves
             self._accepted_grants = grants
@@ -875,7 +882,8 @@ class CombatEngine:
                     self._append(Phase.PRE_INITIATIVE, "ROUND_INTENTIONS_ACCEPTED", None, None,
                                  {"intents": [dict(asdict(i), controller=self._actors[i.actor_id].controller.value,
                                                    target_preference=self._accepted_targets.get(i.actor_id),
-                                                   **({"tactical_reason":self._accepted_tactics.get(i.actor_id)} if self._movement_enabled else {}))
+                                                   **({"tactical_reason":self._accepted_tactics.get(i.actor_id),
+                                                       "target_only":i.actor_id in self._target_only} if self._movement_enabled else {}))
                                               for i in declared.values()], "player_visible": False,
                                   "private_original_player_text": self._accepted_text,
                                   "private_correlation_id": self._accepted_correlation,
@@ -1293,6 +1301,7 @@ class CombatEngine:
         self._declared = {}
         self._accepted_intentions = None
         self._accepted_targets = {}
+        self._target_only = frozenset()
         self._accepted_tactics = {}
         self._accepted_moves = ()
         self._accepted_grants = ()
