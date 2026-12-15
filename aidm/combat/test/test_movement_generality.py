@@ -709,7 +709,7 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
     fixture,allowance=general_battle(2,2,5,(5,5),(20,15))
     d=fixture.definition
     party=replace(d.party,side=replace(d.party.side,members=tuple(
-        replace(a,hp_current=1) if a.encounter_actor_id=="exp-1" else a
+        replace(a,hp_current=1,controller=Controller.HUMAN) if a.encounter_actor_id=="exp-1" else a
         for a in d.party.members)))
     opposing=d.opposing_forces[0]
     opposing=replace(opposing,side=replace(opposing.side,members=tuple(
@@ -780,3 +780,54 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
         assert len(hits)==len(attacks)
         assert not [x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED"]
         assert reply["combat"]["clock"]["completed_combat_rounds"]==1
+
+
+def test_fallen_named_target_without_current_contact_skips_no_extra_movement():
+    fixture,allowance=general_battle(2,2,5,(5,5),(20,15))
+    d=fixture.definition
+    opposing=d.opposing_forces[0]
+    opposing=replace(opposing,side=replace(opposing.side,members=tuple(
+        replace(a,hp_current=1) if a.encounter_actor_id=="wild-0" else a
+        for a in opposing.side.members)))
+    points={"exp-0":(0,0),"exp-1":(0,6),"wild-0":(4,3),"wild-1":(35,3)}
+    ground=d.battleground
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=points[n.entity_id][0],y_ft=points[n.entity_id][1])
+        for n in ground.spatial_snapshot.nodes))
+    fixture=replace(fixture,definition=replace(d,opposing_forces=(opposing,),
+        battleground=replace(ground,spatial_snapshot=snapshot)))
+    class AttackOrHold(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            human=ctx["request"]["operation"]=="HUMAN"
+            orders=[]
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                if ident.startswith("exp-"):
+                    order=MovementOrder(ident,"ATTACK_MELEE","longsword","wild-0",
+                        "EXPLICIT" if human else "AGENT",None,None)
+                else:
+                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                        tactical_reason="Guard current position.")
+                orders.append(order_dict(order,movement_enabled=True))
+            response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+    transport=AttackOrHold()
+    dice=FixedRollSource((6,3,20,1))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+        logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        reply=declare(client,view,"Attack Creature 0.",ident="no-replacement")
+        e=svc._sessions["s1"].engine
+        assert reply["combat"]["current_round"]==2,reply
+        assert not e._blocked_reason and e._is_dead("wild-0")
+        skipped=[x for x in e.journal() if x.kind=="NO_LEGAL_MELEE_TARGET"]
+        assert len(skipped)==1 and skipped[0].actor_id=="exp-1"
+        assert skipped[0].details["reason"]=="FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT"
+        assert not any(x.kind=="MOVEMENT_RESOLVED" for x in e.journal())
+        assert dice.cursor==4
