@@ -12,7 +12,7 @@ from datetime import datetime,timezone
 
 from .catalogue import (CatalogueError, SqlServerReader, read_character_occupancy,
     read_monster_occupancy)
-from .rule_profiles import RuleProfileRepository, MOVEMENT_PINS
+from .rule_profiles import RuleProfileRepository, MOVEMENT_PINS, DEAD_MOVEMENT_PINS
 from .rule_profile_readback import readback as historical_profiles
 
 # Operator acceptance oracle only, not movement defaults or runtime authority.
@@ -20,7 +20,7 @@ _APPROVAL="Owner 13 Dec 2026; DES-018.7.1 approved combat occupancy, not publish
 _CHARACTERS=(("Alho",5.5),("Evro",6.5),("Sho-Rembo",3))
 _MONSTERS=(("BANDIT",6),("GNOLL",7),("GOBLIN",4),("HOBGOBLIN",6.5))
 
-def readback(query):
+def readback(query, *, profile_revision="v1.1"):
     base,old=historical_profiles(query)
     active=RuleProfileRepository(query).load("AIDM_BASIC_APPROVED","v1.1")
     if (frozenset(d.key for d in active.decisions)!=MOVEMENT_PINS
@@ -43,8 +43,18 @@ def readback(query):
         if ((float(d.d1_ft),float(d.d2_ft),float(d.height_ft),d.approval_ref)!=(5,5,height,_APPROVAL)
                 or row.movement_round_ft!=30 or row.short_exception is not False):
             raise CatalogueError("Monster occupancy differs from approved migration")
+    historical=(base,old)
+    if profile_revision=="v1.2":
+        revised=RuleProfileRepository(query).load("AIDM_BASIC_APPROVED","v1.2")
+        if (frozenset(d.key for d in revised.decisions)!=DEAD_MOVEMENT_PINS
+                or any(revised.require(*d.key)!=d for d in active.decisions if d.rule_id!="HR-009")):
+            raise CatalogueError("New profile differs beyond approved occupancy revision")
+        historical=(*historical,active)
+        active=revised
+    elif profile_revision!="v1.1":
+        raise CatalogueError("Unreviewed profile revision")
     return {"historical_profiles":[{"code":p.profile_code,"revision":p.revision,"count":len(p.decisions)}
-               for p in (base,old)],
+               for p in historical],
             "profile":{"code":active.profile_code,"revision":active.revision,
                        "approval":active.approval_reference,"decisions":[asdict(d) for d in active.decisions]},
             "characters":[asdict(x) for x in chars],"monsters":[asdict(x) for x in mons]}
@@ -54,6 +64,7 @@ def main(argv=None):
     parser.add_argument("--database",choices=("DnD","DnD_0031_Test"),required=True)
     parser.add_argument("--driver",choices=("ODBC Driver 17 for SQL Server","ODBC Driver 18 for SQL Server"),
                         default="ODBC Driver 17 for SQL Server")
+    parser.add_argument("--profile-revision",choices=("v1.1","v1.2"),default="v1.1")
     args=parser.parse_args(argv)
     if os.name!="nt" or os.environ.get("COMPUTERNAME","").upper()!="PEQUOD":
         print("BLOCKED: local PEQUOD Windows readback only")
@@ -63,7 +74,7 @@ def main(argv=None):
         conn=(f"DRIVER={{{args.driver}}};SERVER=PEQUOD;DATABASE={args.database};"
               "Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=AIDM_DES01871")
         query=SqlServerReader(lambda:pyodbc.connect(conn,timeout=5,autocommit=False))
-        result=readback(query)
+        result=readback(query,profile_revision=args.profile_revision)
         print(json.dumps({"status":"PASS","server":"PEQUOD","database":args.database,
             "utc":datetime.now(timezone.utc).isoformat(),**result},default=str,indent=2))
         return 0
