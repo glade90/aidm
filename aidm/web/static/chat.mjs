@@ -121,6 +121,13 @@ export function mountChat({
     if (gameClock.textContent !== text) gameClock.textContent = text;
   }
 
+  function showUncertainClock() {
+    if (!gameClock) return;
+    const last = formatGameClock(client.combatState?.clock);
+    gameClock.textContent = last === CLOCK_UNAVAILABLE ? last
+      : last + " · Last verified — outcome uncertain";
+  }
+
   function showCombat(view, { fullLog = false } = {}) {
     if (!view) return;
     showClock(view.clock);
@@ -244,12 +251,13 @@ export function mountChat({
         : result.status !== "COMPLETED" ? result.status.replaceAll("_", " ") : "";
       addMessage("dm", combatReplyText(result), { kind: failure ? "error" : "normal", note });
       showCombat(result.combat);
-      if (failure && !result.combat) showClock(null);
-      setStatus(failure ? "Unavailable — you may try again" : "Ready to send",
-        failure ? "error" : "ready");
+      if (client.actionUncertain || (failure && !result.combat)) showUncertainClock();
+      setStatus(client.actionUncertain ? "Outcome uncertain — read combat log before retrying"
+        : failure ? "Unavailable — you may try again" : "Ready to send",
+        failure || client.actionUncertain ? "error" : "ready");
     } catch {
       // Defensive boundary if an injected or future client itself throws.
-      showClock(null);
+      showUncertainClock();
       addMessage("dm", "The local chat request could not be completed.",
         { kind: "error", note: "ERROR" });
       setStatus("Unavailable — you may try again", "error");
@@ -288,7 +296,7 @@ export function mountChat({
           if (journalDetails) journalDetails.scrollTop = 0;
         }
       }
-      if (result.status === "ERROR" && !result.combat) showClock(null);
+      if (client.actionUncertain || (result.status === "ERROR" && !result.combat)) showUncertainClock();
       // Do not make a VIEW_LOG response look like a new combat action.
       if (label !== "Retrieving combat journal…") {
         addMessage("dm", combatReplyText(result), {
@@ -296,11 +304,13 @@ export function mountChat({
           note: result.status,
         });
       }
-      setStatus(result.status === "ERROR"
-        ? "Outcome uncertain — read combat log before retrying"
-        : "Ready to send", result.status === "ERROR" ? "error" : "ready");
+      const unresolved = result.status === "ERROR" || client.actionUncertain;
+      setStatus(unresolved
+        ? (viewingLog && result.status === "BLOCKED" ? result.message
+          : "Outcome uncertain — read combat log before retrying")
+        : "Ready to send", unresolved ? "error" : "ready");
     } catch {
-      showClock(null);
+      showUncertainClock();
       addMessage("dm", "The encounter is unavailable; inspect the log before retrying.",
         { kind: "error", note: "ERROR" });
       setStatus("Outcome uncertain — read combat log before retrying", "error");
