@@ -76,12 +76,15 @@ MOVEMENT_PINS = frozenset({
 })
 
 
+DEAD_MOVEMENT_PROFILE = (*MOVEMENT_PROFILE[:2],"v1.2")
+DEAD_MOVEMENT_PINS = (MOVEMENT_PINS-{("HR-009","v1.0")})|{("HR-009","v1.1")}
+MOVEMENT_PROFILE_PINS = {MOVEMENT_PROFILE:MOVEMENT_PINS,DEAD_MOVEMENT_PROFILE:DEAD_MOVEMENT_PINS}
+
 _MOVEMENT_KEYS = {
     "ENCUMBRANCE_RATE_SOURCE":("RI-003","v1.0"),
     "SHORT_CREATURE_EXCEPTION":("RI-004","v1.0"),
     "MOVE_ATTACK_COMBINATION":("HR-006","v1.0"),
     "SIMULTANEOUS_CONTACT":("HR-008","v1.0"),
-    "OCCUPANCY":("HR-009","v1.0"),
 }
 
 def _validate(property_code, target, kind, base, selected):
@@ -202,9 +205,15 @@ def _validate(property_code, target, kind, base, selected):
             "overlap":False,"recheck_third_actors":True,"attack_positions":"RESULTING_POSITIONS"})
     elif property_code == "OCCUPANCY" and target == "CREATURE_GEOMETRY" and kind == "HOUSE_RULE":
         _exact_policy(base,{"source":"PM54_MARCHING_ORDER_PM60_WITHDRAWAL_SPACE"})
-        _exact_policy(selected,{"footprint_source":"APPROVED_DATABASE","block_movement":True,
+        baseline={"footprint_source":"APPROVED_DATABASE","block_movement":True,
             "block_los":True,"all_sides":True,"overlap":False,"solid_obstacles_block":True,
-            "los_exception":"RI-004","source_ability_exceptions":True,"runtime_default":False})
+            "los_exception":"RI-004","source_ability_exceptions":True,"runtime_default":False}
+        if isinstance(selected,dict) and "dead_combatants" in selected:
+            _exact_policy(selected,baseline|{"dead_combatants":{"block_movement":False,
+                "block_los":False,"melee_engagement":False,"targetable_in_combat":False,
+                "retain_body_position":True}})
+        else:
+            _exact_policy(selected,baseline)
     else:
         raise CatalogueError("Unsupported scoped decision")
 
@@ -246,6 +255,10 @@ class RuleDecision:
         _validate(self.property_code, self.target, self.kind, base, selected)
         if self.property_code in _MOVEMENT_KEYS and self.key!=_MOVEMENT_KEYS[self.property_code]:
             raise CatalogueError("Wrong movement decision identity/revision")
+        if self.property_code=="OCCUPANCY":
+            expected=("HR-009","v1.1" if "dead_combatants" in selected else "v1.0")
+            if self.key!=expected:
+                raise CatalogueError("Occupancy revision/payload mismatch")
         if self.property_code=="DEFEND_POSITION":
             expected=("HR-007","v1.1" if "delayed_approacher_first" in selected else "v1.0")
             if self.key!=expected:
@@ -310,9 +323,10 @@ class RuleProfileSnapshot:
                 or len({(d.scope, d.kind) for d in self.decisions}) != len(self.decisions)
                 or len({d.legacy_ref for d in self.decisions}) != len(self.decisions)):
             raise CatalogueError("Conflicting or duplicate selected decisions")
-        if (self.ruleset,self.profile_code,self.revision)==MOVEMENT_PROFILE:
-            if (frozenset(d.key for d in self.decisions)!=MOVEMENT_PINS
-                    or len(self.decisions)!=len(MOVEMENT_PINS)
+        pins=MOVEMENT_PROFILE_PINS.get((self.ruleset,self.profile_code,self.revision))
+        if pins is not None:
+            if (frozenset(d.key for d in self.decisions)!=pins
+                    or len(self.decisions)!=len(pins)
                     or self.damage_mode!="VARIABLE_DAMAGE"):
                 raise CatalogueError("Exact approved movement profile pins required")
         # Current supported Basic interpretation contract is mandatory.
