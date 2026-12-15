@@ -415,3 +415,81 @@ def test_autonomous_explicit_tactic_is_never_normalized_to_nearest():
     assert bound.movement.approach_target=="exp-1"
     hold=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,tactical_reason="Cover the exit")
     assert bind_movement_order(e,hold,human=False)==hold
+
+
+@pytest.mark.parametrize("faces",[(6,3),(3,6),(4,4)])
+def test_tactician_named_non_nearest_choice_and_wire_privacy_across_repair(faces):
+    fixture,allowance=general_battle(2,1,3,(4,2),(20,15))
+    definition=fixture.definition
+    party=definition.party
+    ground=definition.battleground
+    members=tuple(replace(a,source_ref="PRIVATE_CHARACTER_SHEET_SENTINEL",
+        hp_current=71+i,hp_max=93+i) for i,a in enumerate(party.members))
+    party=replace(party,side=replace(party.side,members=members))
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=3,y_ft=4) if n.entity_id=="exp-1" else n
+        for n in ground.spatial_snapshot.nodes))
+    computed=replace(ground.computed_scene,actors=tuple(
+        replace(a,d1_ft=6,d2_ft=6) if a.actor_id=="exp-1" else a
+        for a in ground.computed_scene.actors))
+    fixture=replace(fixture,definition=replace(definition,party=party,
+        battleground=replace(ground,spatial_snapshot=snapshot,computed_scene=computed)))
+    class ChoiceTransport(OfferedOptionsTransport):
+        def __init__(self):
+            super().__init__()
+            self.enemy_packets=[]
+        def __call__(self,body,key,timeout):
+            wire=json.loads(body)
+            ctx=json.loads(wire["input"])
+            human=ctx["request"]["operation"]=="HUMAN"
+            enemy=any(row["actor_id"]=="wild-0" for row in ctx["actors"])
+            if enemy:
+                self.enemy_packets.append(wire)
+            rows=[]
+            for row in ctx["actors"]:
+                ident=row["actor_id"]
+                if enemy and len(self.enemy_packets)>1:
+                    # Deliberately choose the farther, still adjacent target.
+                    order=MovementOrder(ident,"ATTACK_MELEE","handaxe","exp-1","AGENT",None,None)
+                else:
+                    order=MovementOrder(ident,"HOLD",None,None,
+                        "EXPLICIT" if human else "AGENT",None,None,
+                        tactical_reason=None if enemy or human else "Guard deliberately")
+                rows.append(order_dict(order,movement_enabled=True))
+            response={"status":"PLAN","orders":rows,"clarify_actor":None,"message":None}
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps(response)}]}]}
+    transport=ChoiceTransport()
+    # Reviewed runtime has separate per-side budgets; directly exercise the
+    # actual serialized proposal/repair path on the generic fixture first.
+    svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+        battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    engine=svc._fresh_encounter("privacy",fixture.fixture_id).engine
+    assert engine.nearest_target("wild-0",("exp-0","exp-1"))=="exp-0"
+    proposal=ask_plan(transport.agent(),engine,text="PRIVATE_PLAYER_INTENTION_SENTINEL",
+        required=("wild-0",),human=False,active_combat=True)
+    assert proposal.orders[0].target_id=="exp-1" and proposal.orders[0].movement is None
+    assert len(transport.enemy_packets)==2
+    for wire in transport.enemy_packets:
+        ctx=json.loads(wire["input"])
+        assert wire["store"] is False
+        assert "PRIVATE_CHARACTER_SHEET_SENTINEL" not in wire["input"]
+        assert "PRIVATE_PLAYER_INTENTION_SENTINEL" not in wire["input"]
+        assert ctx["accepted_history"]==ctx["draft"]==[]
+        assert ctx["request"]["original_player_text"]==""
+        assert [r["actor_id"] for r in ctx["actors"]]==["wild-0"]
+        assert ctx["target_names"]["exp-0"]=="Observed opponent"
+        assert ctx["target_names"]["exp-1"]=="Observed opponent"
+        assert ctx["actors"][0]["own_current_hp"]==6
+        assert ctx["actors"][0]["own_max_hp"]==6
+        assert "nearest_melee_target" not in ctx["actors"][0]["movement"]
+        assert "class_level_ref" not in wire["input"] and "armor_class_source" not in wire["input"]
+        assert "ability_scores" not in wire["input"] and "effective_abilities" not in wire["input"]
+        assert ":71" not in wire["input"] and ":93" not in wire["input"]
+    assert json.loads(transport.enemy_packets[1]["input"])["request"]["repair_reason"]["code"]=="UNJUSTIFIED_HOLD"
+    # Reuse the now-correct model response (no repair budget contention in
+    # this synthetic session), and execute one real attack through the host.
+    e,source,_,_=run_semantic_round(fixture,allowance,transport,faces,"Hold position.")
+    attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
+    assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("wild-0","exp-1")]
+    assert source.cursor==3
