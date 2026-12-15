@@ -27,6 +27,7 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
+from aidm.character_identity import pronouns
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for)
@@ -1168,6 +1169,27 @@ class CombatSessionService:
                 allowed.append(item)
         return allowed, events[-1].seq if events else 0
 
+    @staticmethod
+    def _narration_identities(engine: CombatEngine, events: tuple[str, ...]) -> tuple[dict[str, Any], ...]:
+        """Only named, player-visible participants and pinned identity facts.
+
+        Keep unknown identities neutral. Never reveal source refs, hidden
+        combatants, or any character statistics to the narrator.
+        """
+        rows=[]
+        for visible in engine.player_view()["actors"]:
+            ident=visible["actor_id"]
+            name=visible["name"]
+            if not any(re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",event,re.IGNORECASE)
+                       for event in events):
+                continue
+            actor=engine._actors[ident]
+            forms=pronouns(actor.sex) if actor.sex_source_ref else None
+            rows.append({"name":name,"subject_pronoun":forms[0] if forms else None,
+                         "possessive_pronoun":forms[1] if forms else None,
+                         "use_name_only":forms is None})
+        return tuple(rows)
+
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
                 body: Mapping[str, Any], *, message: str = "",
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
@@ -1378,7 +1400,11 @@ class CombatSessionService:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
                     narration_started=perf_counter()
                     try:
-                        flavour = self._policy.narrate(verified_events=narratable)
+                        if getattr(self._policy,"supports_verified_actor_identity",False):
+                            flavour = self._policy.narrate(verified_events=narratable,
+                                verified_actor_pronouns=self._narration_identities(engine,narratable))
+                        else:
+                            flavour = self._policy.narrate(verified_events=narratable)
                     finally:
                         if engine._movement_enabled:
                             _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)
