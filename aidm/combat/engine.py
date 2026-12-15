@@ -289,6 +289,8 @@ class CombatEngine:
                                 if managed_rounds else None) if self._movement_enabled and managed_rounds else round_movement
         self._movement_done = set()
         self._reserved_defenders = {}
+        self._round_moved_actor_ids = set()
+        self._side_phase_steps = []
         self._accepted_intentions: tuple[AttackIntent, ...] | None = None
         self._accepted_targets: dict[str, str | None] = {}
         self._target_only: frozenset[str] = frozenset()
@@ -991,11 +993,20 @@ class CombatEngine:
         self._side_order = order
         self._side_index = 0
         if self._round_movement is not None:
+            self._reserved_defenders={m.actor_id:() for m in self._movement_plan[0]
+                if m.maneuver=="DEFEND_POSITION" and not self.legal_intent_targets(self._declared[m.actor_id])}
+            if not self._opening and not self._simultaneous:
+                # Ordinary unequal initiative: finish the winning side's
+                # phases and commit its results before the losing side moves.
+                # Delayed attacks are explicit HR-003 exceptions.
+                self._setup_side_phase_steps(order)
+                self._round_started = True
+                return
             try:
                 for side in order:
                     self._phase(side,Phase.MORALE)
                     self._phase(side,Phase.MOVEMENT)
-                self._execute_fixture_movement(order, tied=not self._opening and len(set(values.values()))==1)
+                self._execute_fixture_movement(order, tied=self._simultaneous)
             except (SpatialError, UnsupportedRule, CombatError, TypeError, ValueError):
                 self._blocked_reason = "Movement requires a verified ruling"
                 self._round_started = True
@@ -1026,6 +1037,50 @@ class CombatEngine:
             self._lane_cursor = 0
         self._round_started = True
 
+    def _setup_side_phase_steps(self, order):
+        """Build a deterministic phase cursor; no movement or dice here.
+
+        HR-003 normal-before-delayed ordering is retained within attack
+        phases. A winning delayed melee waits for ordinary losing melee.
+        A winning delayed missile waits for ordinary losing missiles, if
+        any. If this would also postpone a winning ordinary melee past its
+        own missile phase, the pinned rules conflict: require a ruling,
+        rather than silently changing HR-003 or side initiative.
+        """
+        winner,loser=order
+        def actors(side,phase,delayed):
+            return tuple(i.actor_id for i in self._declared.values()
+                if i.side_id==side and i.delayed==delayed
+                and (i.action=="ATTACK_"+phase or (phase=="MELEE" and i.action=="HOLD"))
+                and i.actor_id not in self._reserved_defenders)
+        def checkpoint(side,phase):
+            self._side_phase_steps.append((side,phase,None))
+        def lane(side,phase,delayed,ids):
+            if ids:
+                self._side_phase_steps.append((side,Phase(phase),InitiativeLane(phase,delayed,ids,False)))
+        deferred_missiles=actors(winner,"MISSILE",True)
+        losing_normal_missiles=actors(loser,"MISSILE",False)
+        if deferred_missiles and losing_normal_missiles and actors(winner,"MELEE",False):
+            self._blocked_reason="Delayed missile and side-phase ordering require an explicit ruling"
+            self._append(Phase.INITIATIVE,"PHASE_ORDER_RULING_REQUIRED",None,None,
+                         {"player_visible":False,"rule_id":DELAY_RULE})
+            return
+        for side in order:
+            for phase in (Phase.MORALE,Phase.MOVEMENT,Phase.MISSILE):
+                checkpoint(side,phase)
+            lane(side,"MISSILE",False,actors(side,"MISSILE",False))
+            if side==loser and losing_normal_missiles:
+                lane(winner,"MISSILE",True,deferred_missiles)
+            if side!=winner or not losing_normal_missiles:
+                lane(side,"MISSILE",True,actors(side,"MISSILE",True))
+            checkpoint(side,Phase.MAGIC)
+            checkpoint(side,Phase.MELEE)
+            lane(side,"MELEE",False,actors(side,"MELEE",False))
+        for side in order:
+            lane(side,"MELEE",True,actors(side,"MELEE",True))
+        for a in self._reserved_defenders:
+            lane(self._actors[a].side_id,"MELEE",self._declared[a].delayed,(a,))
+
     def _execute_fixture_movement(self, order, *, tied):
         """Consume trusted per-round declarations through the shared graph.
 
@@ -1039,20 +1094,29 @@ class CombatEngine:
                 or any(not isinstance(g, MovementAllowance) for g in grants)
                 or len({i.actor_id for i in intents}) != len(intents)):
             raise CombatError("Invalid movement declarations")
+        eligible=[]
         for i in intents:
-            if (i.actor_id not in self._actors or not self.can_declare(i.actor_id)
-                    or self._actors[i.actor_id].side_id not in order
-                    or (self._round,i.actor_id) in self._movement_done):
-                raise CombatError("Movement not entitled")
+            if i.actor_id not in self._actors:
+                raise CombatError("Unknown movement actor")
+            if self._actors[i.actor_id].side_id not in order:
+                continue
+            if (self._round,i.actor_id) in self._movement_done:
+                raise CombatError("Movement already consumed")
+            if not self.can_declare(i.actor_id):
+                # Pre-initiative plans are frozen, not guaranteed execution.
+                # Earlier committed casualties, conditions and morale can
+                # revoke eligibility before this actor's movement checkpoint.
+                self._append(Phase.MOVEMENT,"MOVEMENT_INCAPACITATED_SKIP",
+                    self._actors[i.actor_id].side_id,i.actor_id,
+                    {"player_visible":False,"dice_consumed":False})
+                continue
             if i.maneuver == "RETREAT" and self._declared[i.actor_id].action != "HOLD":
                 raise CombatError("Retreat cannot attack")
-        defenders=tuple(i.actor_id for i in intents if i.maneuver=="DEFEND_POSITION")
-        moving=tuple(i for i in intents if i.actor_id not in defenders)
-        self._reserved_defenders={a:() for a in defenders
-            if not self.legal_intent_targets(self._declared[a])}
+            eligible.append(i)
+        moving=tuple(i for i in eligible if i.maneuver!="DEFEND_POSITION")
         batches = (moving,) if tied else tuple((i,) for side in order for i in moving
                                                 if self._actors[i.actor_id].side_id==side)
-        moved=set()
+        moved=self._round_moved_actor_ids
         for batch in batches:
             if not batch:
                 continue
@@ -1114,6 +1178,26 @@ class CombatEngine:
             self._reserved_defenders[a]=tuple(t for t in self.legal_intent_targets(self._declared[a]) if t in moved)
 
     def _begin_side_turn(self) -> bool:
+        if self._movement_enabled and not self._opening and len(self._side_order)==2 and self._side_phase_steps:
+            # One checkpoint at a time. The previous attack lane must have
+            # exhausted its queue before another side's movement can run.
+            while self._lane_cursor < len(self._side_phase_steps):
+                side,phase,lane=self._side_phase_steps[self._lane_cursor]
+                self._lane_cursor+=1
+                if lane is not None:
+                    return self._start_attack_lane(lane)
+                self._active_phase=phase
+                self._phase(side,phase)
+                if self._blocked_reason:
+                    return False
+                if phase is Phase.MOVEMENT:
+                    try:
+                        self._refresh_dead_occupancy()
+                        self._execute_fixture_movement((side,),tied=False)
+                    except (SpatialError,UnsupportedRule,CombatError,TypeError,ValueError):
+                        self._blocked_reason="Movement requires a verified ruling"
+                        return False
+            return False
         if self._round_intentions is not None:
             # Finish the preceding lane before allowing any actor in the next
             # lane to act. Tied ordinary attacks cannot be deferred until slow
@@ -1150,19 +1234,8 @@ class CombatEngine:
                         self._phase(side_id, phase)
                         if self._blocked_reason:
                             return False
-            self._active_phase = Phase(lane.phase)
             self._lane_cursor += 1
-            self._queue = list(lane.actor_ids)
-            self._queue_index = 0
-            self._simultaneous = lane.simultaneous
-            self._append(self._active_phase, "INITIATIVE_LANE_STARTED", None, None,
-                         {"phase": lane.phase, "delayed": lane.delayed,
-                          "simultaneous": lane.simultaneous, "actor_ids": list(lane.actor_ids),
-                          "rule_id": DELAY_RULE,
-                          "base_shield_rule_id": "BASIC83-TWO-HANDED-NO-SHIELD",
-                          "delay_sources": {a: list(self._declared[a].delay_sources)
-                                            for a in lane.actor_ids}})
-            return True
+            return self._start_attack_lane(lane)
         if self._side_index >= len(self._side_order):
             return False
         side_id = self._side_order[self._side_index]
@@ -1174,6 +1247,20 @@ class CombatEngine:
         side = next(s for s in self.definition.sides if s.side_id == side_id)
         self._queue = [a.encounter_actor_id for a in side.members]
         self._queue_index = 0
+        return True
+
+    def _start_attack_lane(self, lane):
+        self._active_phase = Phase(lane.phase)
+        self._queue = list(lane.actor_ids)
+        self._queue_index = 0
+        self._simultaneous = lane.simultaneous
+        self._append(self._active_phase, "INITIATIVE_LANE_STARTED", None, None,
+                     {"phase": lane.phase, "delayed": lane.delayed,
+                      "simultaneous": lane.simultaneous, "actor_ids": list(lane.actor_ids),
+                      "rule_id": DELAY_RULE,
+                      "base_shield_rule_id": "BASIC83-TWO-HANDED-NO-SHIELD",
+                      "delay_sources": {a: list(self._declared[a].delay_sources)
+                                        for a in lane.actor_ids}})
         return True
 
     @staticmethod
@@ -1323,6 +1410,8 @@ class CombatEngine:
         self._accepted_grants = ()
         self._grant_snapshot = None
         self._reserved_defenders = {}
+        self._round_moved_actor_ids.clear()
+        self._side_phase_steps=[]
         self._movement_done.clear()
         self._accepted_text = None
         self._accepted_correlation = None
