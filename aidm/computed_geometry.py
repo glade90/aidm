@@ -361,18 +361,15 @@ class ComputedSpatialProvider(MockSpatialProvider):
         """
         with self._lock:
             self._check_version(expected_version)
-            _require(type(actor_ids) is frozenset and actor_ids <= {
+            _require(self._scene.contact_melee and type(actor_ids) is frozenset and actor_ids <= {
                 a.actor_id for a in self._scene.actors},"Invalid nonblocking actor set")
             if actor_ids==self._scene.nonblocking_actor_ids:
                 return self._snapshot
             scene=replace(self._scene,nonblocking_actor_ids=actor_ids,cover=(),reach=())
             snapshot=replace(self._snapshot,graph_snapshot_version=expected_version+1)
-            # Any reactivated occupancy must have a legal nonoverlapping placement.
-            from aidm.movement import footprint_gap
-            actors={a.actor_id:a for a in scene.actors if a.actor_id not in actor_ids}
-            for a,b in permutations(actors,2):
-                _require(footprint_gap(_point(self._nodes[a]),actors[a],_point(self._nodes[b]),actors[b])
-                         >=-CONTACT_FT,"Reactivated occupancy overlaps a living actor")
+            # No resurrection capability is implemented. Do not revive a
+            # footprint implicitly under a living combatant or solid object.
+            _require(self._scene.nonblocking_actor_ids <= actor_ids,"Resurrection requires reviewed placement")
             return self.replace_scene(snapshot,scene,expected_version=expected_version)
 
     def matches_profile(self,profile_ref):
