@@ -252,6 +252,7 @@ class CombatEngine:
         graph=definition.battleground.spatial_snapshot
         reviewed_graph=graph is not None and graph.provenance==REVIEWED_PROVENANCE
         self._reviewed_movement=reviewed_movement
+        self._dead_occupancy_policy=None
         if reviewed_graph or reviewed_movement is not None:
             from aidm.reviewed_movement import ReviewedMovementSnapshot
             if (not reviewed_graph or not isinstance(reviewed_movement,ReviewedMovementSnapshot)
@@ -262,6 +263,8 @@ class CombatEngine:
                 reviewed_movement.validate(definition,profile,self.provider)
             except ValueError as exc:
                 raise CombatError("Reviewed movement preflight failed") from exc
+            self._dead_occupancy_policy=reviewed_movement.dead_occupancy_policy
+            self._refresh_dead_occupancy()
             movement_allowances=lambda r:reviewed_movement.grants(r,self._version)
         self._movement_enabled = round_movement is not None or movement_allowances is not None
         if self._movement_enabled and (profile.stationary_fixture
@@ -751,14 +754,22 @@ class CombatEngine:
         except SpatialError:
             return None
 
+    def _refresh_dead_occupancy(self):
+        # Exact approved persisted rule projection; legacy profile unchanged.
+        policy=self._dead_occupancy_policy
+        if policy is not None and not policy["block_movement"] and not policy["block_los"]:
+            dead=frozenset(k for k,hp in self._hp.items() if hp==0)
+            version=self.spatial_provider.snapshot().graph_snapshot_version
+            self.spatial_provider.refresh_nonblocking(dead,expected_version=version)
+
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
         # Human named targets stay bound. Autonomous selections are tactical
         # preferences, not player instructions. Preserve prior fallen-target
         # fallback only where the existing inheritance contract permits it.
-        if self._actors[actor_id].controller is Controller.HUMAN and preferred in self._actors:
+        if preferred in self._actors:
             declared=self._declared.get(actor_id)
-            if declared and declared.provenance=="INHERITED" and self._hp[preferred]==0:
+            if self._actors[actor_id].controller is Controller.HUMAN and declared and declared.provenance=="INHERITED" and self._hp[preferred]==0:
                 return None
             return preferred
         return None
@@ -1035,8 +1046,7 @@ class CombatEngine:
                 target=move.approach_target
                 legal=self.legal_intent_targets(intent)
                 if self._strict_melee_target(actor_id,()) is None and legal:
-                    target=(target if actor_id in self._accepted_tactics and target in legal
-                            else self.nearest_target(actor_id,legal))
+                    target=self.nearest_target(actor_id,legal)
                 prospective=self.legal_intent_targets(intent,prospective=True)
                 if target not in prospective and self._strict_melee_target(actor_id,()) is None:
                     target=self.nearest_target(actor_id,prospective,require_los=False)
@@ -1311,6 +1321,7 @@ class CombatEngine:
         before_version = self._version
         self._version += 1
         self._hp = after_hp
+        self._refresh_dead_occupancy()
         committed_attacks = []
         for effect in effects:
             actor_id = effect["actor_id"]
@@ -1826,6 +1837,8 @@ class CombatEngine:
                         ("MELEE_TO_HIT", "MELEE_DAMAGE") if hit else ("MELEE_TO_HIT",)))
             if not self._simultaneous:
                 self._hp[target.encounter_actor_id] = hp_after
+                if hp_before>0 and hp_after==0:
+                    self._refresh_dead_occupancy()
             self._version += 1
             self._processed_ids.add(command.command_id)
             self._pending = None
@@ -1993,6 +2006,8 @@ class CombatEngine:
                           "target_id": command.target_id, "pending_round_resolution": True}, before=before)
         else:
             self._hp[command.target_id] = hp_after
+            if hp_before>0 and hp_after==0:
+                self._refresh_dead_occupancy()
             self._append(Phase.MISSILE, "MISSILE_RESOLVED", actor.side_id, command.actor_id, details, msg, before=before)
             if hp_after != hp_before:
                 self._observe_morale(f"combat{len(self._events)}")
