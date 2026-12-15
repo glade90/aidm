@@ -285,3 +285,81 @@ def test_bon_exact_player_correction_on_reviewed_roster():
         assert final["combat"]["clock"]["completed_combat_rounds"]==2
         assert any(x.kind=="MELEE_RESOLVED" and x.actor_id=="sho-rembo" and x.round_index==2 for x in e.journal())
         assert dice.cursor==before+4
+
+
+def test_winning_missile_resolves_before_losing_movement():
+    from aidm.combat.test.test_movement import moving_missile_engine
+    from aidm.combat.engine import CombatCommand
+    from aidm.movement import MovementAllowance
+    e,dice=moving_missile_engine()
+    moves=(MoveIntent("sho-rembo",(10,10,0)),MoveIntent("orc-03",(22,10,0)))
+    grants=tuple(MovementAllowance(m.actor_id,1,20,"test.approved",e.profile.profile_id) for m in moves)
+    e._round_movement=lambda r:(moves,grants) if r==1 else ((),())
+    decision=e.next_decision()
+    assert decision.actor_id=="sho-rembo"
+    assert e.spatial_provider.get_facts("sho-rembo","orc-03").distance_ft==20
+    e.submit(CombatCommand("first-shot",e.session_id,decision.actor_id,decision.version,
+        decision.token,"ATTACK_MISSILE","orc-03"))
+    shot=next(x for x in e.journal() if x.kind=="MISSILE_RESOLVED")
+    assert dice.cursor==3 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==3
+    assert not any(x.actor_id=="orc-03" and x.kind=="MOVEMENT_RESOLVED" for x in e.journal())
+    for i in range(3):
+        decision=e.next_decision()
+        assert decision is not None
+        if e._actors[decision.actor_id].side_id!=e._party:
+            break
+        e.submit(CombatCommand("hold-"+str(i),e.session_id,decision.actor_id,decision.version,
+            decision.token,"HOLD"))
+    movement=next(x for x in e.journal() if x.actor_id=="orc-03" and x.kind=="MOVEMENT_RESOLVED")
+    assert movement.seq>shot.seq and movement.details["destination"]==(22,10,0)
+    assert e.spatial_provider.get_facts("sho-rembo","orc-03").distance_ft==12
+
+
+def test_opposing_winning_melee_engages_missile_actor_before_losing_movement():
+    from aidm.combat.test.test_movement import moving_missile_engine
+    from aidm.combat.engine import CombatCommand
+    from aidm.combat.dice import DiceRoller
+    from aidm.movement import MovementAllowance
+    from aidm.combat.initiative import melee_intent
+    e,_=moving_missile_engine()
+    dice=FixedRollSource((3,6,1))
+    e.roller=DiceRoller(dice)
+    original=e._round_intentions
+    def intentions(r):
+        return tuple(replace(melee_intent(e.provider,e._actors[i.actor_id],e.profile,"ATTACK_MELEE"),
+                provenance="AGENT") if i.actor_id=="orc-03" else i for i in original(r))
+    e._round_intentions=intentions
+    moves=(MoveIntent("sho-rembo",(10,10,0)),MoveIntent("orc-03",(2,10,0)))
+    grants=tuple(MovementAllowance(m.actor_id,1,30,"test.approved",e.profile.profile_id) for m in moves)
+    e._round_movement=lambda r:(moves,grants) if r==1 else ((),())
+    for i in range(3):
+        decision=e.next_decision()
+        assert decision is not None and decision.actor_id.startswith("orc-")
+        target="sho-rembo" if decision.actor_id=="orc-03" else None
+        e.submit(CombatCommand("foe-"+str(i),e.session_id,decision.actor_id,decision.version,
+            decision.token,"ATTACK_MELEE" if target else "HOLD",target))
+    hit=next(x for x in e.journal() if x.kind=="MELEE_RESOLVED" and x.actor_id=="orc-03")
+    assert e.spatial_provider.get_facts("sho-rembo","orc-03").distance_ft==2
+    assert not any(x.actor_id=="sho-rembo" and x.kind=="MOVEMENT_RESOLVED" for x in e.journal())
+    e.next_decision()
+    moved=next(x for x in e.journal() if x.actor_id=="sho-rembo" and x.kind=="MOVEMENT_RESOLVED")
+    assert moved.seq>hit.seq and moved.details["actual_feet"]==0
+    assert dice.cursor==3 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==4
+
+
+def test_delayed_winning_missile_conflict_requires_explicit_ruling():
+    from aidm.combat.test.test_movement import moving_missile_engine
+    from aidm.combat.initiative import AttackIntent
+    e,_=moving_missile_engine()
+    winner,loser=(s.side_id for s in e.definition.sides)
+    # Pure schedule probe: type-valid declarations demonstrate the conflict
+    # between pinned cross-side delayed ordering and ordinary side phases.
+    e._declared={
+        "sho-rembo":AttackIntent("sho-rembo",winner,"ATTACK_MISSILE","shortbow",2),
+        "alho":AttackIntent("alho",winner,"ATTACK_MELEE","flail",1),
+        "orc-01":AttackIntent("orc-01",loser,"ATTACK_MISSILE","test-ordinary-missile",1),
+    }
+    e._setup_side_phase_steps([winner,loser])
+    assert e._blocked_reason=="Delayed missile and side-phase ordering require an explicit ruling"
+    assert not e._side_phase_steps
+    assert any(x.kind=="PHASE_ORDER_RULING_REQUIRED" for x in e.journal())
