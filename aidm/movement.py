@@ -158,6 +158,8 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     nodes={n.entity_id:n for n in snapshot.nodes if n.kind=="actor"}
     shapes={a.actor_id:a for a in scene.actors}
     _require(set(nodes)==set(shapes),"Missing actor occupancy")
+    nodes={k:v for k,v in nodes.items() if k not in scene.nonblocking_actor_ids}
+    shapes={k:v for k,v in shapes.items() if k in nodes}
     _require(len({n.z_ft for n in nodes.values()})==1,"Nonplanar movement unavailable")
     _require(all(o.solid is not None and (not o.solid or o.footprint is not None)
                  for o in snapshot.objects),"Unknown obstacle occupancy")
