@@ -413,8 +413,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible_ids={v["actor_id"] for v in visible}
             targets=dict.fromkeys(t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
                                   for t in opt["targets"] if t in visible_ids)
-            currently_engaged=(any(opt.get("currently_legal_targets") for opt in row["options"]
-                                  if opt["action"]=="ATTACK_MELEE") if human else engine._engaged(ident))
+            currently_engaged=engine._engaged(ident)
             from aidm.movement import footprint_gap
             from aidm.computed_geometry import CONTACT_FT
             if grant is not None and grant.feet>0 and not currently_engaged:
@@ -478,6 +477,22 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     return result
 
 
+def _actor_aliases(engine, ident):
+    label=engine._actors[ident].display_name.casefold()
+    return {label,ident.casefold(),re.split(r"[\s-]",label)[0]}
+
+
+def _explicit_draft_replacement(engine, ident, text, required):
+    """A changed provisional row requires a current utterance naming its scope."""
+    normalized=text.casefold()
+    if re.search(r"\b(?:everyone|all (?:of us|party members)|(?:the )?whole party|each (?:person|party member))\b",normalized):
+        return True
+    unique={name for name in _actor_aliases(engine,ident)
+            if sum(name in _actor_aliases(engine,i) for i in required)==1}
+    return any(re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",normalized)
+               for name in unique)
+
+
 def explicit_stationary_correction(engine, text, required):
     """Narrow, unambiguous command shortcut for a pending clarification.
 
@@ -491,10 +506,7 @@ def explicit_stationary_correction(engine, text, required):
     if match is None:
         return None
     actor_text,target_text=(x.strip().casefold() for x in match.groups())
-    def aliases(name,ident):
-        label=name.casefold()
-        return {label,ident.casefold(),re.split(r"[\s-]",label)[0]}
-    candidates=[i for i in required if actor_text in aliases(engine._actors[i].display_name,i)]
+    candidates=[i for i in required if actor_text in _actor_aliases(engine,i)]
     if len(candidates)!=1:
         return None
     ident=candidates[0]
@@ -653,7 +665,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     if engine._movement_enabled:
         context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
     if human and clarification is not None:
-        context["clarification"] = clarification
+        context["clarification"] = (dict(clarification,actor_id=None,question=None,
+            superseded_by_explicit_actor=explicit_correction.actor_id)
+            if explicit_correction is not None else clarification)
     reason = None
     repair_choices = None
     repair_rows = None
@@ -689,6 +703,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     # not permit automatic repair or inheritance to rewrite it.
                     if (not human or not engine._movement_enabled or o.provenance!="EXPLICIT"
                             or repair_choices is not None or
+                            not _explicit_draft_replacement(engine,o.actor_id,text,required) or
                             (explicit_correction is not None and o.actor_id==explicit_correction.actor_id)):
                         raise PlanError("DRAFT_ACTOR_CHANGED", o.actor_id)
                 validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles)
