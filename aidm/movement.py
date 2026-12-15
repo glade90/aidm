@@ -158,6 +158,9 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     nodes={n.entity_id:n for n in snapshot.nodes if n.kind=="actor"}
     shapes={a.actor_id:a for a in scene.actors}
     _require(set(nodes)==set(shapes),"Missing actor occupancy")
+    # Preserve original corpse nodes while excluding retired occupancy.
+    nodes={k:n for k,n in nodes.items() if k not in scene.nonblocking_actor_ids}
+    _require(bool(nodes),"No active occupancy")
     nodes={k:v for k,v in nodes.items() if k not in scene.nonblocking_actor_ids}
     shapes={k:v for k,v in shapes.items() if k in nodes}
     _require(len({n.z_ft for n in nodes.values()})==1,"Nonplanar movement unavailable")
