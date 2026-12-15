@@ -269,9 +269,11 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         names={}
         for a in engine.definition.members:
             ident=a.encounter_actor_id
+            if engine._is_dead(ident):
+                continue
             if a.side_id==side:
                 names[ident]=a.display_name
-            elif engine._hp[ident]>0 and any(engine.side_observes(i,ident) for i in required):
+            elif any(engine.side_observes(i,ident) for i in required):
                 names[ident]="Observed opponent"
     else:
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
@@ -298,6 +300,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                                         if engine._condition_state is not None else [])
             row["own_current_hp"]=engine._hp[ident]
             row["own_max_hp"]=engine._actors[ident].hp_max
+            row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
         if human:
             # Keep exact IDs and player-visible labels adjacent to each legal choice.
             for option in row["options"]:
@@ -314,8 +317,18 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 if not direct and (human or not engine.side_observes(ident,target)):
                     continue
                 n=nodes[target]
-                visible.append({"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft],
-                                "observation":"DIRECT" if direct else "OWN_SIDE"})
+                observation={"actor_id":target,"position_ft":[n.x_ft,n.y_ft,n.z_ft],
+                             "observation":"DIRECT" if direct else "OWN_SIDE"}
+                if not human:
+                    other=engine._actors[target]
+                    observation["relationship"]="ALLY" if other.side_id==engine._actors[ident].side_id else "OPPONENT"
+                    shape=next((a for a in engine.definition.battleground.computed_scene.actors if a.actor_id==target),None)
+                    if shape is not None and shape.height_ft is not None:
+                        observation["apparent_height_ft"]=shape.height_ft
+                    item=next((x for x in other.equipped_items if x.item_ref==engine._wielded_refs[target]),None)
+                    if item is not None and direct:
+                        observation["apparent_wielded_weapon"]=item.label
+                visible.append(observation)
             approaches=[]
             # Only observed targets and actual offered melee options. The
             # read-only Geometry tool computes a bounded straight path.
@@ -387,10 +400,10 @@ def bind_movement_order(engine, order, *, human):
             delay_source=order.delay_source,provenance=order.provenance)
         legal=engine.legal_intent_targets(intent)
         target=order.target_id
-        if target is None:
+        if target is None or (human and order.provenance=="INHERITED" and target in engine._actors and engine._is_dead(target)):
             if legal:
                 target=engine.nearest_target(order.actor_id,legal)
-            elif target is None:
+            else:
                 target=engine.nearest_target(order.actor_id,engine.legal_intent_targets(intent,prospective=True),require_los=False)
         if target is None or target not in engine.legal_intent_targets(intent,prospective=True):
             raise PlanError("ILLEGAL_TARGET",order.actor_id)
@@ -463,7 +476,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
         if not (human and order.provenance == "INHERITED" and legal
                 and order.target_id in engine._actors
                 and engine._actors[order.target_id].side_id != engine._actors[ident].side_id
-                and engine._hp[order.target_id] == 0):
+                and engine._is_dead(order.target_id)):
             raise PlanError("ILLEGAL_TARGET", ident)
     return intent
 
@@ -473,6 +486,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              active_combat=False):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
+    if not human:
+        text,history,draft="",(),()
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human:
