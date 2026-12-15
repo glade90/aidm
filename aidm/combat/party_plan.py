@@ -258,11 +258,25 @@ def source_guidance(engine, bundles, ident):
 
 
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True):
-    public = engine.player_query_actors() if human else engine.player_view()["actors"]
-    # Never pass raw engine journal or hidden foe traits to the human model.
-    names = {a["actor_id"]: a["name"] for a in public}
-    actors = []
     movement=engine._movement_enabled
+    if not human and movement:
+        # Own-side view, not a player-view projection. No character sheet,
+        # player orders, hidden enemy roster or raw journal in the packet.
+        sides={engine._actors[i].side_id for i in required}
+        if len(sides)!=1:
+            raise PlanError("ACTOR_NOT_AUTHORISED")
+        side=next(iter(sides))
+        names={}
+        for a in engine.definition.members:
+            ident=a.encounter_actor_id
+            if a.side_id==side:
+                names[ident]=a.display_name
+            elif engine._hp[ident]>0 and any(engine.side_observes(i,ident) for i in required):
+                names[ident]="Observed opponent"
+    else:
+        public=engine.player_query_actors() if human else engine.player_view()["actors"]
+        names={a["actor_id"]:a["name"] for a in public}
+    actors = []
     if movement:
         try:
             grants={g.actor_id:g for g in engine.current_movement_grants()}
@@ -275,6 +289,15 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
+        if movement and not human:
+            for option in row["options"]:
+                option["targets"]=[t for t in option["targets"] if t in names]
+                if "currently_legal_targets" in option:
+                    option["currently_legal_targets"]=[t for t in option["currently_legal_targets"] if t in names]
+            row["own_condition_codes"]=([c.code for c in engine._condition_state.get_active(ident).active]
+                                        if engine._condition_state is not None else [])
+            row["own_current_hp"]=engine._hp[ident]
+            row["own_max_hp"]=engine._actors[ident].hp_max
         if human:
             # Keep exact IDs and player-visible labels adjacent to each legal choice.
             for option in row["options"]:
@@ -315,9 +338,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                             "distance_ft":receipt.actual_feet})
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
                 "approach_options":approaches,
-                "nearest_melee_target":engine.nearest_target(ident,tuple(dict.fromkeys(
+                **({"nearest_melee_target":engine.nearest_target(ident,tuple(dict.fromkeys(
                     t for opt in row["options"] if opt["action"]=="ATTACK_MELEE"
-                    for t in opt.get("currently_legal_targets",())))),
+                    for t in opt.get("currently_legal_targets",()))))} if human else {}),
                 "allowance_ft":None if grant is None else grant.feet,
                 "visible_actor_positions":visible,
                 "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
@@ -335,6 +358,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         result["movement_mode"]=("REVIEWED_DATABASE" if engine._reviewed_movement is not None else "SYNTHETIC_FIXTURE")
         result["graph_version"]=snapshot.graph_snapshot_version
         if not human:
+            scene=engine.definition.battleground.computed_scene
+            result["environment"]={"bounds_ft":[list(scene.lower),list(scene.upper)],
+                "open_space_no_cover":scene.open_space_no_cover,
+                "supported_actions":["ATTACK_MELEE","ATTACK_MISSILE","HOLD"],
+                "unsupported_actions":["CAST_SPELL"],
+                "geometry_guidance":"Only current observed locations and verified options; actual path and attack eligibility are rechecked by the referee."}
             admitted=set(required)
             for row in actors:
                 admitted.update(t for option in row["options"] for t in option["targets"])
@@ -351,20 +380,6 @@ def bind_movement_order(engine, order, *, human):
     """
     if not engine._movement_enabled or not isinstance(order,MovementOrder):
         return order
-    if not human and not order.tactical_reason:
-        # Null rationale is ordinary engagement, not a deliberate guard
-        # instruction. Only use a verified already-wielded melee weapon.
-        if order.action=="HOLD" and order.movement is None:
-            options=[o for o in options_for(engine,order.actor_id)
-                if o["action"]=="ATTACK_MELEE" and o["weapon_ref"]==engine._wielded_refs[order.actor_id]]
-            if options:
-                order=replace(order,action="ATTACK_MELEE",weapon_ref=options[0]["weapon_ref"],
-                    target_id=None,approach=True)
-        elif order.action=="ATTACK_MELEE" and (order.movement is None or order.movement.maneuver=="NORMAL"):
-            # Ordinary autonomous attack intent is dynamic, not a copied
-            # numerical destination. Purposeful alternatives retain their
-            # explicit rationale and manoeuvre.
-            order=replace(order,target_id=None,approach=True,movement=None)
     if order.action!="ATTACK_MELEE" or not order.approach:
         return order
     try:
@@ -372,7 +387,7 @@ def bind_movement_order(engine, order, *, human):
             delay_source=order.delay_source,provenance=order.provenance)
         legal=engine.legal_intent_targets(intent)
         target=order.target_id
-        if target is None or not human:
+        if target is None:
             if legal:
                 target=engine.nearest_target(order.actor_id,legal)
             elif target is None:
@@ -437,11 +452,9 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     except (UnsupportedRule, ValueError):
         raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
     if order.action == "HOLD":
-        if not human and engine._movement_enabled and move is None and not getattr(order,"tactical_reason",None):
-            # A passive model response is not automatically a valid tactical
-            # decision. Require a reason if an ordinary attack/approach exists.
-            if any(o.get("currently_legal_targets") for o in options_for(engine,ident) if o["action"]!="HOLD"):
-                raise PlanError("UNJUSTIFIED_HOLD",ident)
+        if not human and engine._movement_enabled and not getattr(order,"tactical_reason",None):
+            # Require the agent's declared purpose, never substitute a tactic.
+            raise PlanError("UNJUSTIFIED_HOLD",ident)
         if order.target_id is not None:
             raise PlanError("HOLD_HAS_TARGET", ident)
     elif not legal or (order.target_id is not None and order.target_id not in legal):
