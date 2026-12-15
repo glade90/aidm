@@ -235,7 +235,11 @@ def test_reviewed_corpse_is_nonblocking_for_losing_side_movement():
 
 
 def test_bon_exact_player_correction_on_reviewed_roster():
-    from aidm.test.test_movement_occupancy import offline_reviewed_battle,OrdinaryModifierPolicy,BON_ADVANCE
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle,BON_ADVANCE
+    from aidm.combat.modifiers import ModifierDecision
+    class VerifiedOrdinaryModifierDouble:
+        def interpret(self,ctx):
+            return ModifierDecision(ctx,"NO_MODIFIER","Controlled ordinary attack oracle",(),contract="melee-v4")
     fixture=offline_reviewed_battle(protected=True,uat=True,dead_rule=True)
     foes=fixture.definition.opposing_forces[0].side.members
     named={"alho":foes[0].encounter_actor_id,"sho-rembo":foes[2].encounter_actor_id}
@@ -259,7 +263,7 @@ def test_bon_exact_player_correction_on_reviewed_roster():
     svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
         intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,
         battle_fixtures=(fixture,),require_authoritative_rules=True,
-        fixture_modifier_policy=OrdinaryModifierPolicy())
+        fixture_modifier_policy=VerifiedOrdinaryModifierDouble())
     app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
         logger=FakeLogger(),combat_session_handler=svc)
     with TestClient(app) as client:
