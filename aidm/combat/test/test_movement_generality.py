@@ -215,10 +215,14 @@ class SemanticTransport(OfferedOptionsTransport):
                     order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
                         MoveIntent(ident,(x+7,y,z),"RETREAT"),tactical_reason="Purposeful retreat.")
                 else:
-                    # An unreasoned passive proposal should bind ordinary
-                    # engagement; deliberate tactical holds remain legal.
-                    order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
-                        tactical_reason="Guard this position deliberately." if self.deliberately_hold else None)
+                    # The model double chooses the tactic, not the referee.
+                    if self.deliberately_hold:
+                        order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
+                            tactical_reason="Guard this position deliberately.")
+                    else:
+                        opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
+                        order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],None,
+                            "AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
