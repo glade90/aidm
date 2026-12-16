@@ -18,6 +18,7 @@ import logging
 
 _TIMING_LOG=logging.getLogger(__name__)
 from aidm.provider_audit import audit_turn, audit_round
+from aidm.turn_trace import traced
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -548,6 +549,7 @@ class CombatSessionService:
                 "allowed_targets": targets, "input_kind": kind,
                 "input_label": f"{name}:" if name else "Party:"}
 
+    @traced("request","body")
     def _declare(self, request, active, body):
         engine = active.engine
         audit_round(active.encounter_id, engine.round_index)
@@ -651,6 +653,7 @@ class CombatSessionService:
         self._advance(active)
         return self._result(request, active, body, message="Combat action accepted.")
 
+    @traced("humans","text","correlation_id")
     def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None):
         engine = active.engine
         required_h = required_ids(engine, human=True)
@@ -730,6 +733,7 @@ class CombatSessionService:
             if active.engine._movement_enabled:
                 _TIMING_LOG.warning("movement_timing execution_ms=%.3f",(perf_counter()-started)*1000)
 
+    @traced()
     def _execute_managed_round(self, active):
         engine = active.engine
         # Surprise with no entitled human, or all humans incapacitated,
@@ -1191,6 +1195,7 @@ class CombatSessionService:
             rows.append(public_identity(engine._actors[ident]))
         return tuple(rows)
 
+    @traced("body","message","error_code","status")
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
                 body: Mapping[str, Any], *, message: str = "",
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
