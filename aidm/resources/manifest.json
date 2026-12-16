@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.10.0",
+  "revision": "1.11.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -268,12 +268,12 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.6.0",
+      "revision": "1.7.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "ff5be6c8b82f90776c7a76958dcc56b26d8354b61a3b2c6775458d3593acbc94",
+      "sha256": "2343430f0ba588cbc577230fb48c69ea8c93126ae2d307542256471703c104ba",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-018.7 typed named target death fallback",
+      "purpose": "DES-018.7 superseding player declarations",
       "allowed_tasks": [
         "CB-01"
       ],
@@ -283,7 +283,7 @@
         "PER-02@1.1.0",
         "SK-03@1.1.0",
         "SK-05@1.1.0",
-        "FRAG-MOVEMENT-ROUND@1.3.0"
+        "FRAG-MOVEMENT-ROUND@1.4.0"
       ],
       "approval": "Owner directive / DES-004.3.4 candidate"
     },
@@ -666,12 +666,12 @@
     {
       "id": "FRAG-MOVEMENT-ROUND",
       "type": "fragment",
-      "revision": "1.3.0",
+      "revision": "1.4.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "d7011c219243376e783d4599417296bbba4ac2c0f742999431ba5c0246debbf8",
+      "sha256": "7ec2612e95b8c65e0e5f99e31bd8c43034422184993deb05a9181dc81491093a",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-018.7 ordinary named target death fallback and explicit exclusive order",
+      "purpose": "DES-018.7 current explicit player intention precedence and movement validation",
       "allowed_tasks": [
         "CB-01",
         "CB-02"

@@ -30,7 +30,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.character_identity import pronouns
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for)
+                                    independent_orders, validate_order, options_for, explicit_stationary_correction)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
@@ -565,10 +565,12 @@ class CombatSessionService:
             return self._result(request, active, body, message="Enter a party declaration.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         required = required_ids(engine, human=True)
+        explicit_correction=(explicit_stationary_correction(engine,text,required)
+                             if active.round_focus is not None else None)
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
-        if self._conversation_agent is not None:
+        if self._conversation_agent is not None and explicit_correction is None:
             facts = facts_for(engine.player_query_actors(), party_side=engine.definition.party.side.side_id,
                 pending_actor=active.round_focus, allowed_targets=prompt["allowed_targets"],
                 round_index=engine.round_index)
@@ -610,7 +612,7 @@ class CombatSessionService:
                 history=tuple(active.round_history), draft=active.round_draft,
                 clarification={"actor_id": active.round_focus, "question": active.round_question,
                                "earlier_player_text": active.round_inputs[-4:]},
-                trace_id=request.correlation_id, budget=budget)
+                trace_id=request.correlation_id, budget=budget,explicit_correction=explicit_correction)
         except PlanError as exc:
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
