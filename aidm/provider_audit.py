@@ -16,6 +16,7 @@ from time import perf_counter
 from urllib.error import HTTPError
 from uuid import uuid4
 
+from aidm.turn_trace import current as html_trace
 from aidm.telemetry import ModelRequest, ModelResult, TaskIdentity, TraceConfig, Usage, WorkflowTelemetry, UNAVAILABLE
 
 _TURN = ContextVar("provider_audit_turn", default=None)
@@ -168,6 +169,12 @@ def domain_validation(status, layer, *, reason=None):
             reason in reasons.get(layer, ())):
         fields["validation_reason"] = reason
     turn.workflow.validation(fields, failed=status != "PASSED")
+    report=html_trace()
+    if report is not None:
+        try:
+            report.provider("Domain validation",fields,fields)
+        except Exception:
+            pass
     turn.last = None
 
 
@@ -270,7 +277,8 @@ class ProviderAudit:
         occurs in payload content, omit that payload rather than corrupting
         an ostensibly exact replay. Diagnostic failure never repeats a call.
         """
-        if not self._full_payload or not workflow.full_provider_trace_active:
+        report=html_trace()
+        if report is None and (not self._full_payload or not workflow.full_provider_trace_active):
             return
         try:
             serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
@@ -283,7 +291,10 @@ class ProviderAudit:
                                r"\b(?:password|api[_ -]?key|authorization)\s*[:=]\s*\S+",
                                serialized)):
                 payload = {"capture_status": "SECRET_OMITTED"}
-            workflow.provider_payload(event, fields, payload)
+            if report is not None:
+                report.provider(event,fields,payload)
+            if self._full_payload and workflow.full_provider_trace_active:
+                workflow.provider_payload(event, fields, payload)
         except Exception:
             # No payload or exception message in ordinary diagnostics.
             workflow._diagnostic_failure()
@@ -317,7 +328,7 @@ class ProviderAudit:
                   "attempt": task.attempt}
         turn.last = fields
         debug_fields = {**task.fields(), **turn.fields(), "task_operation": _OPERATION.get()}
-        if workflow.full_provider_trace_active:
+        if workflow.full_provider_trace_active or html_trace() is not None:
             wire_text = self._wire_text(wire_body)
             self._private_payload(workflow, "llm.debug.request", debug_fields, {
                 "capture_status": "CAPTURED", "rendered_instructions": body["instructions"],
@@ -339,7 +350,7 @@ class ProviderAudit:
                 raw = send()
             except Exception as exc:
                 receipt.update(provider_receipt(error=exc)[0])
-                if workflow.full_provider_trace_active:
+                if workflow.full_provider_trace_active or html_trace() is not None:
                     # Only bounded successful HTTP response bodies retained
                     # on decode failure, not provider HTTP error bodies.
                     raw_text = self._wire_text(exc.raw_body) if (
@@ -355,7 +366,7 @@ class ProviderAudit:
                 receipt["provider_elapsed_ms"] = round((perf_counter()-start)*1000, 3)
             meta, usage, count = provider_receipt(raw)
             receipt.update(meta)
-            if workflow.full_provider_trace_active:
+            if workflow.full_provider_trace_active or html_trace() is not None:
                 raw_text = self._wire_text(getattr(raw, "raw_body", None))
                 self._private_payload(workflow, "llm.debug.response", {**debug_fields, **meta}, {
                     "capture_status": "CAPTURED", "raw_response_body": raw_text,
@@ -369,12 +380,12 @@ class ProviderAudit:
             try:
                 value = parse(raw)
             except Exception as exc:
-                if workflow.full_provider_trace_active:
+                if workflow.full_provider_trace_active or html_trace() is not None:
                     self._private_payload(workflow, "llm.debug.parse_failure", debug_fields, {
                         "stage": "OUTPUT_EXTRACTION", "exception_type": type(exc).__name__,
                     })
                 raise
-            if workflow.full_provider_trace_active:
+            if workflow.full_provider_trace_active or html_trace() is not None:
                 proposal = None
                 parse_status = "NOT_STRUCTURED"
                 if "text" in body:
