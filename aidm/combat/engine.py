@@ -660,6 +660,7 @@ class CombatEngine:
         return not (self._condition_state and any(c.code in ("ASLEEP", "CONTROLLED", "DEAD")
                     for c in self._condition_state.get_active(actor_id).active))
 
+    @traced("actor_id","action","weapon_ref","delay_source","provenance")
     def preflight_attack(self, actor_id: str, action: str, weapon_ref: str | None,
                          *, delay_source: str | None = None, provenance: str = "EXPLICIT"):
         """Resolve exact fixture equipment and rules, not model-supplied dice."""
@@ -710,6 +711,7 @@ class CombatEngine:
         return bool(self._condition_state is not None and any(c.code in ("ASLEEP","DEAD")
                     for c in self._condition_state.get_active(actor_id).active))
 
+    @traced("intent","prospective")
     def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
         if intent.action == "HOLD":
             return ()
@@ -757,6 +759,7 @@ class CombatEngine:
         self._grant_snapshot=(self._round,grants)
         return grants
 
+    @traced("actor_id","eligible","require_los")
     def nearest_target(self, actor_id, eligible, *, require_los=True):
         """Stable roster-order ties, current version, centre distance."""
         if not eligible: return None
