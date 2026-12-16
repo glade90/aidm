@@ -401,6 +401,14 @@ class ProviderAudit:
             receipt["response_text_chars"] = len(value)
             return True
 
-        workflow.model_call(task, ModelRequest(body["instructions"], {k:v for k,v in body.items() if k!="instructions"}),
-                            invoke, validate=validate, receipt=lambda: receipt)
+        try:
+            workflow.model_call(task, ModelRequest(body["instructions"], {k:v for k,v in body.items() if k!="instructions"}),
+                                invoke, validate=validate, receipt=lambda: receipt)
+        finally:
+            report=html_trace()
+            if report is not None:
+                try:
+                    report.provider("Provider receipt",debug_fields,receipt)
+                except Exception:
+                    pass
         return value
