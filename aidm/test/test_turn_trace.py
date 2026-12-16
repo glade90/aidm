@@ -5,7 +5,7 @@ Transport doubles here verify capture fidelity and privacy, not LLM reasoning.
 import json
 from pathlib import Path
 
-from aidm.turn_trace import traced,trace_turn
+from aidm.turn_trace import TraceArchive,traced,trace_turn,position_graphs
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.provider_audit import audit_turn,provider_task,domain_validation
 
@@ -25,7 +25,8 @@ def test_html_turn_trace_actual_provider_transport_and_deterministic_call(tmp_pa
     with trace_turn("turn-off",False,root=root):
         assert deterministic("off")["length"]==3
     assert not root.exists()
-    with trace_turn("turn-on",True,secret="private-key-test",root=root):
+    archive=TraceArchive(root)
+    with trace_turn("turn-on",True,secret="private-key-test",archive=archive,comment=original):
         assert deterministic(original)["length"]==len(original)
         with audit_turn("turn-on","req-1"):
             with provider_task("INTERPRET"):
@@ -33,11 +34,30 @@ def test_html_turn_trace_actual_provider_transport_and_deterministic_call(tmp_pa
             domain_validation("PASSED","DM_ROUTE")
         assert result=="observed response"
     assert len(calls)==1
-    report=next(root.glob("*.html")).read_text(encoding="utf-8")
-    assert 'href="#step-0"' in report and 'href="#step-1"' in report
+    with trace_turn("turn-second",True,archive=archive,comment="Second comment"):
+        deterministic("second")
+    reports=list(root.glob("*.html"))
+    assert len(reports)==1
+    report=reports[0].read_text(encoding="utf-8")
+    assert 'href="#comment-1"' in report and 'href="#comment-2"' in report
+    assert "Second comment" in report and "Command tabs" not in report
     assert "deterministic" in report and "LLM DM-01" in report
     assert "actual instruction" in report and "observed response" in report
     assert "llm.debug.request" in report and "llm.debug.response" in report
-    assert "Domain validation" in report and "<details>" in report
+    assert "Domain validation" in report and "class=\"call llm\"" in report and "class='payload'" in report
     assert "&lt;script&gt;" in report and "<script>" not in report
     assert "private-key-test" not in report
+
+
+def test_position_graph_uses_same_authoritative_frame_and_scale():
+    row={"id":"p1","name":"Scout","kind":"actor","frame":("room","floor"),
+         "x":2,"y":4,"z":0,"party":True,"dead":False,"d1":4,"d2":2,"angle":30}
+    before={"version":1,"nodes":[row],"bounds":((0,0,0),(30,20,10)),"encounter":"battle"}
+    after={**before,"version":2,"nodes":[{**row,"x":12}]}
+    a,b=position_graphs(before,after)
+    import re
+    assert re.search(r'viewBox="([^"]+)"',a)[1]==re.search(r'viewBox="([^"]+)"',b)[1]
+    assert re.search(r'cx="([^"]+)"',a)[1]!=re.search(r'cx="([^"]+)"',b)[1]
+    assert "graph version 1" in a and "graph version 2" in b
+    assert "Scout" in a and "Scout" in b
+    assert "unavailable" in position_graphs(None,None)[0]
