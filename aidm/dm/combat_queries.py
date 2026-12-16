@@ -248,10 +248,6 @@ class CombatConversationAgent(Braider):
                 except DecisionError as exc:
                     reason = exc.code
                 else:
-                    if decision.route == "ACTION" and attempt != 1:
-                        LOG.warning("dm_conversation trace=%s validation=ACTION_AFTER_REPAIR", trace)
-                        domain_validation("REJECTED", "DM_ROUTE", reason="ACTION_AFTER_REPAIR")
-                        raise DecisionError("ACTION_AFTER_REPAIR")
                     LOG.warning("dm_conversation accepted_route=%s transport=%s trace=%s evidence=%s",
                                 decision.route, transport_kind, trace, list(decision.evidence))
                     domain_validation("PASSED", "DM_ROUTE")
