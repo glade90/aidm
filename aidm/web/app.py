@@ -18,7 +18,7 @@ import mimetypes
 import re
 from html import escape
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Scope, Receive, Send
@@ -201,15 +201,11 @@ def create_chat_app(
         return RedirectResponse("/chat", status_code=307)
 
     @app.get("/chat", include_in_schema=False)
-    def chat(request: Request) -> HTMLResponse:
+    def chat() -> HTMLResponse:
         # Same test/admin page and existing turn endpoint; only safe labels.
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
-        if (request.client and request.client.host in ("127.0.0.1","::1")
-                and app.state.meta_runtime.settings.mode=="development"):
-            page=page.replace("<!-- local trace control -->",
-                '<label><input id="trace-turn" type="checkbox" autocomplete="off"> Trace log (private HTML on PEQUOD)</label>'
-                '<p class="help">Off by default. Reports are saved locally, not sent to the browser.</p>')
+
         if fixture_options:
             options = []
             for ident, label, status in fixture_options:
