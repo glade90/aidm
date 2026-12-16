@@ -15,8 +15,9 @@ import json
 import os
 from pathlib import Path
 import re
-from threading import Lock
+from threading import Lock, current_thread
 from time import perf_counter
+from collections import defaultdict
 from uuid import uuid4
 from collections.abc import Mapping
 
@@ -59,6 +60,10 @@ class TurnTrace:
         self.lock=Lock()
         self.dropped=0
         self.bytes=0
+        self.before=None
+        self.after=None
+        self.comment=''
+        self.started=perf_counter()
 
     def _encode(self,value):
         value=json.dumps(_project(value),ensure_ascii=False,indent=2,allow_nan=False)
@@ -72,7 +77,8 @@ class TurnTrace:
         if len(self.steps)>=_MAX_STEPS:
             self.dropped+=1
             return None
-        step={"label":label,"sections":[]}
+        step={"label":label,"sections":[],"started_ms":round((perf_counter()-self.started)*1000,2),
+              "thread":current_thread().name,"elapsed_ms":None}
         self.steps.append(step)
         return step
 
@@ -95,6 +101,8 @@ class TurnTrace:
 
     def finish(self,step,data):
         with self.lock:
+            if step is not None:
+                step["elapsed_ms"]=round((perf_counter()-self.started)*1000-step["started_ms"],2)
             self._section(step,"Output",data)
 
     def provider(self,event,fields,payload):
@@ -104,54 +112,178 @@ class TurnTrace:
                 self.providers[ident]=self._new("LLM "+str(fields.get("task","unknown"))+
                     " · attempt "+str(fields.get("attempt",1)))
                 self._section(self.providers[ident],"Call metadata",fields)
-            self._section(self.providers[ident],event,payload)
+            step=self.providers[ident]
+            if step is not None and event=="Provider receipt":
+                step["elapsed_ms"]=payload.get("provider_elapsed_ms")
+            self._section(step,event,payload)
 
-    def write(self):
-        root=self.root or (Path(os.environ["LOCALAPPDATA"])/"AIDM" if os.environ.get("LOCALAPPDATA")
-            else Path.home()/".local"/"state"/"aidm")/"diagnostics"/"turn-traces"
-        root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        if root.is_symlink() or (os.name!="nt" and root.stat().st_mode&0o077):
-            raise ValueError("Private trace directory required")
-        # Exclusive local file; no browser route, no executable model content.
-        stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        path=root/(stamp+"-"+uuid4().hex[:12]+".html")
-        nav=[]; panels=[]
+    def position(self, engine, phase):
+        """Read the existing authoritative graph, under the session lock."""
+        try:
+            graph=engine.spatial_provider.snapshot()
+            scene=engine.definition.battleground.computed_scene
+            shapes={a.actor_id:a for a in scene.actors} if scene else {}
+            rows=[]
+            for n in graph.nodes:
+                actor=engine._actors.get(n.entity_id)
+                shape=shapes.get(n.entity_id)
+                rows.append({"id":n.entity_id,"name":actor.display_name if actor else n.entity_id,
+                    "kind":n.kind,"frame":(n.area_id,n.frame_id),"x":n.x_ft,"y":n.y_ft,"z":n.z_ft,
+                    "party":actor is not None and actor.side_id==engine.definition.party.side.side_id,
+                    "dead":actor is not None and engine._is_dead(n.entity_id),
+                    "d1":shape.d1_ft if shape else None,"d2":shape.d2_ft if shape else None,
+                    "angle":shape.orientation_degrees if shape else 0})
+            snap={"version":graph.graph_snapshot_version,"nodes":rows,
+                  "bounds":(scene.lower,scene.upper) if scene else None,
+                  "encounter":engine.definition.encounter_id}
+            if phase=="before":
+                self.before=snap
+            else:
+                self.after=snap
+        except Exception:
+            # No fabricated position graph when snapshot unavailable.
+            pass
+
+    def panel(self, sequence):
+        sections=[]
         for i,step in enumerate(self.steps):
-            nav.append(f'<a href="#step-{i}">{i+1}. {escape(step["label"])}</a>')
-            sections=[]
+            contents=[]
             for label,value in step["sections"]:
                 body="<pre>"+escape(value)+"</pre>"
                 if len(value)>900:
-                    body="<details><summary>Expand "+escape(label)+" ("+str(len(value))+" characters)</summary>"+body+"</details>"
+                    body="<details class='payload'><summary>Expand "+escape(label)+" ("+str(len(value))+" characters)</summary>"+body+"</details>"
                 else:
-                    body="<h3>"+escape(label)+"</h3>"+body
-                sections.append(body)
-            panels.append(f'<section id="step-{i}"><h2>{i+1}. {escape(step["label"])}</h2>'+
-                          "".join(sections)+"</section>")
-        page='''<!doctype html><html lang="en"><head><meta charset="utf-8">
+                    body="<h4>"+escape(label)+"</h4>"+body
+                contents.append(body)
+            elapsed=step["elapsed_ms"]
+            timing=(" · "+str(elapsed)+" ms") if isinstance(elapsed,(int,float)) else ""
+            kind="LLM" if step["label"].startswith("LLM ") else "Python"
+            label=f'{i+1}. {step["label"]}'
+            sections.append('<details class="call '+kind.lower()+'"><summary><b>'+escape(label)+
+                '</b><span>'+kind+' · +'+str(step["started_ms"])+' ms'+timing+
+                ' · '+escape(step["thread"])+'</span></summary>'+''.join(contents)+'</details>')
+        graphs=position_graphs(self.before,self.after)
+        return (f'<section id="comment-{sequence}" class="comment"><h2>Comment {sequence}</h2>'+
+            '<p class="meta">'+escape(self.correlation_id)+'</p><blockquote>'+escape(self.comment)+
+            '</blockquote><h3>Position graph — before</h3>'+graphs[0]+
+            '<h3>Execution flow</h3><p class="meta">Actual call-start order; nested and parallel calls can overlap. '+
+            'Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
+            ''.join(sections)+'</div><h3>Position graph — after</h3>'+graphs[1]+'</section>')
+
+
+def position_graphs(before,after):
+    # One shared XY scale per authoritative frame, never invent coordinates.
+    both=[s for s in (before,after) if s]
+    frames=defaultdict(list)
+    for snap in both:
+        for n in snap["nodes"]:
+            frames[(snap["encounter"],*n["frame"])].append(n)
+    def render(snap):
+        if not snap:
+            return '<p class="meta">Position graph unavailable for this comment.</p>'
+        parts=[]
+        for frame,all_nodes in frames.items():
+            if frame[0]!=snap["encounter"]:
+                continue
+            nodes=[n for n in snap["nodes"] if tuple(n["frame"])==frame[1:]]
+            if not nodes:
+                continue
+            xs=[n["x"] for n in all_nodes]; ys=[n["y"] for n in all_nodes]
+            padding=max(2,max((n["d1"] or 0 for n in all_nodes),default=0))
+            xmin=min(xs)-padding; xmax=max(xs)+padding
+            ymin=min(ys)-padding; ymax=max(ys)+padding
+            for other in both:
+                if other["encounter"]==frame[0] and other["bounds"]:
+                    lo,hi=other["bounds"]
+                    xmin=min(xmin,lo[0]); xmax=max(xmax,hi[0])
+                    ymin=min(ymin,lo[1]); ymax=max(ymax,hi[1])
+            scale=min(660/max(xmax-xmin,1),310/max(ymax-ymin,1))
+            w=80+(xmax-xmin)*scale; h=70+(ymax-ymin)*scale
+            def xy(x,y):
+                return 40+(x-xmin)*scale,35+(ymax-y)*scale
+            svg=[f'<svg viewBox="0 0 {w:.3f} {h:.3f}" role="img" aria-label="Authoritative XY position graph">']
+            svg.append(f'<rect x="40" y="35" width="{w-80:.3f}" height="{h-70:.3f}" fill="#fafafa" stroke="#9ca3af"/>')
+            for n in nodes:
+                x,y=xy(n["x"],n["y"])
+                color="#2563eb" if n["party"] else "#b91c1c" if n["kind"]=="actor" else "#64748b"
+                title=escape(f'{n["name"]} ({n["x"]:.3f}, {n["y"]:.3f}, {n["z"]:.3f}) ft'+(" · dead" if n["dead"] else ""))
+                if n["d1"] and n["d2"]:
+                    svg.append(f'<ellipse cx="{x:.3f}" cy="{y:.3f}" rx="{n["d1"]*scale/2:.3f}" ry="{n["d2"]*scale/2:.3f}" transform="rotate({-n["angle"]:.3f} {x:.3f} {y:.3f})" fill="{color}" fill-opacity="{0.23 if n["dead"] else 0.65}" stroke="{color}"><title>{title}</title></ellipse>')
+                else:
+                    svg.append(f'<circle cx="{x:.3f}" cy="{y:.3f}" r="4" fill="{color}"><title>{title}</title></circle>')
+                svg.append(f'<text x="{x:.3f}" y="{y-9:.3f}" text-anchor="middle" font-size="10">{escape(n["name"])}</text>')
+            svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet · blue party / red opponents</text></svg>')
+            parts.append('<div class="graph"><p class="meta">Frame '+escape(" / ".join(frame[1:]))+
+                ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'</div>')
+        return ''.join(parts) or '<p class="meta">No positioned entities.</p>'
+    return render(before),render(after)
+
+
+class TraceArchive:
+    """One private standalone report per enabled service run; tab per comment."""
+    def __init__(self, root=None):
+        self.root=root
+        self.lock=Lock()
+        self.next_sequence=0
+        self.panels={}
+        self.path=None
+
+    def reserve(self):
+        with self.lock:
+            self.next_sequence+=1
+            return self.next_sequence
+
+    def append(self,sequence,trace):
+        with self.lock:
+            root=self.root or (Path(os.environ["LOCALAPPDATA"])/"AIDM" if os.environ.get("LOCALAPPDATA")
+                else Path.home()/".local"/"state"/"aidm")/"diagnostics"/"turn-traces"
+            root.mkdir(mode=0o700,parents=True,exist_ok=True)
+            if root.is_symlink() or (os.name!="nt" and root.stat().st_mode&0o077):
+                raise ValueError("Private trace directory required")
+            if self.path is None:
+                stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+                self.path=root/(stamp+"-"+uuid4().hex[:12]+".html")
+            self.panels[sequence]=trace.panel(sequence)
+            nav=''.join(f'<a href="#comment-{n}">Comment {n}</a>' for n in sorted(self.panels))
+            panels=''.join(self.panels[n] for n in sorted(self.panels))
+            page='''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>AIDM turn trace</title><style>
-body{font:15px system-ui;margin:1.5rem;background:#f7f7fa;color:#202534}
-nav{display:flex;flex-wrap:wrap;gap:.35rem;margin:1rem 0}
-nav a{background:white;border:1px solid #bbb;border-radius:.4rem;padding:.55rem;text-decoration:none;color:#18466e}
-section{display:none;background:white;padding:1rem;border:1px solid #ddd;border-radius:.5rem}
-section:target{display:block}main:not(:has(section:target)) section:first-child{display:block}
+<title>AIDM execution trace</title><style>
+body{font:15px system-ui;max-width:1050px;margin:2rem auto;padding:0 1rem;background:#f4f6fa;color:#172033}
+nav{display:flex;flex-wrap:wrap;gap:.4rem;margin:1rem 0}
+nav a{background:white;border:1px solid #b8c2d0;border-radius:.4rem;padding:.6rem;color:#18466e;text-decoration:none}
+.comment{display:none;background:white;border:1px solid #d5dce6;border-radius:.6rem;padding:1rem}
+.comment:target{display:block}main:not(:has(.comment:target)) .comment:last-child{display:block}
+blockquote{margin:0;padding:1rem;background:#eaf1fb;border-left:4px solid #2563eb;white-space:pre-wrap}
+.meta{font-size:12px;color:#596579}
+.graph{border:1px solid #d5dce6;padding:.6rem;border-radius:.4rem}.graph svg{width:100%;max-height:380px}
+.flow{display:flex;flex-direction:column;gap:1.25rem;padding:0 1rem}
+.call{position:relative;border:1px solid #c5d1e0;border-left:4px solid #2563eb;border-radius:.4rem;padding:.7rem}
+.call.llm{border-left-color:#8053a9}.call:not(:last-child):after{content:"↓";position:absolute;left:50%;bottom:-1.25rem;color:#64748b}
+.call summary{cursor:pointer}.call summary span{display:block;margin:.25rem 0 0 1rem;font-size:12px;color:#596579}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem;font:13px monospace}
-summary{cursor:pointer;padding:.6rem;background:#edf1f7;margin:.4rem 0}
-</style></head><body><h1>AIDM — turn trace</h1>'''
-        page+=("<p>Private diagnostic · "+escape(self.correlation_id)+
-            "</p><p>Omitted steps/sections: "+str(self.dropped)+"</p>")
-        page+="<nav aria-label=\"Command tabs\">"+"".join(nav)+"</nav><main>"+"".join(panels)+"</main></body></html>"
-        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,"w",encoding="utf-8") as stream:
-            stream.write(page)
-        return path
+.payload summary{background:#edf1f7;padding:.5rem;cursor:pointer}
+</style></head><body><h1>AIDM — execution trace</h1><p class="meta">Private operator diagnostic · refresh to see newly completed comments.</p>'''
+            page+='<nav aria-label="Comment tabs">'+nav+'</nav><main>'+panels+'</main></body></html>'
+            temporary=root/("."+uuid4().hex+".tmp")
+            fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            try:
+                with os.fdopen(fd,"w",encoding="utf-8") as stream:
+                    stream.write(page)
+                os.replace(temporary,self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            return self.path
 
 
 @contextmanager
-def trace_turn(correlation_id, enabled=False, *, secret=None, root=None):
+def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment=""):
     trace=TurnTrace(correlation_id,secret=secret,root=root) if enabled else None
+    if trace is not None:
+        archive=archive or TraceArchive(root)
+        sequence=archive.reserve()
+        trace.comment=json.loads(trace._encode(comment))
     token=_CURRENT.set(trace)
     try:
         yield trace
@@ -159,11 +291,22 @@ def trace_turn(correlation_id, enabled=False, *, secret=None, root=None):
         _CURRENT.reset(token)
         if trace is not None:
             try:
-                trace.write()
+                archive.append(sequence,trace)
             except Exception:
-                # Diagnostics cannot change or retry a game operation.
                 import logging
                 logging.getLogger(__name__).warning("HTML trace unavailable")
+
+
+@contextmanager
+def trace_positions(engine):
+    report=current()
+    if report is not None:
+        report.position(engine,"before")
+    try:
+        yield
+    finally:
+        if report is not None:
+            report.position(engine,"after")
 
 
 def traced(*arguments):
