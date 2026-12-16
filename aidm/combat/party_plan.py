@@ -132,6 +132,7 @@ def _unique(pairs):
     return result
 
 
+@traced("raw","movement_enabled")
 def parse_proposal(raw, *, movement_enabled=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
