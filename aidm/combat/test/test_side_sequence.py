@@ -93,6 +93,50 @@ def test_winner_kills_losing_mover_before_their_checkpoint(faces):
         assert reply["combat"]["clock"]["completed_combat_rounds"]==1
 
 
+def test_html_trace_through_actual_session_dispatch_and_position_snapshots(tmp_path):
+    from aidm.turn_trace import TraceArchive
+    fixture,allowance=general_battle(2,2,10,(5,5),(20,15))
+    d=fixture.definition
+    party=replace(d.party,side=replace(d.party.side,members=tuple(
+        replace(a,controller=Controller.HUMAN) for a in d.party.members)))
+    fixture=replace(fixture,definition=replace(d,party=party))
+
+    class TracedOrders(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            self.contexts.append(ctx)
+            human=ctx["request"]["operation"]=="HUMAN"
+            if human:
+                return response([MovementOrder(r["actor_id"],"ATTACK_MELEE",
+                    next(o["weapon_ref"] for o in r["options"] if o["action"]=="ATTACK_MELEE"),
+                    None,"EXPLICIT",None,None,approach=True) for r in ctx["actors"]])
+            return response([MovementOrder(r["actor_id"],"HOLD",None,None,"AGENT",None,None,
+                tactical_reason="Guard position.") for r in ctx["actors"]])
+
+    svc,app,dice=service(fixture,allowance,TracedOrders(),(6,3,1,1,6,3,1,1))
+    archive=TraceArchive(tmp_path/"private")
+    # Test-only injection of the same archive that the host startup flag creates.
+    app.state.html_trace_archive=archive
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        assert archive.path is None
+        first=declare(client,view,"Advance and attack the nearest enemy.",ident="trace-first")
+        assert first["combat"]["current_round"]==2,first
+        report=archive.path.read_text(encoding="utf-8")
+        assert 'href="#comment-1"' in report
+        assert report.count('aria-label="Authoritative XY position graph"')==2
+        assert "graph version 0" in report and "graph version 1" in report
+        assert "CombatSessionService._declare" in report and "LLM CB-01" in report
+        # New encounter control is not a player comment and does not clear the log.
+        # Repeated identical message with fresh declaration metadata is another tab.
+        second=declare(client,first["combat"],"Advance and attack the nearest enemy.",ident="trace-second")
+        assert "combat" in second
+        assert len(list((tmp_path/"private").glob("*.html")))==1
+        report=archive.path.read_text(encoding="utf-8")
+        assert 'href="#comment-1"' in report and 'href="#comment-2"' in report
+        assert report.count('aria-label="Authoritative XY position graph"')==4
+
+
 def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
     fixture,allowance=general_battle(2,2,10,(5,5),(20,15))
     d=fixture.definition
