@@ -365,18 +365,18 @@ def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,
     dm=CombatConversationAgent.from_live_policy(policy)
     with audit_turn("dm-reason","turn-dm-reason"):
         audit_round("enc-fixture",1)
-        with pytest.raises(DecisionError,match="ACTION_AFTER_REPAIR"):
-            dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{}},trace_id="dm-reason")
+        assert dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{}},trace_id="dm-reason").route=="ACTION"
     calls=[r["telemetry"] for r in rows(logs,"llm.call")]
     validations=[r["telemetry"] for r in rows(logs,"llm.domain_validation")]
     assert len(requests)==len(calls)==len(validations)==2
-    assert [v["validation_reason"] for v in validations]==["ANSWER_REQUIRED","ACTION_AFTER_REPAIR"]
+    assert [v.get("validation_reason") for v in validations]==["ANSWER_REQUIRED",None]
     assert [v["request_id"] for v in validations]==[c["request_id"] for c in calls]
     assert [v["attempt"] for v in validations]==[1,2]
-    assert all(v["validation"]=="REJECTED" and v["validation_layer"]=="DM_ROUTE" for v in validations)
+    assert [v["validation"] for v in validations]==["REJECTED","PASSED"]
+    assert all(v["validation_layer"]=="DM_ROUTE" for v in validations)
     trace=next((tmp_path/"dm-trace").glob("*.telemetry.jsonl"))
     trace_validations=[v for v in rows(trace) if v["event"]=="llm.domain_validation"]
-    assert [v["validation_reason"] for v in trace_validations]==["ANSWER_REQUIRED","ACTION_AFTER_REPAIR"]
+    assert [v.get("validation_reason") for v in trace_validations]==["ANSWER_REQUIRED",None]
     for p in (logs,logs.with_name("technical.log"),trace):
         data=p.read_text(encoding="utf-8")
         assert "PRIVATE-" not in data
