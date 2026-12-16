@@ -67,7 +67,7 @@ class TurnTrace:
 
     def _encode(self,value):
         value=json.dumps(_project(value),ensure_ascii=False,indent=2,allow_nan=False)
-        if (self.secret and self.secret in value) or _SECRET.search(value):
+        if (self.secret and (self.secret in value or json.dumps(self.secret,ensure_ascii=False)[1:-1] in value)) or _SECRET.search(value):
             return '"[credential pattern omitted]"'
         if len(value.encode("utf-8"))>_MAX_BYTES:
             return '"[payload exceeds capture limit]"'
@@ -278,12 +278,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem
 
 
 @contextmanager
-def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment=""):
-    trace=TurnTrace(correlation_id,secret=secret,root=root) if enabled else None
-    if trace is not None:
-        archive=archive or TraceArchive(root)
-        sequence=archive.reserve()
-        trace.comment=json.loads(trace._encode(comment))
+def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment="", sequence=None):
+    trace=None
+    if enabled:
+        try:
+            archive=archive or TraceArchive(root)
+            sequence=sequence if sequence is not None else archive.reserve()
+            trace=TurnTrace(correlation_id,secret=secret,root=root)
+            trace.comment=json.loads(trace._encode(comment))
+        except Exception:
+            trace=None
     token=_CURRENT.set(trace)
     try:
         yield trace
