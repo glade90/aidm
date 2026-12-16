@@ -4,6 +4,7 @@ The same Combat Braider transport interprets language and source traits.
 Only deterministic preflight and the existing Engine may admit mechanics.
 """
 from __future__ import annotations
+from aidm.turn_trace import traced
 from aidm.prompt_registry import instructions_for, fragment_for
 from aidm.geometry import SpatialError
 
@@ -330,6 +331,7 @@ def _reposition_options(engine, ident, grant, grants, snapshot, here):
     return options
 
 
+@traced("required","history","draft","human")
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True):
     movement=engine._movement_enabled
     if not human and movement:
@@ -478,6 +480,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     return result
 
 
+@traced("order","human")
 def bind_movement_order(engine, order, *, human):
     """Bind semantic ordinary approach to full-precision host geometry.
 
@@ -512,6 +515,7 @@ def bind_movement_order(engine, order, *, human):
         raise PlanError("MOVEMENT_PATH_REJECTED",order.actor_id,"MOVEMENT_NOT_VERIFIED") from None
 
 
+@traced("order","allowed","human")
 def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()):
     ident = order.actor_id
     move=getattr(order,"movement",None)
@@ -577,6 +581,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     return intent
 
 
+@traced("text","required","history","draft","human","clarification")
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False):
@@ -686,6 +691,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     raise PlanError(reason["code"], reason["actor_id"],reason.get("detail"))
 
 
+@traced("required")
 def independent_orders(engine, required, *, bundles, agent, trace_id, budget=None):
     # Existing deterministic controller policy remains independent of human
     # orders. Source guidance requiring interpretation goes through the
