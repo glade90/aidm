@@ -9,6 +9,7 @@ state resolution belong to other services. DES-005.3 owns full combat batches.
 """
 
 from __future__ import annotations
+from aidm.turn_trace import traced
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -191,6 +192,7 @@ class DiceRoller:
                 raise InvalidRollSource("Live source cannot report fixed queue offset")
         return draws
 
+    @traced("die","roll_id","correlation_id")
     def roll(self, die: Die, *, roll_id: str | None = None,
              correlation_id: str | None = None) -> RawDieResult:
         """Return precisely one unmodified face for the explicitly selected die."""
