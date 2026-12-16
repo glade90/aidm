@@ -800,6 +800,8 @@ class CombatSessionService:
         facts = facts_for(engine.player_query_actors(),
             party_side=engine.definition.party.side.side_id, pending_actor=pending.actor_id,
             allowed_targets=pending.allowed_targets, round_index=pending.round_index)
+        facts["verified_actor_identities"]=[public_identity(engine._actors[a["actor_id"]])
+            for a in engine.player_query_actors() if a["side_id"]==engine.definition.party.side.side_id]
         try:
             decision = self._conversation_agent.interpret(text=player_text, facts=facts,
                 history=history, trace_id=request.correlation_id)
