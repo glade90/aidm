@@ -489,9 +489,9 @@
     {
       "id": "BIND-CB-07",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-legacy-modifiers.json",
-      "sha256": "6a154519c302f5e9ae3ce514624d17c15c8f130817498608bbd0165de7f86c6e",
+      "sha256": "e8753b54f6f7778f805be50e8ad9fc369fd0c12b1442c1d8705b49191390a84e",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
