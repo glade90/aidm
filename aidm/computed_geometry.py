@@ -4,6 +4,7 @@ Geometry supplies ordered facts, not combat rules. Live DB-owned occupancy,
 stature, reach and cover mapping must be verified before any live activation.
 No coordinates are stored outside the existing SpatialSnapshot.
 """
+from aidm.turn_trace import traced
 from dataclasses import dataclass, replace
 from itertools import permutations
 from math import cos, dist, hypot, radians, sin
@@ -572,6 +573,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
             self._check_reviewed_grants(allowances)
             return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
 
+    @traced("intents","allowances","expected_version","round_index")
     def move_batch(self, intents, allowances, *, expected_version, round_index):
         """Trusted fixture-only movement transaction under existing graph lock."""
         from aidm.movement import resolve_moves
