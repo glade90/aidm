@@ -6,6 +6,7 @@ Explicitly selected function arguments/results only; never inspect self or local
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from functools import wraps
 from html import escape
@@ -112,7 +113,8 @@ class TurnTrace:
         if root.is_symlink() or (os.name!="nt" and root.stat().st_mode&0o077):
             raise ValueError("Private trace directory required")
         # Exclusive local file; no browser route, no executable model content.
-        path=root/(uuid4().hex+".html")
+        stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        path=root/(stamp+"-"+uuid4().hex[:12]+".html")
         nav=[]; panels=[]
         for i,step in enumerate(self.steps):
             nav.append(f'<a href="#step-{i}">{i+1}. {escape(step["label"])}</a>')
