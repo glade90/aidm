@@ -35,7 +35,7 @@ def _project(value, depth=0):
         return "[depth limit]"
     if isinstance(value, Enum):
         return _project(value.value,depth+1)
-    if value is None or type(value) in (bool,int,float,str):
+    if value is None or type(value) in (bool,int,float) or isinstance(value,str):
         return value
     if isinstance(value, Mapping):
         return {str(k):_project(v,depth+1) for k,v in value.items()
@@ -176,6 +176,7 @@ def traced(*arguments):
             step=None
             try:
                 bound=sig.bind(*args,**kwargs)
+                bound.apply_defaults()
                 step=trace.start(fn.__qualname__,{k:bound.arguments[k] for k in arguments
                                                   if k in bound.arguments})
             except Exception:
