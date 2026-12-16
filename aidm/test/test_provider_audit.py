@@ -365,7 +365,7 @@ def test_dm_validation_reason_correlated_in_normal_and_restricted_receipts(logs,
     dm=CombatConversationAgent.from_live_policy(policy)
     with audit_turn("dm-reason","turn-dm-reason"):
         audit_round("enc-fixture",1)
-        assert dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{}},trace_id="dm-reason").route=="ACTION"
+        assert dm.interpret(text="PRIVATE-UTTERANCE",facts={"scope":{"input_kind":"PARTY_DECLARATION"}},trace_id="dm-reason").route=="ACTION"
     calls=[r["telemetry"] for r in rows(logs,"llm.call")]
     validations=[r["telemetry"] for r in rows(logs,"llm.domain_validation")]
     assert len(requests)==len(calls)==len(validations)==2
