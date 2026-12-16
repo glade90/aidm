@@ -81,7 +81,6 @@ class TurnRequest(BaseModel):
     session_id: str | None = None
     correlation_id: str | None = None
     combat: CombatTurnIntent | None = None
-    trace: bool = False  # Local owner-only diagnostic, never forwarded to an agent.
 
     @field_validator("message")
     @classmethod
@@ -317,9 +316,9 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
                 # Diagnostics must not change the authoritative turn outcome.
                 pass
 
-        # Local operator only. No remote browser can request private traces.
-        enabled = bool(payload.trace and request.client and request.client.host in ("127.0.0.1","::1")
-                       and runtime.settings.mode=="development")
+        # Only host startup configuration controls tracing; never browser input.
+        archive=request.app.state.html_trace_archive
+        enabled=bool(archive is not None and payload.message)
         secret = None
         if enabled:
             try:
@@ -328,7 +327,8 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
                 pass
         def worker():
             timing("turn.worker.started")
-            with trace_turn(boundary.correlation_id,enabled,secret=secret) as report:
+            with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
+                            comment=payload.message or '') as report:
                 step=None
                 if report is not None:
                     try:
