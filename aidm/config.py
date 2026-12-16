@@ -52,7 +52,7 @@ class Settings:
     """
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
-                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "_secrets")
+                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "html_trace", "_secrets")
 
     def __init__(
         self,
@@ -67,6 +67,7 @@ class Settings:
         modifier_max_attempts: int = DEFAULT_MODIFIER_MAX_ATTEMPTS,
         trace_next_turn: bool = False,
         trace_full_payload: bool = False,
+        html_trace: bool = False,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -84,6 +85,9 @@ class Settings:
                 not trace_next_turn or mode != "development" or not live_llm or not debug)):
             raise ConfigError("AIDM_TRACE_FULL_PAYLOAD")
         self.trace_full_payload = trace_full_payload
+        if type(html_trace) is not bool or (html_trace and mode != 'development'):
+            raise ConfigError('AIDM_HTML_TRACE')
+        self.html_trace = html_trace
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -217,6 +221,8 @@ def load_config(
     llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or None
     trace_next_turn = _bool(effective.get("AIDM_TRACE_NEXT_TURN", "false"), "AIDM_TRACE_NEXT_TURN")
     trace_full_payload = _bool(effective.get("AIDM_TRACE_FULL_PAYLOAD", "false"), "AIDM_TRACE_FULL_PAYLOAD")
+    # Host-owned startup setting, not a browser or .env preference.
+    html_trace = _bool(source.get("AIDM_HTML_TRACE", "false"), "AIDM_HTML_TRACE")
 
     try:
         modifier_max_attempts = int(effective.get(
@@ -245,4 +251,5 @@ def load_config(
         modifier_max_attempts=modifier_max_attempts,
         trace_next_turn=trace_next_turn,
         trace_full_payload=trace_full_payload,
+        html_trace=html_trace,
     )
