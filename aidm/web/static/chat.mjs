@@ -47,8 +47,6 @@ export function mountChat({
   const input = documentRef.getElementById("player-message");
   const inputLabel = documentRef.getElementById("player-message-label");
   const button = documentRef.getElementById("send-button");
-  const traceToggle = documentRef.getElementById("trace-turn");
-  if (traceToggle) traceToggle.checked = false;
   const transcript = documentRef.getElementById("transcript");
   const status = documentRef.getElementById("service-status");
 
@@ -242,7 +240,7 @@ export function mountChat({
     input.value = "";
 
     try {
-      const result = await client.send(message, { trace: traceToggle?.checked === true });
+      const result = await client.send(message);
       const failure = result.status === "ERROR";
       const note = result.simulated
         ? "Simulated · No dice, damage or HP changes"
