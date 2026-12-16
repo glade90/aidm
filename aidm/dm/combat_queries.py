@@ -4,6 +4,7 @@ No question parser, phrase table or scripted answers. Combat owns scoped reads
 and deterministic mutation; model outputs are proposals, never authority.
 """
 from __future__ import annotations
+from aidm.turn_trace import traced
 from aidm.prompt_registry import instructions_for
 
 from dataclasses import dataclass
@@ -132,6 +133,7 @@ def _render_statistic(fact):
     return prefix + (" Contributions: " + components + "." if components else "")
 
 
+@traced("raw")
 def validate_decision(raw: str, facts: dict):
     """Validate routing/shape; conversational evidence is advisory, not authority."""
     if not isinstance(raw, str) or len(raw) > 6000:
@@ -212,6 +214,7 @@ class CombatConversationAgent(Braider):
             return cls.from_live_policy(policy._runtime._policy)
         return None  # Only explicitly injected/offline non-provider policies.
 
+    @traced("text","facts","history")
     def interpret(self, *, text, facts, history=(), trace_id=None):
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError("Invalid player utterance")
