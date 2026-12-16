@@ -21,38 +21,53 @@ No SQL changes. Preserve the exact 0.3.5.5 mechanics and existing safety boundar
 - Suppress the stale pending prompt on information replies. The browser no
   longer appends a second question to the server's player-facing reply.
 
-## Trace log
+## Trace log — owner-corrected design
 
-On PEQUOD open the existing chat in a local loopback development browser.
-The checkbox **Trace log (private HTML on PEQUOD)** is unchecked initially.
-Check it, then submit a comment normally. Each checked comment creates one
-timestamped standalone HTML report after the actual worker completes.
+In the PEQUOD Control Panel (separate glade90/pequod repository, PR7), check
+**AIDM HTML trace log** immediately below **AIDM live LLM (configured key/model
+required)**. The checkbox defaults OFF. It applies on AIDM Start, Restart,
+Deploy or Rollback using the existing service launch path; changing the box
+does not stop or reconfigure a running game. The controller explicitly supplies
+AIDM_HTML_TRACE=1 or 0. AIDM reads this host-owned environment setting at startup;
+development mode only. No chat checkbox, browser request flag or dotenv opt-in.
 
+A single timestamped standalone HTML report accumulates all valid submitted
+user comments for that enabled service run, across encounters and sessions.
+New service starts create a new report, preserving earlier reports.
 Windows: `%LOCALAPPDATA%\AIDM\diagnostics\turn-traces`
 POSIX: `~/.local/state/aidm/diagnostics/turn-traces`
 
-Sort by modified time and open the latest HTML in a browser. The report has
-a numbered tab for each recorded call (actual call-start order); click to see
-input and output. LLM tabs group actual rendered instructions, input/wire
-payload, provider response, extracted proposal, receipt and domain validation.
-Deterministic tabs include selected boundaries: Meta, DM, declaration,
-plan context, binding, validation, independent plan, engine decisions and
-commands, movement/geometry commit, and final result. This is not an exhaustive
-Python profiler. Large sections expand on demand. Limits and omitted
-sections are explicit. Parallel call order is arrival order, not a claimed
-serial execution sequence. No new provider calls, tools, dice or state writes
-are introduced by tracing. The existing restricted JSONL provider audit stays.
+Open the newest HTML locally and refresh as comments finish. One tab per
+comment, chronological admission order (parallel requests may complete out
+of order). Each tab contains:
+- Original comment and correlation ID.
+- Before position graph, captured from the existing authoritative spatial
+  snapshot inside the session lock before dispatch.
+- Vertical actual execution flow: clickable expandable call rows with
+  input/output, errors and timing. LLM rows group rendered instructions,
+  request, response, extracted proposal, receipts and domain validation.
+  Nested/parallel call start order and thread names are shown, not a fabricated
+  serial sequence. Large payloads are collapsed; omissions/caps are explicit.
+- After position graph, captured under the same lock after dispatch. Both
+  use the same frame and scale, actual coordinates and verified footprints
+  where available. No fabricated graph for comments without an encounter.
 
-Only a loopback development request can opt in. Reports are NOT returned by
-the player API or hosted under /static. Remote phone requests do not enable
-this diagnostic. Ensure the Windows local trace directory and parent ACLs
-are owner-private (same requirements as DES-035.4); never use a synced or
-shared directory. Model/player data is escaped as text, script disabled,
-credential patterns omitted, file capture bounded. Do not enter secrets in
-comments; delete reports after diagnostic use. Turning the checkbox off stops
-new captures; it does not delete earlier reports. Existing HTTP timeouts are
-unchanged; a report for a timed-out worker appears only if the actual worker
-finishes. A diagnostic failure does not retry or change an action.
+Instrument existing Meta/DM/session/planner/validation/engine/geometry
+boundaries and provider transport. This is not an exhaustive Python profiler.
+No additional model calls, dice, movement commits or game-state mutations.
+Valid comments refused before dispatch appear as rejected tabs; malformed
+HTTP requests do not. START/RESET/VIEW_LOG without prose do not create tabs.
+A timeout can leave the actual worker running; the completed report tab
+appears when the worker finishes. Trace failures cannot retry game actions.
+
+Reports contain private encounter and provider data; no report HTTP route,
+no static serving and no raw report returned through the player API or panel.
+Verify restrictive owner-only Windows ACLs on the local directory and
+parents, same as DES-035.4. Do not share/sync or enter secrets in comments.
+Large captures are bounded per turn. Escaping, credential screening, exclusive
+temporary files and atomic replacement protect the report. Retention is
+operator-managed; delete old reports after use. Unchecked launch writes no
+new report. Existing one-shot JSONL audit remains independent.
 
 ## Acceptance
 
