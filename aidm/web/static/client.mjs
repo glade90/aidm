@@ -105,8 +105,8 @@ export class ChatApiClient {
     };
   }
 
-  async send(message, { trace = false } = {}) {
-    if (!this.combatState) return this._send(message, null, trace);
+  async send(message) {
+    if (!this.combatState) return this._send(message, null);
     if (this.actionUncertain) return this.recoveryRequired();
     if (this.combatState.terminal) {
       return {
@@ -130,7 +130,7 @@ export class ChatApiClient {
       expected_encounter_version: this.combatState.state_version,
       client_action_id: this.idFactory("action"),
       log_since_sequence: this.combatState.log_next_cursor,
-    }, trace);
+    });
     if (result.status === "ERROR" || (result.status === "BLOCKED" && !result.combat)) {
       this.actionUncertain = true;
       this.uncertainAction = true;
@@ -138,7 +138,7 @@ export class ChatApiClient {
     return result;
   }
 
-  async _send(message, combat, trace = false) {
+  async _send(message, combat) {
     const correlationId = this.idFactory("turn");
     if ((combat === null || ["ACTION", "DECLARE"].includes(combat.kind))
         && (typeof message !== "string" || !message.trim())) {
@@ -157,7 +157,6 @@ export class ChatApiClient {
           ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
           session_id: this.sessionId, correlation_id: correlationId,
           ...(combat !== null ? { combat } : {}),
-          ...(trace === true ? { trace: true } : {}),
         }),
       });
 
