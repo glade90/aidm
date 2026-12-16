@@ -12,8 +12,7 @@ the host may use a verified legal fallback. If an explicit change is clear,
 use EXPLICIT and specify the full resulting
 action, weapon and target. Use null target only when the player leaves target
 selection open. An unavailable explicit target or weapon must not be silently
-substituted. Preserve validated draft rows during actor-specific clarification;
-return them unchanged or omit them (the host retains them). Never declare a
+substituted. Retain unaffected draft rows, or omit them (the host retains them). A newly explicit instruction supersedes the addressed provisional row. Never declare a
 delay source for a human.
 <!-- AIDM:END -->
 <!-- AIDM:VARIANT SCOPED-INTENT -->

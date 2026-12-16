@@ -27,3 +27,10 @@ def pronouns(sex: CharacterSex | None) -> tuple[str, str] | None:
     if sex is CharacterSex.MALE:
         return "he", "his"
     return None
+
+
+def public_identity(actor):
+    """One source-backed player-facing projection; unknown uses the name."""
+    forms=pronouns(actor.sex) if actor.sex_source_ref else None
+    return {"name":actor.display_name,"subject_pronoun":forms[0] if forms else None,
+            "possessive_pronoun":forms[1] if forms else None,"use_name_only":forms is None}

@@ -6,6 +6,7 @@ Supported: owner-configured 2-side, level-1/HD1 stationary melee fixture.
 All other phases are logged truthfully disabled or blocked, never faked.
 """
 from __future__ import annotations
+from aidm.turn_trace import traced
 
 from aidm.character_identity import pronouns
 
@@ -659,6 +660,7 @@ class CombatEngine:
         return not (self._condition_state and any(c.code in ("ASLEEP", "CONTROLLED", "DEAD")
                     for c in self._condition_state.get_active(actor_id).active))
 
+    @traced("actor_id","action","weapon_ref","delay_source","provenance")
     def preflight_attack(self, actor_id: str, action: str, weapon_ref: str | None,
                          *, delay_source: str | None = None, provenance: str = "EXPLICIT"):
         """Resolve exact fixture equipment and rules, not model-supplied dice."""
@@ -709,6 +711,7 @@ class CombatEngine:
         return bool(self._condition_state is not None and any(c.code in ("ASLEEP","DEAD")
                     for c in self._condition_state.get_active(actor_id).active))
 
+    @traced("intent","prospective")
     def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
         if intent.action == "HOLD":
             return ()
@@ -756,6 +759,7 @@ class CombatEngine:
         self._grant_snapshot=(self._round,grants)
         return grants
 
+    @traced("actor_id","eligible","require_los")
     def nearest_target(self, actor_id, eligible, *, require_los=True):
         """Stable roster-order ties, current version, centre distance."""
         if not eligible: return None
@@ -807,6 +811,7 @@ class CombatEngine:
                    and self._melee_eligible(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)
 
+    @traced("move","intent","grants")
     def preflight_move(self, move, intent, grants):
         from aidm.movement import MoveIntent
         if (not self._movement_enabled or not isinstance(move,MoveIntent)
@@ -822,6 +827,7 @@ class CombatEngine:
             raise CombatError("Normal movement cannot disengage from melee")
         return receipt
 
+    @traced("supplied","targets","original_text","moves","tactical_reasons","target_only")
     def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset()):
         """Freeze complete validated plan. No initiative or mechanics here."""
         with self._lock:
@@ -1037,6 +1043,7 @@ class CombatEngine:
             self._lane_cursor = 0
         self._round_started = True
 
+    @traced("order")
     def _setup_side_phase_steps(self, order):
         """Build a deterministic phase cursor; no movement or dice here.
 
@@ -1082,6 +1089,7 @@ class CombatEngine:
         for a in self._reserved_defenders:
             lane(self._actors[a].side_id,"MELEE",self._declared[a].delayed,(a,))
 
+    @traced("order","tied")
     def _execute_fixture_movement(self, order, *, tied):
         """Consume trusted per-round declarations through the shared graph.
 
@@ -1250,6 +1258,7 @@ class CombatEngine:
         self._queue_index = 0
         return True
 
+    @traced("lane")
     def _start_attack_lane(self, lane):
         self._active_phase = Phase(lane.phase)
         self._queue = list(lane.actor_ids)
@@ -1483,6 +1492,7 @@ class CombatEngine:
             self._observe_morale(f"combat{len(self._events)}")
         # The caller checks the terminal outcome exactly once after this batch.
 
+    @traced()
     def next_decision(self) -> Decision | None:
         """Stop at exact actor turn; caller supplies human or agent intent.
 
@@ -1832,6 +1842,7 @@ class CombatEngine:
             return {"kind": event.kind, "source_event_id": event.source_event_id,
                     "subject_id": event.subject_id, **deepcopy(event.details)}
 
+    @traced("command")
     def submit(self, command: CombatCommand) -> dict[str, Any]:
         with self._lock:
             pending = self._pending

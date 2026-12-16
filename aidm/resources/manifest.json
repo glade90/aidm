@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.11.0",
+  "revision": "1.12.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -88,9 +88,9 @@
     {
       "id": "SK-03",
       "type": "skill",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "skills/interpret-intent/SKILL.md",
-      "sha256": "c695f7d78742fb1eba6fb8a9c55284276d2f5d2ef7a8761256dd8cde56a2584a",
+      "sha256": "15404fc524a85277ef3c23c70052d5c390506429677d59b16fa9c98a7ef64cd1",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -125,9 +125,9 @@
     {
       "id": "SK-05",
       "type": "skill",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "skills/repair-proposal/SKILL.md",
-      "sha256": "66a1603776ed3bcb5c0b12f2d3661e3fa408735e7eda823f46d6ab2becf448a4",
+      "sha256": "9db609928f0adf8580aa2292182f0b3ad340d4953ccb8ee9479ad3ae84f19c57",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -207,16 +207,16 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "SK-05@1.1.0"
+        "SK-05@1.2.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "9c13a9a05780736d434e504c566da8c007ce5967e91ffe51a7f35b1142ff2bcf",
+      "sha256": "d5e2839f18b23aebbcbedf0e7197086c7fdb19920d3890b40b9b30fb5684d155",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
@@ -230,9 +230,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "4a1872024a8c88e795506a1c296475362191a77e1207543460bbccf27dac3e15",
+      "sha256": "762d96a9a12d8935f18ca3b5c8e4df3033a693d0e36cd22805d12ded0454ab57",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
@@ -241,20 +241,20 @@
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.4.0",
+        "TASK-DM-01@1.5.0",
         "PER-01@1.1.0",
-        "SK-03@1.1.0",
+        "SK-03@1.2.0",
         "SK-04@1.1.0",
-        "SK-05@1.1.0"
+        "SK-05@1.2.0"
       ],
       "approval": "Owner directive / DES-004.3.4 candidate"
     },
     {
       "id": "TASK-CB-01",
       "type": "task",
-      "revision": "1.2.0",
+      "revision": "1.3.0",
       "path": "tasks/combat/plan-human-round.md",
-      "sha256": "ade9c323ce93c79d424b668c42adfc83e5e9de7ca69fce5cd81c0abb939da250",
+      "sha256": "6703760f2e6b80b54a888a8f5168a64bf87109bb60da20086cb7c8beb89339c1",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
@@ -268,9 +268,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.7.0",
+      "revision": "1.8.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "2343430f0ba588cbc577230fb48c69ea8c93126ae2d307542256471703c104ba",
+      "sha256": "04223f914f38dcd4ffa6b9659127530e06ad43c76af1bf3d51b0f7dd8d032ee2",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 superseding player declarations",
@@ -279,11 +279,11 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-01@1.2.0",
+        "TASK-CB-01@1.3.0",
         "PER-02@1.1.0",
-        "SK-03@1.1.0",
-        "SK-05@1.1.0",
-        "FRAG-MOVEMENT-ROUND@1.4.0"
+        "SK-03@1.2.0",
+        "SK-05@1.2.0",
+        "FRAG-MOVEMENT-ROUND@1.5.0"
       ],
       "approval": "Owner directive / DES-004.3.4 candidate"
     },
@@ -306,9 +306,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.6.0",
+      "revision": "1.7.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "f7a8a413991955e8b621cb6c2d5a319d765826ac668a2c2c4ef344df8ea2cdae",
+      "sha256": "a4b550cb02e3788ca26430ab0a5fbb8c98a8d3a9aa78f66594e27553ef1a1923",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 typed named target death fallback",
@@ -320,7 +320,7 @@
         "TASK-CB-02@1.1.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
-        "SK-05@1.1.0",
+        "SK-05@1.2.0",
         "FRAG-AUTONOMOUS-MOVEMENT@1.1.0"
       ],
       "approval": "Owner-directed DES-018.7 UAT correction candidate"
@@ -344,9 +344,9 @@
     {
       "id": "BIND-CB-03",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-melee-intent.json",
-      "sha256": "aa6cdb260912014f9afd1eb26fc33cd81f70a1f2d3a46bfd5c07c2d9b47d5f3f",
+      "sha256": "6084d52db4d1ccf369ef3b1d7139ee608f302dfbe5f5bffea5c296f69da69bea",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -357,7 +357,7 @@
       "dependencies": [
         "TASK-CB-03@1.1.0",
         "PER-02@1.1.0",
-        "SK-03@1.1.0"
+        "SK-03@1.2.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
@@ -489,9 +489,9 @@
     {
       "id": "BIND-CB-07",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-legacy-modifiers.json",
-      "sha256": "6a154519c302f5e9ae3ce514624d17c15c8f130817498608bbd0165de7f86c6e",
+      "sha256": "e8753b54f6f7778f805be50e8ad9fc369fd0c12b1442c1d8705b49191390a84e",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -504,7 +504,7 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-02@1.1.0",
-        "SK-05@1.1.0",
+        "SK-05@1.2.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
         "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
         "FRAG-BASELINE-SEMANTICS@1.0.0"
@@ -530,9 +530,9 @@
     {
       "id": "BIND-CB-08",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/repair-legacy-modifiers.json",
-      "sha256": "628de736bf2e76cfa1d5d91487499d646ef8d73cd16eb887b6a8a43cbfe5c491",
+      "sha256": "552dc0bc38af59dd7cf688a5536e545141b142cdafe22878388d0338cf8d7439",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -545,7 +545,7 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-02@1.1.0",
-        "SK-05@1.1.0",
+        "SK-05@1.2.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
         "FRAG-MORALE-SCORE-SEMANTICS@1.0.0",
         "FRAG-BASELINE-SEMANTICS@1.0.0",
@@ -609,9 +609,9 @@
     {
       "id": "BIND-LG-01",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/legacy/direct-intent.json",
-      "sha256": "11cbc8017878cd1c0323b6d34156b8671fc03a29a226a9f40195c96100caf2d2",
+      "sha256": "d1e4e6f86fdefa6fb5a0cd0d9d595463163874553e7033f4c77a792b253edc70",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -622,7 +622,7 @@
       "dependencies": [
         "TASK-LG-01@1.1.0",
         "PER-02@1.1.0",
-        "SK-03@1.1.0"
+        "SK-03@1.2.0"
       ],
       "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
     },
@@ -666,9 +666,9 @@
     {
       "id": "FRAG-MOVEMENT-ROUND",
       "type": "fragment",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "7ec2612e95b8c65e0e5f99e31bd8c43034422184993deb05a9181dc81491093a",
+      "sha256": "2feb617a62adf2e2980e6f29a4a9167662030168fc4851337ae3f71032f76d3f",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 current explicit player intention precedence and movement validation",

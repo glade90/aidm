@@ -27,6 +27,7 @@ from aidm.internal_messages import (
     safe_call, safe_failure, make_result,
 )
 from aidm.meta.runtime import MissingServiceError
+from aidm.turn_trace import trace_turn
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 router = APIRouter()
@@ -283,14 +284,35 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         session_id=payload.session_id,
     )
     with runtime.correlation(boundary.correlation_id):
+        # Only host startup configuration controls tracing; never browser input.
+        archive=request.app.state.html_trace_archive
+        enabled=bool(archive is not None and payload.message)
+        secret = None
+        if enabled:
+            try:
+                secret=runtime.settings.get_secret("OPENAI_API_KEY")
+            except Exception:
+                pass
+        sequence=archive.reserve() if enabled else None
+        def rejected(result):
+            # A valid comment refused before dispatch is still a comment tab.
+            with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
+                            comment=payload.message or '',sequence=sequence) as report:
+                if report is not None:
+                    try:
+                        step=report.start("Meta.player_turn",boundary.payload)
+                        report.finish(step,result)
+                    except Exception:
+                        pass
+            return _json(boundary,result)
         if not runtime.ready:
-            return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         try:
             handler = runtime.registry.get("dm")
         except MissingServiceError:
-            return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         if not callable(handler):
-            return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         # Keep the real worker task alive across the HTTP deadline. A timeout
         # cancels waiting, not the synchronous combat operation. Serialize typed
         # combat requests per session at the HTTP boundary so a journal read can
@@ -303,7 +325,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         if session_key is not None:
             previous = pending.get(session_key)
             if previous is not None and not previous.done():
-                return _json(boundary, make_result(boundary, ResultStatus.BLOCKED,
+                return rejected(make_result(boundary, ResultStatus.BLOCKED,
                     error_code=ErrorCode.TIMEOUT,
                     safe_summary="A combat request is still running. Your last verified journal remains available. Check the combat log again before issuing another action."))
         started=perf_counter()
@@ -317,10 +339,24 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
 
         def worker():
             timing("turn.worker.started")
-            try:
-                return safe_call(boundary,handler,supported_operations=("player_turn",))
-            finally:
-                timing("turn.worker.finished")
+            with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
+                            comment=payload.message or '',sequence=sequence) as report:
+                step=None
+                if report is not None:
+                    try:
+                        step=report.start("Meta.player_turn",boundary.payload)
+                    except Exception:
+                        pass
+                try:
+                    result=safe_call(boundary,handler,supported_operations=("player_turn",))
+                    if report is not None:
+                        try:
+                            report.finish(step,result)
+                        except Exception:
+                            pass
+                    return result
+                finally:
+                    timing("turn.worker.finished")
 
         try:
             # Thread offload keeps ASGI responsive. State-changing combat work

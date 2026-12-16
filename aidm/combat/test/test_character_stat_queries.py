@@ -84,10 +84,13 @@ def test_s20_sho_query_both_boundaries(whole_party):
         follow = send("And his dexterity and how did you get that?", "follow")
         assert "Dexterity (DEX) = 9." in follow["message"]
         assert f"AC = {ac}." in follow["message"]
-        # The HTTP gateway appends the current decision prompt; the DM's
-        # conversational history holds just the independently rendered answer.
+        # Party queries do not repeat a stale decision in the chat reply.
+        # Legacy single-actor display is retained.
         answer = inputs(t)[1]["conversation"][0]["answer"]
-        assert result["message"].startswith(answer + "\n\n")
+        if whole_party:
+            assert result["message"] == answer
+        else:
+            assert result["message"].startswith(answer + "\n\n")
         assert answer.endswith("Dexterity adjustment: +0.")
         assert "unavailable" in send("What is the enemy's AC?", "enemy")["message"]
         assert "not available" in send("What is his unrecorded luck score?", "unknown")["message"]

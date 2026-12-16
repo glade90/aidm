@@ -1,6 +1,6 @@
 {
   "task_id": "CB-07",
-  "revision": "1.1.0",
+  "revision": "1.2.0",
   "prompt": "TASK-CB-07@1.1.0",
   "persona": "PER-02@1.1.0",
   "skills": [
@@ -8,7 +8,7 @@
     "SK-02@1.1.0"
   ],
   "repair_skills": [
-    "SK-05@1.1.0"
+    "SK-05@1.2.0"
   ],
   "model_tools": [],
   "context_contract": "CB-07-CONTEXT@1",

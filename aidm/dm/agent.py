@@ -14,6 +14,7 @@ handled by the scoped DM CombatConversationAgent at the validated session bounda
 """
 
 from __future__ import annotations
+from aidm.turn_trace import traced
 
 from collections.abc import Callable, Mapping
 
@@ -62,6 +63,7 @@ class DungeonMasterAgent(Braider):
         """Callable adapter for COSTA's Meta Service registry."""
         return self.handle(request)
 
+    @traced("request")
     def handle(self, request: InternalRequest) -> InternalResult:
         """Use DES-033.1 envelopes; never interpret or resolve game mechanics."""
         if request.capability != "dm" or request.operation != "player_turn":

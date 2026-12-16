@@ -529,15 +529,22 @@ def test_bon_r2_action_acknowledgement_routes_to_specialist(answer):
     ("INFORMATION","How many opponents are there?","Three opponents."),
     ("CLARIFY","Should we attack or wait?","Which action do you intend?"),
 ])
-def test_nonaction_route_never_invokes_party_specialist(route,utterance,answer):
+def test_only_information_bypasses_combat_clarification(route,utterance,answer):
     from aidm.combat.test.test_read_only_queries import Transport as DMTransport
     dm = DMTransport([{"route":route,"answer":answer,"evidence":["scope"]}])
-    app,svc,t,source,policy,_ = make([],conversation=dm.agent())
+    proposals=[] if route=="INFORMATION" else [plan(status="CLARIFY",focus="alho",message="Alho: which action?")]
+    app,svc,t,source,policy,_ = make(proposals,conversation=dm.agent())
     with TestClient(app) as client:
         v = start(client)
         result = declare(client,v,utterance)
         assert result["status"] == "NEEDS_PLAYER_INPUT"
-        assert source.cursor == 0 and not t.calls
+        assert source.cursor == 0
+        if route=="INFORMATION":
+            assert not t.calls and result["message"]==answer
+        else:
+            assert len(t.calls)==1
+            assert json.loads(t.calls[0]["input"])["request"]["original_player_text"]==utterance
+            assert "Alho: which action?" in result["message"] and answer not in result["message"]
         assert not events(svc._sessions["s1"].engine,"SIDE_INITIATIVE")
 
 

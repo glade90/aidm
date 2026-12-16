@@ -210,12 +210,8 @@ export function mountChat({
   }
 
   function combatReplyText(result) {
-    let text = result.message;
-    const next = result.combat?.next_decision;
-    if (next && typeof next.prompt === "string" && !text.includes(next.prompt)) {
-      text += `\n\nNext decision: ${next.prompt}`;
-    }
-    return text;
+    // Meta already renders any current decision question once.
+    return result.message;
   }
 
   function setPending(value) {

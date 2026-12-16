@@ -1,10 +1,10 @@
 {
   "task_id": "LG-01",
-  "revision": "1.1.0",
+  "revision": "1.2.0",
   "prompt": "TASK-LG-01@1.1.0",
   "persona": "PER-02@1.1.0",
   "skills": [
-    "SK-03@1.1.0"
+    "SK-03@1.2.0"
   ],
   "repair_skills": [],
   "model_tools": [],

@@ -6,15 +6,13 @@ rules, add actors, invent equipment, reveal private facts or resolve dice.
 Return PLAN with one row per required actor, or CLARIFY with the validated
 partial rows and a focused question, or UNSUPPORTED with an explanation and no
 orders. [[AIDM:SK-03]]
-HUMAN: read the current utterance first, then the current clarification,
-earlier_player_text and draft. An actor's display name and a legal target's
+HUMAN: read the latest utterance first. Use earlier text, the question and draft only as context for omitted details. An actor's display name and a legal target's
 display name in target_choices identify their exact IDs. Resolve a target
 number in an active target clarification against the named legal choices
 for that focused actor; do not require the player to repeat the actor or
 attack mode when the earlier declaration establishes them. A complete
-restatement can fill every still-unresolved actor; preserve validated draft
-rows unchanged. If all required orders are present across draft and new rows,
-return PLAN, not CLARIFY. Clarify only the genuinely missing choice.
+restatement can fill every still-unresolved actor; retain other draft rows unless the latest utterance changes them. If all required orders are present across draft and new rows,
+return PLAN, not CLARIFY. Clarify only the genuinely missing choice, using character names rather than pronouns. A new explicit order replaces the addressed provisional order; do not ask the old question again.
 "We attack in melee" applies to every required human actor unless explicitly
 restricted. For a generic melee order use the currently wielded legal melee
 weapon, or the sole offered legal melee weapon if unambiguous; never invent

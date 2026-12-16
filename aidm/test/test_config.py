@@ -58,6 +58,14 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError,"AIDM_TRACE_NEXT_TURN"):
             self.load({"AIDM_TRACE_NEXT_TURN":"invalid"})
 
+    def test_html_trace_is_host_owned_default_off_and_development_only(self):
+        self.assertFalse(self.load().html_trace)
+        self.assertTrue(self.load({"AIDM_HTML_TRACE":"1"}).html_trace)
+        self.dotenv.write_text("AIDM_HTML_TRACE=1\n")
+        self.assertFalse(self.load().html_trace)
+        with self.assertRaisesRegex(ConfigError,"AIDM_HTML_TRACE"):
+            self.load({"AIDM_MODE":"test","AIDM_HTML_TRACE":"1"})
+
     def test_full_trace_requires_explicit_development_debug_and_one_shot(self):
         self.assertFalse(self.load().trace_full_payload)
         enabled={"AIDM_MODE":"development","AIDM_DEBUG":"true","AIDM_LIVE_LLM":"1",

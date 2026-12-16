@@ -205,6 +205,7 @@ def create_chat_app(
         # Same test/admin page and existing turn endpoint; only safe labels.
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
+
         if fixture_options:
             options = []
             for ident, label, status in fixture_options:

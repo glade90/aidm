@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from aidm.combat.test.test_movement_generality import general_battle, OfferedOptionsTransport
 from aidm.combat.test.test_party_plan import NarrationPolicy,start,declare
 from aidm.combat.test.test_combat_session import FakeLogger
-from aidm.combat.party_plan import MovementOrder,order_dict,explicit_stationary_correction
+from aidm.combat.party_plan import MovementOrder,order_dict
 from aidm.combat.session import CombatSessionService
 from aidm.combat.state import Controller
 from aidm.combat.dice import FixedRollSource
@@ -93,6 +93,63 @@ def test_winner_kills_losing_mover_before_their_checkpoint(faces):
         assert reply["combat"]["clock"]["completed_combat_rounds"]==1
 
 
+def test_html_trace_through_actual_session_dispatch_and_position_snapshots(tmp_path):
+    from aidm.turn_trace import TraceArchive
+    fixture,allowance=general_battle(2,2,10,(5,5),(20,15))
+    d=fixture.definition
+    party=replace(d.party,side=replace(d.party.side,members=tuple(
+        replace(a,controller=Controller.HUMAN) for a in d.party.members)))
+    fixture=replace(fixture,definition=replace(d,party=party))
+
+    class TracedOrders(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            ctx=json.loads(json.loads(body)["input"])
+            self.contexts.append(ctx)
+            human=ctx["request"]["operation"]=="HUMAN"
+            if human:
+                return response([MovementOrder(r["actor_id"],"ATTACK_MELEE",
+                    next(o["weapon_ref"] for o in r["options"] if o["action"]=="ATTACK_MELEE"),
+                    None,"EXPLICIT",None,None,approach=True) for r in ctx["actors"]])
+            return response([MovementOrder(r["actor_id"],"HOLD",None,None,"AGENT",None,None,
+                tactical_reason="Guard position.") for r in ctx["actors"]])
+
+    svc,app,dice=service(fixture,allowance,TracedOrders(),(6,3,1,1,6,3,1,1))
+    archive=TraceArchive(tmp_path/"private")
+    # Test-only injection of the same archive that the host startup flag creates.
+    app.state.html_trace_archive=archive
+    with TestClient(app) as client:
+        view=start(client,fixture)
+        assert archive.path is None
+        engine=svc._sessions["s1"].engine
+        before=engine.spatial_provider.snapshot()
+        first=declare(client,view,"Advance and attack the nearest enemy.",ident="trace-first")
+        after=engine.spatial_provider.snapshot()
+        assert first["combat"]["current_round"]==2,first
+        report=archive.path.read_text(encoding="utf-8")
+        assert 'href="#comment-1"' in report
+        assert report.count('aria-label="Authoritative XY position graph"')==2
+        # Graph versions belong to Geometry; fixtures need not start at zero.
+        # Compare both ordered rendered graphs with the actual snapshots.
+        import re
+        assert after.graph_snapshot_version>before.graph_snapshot_version
+        assert re.findall(r"graph version (\d+)",report)==[
+            str(before.graph_snapshot_version),str(after.graph_snapshot_version)]
+        coordinates=lambda snapshot:{n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in snapshot.nodes}
+        assert coordinates(before)!=coordinates(after)
+        for snapshot in (before,after):
+            for n in snapshot.nodes:
+                assert f"({n.x_ft:.3f}, {n.y_ft:.3f}, {n.z_ft:.3f}) ft" in report
+        assert "CombatSessionService._declare" in report and "LLM CB-01" in report
+        # New encounter control is not a player comment and does not clear the log.
+        # Repeated identical message with fresh declaration metadata is another tab.
+        second=declare(client,first["combat"],"Advance and attack the nearest enemy.",ident="trace-second")
+        assert "combat" in second
+        assert len(list((tmp_path/"private").glob("*.html")))==1
+        report=archive.path.read_text(encoding="utf-8")
+        assert 'href="#comment-1"' in report and 'href="#comment-2"' in report
+        assert report.count('aria-label="Authoritative XY position graph"')==4
+
+
 def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
     fixture,allowance=general_battle(2,2,10,(5,5),(20,15))
     d=fixture.definition
@@ -113,6 +170,9 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
                     "wild-"+str(i),"EXPLICIT",None,None,approach=True) for i in range(2)])
             inherited=MovementOrder("exp-0","ATTACK_MELEE","longsword","wild-0",
                                     "INHERITED",1,None,approach=True)
+            if "Attacks nearest" in ctx["request"]["original_player_text"]:
+                return response([inherited,MovementOrder("exp-1","ATTACK_MELEE","longsword",
+                    None,"EXPLICIT",None,None)])
             return response([inherited],status="CLARIFY",actor="exp-1",
                 message="Do you want the previous approach to be withdrawal or retreat?")
     transport=ClarifyingTransport()
@@ -130,7 +190,6 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
         b=declare(client,a["combat"],"Raven should move to Creature 0 and attack with longsword",ident="move")
         assert b["combat"]["next_decision"]["actor_id"]=="exp-1"
         assert dice.cursor==4
-        assert explicit_stationary_correction(e,"Raven should retreat",("exp-0","exp-1")) is None
         result=declare(client,b["combat"],"No. Raven Attacks nearest creature",ident="correct")
         assert result["combat"]["current_round"]==3,result
         assert dice.cursor==8
@@ -145,7 +204,7 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
         assert svc._sessions["s1"].round_focus is None
         assert result["combat"]["clock"]["completed_combat_rounds"]==2
         assert len([c for c in transport.contexts if c["request"]["operation"]=="HUMAN"
-                    and c["round"]==2])==2
+                    and c["round"]==2])==3
 
 
 def test_winner_delayed_melee_remains_after_loser_ordinary_melee():
@@ -255,6 +314,10 @@ def test_bon_exact_player_correction_on_reviewed_roster():
                     next(o["weapon_ref"] for o in r["options"] if o["action"]=="ATTACK_MELEE"),
                     named[r["actor_id"]],"EXPLICIT",None,None,approach=True) for r in ctx["actors"]])
             assert "latest original_player_text" in ctx["movement_contract"]
+            if "Attacks nearest" in ctx["request"]["original_player_text"]:
+                return response([MovementOrder("alho","ATTACK_MELEE","flail",named["alho"],
+                    "INHERITED",1,None,approach=True),
+                    MovementOrder("sho-rembo","ATTACK_MELEE","handaxe",None,"EXPLICIT",None,None)])
             return response([MovementOrder("alho","ATTACK_MELEE","flail",named["alho"],
                 "INHERITED",1,None,approach=True)],status="CLARIFY",actor="sho-rembo",
                 message="Sho-Rembo’s previous approach movement must be withdrawal or retreat.")

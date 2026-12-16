@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from aidm.config import Settings, load_config
 from aidm.meta.runtime import MetaRuntime, MockTool, RuntimeLogger, ServiceRegistry
 from aidm.meta.turn import router as turn_router, turn_validation_error
+from aidm.turn_trace import TraceArchive
 
 
 class HealthResponse(BaseModel):
@@ -74,6 +75,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.meta_runtime = runtime
+    app.state.html_trace_archive = TraceArchive() if effective.html_trace else None
     app.state.registry = registry
     app.include_router(turn_router)
     app.add_exception_handler(RequestValidationError, turn_validation_error)
