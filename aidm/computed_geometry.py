@@ -482,6 +482,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
                 (MoveIntent(actor_id,dest),),allowances,round_index)
             return receipts[0]
 
+    @traced("actor_id","target_id","allowances","expected_version","round_index")
     def best_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
         with self._lock:
             self._check_version(expected_version)
@@ -564,6 +565,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
                     break
             return best
 
+    @traced("intent","allowances","expected_version","round_index")
     def preview_move(self, intent, allowances, *, expected_version, round_index):
         """Read-only validation; no geometry/state writes."""
         from aidm.movement import resolve_moves
