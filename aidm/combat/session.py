@@ -27,10 +27,10 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
-from aidm.character_identity import pronouns
+from aidm.character_identity import pronouns, public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for, explicit_stationary_correction)
+                                    independent_orders, validate_order, options_for)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
@@ -565,12 +565,10 @@ class CombatSessionService:
             return self._result(request, active, body, message="Enter a party declaration.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         required = required_ids(engine, human=True)
-        explicit_correction=(explicit_stationary_correction(engine,text,required)
-                             if active.round_focus is not None else None)
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
-        if self._conversation_agent is not None and explicit_correction is None:
+        if self._conversation_agent is not None:
             facts = facts_for(engine.player_query_actors(), party_side=engine.definition.party.side.side_id,
                 pending_actor=active.round_focus, allowed_targets=prompt["allowed_targets"],
                 round_index=engine.round_index)
@@ -587,6 +585,8 @@ class CombatSessionService:
                 pending_actor_name=public_names.get(focus),
                 target_choices=[{"target_id": t, "name": public_names[t]}
                                 for t in focus_targets if t in public_names])
+            facts["verified_actor_identities"] = [public_identity(engine._actors[a["actor_id"]])
+                for a in engine.player_query_actors() if a["side_id"]==engine.definition.party.side.side_id]
             facts["previous_party_intentions"] = [
                 {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
                     "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
@@ -601,18 +601,21 @@ class CombatSessionService:
                 return self._result(request, active, body,
                     message="I couldn't interpret that reliably. No action was taken.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
-            if decision.route != "ACTION":
+            if decision.route in ("INFORMATION","UNKNOWN"):
                 active.conversation_token = active.round_token
                 active.conversation = [*history, {"utterance": text, "answer": decision.answer}][-4:]
                 return self._result(request, active, body, message=decision.answer,
-                                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+                                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
+                                    repeat_prompt=False)
+            # At a round declaration, Combat alone clarifies or rejects orders.
+            # DM may classify an information request but cannot veto a plan.
         budget = ProposalBudget()
         try:
             proposal = ask_plan(self._party_agent, engine, text=text, required=required,
                 history=tuple(active.round_history), draft=active.round_draft,
                 clarification={"actor_id": active.round_focus, "question": active.round_question,
                                "earlier_player_text": active.round_inputs[-4:]},
-                trace_id=request.correlation_id, budget=budget,explicit_correction=explicit_correction)
+                trace_id=request.correlation_id, budget=budget)
         except PlanError as exc:
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
@@ -1195,7 +1198,7 @@ class CombatSessionService:
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
                 body: Mapping[str, Any], *, message: str = "",
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
-                read_only: bool = False) -> InternalResult:
+                read_only: bool = False, repeat_prompt: bool = True) -> InternalResult:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
@@ -1365,7 +1368,7 @@ class CombatSessionService:
             if not lines and not next_prompt:
                 lines.append("The combat controller requires a ruling.")
             summary = "\n\n".join(lines)
-        if next_prompt and (status is ResultStatus.NEEDS_PLAYER_INPUT
+        if repeat_prompt and next_prompt and (status is ResultStatus.NEEDS_PLAYER_INPUT
                             or (error_code is not None and status is not ResultStatus.ERROR)):
             if (summary or "").strip() != next_prompt["prompt"].strip():
                 summary = (summary + "\n\n" if summary else "") + next_prompt["prompt"]
