@@ -248,6 +248,14 @@ class CombatConversationAgent(Braider):
                 except DecisionError as exc:
                     reason = exc.code
                 else:
+                    # Only the whole-party path has a separate semantic plan
+                    # interpreter. Legacy single-actor routing still requires
+                    # a first-attempt ACTION before target execution.
+                    if (decision.route=="ACTION" and attempt!=1
+                            and facts.get("scope",{}).get("input_kind") not in (
+                                "PARTY_DECLARATION","PARTY_CLARIFICATION","ACTOR_CLARIFICATION")):
+                        domain_validation("REJECTED","DM_ROUTE",reason="ACTION_AFTER_REPAIR")
+                        raise DecisionError("ACTION_AFTER_REPAIR")
                     LOG.warning("dm_conversation accepted_route=%s transport=%s trace=%s evidence=%s",
                                 decision.route, transport_kind, trace, list(decision.evidence))
                     domain_validation("PASSED", "DM_ROUTE")
