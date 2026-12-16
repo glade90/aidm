@@ -18,7 +18,7 @@ import logging
 
 _TIMING_LOG=logging.getLogger(__name__)
 from aidm.provider_audit import audit_turn, audit_round
-from aidm.turn_trace import traced
+from aidm.turn_trace import traced, trace_positions
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -363,7 +363,7 @@ class CombatSessionService:
             current = self._sessions.get(request.session_id)
             if current is None or body.get("encounter_id") != current.encounter_id:
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
-            with current.lock:
+            with current.lock, trace_positions(current.engine):
                 audit_round(current.encounter_id, current.engine.round_index)
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
