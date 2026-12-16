@@ -13,7 +13,6 @@ from aidm.movement import MoveIntent
 import json
 import logging
 import hashlib
-import re
 
 from aidm.provider_audit import begin_attempt, domain_validation, prepare_parallel_audit, independent_audit_branch
 from concurrent.futures import ThreadPoolExecutor
@@ -380,6 +379,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
             row["own_previous_round"]=own_previous.get(ident)
         if human:
+            from aidm.character_identity import public_identity
+            row.update(public_identity(engine._actors[ident]))
             # Keep exact IDs and player-visible labels adjacent to each legal choice.
             for option in row["options"]:
                 option["target_choices"] = [
@@ -475,62 +476,6 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
     return result
-
-
-def _actor_aliases(engine, ident):
-    label=engine._actors[ident].display_name.casefold()
-    return {label,ident.casefold(),re.split(r"[\s-]",label)[0]}
-
-
-def _explicit_draft_replacement(engine, ident, text, required):
-    """A changed provisional row requires a current utterance naming its scope."""
-    normalized=text.casefold()
-    if re.search(r"\b(?:everyone|all (?:of us|party members)|(?:the )?whole party|each (?:person|party member))\b",normalized):
-        return True
-    unique={name for name in _actor_aliases(engine,ident)
-            if sum(name in _actor_aliases(engine,i) for i in required)==1}
-    return any(re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",normalized)
-               for name in unique)
-
-
-def explicit_stationary_correction(engine, text, required):
-    """Narrow, unambiguous command shortcut for a pending clarification.
-
-    Actor and target labels come from the current visible roster. Free-form
-    language, mixed enemy categories, movement and weapon changes still
-    belong to the Combat specialist. This cannot manufacture an attack.
-    """
-    if not engine._movement_enabled:
-        return None
-    match=re.fullmatch(r"\s*(?:no[.!,:]?\s+)?(.+?)\s+attacks?\s+(?:the\s+)?(.+?)\s*[.!]?\s*",text,re.I)
-    if match is None:
-        return None
-    actor_text,target_text=(x.strip().casefold() for x in match.groups())
-    candidates=[i for i in required if actor_text in _actor_aliases(engine,i)]
-    if len(candidates)!=1:
-        return None
-    ident=candidates[0]
-    weapon=engine._wielded_refs[ident]
-    opt=next((o for o in options_for(engine,ident)
-              if o["action"]=="ATTACK_MELEE" and o["weapon_ref"]==weapon),None)
-    if opt is None or not opt.get("currently_legal_targets"):
-        return None
-    names={a["actor_id"]:a["name"] for a in engine.player_query_actors()}
-    if target_text=="nearest" or target_text.startswith("nearest "):
-        qualifier=target_text.removeprefix("nearest").strip()
-        # A relative target cannot silently change the requested enemy type.
-        if qualifier not in ("","enemy","opponent","foe") and not all(
-                t in names and re.sub(r"[\s-]+\d+$","",names[t].casefold())==qualifier
-                for t in opt["targets"]):
-            return None
-        target=None
-    else:
-        targets=[t for t in opt["currently_legal_targets"] if t in names
-                 and target_text in (t.casefold(),names[t].casefold())]
-        if len(targets)!=1:
-            return None
-        target=targets[0]
-    return MovementOrder(ident,"ATTACK_MELEE",weapon,target,"EXPLICIT",None,None)
 
 
 def bind_movement_order(engine, order, *, human):
@@ -634,22 +579,11 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
-             active_combat=False, explicit_correction=None):
+             active_combat=False):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
         text,history,draft="",(),()
-    if explicit_correction is not None:
-        if not human or not engine._movement_enabled:
-            raise PlanError("ACTOR_NOT_AUTHORISED")
-        validate_order(engine,explicit_correction,allowed=required,history=history,human=True,bundles=bundles)
-        retained={o.actor_id:o for o in draft}
-        retained[explicit_correction.actor_id]=explicit_correction
-        draft=tuple(retained.values())
-        if set(retained)==set(required):
-            for o in draft:
-                validate_order(engine,o,allowed=required,history=history,human=True,bundles=bundles)
-            return Proposal("PLAN",tuple(retained[i] for i in required),None,None)
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human:
@@ -666,9 +600,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     if engine._movement_enabled:
         context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
     if human and clarification is not None:
-        context["clarification"] = (dict(clarification,actor_id=None,question=None,
-            superseded_by_explicit_actor=explicit_correction.actor_id)
-            if explicit_correction is not None else clarification)
+        context["clarification"] = clarification
     reason = None
     repair_choices = None
     repair_rows = None
@@ -698,25 +630,19 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")
                 o=bind_movement_order(engine,raw,human=human)
-                if o.actor_id in existing and o != existing[o.actor_id]:
-                    # A new explicit player correction may replace its actor's
-                    # provisional order; untouched drafts remain merged. Do
-                    # not permit automatic repair or inheritance to rewrite it.
-                    if (not human or not engine._movement_enabled or o.provenance!="EXPLICIT"
-                            or repair_choices is not None or
-                            not _explicit_draft_replacement(engine,o.actor_id,text,required) or
-                            (explicit_correction is not None and o.actor_id==explicit_correction.actor_id)):
-                        raise PlanError("DRAFT_ACTOR_CHANGED", o.actor_id)
+                if o.actor_id in existing and o != existing[o.actor_id] and (
+                        not human or o.provenance!="EXPLICIT" or repair_choices is not None):
+                    raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
                 validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles)
                 merged[o.actor_id] = o
             if p.status == "PLAN" and set(merged) != set(required):
                 raise PlanError("INCOMPLETE_PLAN")
-            if p.status=="PLAN":
-                for o in merged.values():
-                    validate_order(engine,o,allowed=required,history=history,human=human,bundles=bundles)
             if p.status == "CLARIFY" and not human:
                 raise PlanError("AUTONOMOUS_AMBIGUITY")
-            if p.status == "CLARIFY" and p.clarify_actor in merged:
+            if p.status == "CLARIFY" and set(merged)==set(required):
+                # All required intentions are already verified; never ask again.
+                p=Proposal("PLAN",tuple(merged.values()),None,None)
+            elif p.status == "CLARIFY" and p.clarify_actor in merged:
                 raise PlanError("CLARIFICATION_ALREADY_RESOLVED")
             LOG.warning("round_plan accepted_status=%s operation=%s resolved=%d required=%d",
                         p.status, "HUMAN" if human else "INDEPENDENT",
