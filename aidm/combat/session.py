@@ -27,7 +27,7 @@ from uuid import uuid4
 import re
 
 from aidm.battle_registry import BattleFixture
-from aidm.character_identity import pronouns, public_identity
+from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for)
@@ -1188,11 +1188,7 @@ class CombatSessionService:
             if not any(re.search(r"(?<![\w-])"+re.escape(name)+r"(?![\w-])",event,re.IGNORECASE)
                        for event in events):
                 continue
-            actor=engine._actors[ident]
-            forms=pronouns(actor.sex) if actor.sex_source_ref else None
-            rows.append({"name":name,"subject_pronoun":forms[0] if forms else None,
-                         "possessive_pronoun":forms[1] if forms else None,
-                         "use_name_only":forms is None})
+            rows.append(public_identity(engine._actors[ident]))
         return tuple(rows)
 
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
