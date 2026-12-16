@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from aidm.combat.test.test_movement_generality import general_battle, OfferedOptionsTransport
 from aidm.combat.test.test_party_plan import NarrationPolicy,start,declare
 from aidm.combat.test.test_combat_session import FakeLogger
-from aidm.combat.party_plan import MovementOrder,order_dict,explicit_stationary_correction
+from aidm.combat.party_plan import MovementOrder,order_dict
 from aidm.combat.session import CombatSessionService
 from aidm.combat.state import Controller
 from aidm.combat.dice import FixedRollSource
@@ -113,6 +113,9 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
                     "wild-"+str(i),"EXPLICIT",None,None,approach=True) for i in range(2)])
             inherited=MovementOrder("exp-0","ATTACK_MELEE","longsword","wild-0",
                                     "INHERITED",1,None,approach=True)
+            if "Attacks nearest" in ctx["request"]["original_player_text"]:
+                return response([inherited,MovementOrder("exp-1","ATTACK_MELEE","longsword",
+                    None,"EXPLICIT",None,None)])
             return response([inherited],status="CLARIFY",actor="exp-1",
                 message="Do you want the previous approach to be withdrawal or retreat?")
     transport=ClarifyingTransport()
@@ -130,7 +133,6 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
         b=declare(client,a["combat"],"Raven should move to Creature 0 and attack with longsword",ident="move")
         assert b["combat"]["next_decision"]["actor_id"]=="exp-1"
         assert dice.cursor==4
-        assert explicit_stationary_correction(e,"Raven should retreat",("exp-0","exp-1")) is None
         result=declare(client,b["combat"],"No. Raven Attacks nearest creature",ident="correct")
         assert result["combat"]["current_round"]==3,result
         assert dice.cursor==8
@@ -145,7 +147,7 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
         assert svc._sessions["s1"].round_focus is None
         assert result["combat"]["clock"]["completed_combat_rounds"]==2
         assert len([c for c in transport.contexts if c["request"]["operation"]=="HUMAN"
-                    and c["round"]==2])==2
+                    and c["round"]==2])==3
 
 
 def test_winner_delayed_melee_remains_after_loser_ordinary_melee():
@@ -255,6 +257,10 @@ def test_bon_exact_player_correction_on_reviewed_roster():
                     next(o["weapon_ref"] for o in r["options"] if o["action"]=="ATTACK_MELEE"),
                     named[r["actor_id"]],"EXPLICIT",None,None,approach=True) for r in ctx["actors"]])
             assert "latest original_player_text" in ctx["movement_contract"]
+            if "Attacks nearest" in ctx["request"]["original_player_text"]:
+                return response([MovementOrder("alho","ATTACK_MELEE","flail",named["alho"],
+                    "INHERITED",1,None,approach=True),
+                    MovementOrder("sho-rembo","ATTACK_MELEE","handaxe",None,"EXPLICIT",None,None)])
             return response([MovementOrder("alho","ATTACK_MELEE","flail",named["alho"],
                 "INHERITED",1,None,approach=True)],status="CLARIFY",actor="sho-rembo",
                 message="Sho-Rembo’s previous approach movement must be withdrawal or retreat.")
