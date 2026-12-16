@@ -639,11 +639,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 raise PlanError("INCOMPLETE_PLAN")
             if p.status == "CLARIFY" and not human:
                 raise PlanError("AUTONOMOUS_AMBIGUITY")
-            if p.status == "CLARIFY" and set(merged)==set(required):
-                # All required intentions are already verified; never ask again.
-                p=Proposal("PLAN",tuple(merged.values()),None,None)
-            elif p.status == "CLARIFY" and p.clarify_actor in merged:
-                raise PlanError("CLARIFICATION_ALREADY_RESOLVED")
+            if p.status == "CLARIFY" and p.clarify_actor in merged:
+                # A new ambiguity about an actor invalidates that provisional
+                # row; it cannot silently execute the earlier order.
+                merged.pop(p.clarify_actor)
             LOG.warning("round_plan accepted_status=%s operation=%s resolved=%d required=%d",
                         p.status, "HUMAN" if human else "INDEPENDENT",
                         len(merged), len(required))
