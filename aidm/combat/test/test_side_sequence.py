@@ -120,12 +120,25 @@ def test_html_trace_through_actual_session_dispatch_and_position_snapshots(tmp_p
     with TestClient(app) as client:
         view=start(client,fixture)
         assert archive.path is None
+        engine=svc._sessions["s1"].engine
+        before=engine.spatial_provider.snapshot()
         first=declare(client,view,"Advance and attack the nearest enemy.",ident="trace-first")
+        after=engine.spatial_provider.snapshot()
         assert first["combat"]["current_round"]==2,first
         report=archive.path.read_text(encoding="utf-8")
         assert 'href="#comment-1"' in report
         assert report.count('aria-label="Authoritative XY position graph"')==2
-        assert "graph version 0" in report and "graph version 1" in report
+        # Graph versions belong to Geometry; fixtures need not start at zero.
+        # Compare both ordered rendered graphs with the actual snapshots.
+        import re
+        assert after.graph_snapshot_version>before.graph_snapshot_version
+        assert re.findall(r"graph version (\d+)",report)==[
+            str(before.graph_snapshot_version),str(after.graph_snapshot_version)]
+        coordinates=lambda snapshot:{n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in snapshot.nodes}
+        assert coordinates(before)!=coordinates(after)
+        for snapshot in (before,after):
+            for n in snapshot.nodes:
+                assert f"({n.x_ft:.3f}, {n.y_ft:.3f}, {n.z_ft:.3f}) ft" in report
         assert "CombatSessionService._declare" in report and "LLM CB-01" in report
         # New encounter control is not a player comment and does not clear the log.
         # Repeated identical message with fresh declaration metadata is another tab.
