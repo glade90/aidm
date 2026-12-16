@@ -27,6 +27,7 @@ from aidm.internal_messages import (
     safe_call, safe_failure, make_result,
 )
 from aidm.meta.runtime import MissingServiceError
+from aidm.turn_trace import trace_turn
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 router = APIRouter()
@@ -80,6 +81,7 @@ class TurnRequest(BaseModel):
     session_id: str | None = None
     correlation_id: str | None = None
     combat: CombatTurnIntent | None = None
+    trace: bool = False  # Local owner-only diagnostic, never forwarded to an agent.
 
     @field_validator("message")
     @classmethod
@@ -315,12 +317,34 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
                 # Diagnostics must not change the authoritative turn outcome.
                 pass
 
+        # Local operator only. No remote browser can request private traces.
+        enabled = bool(payload.trace and request.client and request.client.host in ("127.0.0.1","::1")
+                       and runtime.settings.mode=="development")
+        secret = None
+        if enabled:
+            try:
+                secret=runtime.settings.get_secret("OPENAI_API_KEY")
+            except Exception:
+                pass
         def worker():
             timing("turn.worker.started")
-            try:
-                return safe_call(boundary,handler,supported_operations=("player_turn",))
-            finally:
-                timing("turn.worker.finished")
+            with trace_turn(boundary.correlation_id,enabled,secret=secret) as report:
+                step=None
+                if report is not None:
+                    try:
+                        step=report.start("Meta.player_turn",boundary.payload)
+                    except Exception:
+                        pass
+                try:
+                    result=safe_call(boundary,handler,supported_operations=("player_turn",))
+                    if report is not None:
+                        try:
+                            report.finish(step,result)
+                        except Exception:
+                            pass
+                    return result
+                finally:
+                    timing("turn.worker.finished")
 
         try:
             # Thread offload keeps ASGI responsive. State-changing combat work
