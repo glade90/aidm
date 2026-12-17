@@ -48,19 +48,28 @@ inventing new character values. Review those facts and the copied missile
 scope for each new arena. It leaves new scene and party receipt fields
 null. It will not overwrite the original or an existing draft.
 
-The following proposed coordinates are feet in a separate object-free,
-open planar test room; no claim about actual B1 dungeon layout. Party at
-x=0, y=0/10/20 in the reference party order, orientation 0 degrees.
-Opponents at x=25, y=0,10,... in exact source roster order, orientation
-180 degrees. All z=0. Lower bounds (-5,-5,-1). Upper x=45, z=10:
+The following explicit proposals are in feet, in separate object-free
+open planar test rooms; no claim about canonical B1 dungeon geography.
+The party coordinates use canonical party roster order (Alho, Evro,
+Sho-Rembo), not JSON key order. Opponents use exact source roster order.
+All z=0, party orientation 0 degrees and opponents 180 degrees; circular
+occupied footprints are orientation invariant. Lower bounds (-10,-10,-1);
+upper z=10.
 
-| Source | Opponents | Upper y | Last opponent y |
-|---|---:|---:|---:|
-| S12 | 4 Gnolls | 35 | 30 |
-| S15 | 5 Hobgoblins | 45 | 40 |
-| S16 | 8 Goblins | 75 | 70 |
-| S20 | 4 Bandits | 35 | 30 |
-| S25 | 6 Goblins | 55 | 50 |
+| Source | Formation | Party xy | Opponent xy | Upper xy |
+|---|---|---|---|---|
+| S12 | Staggered wedge | (5,0), (0,14), (4,28) | (27,0), (30,14), (40,7), (40,25) | (50,38) |
+| S15 | Two staggered ranks | (5,0), (-2,14), (8,28) | (30,0), (26,14), (37,0), (39,14), (32,28) | (50,38) |
+| S16 | Spread cluster with reserves | (0,0), (4,14), (-2,28) | (25,0), (31,14), (25,28), (39,0), (43,14), (39,28), (34,40), (48,40) | (58,50) |
+| S20 | Split flank approach | (5,0), (2,14), (10,28) | (23,0), (30,14), (14,39), (33,32) | (45,49) |
+| S25 | Broad crescent and rear support | (4,0), (-2,14), (4,28) | (29,0), (27,14), (29,28), (40,7), (44,20), (40,35) | (54,45) |
+
+These are distinct authored fixture layouts, not species-specific tactical
+instructions. The reference battle and stationary fixtures are unchanged.
+If a previous straight-line draft was generated, retain it as historical
+evidence only; generate a new draft from the original single review using
+a fresh output filename. Approval of an older draft does not approve these
+new coordinates.
 
 BON must independently verify scene/environment fact values against the
 source-specific review and actual mock test conditions (including daylight

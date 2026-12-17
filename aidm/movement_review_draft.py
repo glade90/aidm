@@ -66,6 +66,25 @@ def draft_movement_review(config, *, source_id="S25", missile=False):
         "missile":missiles}
     return proposal
 
+# Authored test-scene proposals only, indexed by encounter identity rather
+# than species. Entries are (name, party xy, opposing xy, upper bounds).
+# Order is canonical party roster / exact printed source roster respectively.
+# No coordinates or formation policy are embedded in the combat runtime.
+_FORMATIONS = {
+    "S12": ("staggered wedge", ((5,0),(0,14),(4,28)),
+            ((27,0),(30,14),(40,7),(40,25)), (50,38,10)),
+    "S15": ("two staggered ranks", ((5,0),(-2,14),(8,28)),
+            ((30,0),(26,14),(37,0),(39,14),(32,28)), (50,38,10)),
+    "S16": ("spread cluster with reserves", ((0,0),(4,14),(-2,28)),
+            ((25,0),(31,14),(25,28),(39,0),(43,14),(39,28),(34,40),(48,40)),
+            (58,50,10)),
+    "S20": ("split flank approach", ((5,0),(2,14),(10,28)),
+            ((23,0),(30,14),(14,39),(33,32)), (45,49,10)),
+    "S25": ("broad crescent and rear support", ((4,0),(-2,14),(4,28)),
+            ((29,0),(27,14),(29,28),(40,7),(44,20),(40,35)), (54,45,10)),
+}
+
+
 def draft_all_movement_reviews(config):
     """Copy the approved reference party; propose five distinct test scenes.
 
@@ -80,20 +99,25 @@ def draft_all_movement_reviews(config):
         raise NotPlayable("Current v1.3 reference review required")
     proposal=deepcopy(config)
     reviews={}
+    party_ids=tuple(a.encounter_actor_id for a in canonical_three_vs_three().encounter.party.members)
+    if set(reference["actors"])!=set(party_ids):
+        raise NotPlayable("Complete reference party required")
     for candidate in read_candidates():
         ident=candidate.source_id
         if ident not in config["reviews"]:
             raise NotPlayable("Complete original B1 reviews required")
+        formation, party_xy, enemy_xy, upper = _FORMATIONS[ident]
+        if len(party_xy)!=len(party_ids) or len(enemy_xy)!=candidate.count_max:
+            raise NotPlayable("Formation must cover the exact source roster")
         review=deepcopy(reference)
         review.update(source_id=ident,scene_review_ref=None,party_review_ref=None,
-            scene=f"Proposed {ident} separate open planar test arena; confirm environmental facts and equipment.",
+            scene=f"Proposed {ident} separate open planar test arena, {formation}; confirm environmental facts and equipment.",
             facts=deepcopy(config["reviews"][ident]["facts"]),
-            lower=[-5,-5,-1],upper=[45,max(20,(candidate.count_max-1)*10)+5,10])
-        # Explicit proposed positions, roster order only; never a species rule.
-        positions={actor_id:{"xyz":[0,i*10,0],"orientation_degrees":0}
-                   for i,actor_id in enumerate(reference["actors"])}
-        for i,row in enumerate(candidate.roster()):
-            positions[row["actor_id"]]={"xyz":[25,i*10,0],"orientation_degrees":180}
+            lower=[-10,-10,-1],upper=list(upper))
+        positions={actor_id:{"xyz":[x,y,0],"orientation_degrees":0}
+                   for actor_id,(x,y) in zip(party_ids,party_xy,strict=True)}
+        for row,(x,y) in zip(candidate.roster(),enemy_xy,strict=True):
+            positions[row["actor_id"]]={"xyz":[x,y,0],"orientation_degrees":180}
         review["positions"]=positions
         reviews[ident]=review
     proposal["movement_reviews"]=reviews

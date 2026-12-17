@@ -86,6 +86,7 @@ def test_all_five_draft_is_explicit_and_never_approves_or_modifies_reference():
     before=deepcopy(config)
     proposal=draft_all_movement_reviews(config)
     assert config==before and all(proposal[k]==v for k,v in before.items())
+    layouts=set()
     for c in read_candidates():
         r=proposal["movement_reviews"][c.source_id]
         assert r["source_id"]==c.source_id and r["profile_revision"]=="v1.3"
@@ -94,6 +95,18 @@ def test_all_five_draft_is_explicit_and_never_approves_or_modifies_reference():
         assert set(r["positions"])==set(r["actors"]) | {a["actor_id"] for a in c.roster()}
         assert len({tuple(p["xyz"]) for p in r["positions"].values()})==3+c.count_max
         assert r["facts"]==before["reviews"][c.source_id]["facts"]
+        party=[tuple(r["positions"][k]["xyz"]) for k in r["actors"]]
+        foes=[tuple(r["positions"][a["actor_id"]]["xyz"]) for a in c.roster()]
+        for side in (party,foes):
+            x0,y0,_=side[0]
+            x1,y1,_=side[1]
+            assert any((x-x0)*(y1-y0)!=(y-y0)*(x1-x0) for x,y,_ in side[2:])
+        layouts.add((tuple(sorted(party)),tuple(foes)))
+    assert len(layouts)==5
+    # Private JSON key order must not move a particular character.
+    reordered=deepcopy(config)
+    reordered["movement_review"]["actors"]=dict(reversed(list(config["movement_review"]["actors"].items())))
+    assert draft_all_movement_reviews(reordered)["movement_reviews"]==proposal["movement_reviews"]
     with pytest.raises(NotPlayable): draft_all_movement_reviews(proposal)
 
 
@@ -169,13 +182,19 @@ def test_all_five_playable_selectors_execute_round_and_reset():
         f=next(f for f in fixtures if f.fixture_id==c.fixture_id)
         foes=f.definition.opposing_forces[0].side.members
         first,second=foes[:2]
+        nodes={n.entity_id:n for n in f.definition.battleground.spatial_snapshot.nodes}
+        a,b=nodes["alho"],nodes[first.encounter_actor_id]
+        v,w=nodes["evro"],nodes[second.encounter_actor_id]
+        # The first two opponents have unobstructed lanes in each layout;
+        # other actors occupy the staggered and flanking positions.
+        assert a.y_ft==b.y_ft and v.y_ft==w.y_ft
         humans=movement_plan(managed_order("alho",weapon="flail",target=first.encounter_actor_id,
-                                            destination=(20,0,0)),managed_order("sho-rembo"))
+                                            destination=(b.x_ft-5,b.y_ft,0)),managed_order("sho-rembo"))
         ally=movement_plan(managed_order("evro",agent=True))
         opposing=movement_plan(*(managed_order(a.encounter_actor_id,agent=True,
                       weapon=a.selected_weapon_ref if a==second else None,
                       target="evro" if a==second else None,
-                      destination=(5,10,0) if a==second else None) for a in foes))
+                      destination=(v.x_ft+5,v.y_ft,0) if a==second else None) for a in foes))
         transport=Transport([humans,ally,opposing])
         faces=((6,3),(3,6),(4,4))[i%3]
         source=FixedRollSource((*faces,*([1]*20)))
