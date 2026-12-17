@@ -39,7 +39,8 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-02":
-            assert b.revision == "1.7.0" and b.prompt.revision == "1.1.0"
+            assert b.revision == "1.8.0" and b.prompt.revision == "1.1.0"
+            assert "Chaotic alignment alone" in fragment_for(task,"autonomous_mandates")
             assert "Autonomous movement on EVERY round" in fragment_for(task,"movement_contract")
             assert "own_previous_round" in fragment_for(task,"movement_contract")
             assert "reposition_options" in fragment_for(task,"movement_contract")
