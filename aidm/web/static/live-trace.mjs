@@ -56,7 +56,7 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
     // Keep a bounded recent browser history, independent of disk archive.
     while(turns.children.length>12) turns.firstElementChild.remove();
     const nodes=new Map();
-    let cursor=0, finished=false, attempts=0, done=false, timer;
+    let cursor=0, finished=false, attempts=0, done=false;
     function update(step) {
       let view=nodes.get(step.id);
       if (!view) {
@@ -105,10 +105,10 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
       } catch {
         if (++attempts>12 && finished) {status.textContent="Trace unavailable"; done=true; return;}
       }
-      if(!done) timer=setTimeout(poll,400);
+      if(!done) setTimeout(poll,400);
     }
     // First poll may precede worker registration; subsequent polls pick it up.
-    timer=setTimeout(poll,100);
+    setTimeout(poll,100);
     return {key,finish(){finished=true;}};
   };
 }

@@ -184,7 +184,7 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 .trace-call .trace-meta { display:block; }
 .trace-children { padding-left:12px; border-left:1px solid #b4bfd0; }
 .trace-node { min-width:0; }
-.app-layout > .chat-app { flex:1; min-width:0; }
+.trace-sidebar:not([hidden]) + .chat-app { flex:1; min-width:0; }
 @media(max-width:700px) {
   .app-layout { display:block; }
   .trace-sidebar { position:relative; width:100%; height:min(65vh,520px); }

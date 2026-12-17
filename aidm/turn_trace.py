@@ -254,9 +254,9 @@ def position_graphs(before,after):
                 else:
                     svg.append(f'<circle cx="{x:.3f}" cy="{y:.3f}" r="4" fill="{color}"><title>{title}</title></circle>')
                 svg.append(f'<text x="{x:.3f}" y="{y-9:.3f}" text-anchor="middle" font-size="10">{escape(n["name"])}</text>')
-            svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet · blue PCs / green allied NPCs / red opponents</text></svg>')
+            svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet</text></svg>')
             parts.append('<div class="graph"><p class="meta">Frame '+escape(" / ".join(frame[1:]))+
-                ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'</div>')
+                ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'<p class="meta">blue PCs / green allied NPCs / red opponents</p></div>')
         return ''.join(parts) or '<p class="meta">No positioned entities.</p>'
     return render(before),render(after)
 
