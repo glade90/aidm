@@ -10,7 +10,7 @@ No species is encoded as a Python conditional, keyword parser or lookup table.
 from __future__ import annotations
 from aidm.prompt_registry import instructions_for, fragment_for
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import logging
 import re
@@ -370,6 +370,14 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
     if decision.contract == "melee-v4":
         from .simple_melee import validate_simple_decision
         return validate_simple_decision(decision)
+    if decision.contract == "batch-v1":
+        if (decision.context.attacker is None or decision.context.target is None
+                or decision.context.attacker.encounter_actor_id!=decision.context.actor_id
+                or decision.context.target.encounter_actor_id!=decision.context.target_id
+                or any(e.scope!="ACTION" for e in decision.effects)):
+            raise ModifierError("Invalid batch checkpoint projection")
+        validate_modifier_decision(replace(decision,contract="legacy"))
+        return decision
     if decision.contract != "legacy":
         raise ModifierError("Unknown modifier contract")
     payload = {

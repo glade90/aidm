@@ -56,12 +56,14 @@ class Subject:
     state: dict
     baseline: tuple
     standing: tuple=()
+    roles: tuple=()
 
-    def packet(self):
+    def packet(self,shared_facts=None,shared_environment=None):
         return {"evaluation_id":self.evaluation_id,"actor_id":self.actor_id,
                 "target_id":self.target.encounter_actor_id if self.target else None,
                 "source_ids":[b.source_id for b in self.bundles],
-                "facts":self.facts,"state":self.state,
+                "facts":{k:v for k,v in self.facts.items() if k not in (shared_facts or {})},
+                "state":{k:v for k,v in self.state.items() if k!="environment" or shared_environment is None},
                 "baseline":[{"operation":op,"amount":n,"source_id":s} for op,n,s in self.baseline],
                 "standing_effects":[asdict(e) for e in self.standing]}
 
@@ -120,6 +122,10 @@ def _row(raw,hit,damage,subject,scope):
     # The actor's source, weapon and independently applied baseline are always
     # invalidation boundaries, even for a zero assessment.
     deps=set(deps)|{"weapon","sources","baseline"}
+    if scope=="ROUND":
+        # A different defender source/variant can introduce an unassessed rule,
+        # even if the old answer was zero. Same-source ordinary retargets reuse.
+        deps.add("target_source")
     sources={b.source_id:b for b in subject.bundles}
     effects=[]
     for item in raw["effects"]:
@@ -178,26 +184,36 @@ def parse_batch(raw,subjects,scope):
     return valid,failed
 
 
-def packet(scope,subjects,failures,profile,round_index):
+def packet(scope,subjects,failures,profile,round_index,assessment_reason="NORMAL"):
     sources={}
     roster={}
     for s in subjects:
         for b in s.bundles:
             value={"source_id":b.source_id,"version":b.source_version,"field":b.source_field,
-                   "rules":b.narrative,"actor_ids":list(b.actor_ids)}
+                   "rules":b.narrative,"actor_ids":list(b.actor_ids),"species":b.species}
             if b.source_id in sources:
                 old=sources[b.source_id]
-                if any(old[k]!=value[k] for k in ("version","field","rules")):
+                if any(old[k]!=value[k] for k in ("version","field","rules","species")):
                     raise ModifierError("Conflicting pinned source")
                 old["actor_ids"]=list(dict.fromkeys(old["actor_ids"]+value["actor_ids"]))
             else:
                 sources[b.source_id]=value
         for actor in (s.actor,s.target):
             if actor is not None:
-                roster[actor.encounter_actor_id]=_actor(actor,None)
-    return {"assessment_scope":scope,"N":len(subjects),"evaluation_ids":[s.evaluation_id for s in subjects],
+                species=next((b.species for b in s.bundles if b.source_id==actor.source_ref),None)
+                roster[actor.encounter_actor_id]={**_actor(actor,dict(s.roles).get(actor.encounter_actor_id),species),
+                    "side_id":actor.side_id,"group_id":actor.group_id,"controller":actor.controller.value}
+    shared={k:v for k,v in subjects[0].facts.items()
+            if not k.startswith(("ACTOR_","TARGET_")) and all(s.facts.get(k) is v for s in subjects)}
+    environment=subjects[0].state["environment"]
+    if any(s.state["environment"]!=environment for s in subjects):
+        environment=None
+    return {"assessment_scope":scope,"assessment_reason":assessment_reason,
+            "N":len(subjects),"evaluation_ids":[s.evaluation_id for s in subjects],
             "rules_profile":profile,"round":round_index,"roster":list(roster.values()),
-            "authoritative_rules":list(sources.values()),"subjects":[s.packet() for s in subjects],
+            "shared_facts":shared,"shared_environment":environment,
+            "authoritative_rules":list(sources.values()),
+            "subjects":[s.packet(shared,environment) for s in subjects],
             "repair_failures":failures}
 
 
@@ -206,15 +222,15 @@ class BatchModifierAgent:
         self.policy=policy
         self.max_attempts=max_attempts
 
-    @traced("scope","subjects","profile","round_index")
-    def assess(self,scope,subjects,*,profile,round_index):
+    @traced("scope","subjects","profile","round_index","assessment_reason")
+    def assess(self,scope,subjects,*,profile,round_index,assessment_reason="NORMAL"):
         if scope not in SCOPES or not subjects or len({s.evaluation_id for s in subjects})!=len(subjects):
             raise ModifierError("Invalid batch subjects")
         pending=tuple(subjects)
         accepted={}
         failures={}
         for attempt in range(1,self.max_attempts+1):
-            request=packet(scope,pending,failures,profile,round_index)
+            request=packet(scope,pending,failures,profile,round_index,assessment_reason if attempt==1 else "REPAIR")
             begin_attempt(attempt)
             with provider_task("EVALUATE_BATCH_MODIFIERS"):
                 try:
@@ -249,12 +265,22 @@ class BatchModifierLedger:
         engine=self.engine
         actor=engine._actors[actor_id]
         target=engine._actors.get(target_id)
-        bundles=tuple(b for b in self.plan.bundles
-                      if actor_id in b.actor_ids or (target_id is not None and target_id in b.actor_ids))
+        by_source={}
+        for b in self.plan.bundles:
+            if actor_id not in b.actor_ids and (target_id is None or target_id not in b.actor_ids):
+                continue
+            prior=by_source.get(b.source_id)
+            if prior is not None:
+                if replace(prior,actor_ids=b.actor_ids)!=b:
+                    raise ModifierError("Conflicting pinned modifier source")
+                b=replace(b,actor_ids=tuple(dict.fromkeys(prior.actor_ids+b.actor_ids)))
+            by_source[b.source_id]=b
+        bundles=tuple(by_source.values())
         own=tuple(b for b in self.plan.bundles if actor_id in b.actor_ids)
         if not own:
             raise ModifierError("Actor has no pinned modifier sources")
         facts=dict(self.plan.facts)
+        roles=dict(self.plan.roles)
         def conditions(ident,prefix):
             if ident is None:
                 return []
@@ -282,7 +308,8 @@ class BatchModifierLedger:
         # Source/weapon/condition data are immutable projections of current
         # combat state. No global state version invalidation after every hit.
         state={"weapon":weapon or actor.selected_weapon_ref,"action":action,
-               "target_identity":target_id,"target_source":target.source_ref if target else None,
+               "target_identity":target_id,"target_source":(target.source_ref,roles.get(target_id),
+                   tuple((b.source_id,b.source_version) for b in bundles if target_id in b.actor_ids)) if target else None,
                "actor_conditions":actor_conditions,"target_conditions":target_conditions,
                "group_alive":[i for i,a in engine._actors.items() if a.group_id==actor.group_id and actor.group_id is not None and not engine._is_dead(i)],
                "environment":{"scene":self.plan.scene,"facts":dict(self.plan.facts)},
@@ -290,10 +317,11 @@ class BatchModifierLedger:
                "sources":[(b.source_id,b.source_version) for b in own]}
         existing=self.standing.get(actor_id)
         standing=existing.effects if scope=="ROUND" and existing else ()
-        return Subject(scope+":"+actor_id,actor_id,actor,target,bundles,facts,state,baseline,standing)
+        return Subject(scope+":"+actor_id,actor_id,actor,target,bundles,facts,state,baseline,standing,self.plan.roles)
 
-    def _assess(self,scope,subjects):
-        return self.agent.assess(scope,subjects,profile=self.engine.profile.profile_id,round_index=self.engine.round_index)
+    def _assess(self,scope,subjects,reason="NORMAL"):
+        return self.agent.assess(scope,subjects,profile=self.engine.profile.profile_id,
+            round_index=self.engine.round_index,assessment_reason=reason)
 
     @traced()
     def initialize(self):
@@ -306,7 +334,7 @@ class BatchModifierLedger:
     def _refresh_standing(self,subject):
         old=self.standing.get(subject.actor_id)
         if old is None or old.stale(subject):
-            row,=self._assess("STANDING",(subject,))
+            row,=self._assess("STANDING",(subject,),"INVALIDATED_STANDING")
             self.standing[subject.actor_id]=row
 
     @traced("intents","targets")
@@ -318,8 +346,23 @@ class BatchModifierLedger:
         for ident in ids:
             i=actions[ident]
             self._refresh_standing(self._subject(ident,"STANDING",weapon=i.weapon_ref))
+        def prospective_target(ident):
+            preference=targets.get(ident)
+            if preference is not None or actions[ident].action=="HOLD":
+                return preference
+            # This is only a prospective modifier context, not a target choice
+            # or a mutation of the accepted tactical declaration.
+            eligible=self.engine.legal_intent_targets(actions[ident],prospective=True)
+            ranked=[]
+            for candidate in eligible:
+                try:
+                    relation=self.engine.spatial_provider.get_facts(ident,candidate)
+                    ranked.append((relation.distance_ft,candidate))
+                except Exception:
+                    pass
+            return min(ranked,key=lambda pair:pair[0])[1] if ranked else (eligible[0] if eligible else None)
         subjects=tuple(self._subject(ident,"ROUND",actions[ident].action,actions[ident].weapon_ref,
-                                     targets.get(ident)) for ident in ids)
+                                     prospective_target(ident)) for ident in ids)
         signature=tuple((s.actor_id,s.state,s.facts,s.standing) for s in subjects)
         if self.round_index==self.engine.round_index and self.round_signature==signature:
             return
@@ -342,7 +385,7 @@ class BatchModifierLedger:
         # A change affecting a row that cannot be evaluated by its explicit
         # predicates is an exceptional targeted assessment, not a routine batch.
         if row.stale(current) or row.subject.standing!=current.standing:
-            row,=self._assess("ROUND",(current,))
+            row,=self._assess("ROUND",(current,),"MID_ROUND_REASSESSMENT")
             self.round[ident]=row
         effects=[]
         for scope,accepted in (("STANDING",standing),("ROUND",row)):
@@ -364,5 +407,5 @@ class BatchModifierLedger:
                 (e.operation+e.source_id+e.source_excerpt).encode()).hexdigest()[:24])
             for e,_ in effects)
         decision=ModifierDecision(ctx,"APPLY" if contributions else "NO_MODIFIER",
-            "Validated standing plus current round assessment",contributions)
+            "Validated standing plus current round assessment",contributions,contract="batch-v1")
         return validate_modifier_decision(decision)

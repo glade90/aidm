@@ -1987,7 +1987,7 @@ class CombatEngine:
                         ("MELEE_DAMAGE",damage_bonus.amount,damage_bonus.source_id))
                     if context.baseline_modifiers != expected_baseline:
                         raise ModifierError("Baseline modifiers changed or were omitted")
-                    if modifier_decision.contract == "melee-v4" and (
+                    if modifier_decision.contract in ("melee-v4","batch-v1") and (
                             context.attacker != actor or context.target != target):
                         raise ModifierError("Actor or target snapshot changed")
                     validate_modifier_decision(modifier_decision)
