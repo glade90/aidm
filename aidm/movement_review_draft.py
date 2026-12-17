@@ -41,6 +41,9 @@ def draft_movement_review(config, *, source_id="S25", missile=False):
             "overrides":[{"ability":o.field_name,"value":o.scenario_value,
                           "approval_ref":o.directive_ref} for o in actor.scenario_overrides],
             "guidance":old["guidance"]}
+        if actor.commanding_pc_ref is not None:
+            actors[ident].update(standing_orders=actor.standing_orders,
+                                commanding_pc_ref=actor.commanding_pc_ref)
         positions[ident]={"xyz":[0,i*10,0],"orientation_degrees":0}
     for i,row in enumerate(candidate.roster()):
         positions[row["actor_id"]]={"xyz":[25,i*10,0],"orientation_degrees":0}
