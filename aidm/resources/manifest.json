@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.14.0",
+  "revision": "1.15.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -290,9 +290,9 @@
     {
       "id": "TASK-CB-02",
       "type": "task",
-      "revision": "1.2.0",
+      "revision": "1.3.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "dc93de6f9e3f8319129e850e8d29fb67db4ba5bd709f461af4be4bc7b6366200",
+      "sha256": "a54b64b92a1d4be8bf292849cb2fd0003923abbf09ebeba62f8ecc9c788a0414",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -306,9 +306,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.9.0",
+      "revision": "1.10.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "31b68d2586ff92061745fe2239438e1ce781a77840be132049e47a3e10c79a49",
+      "sha256": "25c4750998acd8c68820c066b076abf2a7ce52bd9963069f1cdea62199f12974",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
@@ -317,11 +317,11 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-02@1.2.0",
+        "TASK-CB-02@1.3.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-05@1.2.0",
-        "FRAG-AUTONOMOUS-MOVEMENT@1.2.0",
+        "FRAG-AUTONOMOUS-MOVEMENT@1.3.0",
         "FRAG-AUTONOMOUS-MANDATES@1.1.0"
       ],
       "approval": "Owner-directed DES-018.7 UAT correction candidate"
@@ -684,9 +684,9 @@
     {
       "id": "FRAG-AUTONOMOUS-MOVEMENT",
       "type": "fragment",
-      "revision": "1.2.0",
+      "revision": "1.3.0",
       "path": "fragments/autonomous-movement-round.md",
-      "sha256": "8e995aef5c6b6c3f710f5a42097d0001416e095f33585095bfaff36a61c49ee3",
+      "sha256": "d5d196c25c82de7304bfd6377d43275da724ed4f6b3b6e5b4fc3c69caf1a5acc",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 ordinary named target death fallback and explicit exclusive order",
