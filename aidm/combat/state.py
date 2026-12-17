@@ -161,6 +161,14 @@ class Combatant:
     wielded_weapon_ref: str | None = None
     sex: CharacterSex | None = None
     sex_source_ref: str | None = None
+    # Persistent character-level mandate supplied by the trusted roster/Bookkeeper.
+    # The commanding PC reference is a source identity, never a display name.
+    standing_orders: str | None = None
+    commanding_pc_ref: str | None = None
+    # Own creature's verified descriptive source, not an encounter reaction or rule.
+    tactical_alignment: str | None = None
+    tactical_description: str | None = None
+    tactical_source_ref: str | None = None
 
     @property
     def selected_weapon_ref(self) -> str | None:
@@ -179,6 +187,21 @@ class Combatant:
         if self.sex_source_ref is not None:
             _label(self.sex_source_ref, "character sex source")
         _require(self.sex is None or self.sex_source_ref is not None, "Missing character sex source")
+        if self.commanding_pc_ref is not None:
+            _label(self.commanding_pc_ref, "commanding PC source")
+            _require(self.controller is Controller.AGENT and self.origin is not Origin.CREATURE,
+                     "Standing orders require an autonomous character or NPC")
+        if self.standing_orders is not None:
+            _require(self.commanding_pc_ref is not None and isinstance(self.standing_orders,str)
+                     and 0<len(self.standing_orders.strip())<=1000 and len(self.standing_orders)<=1000,
+                     "Standing orders require an authorised commanding PC and bounded text")
+        if self.tactical_source_ref is not None:
+            _require(self.origin is Origin.CREATURE and self.tactical_source_ref==self.source_ref,
+                     "Tactical source must match the creature version")
+        for value in (self.tactical_alignment,self.tactical_description):
+            if value is not None:
+                _require(self.tactical_source_ref is not None and isinstance(value,str)
+                         and bool(value.strip()) and len(value)<=12000,"Invalid sourced tactical fact")
         if self.group_id is not None:
             _label(self.group_id, "group ID")
         if self.armor_class_source is not None:
@@ -444,6 +467,11 @@ class EncounterDefinition:
         listed = {m.definition_ref for m in self.monster_definitions}
         _unique([m.definition_ref for m in self.monster_definitions], "monster definition")
         for member in all_members:
+            if member.commanding_pc_ref is not None:
+                commanders=[a for a in self.party.members if a.source_ref==member.commanding_pc_ref
+                            and a.controller is Controller.HUMAN and a.origin is Origin.CHARACTER]
+                _require(member.side_id==self.party.side.side_id and len(commanders)==1,
+                         "Commanding PC must be an exact allied human character")
             if member.origin is Origin.CREATURE and self.monster_definitions:
                 _require(member.source_ref in listed, "Creature definition is not available")
             if member.group_id is not None:
