@@ -224,6 +224,7 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
     # to the separately reviewed persisted input adapter.
     catalogue=MonsterCatalogue(reader)
     party_facts={}
+    tactical_sources={}
     for row in actors:
         actor=members[row.footprint.actor_id]
         if actor.origin is not row.origin or actor.source_ref!=row.roster_source_ref:
@@ -246,6 +247,12 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                     or actor.monster_hd_ref!=source.hit_dice_text
                     or actor.save_profile_ref!=source.save_as):
                 _fail("Monster data changed or differs from exact approved source")
+            # Read only the exact approved source for own-creature tactics.
+            # No Encounter-only reaction, treasure or hidden opponent context.
+            tactical_sources[actor.encounter_actor_id]=replace(actor,
+                tactical_alignment=source.alignment or None,
+                tactical_description=source.general_description or None,
+                tactical_source_ref=actor.source_ref)
         elif row.origin is Origin.CHARACTER:
             from aidm.catalogue import read_character_combat_facts
             parts=actor.source_ref.split(":")
@@ -281,6 +288,11 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                                               for i in actor.equipped_items):
                 _fail("Explicit reviewed party loadout required")
             party_facts[actor.encounter_actor_id]=facts
+    if tactical_sources:
+        forces=tuple(replace(f,side=replace(f.side,members=tuple(
+            tactical_sources.get(a.encounter_actor_id,a) for a in f.side.members)))
+            for f in definition.opposing_forces)
+        definition=replace(definition,opposing_forces=forces)
     rules=load_combat_rules_snapshot(reader,record_date=record_date,
         class_level_record_date=class_level_record_date,chart_record_date=chart_record_date,
         profile_code="AIDM_BASIC_APPROVED",profile_revision=profile.profile_id.rsplit(":",1)[-1],actors=definition.members)

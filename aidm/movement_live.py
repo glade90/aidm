@@ -57,7 +57,8 @@ def prepare_movement_option(reader,config,source_fixtures):
     for actor in original.party.members:
         ident=actor.encounter_actor_id
         entry=review["actors"][ident]
-        _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides guidance")
+        optional=" standing_orders commanding_pc_ref" if "standing_orders" in entry or "commanding_pc_ref" in entry else ""
+        _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides guidance"+optional)
         key=_actor_class(actor,class_date)
         facts=read_character_combat_facts(reader,actor.display_name,
             character_record_date=entry["character_record_date"],level=key.level,
@@ -88,7 +89,8 @@ def prepare_movement_option(reader,config,source_fixtures):
             sex_source_ref=facts.identity.source_ref,hp_current=entry["hp_current"],hp_max=facts.max_hp,
             ability_scores=tuple(AbilityValue(k,v) for k,v in facts.abilities),scenario_overrides=tuple(overrides),
             equipped_items=tuple(items),attack_profiles=(items[0].item_ref,),armor_class_source=None,
-            wielded_weapon_ref=None)
+            wielded_weapon_ref=None,standing_orders=entry.get("standing_orders",actor.standing_orders),
+            commanding_pc_ref=entry.get("commanding_pc_ref",actor.commanding_pc_ref))
         chars.append(updated)
         if not isinstance(entry["guidance"],str) or not entry["guidance"].strip():
             raise NotPlayable("Explicit reviewed movement party guidance required")
@@ -115,6 +117,11 @@ def prepare_movement_option(reader,config,source_fixtures):
         inputs.append(ReviewedActorMovement.from_monster(actor.encounter_actor_id,mon,
             occupancy_approval_ref=occ.dimensions.approval_ref,short_exception=occ.short_exception,
             orientation_degrees=position["orientation_degrees"]))
+    # The mock roster supplies its own standing orders. Rebind source identities
+    # when the trusted DB-backed character facts replace the fixture identities.
+    source_map={old.source_ref:new.source_ref for old,new in zip(original.party.members,chars,strict=True)}
+    chars=[replace(a,commanding_pc_ref=source_map.get(a.commanding_pc_ref,a.commanding_pc_ref))
+           for a in chars]
     party=replace(original.party,side=replace(original.party.side,members=tuple(chars)))
     definition=replace(original,encounter_id=MOVEMENT_FIXTURE_ID,party=party,rules_profile_ref=profile.profile_id)
     ground=definition.battleground

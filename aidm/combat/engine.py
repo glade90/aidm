@@ -236,6 +236,8 @@ class CombatEngine:
             except UnsupportedRule as exc:
                 raise CombatError(str(exc)) from None
         self._actors = {a.encounter_actor_id: a for a in definition.members}
+        self._standing_orders = {a.source_ref:a.standing_orders for a in definition.party.members
+                                 if a.commanding_pc_ref is not None}
         self._side_ids = side_ids
         self._party = definition.party.side.side_id
         self._hp = {a.encounter_actor_id: a.hp_current for a in definition.members}
@@ -520,6 +522,7 @@ class CombatEngine:
                     "modifier_pause_attempts": self._modifier_pause_attempts,
                     "rules_profile_ref": self.profile.profile_id,
                     "house_rule_overlays": list(self.profile.house_rule_overlays),
+                    **({"standing_orders": self.standing_orders_for_bookkeeper()} if self._standing_orders else {}),
                     "morale_escaped_actor_ids": (
                         sorted(self._morale.escaped_actor_ids) if self._morale else [])}
 
@@ -646,6 +649,39 @@ class CombatEngine:
             self._blocked_reason = "Managed declaration requires a ruling"
             self._append(self._active_phase, "MANAGED_ROUND_PAUSED", None, actor_id,
                          {"reason": reason, "player_visible": False})
+
+    def standing_order_for(self, actor_id):
+        """Trusted tactical projection of the current, not last-round, mandate."""
+        with self._lock:
+            actor=self._actors[actor_id]
+            return self._standing_orders.get(actor.source_ref)
+
+    def set_standing_orders(self, *, commander_actor_id, npc_actor_id, orders):
+        """Trusted DM/Bookkeeper boundary, not an HTTP or model-call capability.
+
+        Caller must bind commander_actor_id to the authenticated character.
+        No model-supplied authority or action/initiative commit is accepted.
+        """
+        with self._lock:
+            if not self.awaiting_round_declaration():
+                raise CombatError("Standing order change requires a declaration boundary")
+            commander=self._actors.get(commander_actor_id)
+            npc=self._actors.get(npc_actor_id)
+            if (commander is None or npc is None or commander.side_id!=self._party
+                    or npc.side_id!=self._party or commander.controller is not Controller.HUMAN
+                    or commander.origin is not Origin.CHARACTER
+                    or npc.controller is not Controller.AGENT or npc.commanding_pc_ref!=commander.source_ref
+                    or not self.can_declare(commander_actor_id) or not self.can_declare(npc_actor_id)):
+                raise CombatError("Standing order commander not authorised")
+            if orders is not None and (not isinstance(orders,str) or not orders.strip() or len(orders)>1000):
+                raise CombatError("Invalid standing orders")
+            self._standing_orders[npc.source_ref]=orders
+
+    def standing_orders_for_bookkeeper(self):
+        """Export immutable source-keyed state for the continuity owner."""
+        with self._lock:
+            return tuple((a.source_ref,a.commanding_pc_ref,self._standing_orders[a.source_ref])
+                         for a in self.definition.party.members if a.commanding_pc_ref is not None)
 
     def awaiting_round_declaration(self) -> bool:
         return (self._managed_rounds and not self._round_started and self._accepted_intentions is None

@@ -381,6 +381,23 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             row["own_max_hp"]=engine._actors[ident].hp_max
             row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
             row["own_previous_round"]=own_previous.get(ident)
+            actor=engine._actors[ident]
+            if actor.side_id==engine.definition.party.side.side_id and actor.origin is not Origin.CREATURE:
+                orders=engine.standing_order_for(ident)
+                row["standing_orders"]={"status":"RECORDED" if orders else "MISSING",
+                    "orders":orders,"commanding_pc_ref":actor.commanding_pc_ref}
+                row["own_class_level_ref"]=actor.class_level_ref
+                from aidm.combat.rules_reference import effective_ability_score
+                abilities={}
+                for ability in actor.ability_scores:
+                    try:
+                        abilities[ability.name]=effective_ability_score(actor,ability.name)[0]
+                    except UnsupportedRule:
+                        continue
+                row["own_abilities"]=abilities
+            elif actor.origin is Origin.CREATURE and actor.tactical_source_ref is not None:
+                row["own_monster_tactics"]={"source_ref":actor.tactical_source_ref,
+                    "alignment":actor.tactical_alignment,"description":actor.tactical_description}
         if human:
             from aidm.character_identity import public_identity
             row.update(public_identity(engine._actors[ident]))
@@ -592,7 +609,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         text,history,draft="",(),()
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
     context_ms=(perf_counter()-started)*1000
-    if active_combat and not human:
+    if active_combat and not human and not engine._movement_enabled:
         # DES-004.3.2: the host has entered an active opposed battle. Supply
         # its purpose, not the player's secret orders or an invented target.
         # Use the measured S15 wording for melee-only opportunities. This is
@@ -605,6 +622,26 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         )
     if engine._movement_enabled:
         context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
+        if not human and active_combat:
+            # No blanket aggressive objective for allied NPCs. Their mandate
+            # is independent of a hostile creature's selected Rules decision.
+            context["combat_objective"]={"active_combat":True,"actor_specific":True}
+            context["autonomous_mandates"]=fragment_for("CB-02","autonomous_mandates")
+            reviewed=engine._reviewed_movement
+            selected=() if reviewed is None else reviewed.profile.selected(
+                "HOSTILE_MONSTER_TACTICS","DEFAULT_ATTACK_MODE")
+            if selected:
+                decision=selected[0]
+                for row in context["actors"]:
+                    actor=engine._actors[row["actor_id"]]
+                    if (actor.side_id!=engine.definition.party.side.side_id and actor.origin is Origin.CREATURE
+                            and actor.tactical_source_ref is not None
+                            and (actor.tactical_description or row.get("source_guidance"))
+                            and (actor.tactical_alignment or "").strip().upper()==decision.selected_value["alignment"]):
+                        row["selected_attack_doctrine"]={"rule_id":decision.rule_id,
+                            "revision":decision.revision,"policy":decision.selected_value,
+                            "opposed_active_encounter":True}
+
     if human and clarification is not None:
         context["clarification"] = clarification
     reason = None

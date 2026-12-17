@@ -78,7 +78,10 @@ MOVEMENT_PINS = frozenset({
 
 DEAD_MOVEMENT_PROFILE = (*MOVEMENT_PROFILE[:2],"v1.2")
 DEAD_MOVEMENT_PINS = (MOVEMENT_PINS-{("HR-009","v1.0")})|{("HR-009","v1.1")}
-MOVEMENT_PROFILE_PINS = {MOVEMENT_PROFILE:MOVEMENT_PINS,DEAD_MOVEMENT_PROFILE:DEAD_MOVEMENT_PINS}
+TACTICAL_MOVEMENT_PROFILE = (*MOVEMENT_PROFILE[:2],"v1.3")
+TACTICAL_MOVEMENT_PINS = DEAD_MOVEMENT_PINS|{("HR-010","v1.0")}
+MOVEMENT_PROFILE_PINS = {MOVEMENT_PROFILE:MOVEMENT_PINS,DEAD_MOVEMENT_PROFILE:DEAD_MOVEMENT_PINS,
+                         TACTICAL_MOVEMENT_PROFILE:TACTICAL_MOVEMENT_PINS}
 
 _MOVEMENT_KEYS = {
     "ENCUMBRANCE_RATE_SOURCE":("RI-003","v1.0"),
@@ -214,6 +217,14 @@ def _validate(property_code, target, kind, base, selected):
                 "retain_body_position":True}})
         else:
             _exact_policy(selected,baseline)
+    elif property_code == "DEFAULT_ATTACK_MODE" and target == "HOSTILE_MONSTER_TACTICS" and kind == "HOUSE_RULE":
+        _exact_policy(base,{"source":"OWNER_DIRECTED_AI_TACTICAL_DOCTRINE_NOT_PRINTED_RULE"})
+        _exact_policy(selected,{"active_combat":True,"hostile":True,"alignment":"CHAOTIC",
+            "requires_source_supported_aggression":True,"default_mode":"ATTACK",
+            "when_out_of_reach":["ADVANCE","REPOSITION","SUPPORTED_ALTERNATIVE_ATTACK"],
+            "stationary_hold":"SPECIFIC_TACTICAL_ADVANTAGE_OR_MECHANICAL_CONSTRAINT",
+            "higher_priority":["SOURCE_TACTICS","MORALE","SURRENDER","RETREAT","CONDITIONS"],
+            "force_attack_or_move":False})
     else:
         raise CatalogueError("Unsupported scoped decision")
 
@@ -255,6 +266,8 @@ class RuleDecision:
         _validate(self.property_code, self.target, self.kind, base, selected)
         if self.property_code in _MOVEMENT_KEYS and self.key!=_MOVEMENT_KEYS[self.property_code]:
             raise CatalogueError("Wrong movement decision identity/revision")
+        if self.property_code=="DEFAULT_ATTACK_MODE" and self.key!=("HR-010","v1.0"):
+            raise CatalogueError("Tactical doctrine identity/revision mismatch")
         if self.property_code=="OCCUPANCY":
             expected=("HR-009","v1.1" if "dead_combatants" in selected else "v1.0")
             if self.key!=expected:

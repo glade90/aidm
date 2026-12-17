@@ -35,7 +35,8 @@ def movement_rows():
     return rows
 
 class MovementProfileReader:
-    def __init__(self,dead_rule=False):
+    def __init__(self,dead_rule=False,tactical_rule=False):
+        dead_rule=dead_rule or tactical_rule
         self.rows=[r for r in movement_rows() if (r["RuleId"],r["Revision"])!=("HR-007","v1.0")]
         self.header=dict(RulesetCode="MentzerBECMI",ProfileCode="AIDM_BASIC_APPROVED",
             ProfileRevision="v1.1",BaseEditionCode="MENTZER_BASIC_1983",
@@ -49,6 +50,15 @@ class MovementProfileReader:
                 ApprovalReference="Owner 15 Dec test readback",ApprovedOn=datetime(2026,12,15).date(),
                 RecordDate=datetime(2026,12,15).date())
             self.header["ProfileRevision"]="v1.2"
+        if tactical_rule:
+            migration=(ROOT/"HostileMonsterDoctrine_20261217_v1_0_0.sql").read_text(encoding="utf-8")
+            line=next(s for s in migration.splitlines() if s.startswith("(N\'MentzerBECMI\',N\'HR-010\'"))
+            values=re.findall(r"N\'([^\']*)\'",line)
+            row=dict(zip(_RULE_DECISION_COLS,values,strict=True))
+            for key in ("ApprovedOn","RecordDate"):
+                row[key]=datetime.strptime(row[key],"%Y%m%d").date()
+            self.rows.append(row)
+            self.header.update(ProfileRevision="v1.3",SelectedCount=14)
     def __call__(self,sql,params):
         assert params==("MentzerBECMI","AIDM_BASIC_APPROVED",self.header["ProfileRevision"])
         if sql==RULE_PROFILE_SQL: return [dict(self.header)]
@@ -216,11 +226,14 @@ from aidm.movement import MoveIntent
 from aidm.test.test_catalogue import monster_row, FakeQuery
 from aidm.test.test_pequod_combat_rules import Reader as RulesReader, roster, VERSION, CLASS_VERSION
 
-def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=False, dead_rule=False):
+def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=False, dead_rule=False,
+                            tactical_rule=False, standing_orders=False):
     """Full positive handoff using fixture DB rows, not actual PEQUOD data."""
     original=canonical_movement_scene().encounter
+    dead_rule=dead_rule or tactical_rule
+    revision="v1.3" if tactical_rule else "v1.2" if dead_rule else "v1.1"
     rule_profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,
-        stationary_fixture=False,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:"+("v1.2" if dead_rule else "v1.1"))
+        stationary_fixture=False,profile_id="MentzerBECMI:AIDM_BASIC_APPROVED:"+revision)
     ref="Rules.Monster:MentzerBECMI:GOBLIN:2026-11-22"
     approval=receipt._APPROVAL
     party_ref="offline.party.review"
@@ -228,10 +241,12 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
     chars=[]
     inputs=[]
     heights=dict(receipt._CHARACTERS)
+    source_map={a.source_ref:f"characters.Character:{a.display_name}:2026-10-18" for a in roster()[:3]}
     for a in roster()[:3]:
         name=a.display_name
         source=f"characters.Character:{name}:2026-10-18"
         actor=replace(a,source_ref=source,sex=CharacterSex.FEMALE,sex_source_ref=source,
+            commanding_pc_ref=source_map.get(a.commanding_pc_ref,a.commanding_pc_ref),
             armor_class_source=None,equipped_items=tuple(replace(i,source_ref=party_ref,
                 verification="REVIEWED_TEST_LOADOUT") for i in a.equipped_items))
         chars.append(actor)
@@ -275,9 +290,10 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
         battleground=replace(bg,spatial_snapshot=replace(bg.spatial_snapshot,provenance=REVIEWED_PROVENANCE),
                             computed_scene=scene))
     existing=RulesReader()
-    profiles=MovementProfileReader(dead_rule=dead_rule)
+    profiles=MovementProfileReader(dead_rule=dead_rule,tactical_rule=tactical_rule)
     cat=FakeQuery(monsters=[monster_row(code="GOBLIN",record="2026-11-22",
-          D1Feet=Decimal("5"),D2Feet=Decimal("5"),ZFeet=Decimal("4"))])
+          D1Feet=Decimal("5"),D2Feet=Decimal("5"),ZFeet=Decimal("4"),
+          **({"Alignment":"Chaotic","GeneralDescription":"Source-reviewed aggressive creature in this test."} if tactical_rule else {}))])
     by_name={a.display_name:a for a in chars}
     closed=False
     def query(sql,params):
@@ -332,7 +348,11 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
                  "equipment":[{"item_ref":i.item_ref,"label":i.label} for i in a.equipped_items],
                  "overrides":[],"guidance":"Ordinary character attacks; no extra modifiers."}
                  for a in chars},"missile":None}}
-        if dead_rule: config["movement_review"]["profile_revision"]="v1.2"
+        if dead_rule: config["movement_review"]["profile_revision"]=revision
+        if standing_orders:
+            config["movement_review"]["actors"]["evro"].update(
+                commanding_pc_ref=by_name["Alho"].source_ref,
+                standing_orders="Remain behind the frontline and provide supported assistance.")
         if missile:
             config["movement_review"]["actors"]["alho"]["equipment"].append(
                 {"item_ref":"shortbow","label":"Shortbow"})
