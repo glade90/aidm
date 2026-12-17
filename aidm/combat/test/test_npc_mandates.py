@@ -107,7 +107,13 @@ def test_exact_tactical_profile_and_source_scoped_context():
         assert row["own_monster_tactics"]["alignment"]=="Chaotic"
         assert row["selected_attack_doctrine"]["rule_id"]=="HR-010"
         assert "standing_orders" not in row
-    assert "Chaotic alignment alone" in context["autonomous_mandates"]
+    from aidm.prompt_registry import instructions_for
+    assert "Chaotic alignment alone" in instructions_for("CB-02")
+    assert "autonomous_mandates" not in context and "movement_contract" not in context
+    for row in context["actors"]:
+        facts = context["shared_actor_facts"]
+        assert facts["monster_source"][row["monster_source_ref"]]["description"]
+        assert facts["attack_doctrine"][row["attack_doctrine_ref"]]["policy"] == policy.selected_value
     # Not a forced-action rule: the model's mechanically legal HOLD survives.
     assert result.status=="PLAN" and all(o.action=="HOLD" for o in result.orders)
     assert "selected_attack_doctrine" not in plan_context(engine,allied,human=False)["actors"][0]
@@ -147,20 +153,22 @@ def test_tactical_projection_separates_contact_and_engagement_without_mutation()
     assert raw == before
     row = view["actors"][0]
     assert list(view)[0] == "combat_objective"
-    assert list(row).index("selected_attack_doctrine") < list(row).index("options")
-    assert row["engagement_summary"] == {"contact_reachable": ["a"],
+    assert list(row).index("engagement_summary") < list(row).index("options")
+    assert row["engagement_summary"] == {"attack_in_range": [], "contact_reachable": ["a"],
                                          "advance_without_contact": ["b"]}
     assert row["options"][0]["engagement_target_ids"] == ["a", "b"]
     assert row["options"][0]["attack_eligible_pre_move_ids"] == []
     assert "targets" not in row["options"][0] and "currently_legal_targets" not in row["options"][0]
-    assert row["options"][-1]["action"] == "HOLD"
+    assert all(o["action"] != "HOLD" for o in row["options"])
     assert row["movement"] == raw["actors"][0]["movement"]
-    assert row["source_guidance"] == raw["actors"][0]["source_guidance"]
+    assert view["shared_actor_facts"]["source_guidance"][row["source_guidance_ref"]] == raw["actors"][0]["source_guidance"]
+    assert view["shared_actor_facts"]["monster_source"][row["monster_source_ref"]] == raw["actors"][0]["own_monster_tactics"]
     assert row["selected_attack_doctrine"] == raw["actors"][0]["selected_attack_doctrine"]
     assert row["weapon_capabilities"] == [{"weapon_ref": "sword", "damage": "1d6"}]
     assert "mechanical_reference" not in row and "reference_identity" not in row
     assert view["rules_reference_identity"] == raw["actors"][0]["reference_identity"]
-    assert "An empty attack_eligible_pre_move_ids list is NOT" in instructions_for("CB-02")
+    assert "An empty approach_options list does NOT prevent an in-range attack" in instructions_for("CB-02")
+    assert "autonomous_mandates" not in view
     assert tactical_projection({"actors": []}) == {"actors": []}
 
 
