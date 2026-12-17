@@ -27,6 +27,7 @@ _TASKS = {
     "INTERPRET": ("DM-01", "aidm/dm/combat_queries.py", "CombatConversationAgent.interpret", "DungeonMaster", "dm_combat_conversation"),
     "HUMAN": ("CB-01", "aidm/combat/party_plan.py", "PartyPlanAgent.propose_plan", "CombatAgent", "combat_round_plan"),
     "INDEPENDENT": ("CB-02", "aidm/combat/party_plan.py", "PartyPlanAgent.propose_plan", "CombatAgent", "combat_round_plan"),
+    "EVALUATE_BATCH_MODIFIERS": ("CB-06", "aidm/combat/batch_modifiers.py", "BatchModifierAgent.assess", "CombatAgent", "melee_modifiers"),
     "EVALUATE_MELEE_MODIFIERS": ("CB-06", "aidm/combat/simple_melee.py", "interpret_melee", "CombatAgent", "melee_modifiers"),
     "EVALUATE_MODIFIERS": ("CB-07", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),
     "REPAIR_MODIFIER_JSON": ("CB-08", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),

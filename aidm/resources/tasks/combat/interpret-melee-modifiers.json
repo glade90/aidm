@@ -1,7 +1,7 @@
 {
   "task_id": "CB-06",
-  "revision": "1.1.0",
-  "prompt": "TASK-CB-06@1.1.0",
+  "revision": "1.2.0",
+  "prompt": "TASK-CB-06@1.2.0",
   "persona": "PER-02@1.1.0",
   "skills": [
     "SK-01@1.1.0",

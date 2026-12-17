@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.16.0",
+  "revision": "1.17.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -434,39 +434,39 @@
     {
       "id": "TASK-CB-06",
       "type": "task",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-melee-modifiers.md",
-      "sha256": "3d8dc312134f6cd462ae40081b0ca2057563f3fb61009b31548185d689885732",
+      "sha256": "5652e0792c41156ac8e33f4868c92edbcc892e80aad4c42e058cc4752a518d03",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-001.7.4.5 ordered standing and round modifier batches",
       "allowed_tasks": [
         "CB-06"
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "DES-001.7.4.5 owner directive 17 Dec"
     },
     {
       "id": "BIND-CB-06",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-melee-modifiers.json",
-      "sha256": "3a8c8e907cb9a590c71e7c89bd89fbf523111c6d30ec26fd45fca653d8fb9506",
+      "sha256": "6540dc4e524865844cd988fe93cf01a6ed2db7ed54e3fc7fd216e798b1b59507",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-042.3 owner-directed exact decomposition",
+      "purpose": "DES-001.7.4.5 ordered standing and round modifier batches",
       "allowed_tasks": [
         "CB-06"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-06@1.1.0",
+        "TASK-CB-06@1.2.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-02@1.1.0"
       ],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "DES-001.7.4.5 owner directive 17 Dec"
     },
     {
       "id": "TASK-CB-07",

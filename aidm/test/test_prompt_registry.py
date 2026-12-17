@@ -39,6 +39,9 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
+        if task == "CB-06":
+            assert b.revision == "1.2.0" and b.prompt.revision == "1.2.0"
+            expected = "7546eb05b35b6040383db1c830f036aded2fe0db8ea0f69fd35535c6e0b17c92"
         if task == "CB-02":
             assert b.revision == "1.11.0" and b.prompt.revision == "1.4.0"
             expected = CB_INDEPENDENT_PLAN_HASH
