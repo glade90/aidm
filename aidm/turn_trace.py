@@ -20,6 +20,7 @@ from time import perf_counter
 from collections import defaultdict
 from uuid import uuid4
 from collections.abc import Mapping
+from aidm.counter_assets import counter_metadata, load_counters
 
 _CURRENT=ContextVar("html_turn_trace",default=None)
 _PARENT=ContextVar("html_turn_trace_parent",default=None)
@@ -146,6 +147,7 @@ class TurnTrace:
             scene=engine.definition.battleground.computed_scene
             shapes={a.actor_id:a for a in scene.actors} if scene else {}
             rows=[]
+            counters=counter_metadata(engine.definition.members)
             for n in graph.nodes:
                 actor=engine._actors.get(n.entity_id)
                 shape=shapes.get(n.entity_id)
@@ -155,7 +157,8 @@ class TurnTrace:
                     "npc":actor is not None and (actor.origin.value=="NPC" or actor.controller.value!="HUMAN"),
                     "dead":actor is not None and engine._is_dead(n.entity_id),
                     "d1":shape.d1_ft if shape else None,"d2":shape.d2_ft if shape else None,
-                    "angle":shape.orientation_degrees if shape else 0})
+                    "angle":shape.orientation_degrees if shape else 0,
+                    **counters.get(n.entity_id,{})})
             snap={"version":graph.graph_snapshot_version,"nodes":rows,
                   "bounds":(scene.lower,scene.upper) if scene else None,
                   "encounter":engine.definition.encounter_id}
@@ -224,6 +227,7 @@ def position_graphs(before,after):
     for snap in both:
         for n in snap["nodes"]:
             frames[(snap["encounter"],*n["frame"])].append(n)
+    assets=load_counters()
     def render(snap):
         if not snap:
             return '<p class="meta">Position graph unavailable for this comment.</p>'
@@ -249,7 +253,18 @@ def position_graphs(before,after):
                 return 40+(x-xmin)*scale,35+(ymax-y)*scale
             svg=[f'<svg viewBox="0 0 {w:.3f} {h:.3f}" role="img" aria-label="Authoritative XY position graph">']
             svg.append(f'<rect x="40" y="35" width="{w-80:.3f}" height="{h-70:.3f}" fill="#fafafa" stroke="#9ca3af"/>')
-            for n in nodes:
+            # One image definition per asset per graph, no duplicate bytes
+            # for repeated monsters. The archive remains self-contained.
+            keys=sorted({n.get("counter") for n in nodes if n["kind"]=="actor"
+                         and not n["dead"] and n.get("counter") in assets})
+            ids={key:"aidm-counter-"+uuid4().hex for key in keys}
+            if ids:
+                svg.append("<defs>")
+                for key,ident in ids.items():
+                    svg.append(f'<symbol id="{ident}" viewBox="0 0 256 256"><image width="256" height="256" href="{assets[key]}"/></symbol>')
+                svg.append("</defs>")
+            # Corpses stay at their committed coordinates, behind living actors.
+            for n in sorted(nodes,key=lambda row:not row["dead"]):
                 x,y=xy(n["x"],n["y"])
                 color=("#16805b" if n.get("npc") else "#2563eb") if n["party"] else "#b91c1c" if n["kind"]=="actor" else "#64748b"
                 title=escape(f'{n["name"]} ({n["x"]:.3f}, {n["y"]:.3f}, {n["z"]:.3f}) ft'+(" · dead" if n["dead"] else ""))
@@ -257,7 +272,27 @@ def position_graphs(before,after):
                     svg.append(f'<ellipse cx="{x:.3f}" cy="{y:.3f}" rx="{n["d1"]*scale/2:.3f}" ry="{n["d2"]*scale/2:.3f}" transform="rotate({-n["angle"]:.3f} {x:.3f} {y:.3f})" fill="{color}" fill-opacity="{0.23 if n["dead"] else 0.65}" stroke="{color}"><title>{title}</title></ellipse>')
                 else:
                     svg.append(f'<circle cx="{x:.3f}" cy="{y:.3f}" r="4" fill="{color}"><title>{title}</title></circle>')
-                svg.append(f'<text x="{x:.3f}" y="{y-9:.3f}" text-anchor="middle" font-size="10">{escape(n["name"])}</text>')
+                diameter=max(24,min(48,(min(n["d1"],n["d2"])*scale if n["d1"] and n["d2"] else 24)))
+                radius=diameter/2
+                key=n.get("counter")
+                illustrated=n["kind"]=="actor" and (n["dead"] or key in ids)
+                if illustrated:
+                    # Presentation-only marker. Retain the exact footprint
+                    # outline behind it; artwork does not define collision.
+                    svg.append(f'<circle cx="{x:.3f}" cy="{y:.3f}" r="{radius:.3f}" fill="#20252a" stroke="{color}"><title>{title}</title></circle>')
+                    if n["dead"]:
+                        svg.append(f'<text x="{x:.3f}" y="{y+radius*.45:.3f}" font-size="{diameter*.7:.3f}" text-anchor="middle" fill="#f5e9d0">☠</text>')
+                    else:
+                        svg.append(f'<use href="#{ids[key]}" x="{x-radius:.3f}" y="{y-radius:.3f}" width="{diameter:.3f}" height="{diameter:.3f}"><title>{title}</title></use>')
+                number=n.get("number")
+                if n["kind"]=="actor" and type(number) is int and number>0:
+                    bx=x+(radius*.75 if illustrated else 7)
+                    by=y+(radius*.75 if illustrated else 7)
+                    br=max(7,4*len(str(number))+3)
+                    svg.append(f'<circle cx="{bx:.3f}" cy="{by:.3f}" r="{br}" fill="#f2dfb9" stroke="#55381f"/>')
+                    svg.append(f'<text x="{bx:.3f}" y="{by+3.5:.3f}" text-anchor="middle" font-size="10" fill="#2d2118">{number}</text>')
+                label_y=y-radius-4 if illustrated else y-9
+                svg.append(f'<text x="{x:.3f}" y="{label_y:.3f}" text-anchor="middle" font-size="10">{escape(n["name"])}</text>')
             svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet</text></svg>')
             parts.append('<div class="graph"><p class="meta">Frame '+escape(" / ".join(frame[1:]))+
                 ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'<p class="meta">blue PCs / green allied NPCs / red opponents</p></div>')
@@ -316,7 +351,7 @@ class TraceArchive:
             panels=''.join(self.panels[n] for n in sorted(self.panels))
             page='''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>AIDM execution trace</title><style>
 body{font:15px system-ui;max-width:1050px;margin:2rem auto;padding:0 1rem;background:#f4f6fa;color:#172033}
 nav{display:flex;flex-wrap:wrap;gap:.4rem;margin:1rem 0}
