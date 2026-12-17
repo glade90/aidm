@@ -622,6 +622,25 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         )
     if engine._movement_enabled:
         context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
+        if not human and active_combat:
+            # No blanket aggressive objective for allied NPCs. Their mandate
+            # is independent of a hostile creature's selected Rules decision.
+            context["combat_objective"]={"active_combat":True,"actor_specific":True}
+            context["autonomous_mandates"]=fragment_for("CB-02","autonomous_mandates")
+            reviewed=engine._reviewed_movement
+            selected=() if reviewed is None else reviewed.profile.selected(
+                "HOSTILE_MONSTER_TACTICS","DEFAULT_ATTACK_MODE")
+            if selected:
+                decision=selected[0]
+                for row in context["actors"]:
+                    actor=engine._actors[row["actor_id"]]
+                    if (actor.side_id!=engine.definition.party.side.side_id and actor.origin is Origin.CREATURE
+                            and actor.tactical_source_ref is not None
+                            and (actor.tactical_alignment or "").strip().upper()==decision.selected_value["alignment"]):
+                        row["selected_attack_doctrine"]={"rule_id":decision.rule_id,
+                            "revision":decision.revision,"policy":decision.selected_value,
+                            "opposed_active_encounter":True}
+
     if human and clarification is not None:
         context["clarification"] = clarification
     reason = None
