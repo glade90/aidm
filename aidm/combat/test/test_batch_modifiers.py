@@ -11,7 +11,7 @@ from aidm.combat.fixtures import canonical_three_vs_three
 
 def subjects():
     actors=canonical_three_vs_three().encounter.members[:3]
-    source=RuleBundle("test-source","v1","In bright light, subtract one from hit rolls.",
+    source=RuleBundle("test-source","v1","In bright light, subtract one from hit rolls and add one to damage.",
                       tuple(a.encounter_actor_id for a in actors))
     return tuple(Subject("ROUND:"+a.encounter_actor_id,a.encounter_actor_id,a,None,(source,),
         {"FULL_DAYLIGHT":False},
@@ -200,3 +200,72 @@ def test_conditional_expiry_removes_only_affected_contribution():
     assert not bad
     assert good[s.evaluation_id].totals({key:True})==(0,1)
     assert good[s.evaluation_id].totals({key:False})==(0,0)
+
+
+def test_legacy_zero_is_a_valid_no_adjustment():
+    from aidm.combat.test.test_simple_melee import context, reply
+    from aidm.combat.simple_melee import parse_melee
+    ctx=context()
+    raw=reply(ctx,"COMBAT")
+    raw["hit_modifiers"][0]["amount"]=0
+    raw["damage_modifiers"][0]["amount"]=0
+    assert parse_melee(json.dumps(raw),ctx).status=="NO_MODIFIER"
+
+
+def test_standing_plus_round_totals_are_applied_independently_by_engine():
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle, NarrationPolicy, Transport
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.engine import CombatCommand
+    from aidm.combat.dice import FixedRollSource
+    from aidm.movement import MoveIntent
+    fixture=offline_reviewed_battle(protected=True)
+    ident=fixture.definition.party.members[0].encounter_actor_id
+    target=fixture.definition.opposing_forces[0].side.members[0].encounter_actor_id
+    chosen=next(b for b in fixture.melee_plan.bundles if ident in b.actor_ids)
+    text="This test character gains one additional hit point on the attack roll. During this round add two to damage."
+    chosen2=replace(chosen,combat_guidance=text)
+    fixture=replace(fixture,melee_plan=replace(fixture.melee_plan,
+        bundles=tuple(chosen2 if b==chosen else b for b in fixture.melee_plan.bundles)))
+    calls=[]
+    def modifiers(body,key,timeout):
+        req=json.loads(json.loads(body)["input"]); calls.append(req)
+        r=reply(req["evaluation_ids"])
+        for i,s in enumerate(req["subjects"]):
+            if s["actor_id"]!=ident: continue
+            standing=req["assessment_scope"]=="STANDING"
+            op="MELEE_TO_HIT" if standing else "MELEE_DAMAGE"
+            amount=1 if standing else 2
+            quote="This test character gains one additional hit point on the attack roll." if standing else "During this round add two to damage."
+            r["rows"][i]["effects"]=[{"operation":op,"amount":amount,
+                  "source_id":chosen2.source_id,"source_excerpt":quote,"requires":[]}]
+            r["hit_modifiers" if standing else "damage_modifiers"][i]=amount
+        return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json.dumps(r)}]}]}
+    agent=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key="test",model="fixture",transport=modifiers),max_attempts=1)
+    dice=FixedRollSource((6,3,18,3))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,battle_fixtures=(fixture,),
+        require_authoritative_rules=True,fixture_modifier_policy=agent)
+    active=svc._fresh_encounter("batch-modified",fixture.fixture_id)
+    engine=active.engine
+    ledger=active.modifier_batch
+    ledger.initialize()
+    intents=tuple(engine.preflight_attack(a.encounter_actor_id,
+        "ATTACK_MELEE" if a.encounter_actor_id==ident else "HOLD",
+        a.selected_weapon_ref if a.encounter_actor_id==ident else None,
+        provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT") for a in engine.definition.members)
+    targets={a.encounter_actor_id:target if a.encounter_actor_id==ident else None for a in engine.definition.members}
+    ledger.prepare_round(intents,targets)
+    assert dice.cursor==0
+    engine.accept_managed_round(intents,targets,original_text="test",correlation_id="batch-modified-round",
+                                moves=(MoveIntent(ident,(20,0,0)),))
+    pending=engine.next_decision()
+    assert pending.actor_id==ident
+    command=CombatCommand("batch-modified-attack",engine.session_id,ident,pending.version,pending.token,"ATTACK_MELEE",target)
+    decision=ledger.for_attack(command)
+    engine.submit(replace(command,modifier_decision=decision))
+    details=next(e.details for e in engine.journal() if e.kind=="MELEE_RESOLVED")
+    assert details["modified_hit"]==18+details["hit_modifier"]["amount"]+1
+    assert details["damage"]==max(0,3+details["damage_modifier"]["amount"]+2)
+    assert details["modifier_interpretation"]["special_hit"]==1
+    assert details["modifier_interpretation"]["special_damage"]==2
+    assert len(calls)==2 and dice.cursor==4

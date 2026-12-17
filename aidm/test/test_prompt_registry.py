@@ -21,6 +21,7 @@ PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
 DM_CONVERSATION_HASH = "e12663d675f2a9558f81b11dffb4f227a70eb692ae329231003e404179f9c1c0"
 CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
 CB_HUMAN_PLAN_HASH = "47e2e88424bebc1fec35043a77f984d9827f0ad82a136b810e1d89c79e9d89bf"
+CB_MODIFIER_BATCH_HASH = "2b2dba6e157e00f24dd2b684ac837a340096b8e2c4ba4cf716f70130cf5fd9a8"
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -40,8 +41,8 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-06":
-            assert b.revision == "1.2.0" and b.prompt.revision == "1.2.0"
-            expected = "7546eb05b35b6040383db1c830f036aded2fe0db8ea0f69fd35535c6e0b17c92"
+            assert b.revision == "1.3.0" and b.prompt.revision == "1.3.0"
+            expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
             assert b.revision == "1.11.0" and b.prompt.revision == "1.4.0"
             expected = CB_INDEPENDENT_PLAN_HASH
@@ -252,7 +253,9 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     dm_changed = {"EV-DM-01", "EV-DM-02", "EV-DM-01-repair", "DM-01-stats"}
     cb_changed = {"EV-PLAN-01", "EV-PLAN-01-repair"}
     independent_changed = {"EV-PLAN-02", "EV-PLAN-02-repair"}
-    changed = dm_changed | cb_changed | independent_changed
+    # Owner-authorised CB-06 batch instructions; legacy mode retains exact schema/input/outcome.
+    modifier_changed = {"EV-MOD-01","EV-MOD-01-repair"}
+    changed = dm_changed | cb_changed | independent_changed | modifier_changed
     for name in before:
         if name not in changed:
             assert before[name] == after[name]
@@ -263,7 +266,8 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
         for a, b in zip(old["calls"], new["calls"]):
             assert a["wire_sha256"] != b["wire_sha256"]
             assert b["instructions_sha256"] == (DM_CONVERSATION_HASH if name in dm_changed
-                                                else CB_HUMAN_PLAN_HASH if name in cb_changed else CB_INDEPENDENT_PLAN_HASH)
+                                                else CB_HUMAN_PLAN_HASH if name in cb_changed
+                                                else CB_MODIFIER_BATCH_HASH if name in modifier_changed else CB_INDEPENDENT_PLAN_HASH)
             excluded = {"wire_sha256", "instructions_sha256"}
             if name in cb_changed:
                 # Legal target labels are an intentional human-plan context change.

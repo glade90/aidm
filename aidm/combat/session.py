@@ -461,6 +461,7 @@ class CombatSessionService:
             active.round_bundles = selected.melee_plan.bundles
         if self._whole_party and resolver is not None:
             active.modifier_batch = resolver.batch_ledger(engine)
+            engine._batch_modifier_enabled = active.modifier_batch is not None
         return active
 
     def _start(self, request: InternalRequest) -> InternalResult:

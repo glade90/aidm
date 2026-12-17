@@ -352,6 +352,7 @@ class CombatEngine:
         if type(modifier_required) is not bool:
             raise CombatError("Invalid modifier capability flag")
         self._modifier_required = modifier_required
+        self._batch_modifier_enabled = False
         self._modifier_ledger = ModifierLedger()
         self._morale: MoraleProcessor | None = None
         self._morale_recorded_events: set[int] = set()
@@ -707,7 +708,7 @@ class CombatEngine:
             return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
-        if (self._modifier_required and weapon_ref != actor.selected_weapon_ref
+        if (self._modifier_required and not self._batch_modifier_enabled and weapon_ref != actor.selected_weapon_ref
                 and not (self._reviewed_movement is not None and action=="ATTACK_MISSILE"
                          and actor.origin is Origin.CHARACTER)):
             raise UnsupportedRule("Reviewed modifier fixture does not yet support weapon switching")

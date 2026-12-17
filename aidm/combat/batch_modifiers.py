@@ -37,8 +37,9 @@ def _array(items):
 
 
 _STRING={"type":"string"}
-_INTEGER={"type":"integer"}
-_EFFECT=_obj({"operation":{"type":"string","enum":list(OPS)},"amount":_INTEGER,
+_INTEGER={"type":"integer","enum":list(range(-5,6))}
+_EFFECT=_obj({"operation":{"type":"string","enum":list(OPS)},
+              "amount":{"type":"integer","enum":[n for n in range(-5,6) if n]},
               "source_id":_STRING,"source_excerpt":_STRING,
               "requires":_array(_obj({"fact":_STRING,"value":{"type":"boolean"}}))})
 _ROW=_obj({"evaluation_id":_STRING,"status":{"type":"string","enum":["OK","NEEDS_RULING"]},
@@ -79,7 +80,8 @@ class Subject:
                 "facts":{k:v for k,v in self.facts.items() if k not in (shared_facts or {})},
                 "state":{k:v for k,v in self.state.items() if k!="environment" or shared_environment is None},
                 "baseline":[{"operation":op,"amount":n,"source_id":s} for op,n,s in self.baseline],
-                "standing_effects":[asdict(e) for e in self.standing]}
+                "standing_effects":[asdict(e) for e in self.standing],
+                "standing_totals":[sum(e.amount for e in self.standing if e.operation==op and e.active(self.facts)) for op in OPS]}
 
 
 @dataclass(frozen=True)
@@ -124,7 +126,7 @@ def _row(raw,hit,damage,subject,scope):
             or not -5<=hit<=5 or not -5<=damage<=5):
         raise ModifierError("Invalid evaluation row, ID or signed integer totals")
     if raw["status"]=="NEEDS_RULING":
-        raise ModifierError("Source prerequisite requires a ruling")
+        raise ModifierError("Source prerequisite requires a ruling" + (": "+raw["reason"][:160] if raw["reason"].strip() else ": missing reason"))
     if type(raw["effects"]) is not list or len(raw["effects"])>8:
         raise ModifierError("Invalid evidence array")
     deps=raw["reassess_on"]
@@ -171,6 +173,8 @@ def _row(raw,hit,damage,subject,scope):
                 raise ModifierError("Defender-only source requires its exact target-source predicate")
         effects.append(e)
     row=Row(subject,tuple(effects),tuple(sorted(deps)))
+    if scope=="ROUND" and subject.state.get("action") in ("HOLD","ATTACK_MISSILE") and (hit or damage):
+        raise ModifierError("Non-melee round subject cannot receive active melee adjustment")
     if row.totals(subject.facts)!=(hit,damage):
         raise ModifierError("Totals contradict active source evidence or Boolean applicability")
     return row

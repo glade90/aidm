@@ -104,10 +104,12 @@ def parse_melee(raw: str, ctx: ModifierContext) -> ModifierDecision:
             if type(item) is not dict or set(item)!=set(_ITEM["required"]):
                 raise ModifierError("Invalid melee modifier fields")
             amount,sid,reason,duration=(item[k] for k in _ITEM["required"])
-            if (type(amount) is not int or amount==0 or not -5<=amount<=5
+            if (type(amount) is not int or not -5<=amount<=5
                     or type(sid) is not str or sid not in sources or not _reason(reason)
                     or type(duration) is not str or duration not in DURATIONS):
                 raise ModifierError("Invalid signed modifier, source, reason or duration")
+            if amount==0:
+                continue  # verified zero cannot create a persistent effect
             if duration!="ACTION":
                 raise ModifierError("Persistent modifier needs explicit lifecycle ruling")
             if any(bop==op and n!=0 and bsid==sid for bop,n,bsid in ctx.baseline_modifiers):
