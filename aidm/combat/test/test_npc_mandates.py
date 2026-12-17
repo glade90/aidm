@@ -209,3 +209,70 @@ def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path):
     assert list(corrected)[-1]=="request"
     assert corrected["actors"][0]["engagement_summary"]["advance_without_contact"]==["opponent"]
     assert path.read_text(encoding="utf-8")==html
+
+
+def test_offensive_projection_distinguishes_stationary_attack_from_partial_advance():
+    """Trace-shaped regression: immediate attack and partial approach are independent.
+
+    These are synthetic actor identities and geometry facts, not model responses.
+    """
+    from copy import deepcopy
+    from aidm.combat.party_plan import tactical_projection
+    from aidm.prompt_registry import instructions_for
+    source = {"source_ref":"source-v1","alignment":"Chaotic",
+              "description":"Source-supported aggressive behaviour."}
+    guidance = {"source-v1@v1":"Source-specific behaviour remains applicable."}
+    doctrine = {"rule_id":"HR-010","revision":"v1.0",
+                "policy":{"default_mode":"ATTACK","force_attack_or_move":False}}
+    common = {"own_monster_tactics":source,"source_guidance":guidance,
+              "selected_attack_doctrine":doctrine,"own_condition_codes":[]}
+    immediate = {**common,"actor_id":"actor-a",
+        "options":[{"action":"HOLD","weapon_ref":None,"targets":[]},
+                   {"action":"ATTACK_MELEE","weapon_ref":"axe","targets":["opponent-a"],
+                    "currently_legal_targets":["opponent-a"]}],
+        "movement":{"currently_engaged":True,"approach_options":[],"reposition_options":[]}}
+    partial = {**common,"actor_id":"actor-b",
+        "options":[{"action":"HOLD","weapon_ref":None,"targets":[]},
+                   {"action":"ATTACK_MELEE","weapon_ref":"axe","targets":["opponent-b"],
+                    "currently_legal_targets":[]}],
+        "movement":{"currently_engaged":False,"allowance_ft":30.0,
+            "approach_options":[{"target_id":"opponent-b","distance_ft":30.0,
+                "remaining_footprint_gap_ft":4.05,"reaches_footprint_contact":False}],
+            "reposition_options":[{"destination":[0,2.5,0],"distance_ft":2.5}]}}
+    raw={"movement_mode":"REVIEWED_DATABASE","round":3,
+         "combat_objective":{"active_combat":True,"actor_specific":True},
+         "movement_contract":"obsolete duplicate","autonomous_mandates":"obsolete duplicate",
+         "actors":[immediate,partial]}
+    before=deepcopy(raw)
+    view=tactical_projection(raw)
+    assert raw==before
+    a,b=view["actors"]
+    assert a["engagement_summary"]=={"attack_in_range":["opponent-a"],
+        "contact_reachable":[],"advance_without_contact":[]}
+    assert b["engagement_summary"]=={"attack_in_range":[],
+        "contact_reachable":[],"advance_without_contact":["opponent-b"]}
+    assert a["options"][0]["attack_eligible_pre_move_ids"]==["opponent-a"]
+    assert b["movement"]==partial["movement"]
+    shared=view["shared_actor_facts"]
+    assert len(shared["monster_source"])==len(shared["source_guidance"])==len(shared["attack_doctrine"])==1
+    assert a["monster_source_ref"]==b["monster_source_ref"]
+    assert a["source_guidance_ref"]==b["source_guidance_ref"]
+    assert a["attack_doctrine_ref"]==b["attack_doctrine_ref"]
+    assert shared["attack_doctrine"][a["attack_doctrine_ref"]]==doctrine
+    assert "movement_contract" not in view and "autonomous_mandates" not in view
+    prompt=instructions_for("CB-02")
+    assert "using the full legal movement allowance" in prompt
+    assert "standing still while attacking is ATTACK, not HOLD" in prompt
+    assert "An empty approach_options list does NOT prevent an in-range attack" in prompt
+    # The previous release's wire representation is also accepted for replay.
+    previous=deepcopy(raw)
+    for row in previous["actors"]:
+        for opt in row["options"]:
+            opt["engagement_target_ids"]=opt.pop("targets")
+            opt["attack_eligible_pre_move_ids"]=opt.pop("currently_legal_targets",[])
+    assert tactical_projection(previous)==view
+    # Different actual source facts must never collapse into a shared record.
+    distinct=deepcopy(raw)
+    distinct["actors"][1]["own_monster_tactics"]["description"]="Different approved behaviour."
+    projected=tactical_projection(distinct)
+    assert len(projected["shared_actor_facts"]["monster_source"])==2
