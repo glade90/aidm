@@ -191,32 +191,48 @@ def parse_proposal(raw, *, movement_enabled=False):
 
 
 def tactical_projection(context):
-    """CB02 wire-only view: distinguish declared engagement from attack eligibility.
+    """Compact, read-only CB02 view; no tactics or mechanical decisions in Python.
 
-    No choices, dice, movement or rules mutation. The full referee context
-    remains available to validation and to the Python trace.
+    Accept both the full host context and the previous wire view for trace replay.
+    Shared facts retain exact source keys and actor-specific associations.
     """
     if context.get("movement_mode") not in ("REVIEWED_DATABASE", "SYNTHETIC_FIXTURE"):
         return context
     result = {k: v for k, v in context.items()
-              if k != "actors"}
+              if k not in ("actors", "movement_contract", "autonomous_mandates", "graph_version")}
     result["actors"] = []
+    # Repeated identical source data is transmitted once, never merged across
+    # conflicting records. Each actor retains its own source references.
+    shared = {}
+    def share(kind, value):
+        records = shared.setdefault(kind, {})
+        for key, existing in records.items():
+            if existing == value:
+                return key
+        key = str(len(records) + 1)
+        records[key] = value
+        return key
+
     for original in context["actors"]:
-        # Preserve own source facts, observed geometry and supported capabilities.
-        # Remove repeated technical provenance, not the actual tactical facts.
         row = {k: v for k, v in original.items()
-               if k not in ("options", "mechanical_reference", "reference_identity")}
+               if k not in ("options", "mechanical_reference", "reference_identity",
+                            "engagement_summary", "source_guidance")}
         options = []
         for option in original["options"]:
+            if option["action"] == "HOLD":
+                continue  # Always available as a contract action; not an attack opportunity.
             o = {k: v for k, v in option.items()
-                 if k not in ("targets", "currently_legal_targets")}
-            if o["action"] != "HOLD":
-                o["engagement_target_ids"] = option["targets"]
-                o["attack_eligible_pre_move_ids"] = option.get("currently_legal_targets", [])
+                 if k not in ("targets", "currently_legal_targets", "engagement_target_ids",
+                              "attack_eligible_pre_move_ids")}
+            o["attack_eligible_pre_move_ids"] = option.get(
+                "currently_legal_targets", option.get("attack_eligible_pre_move_ids", []))
+            o["engagement_target_ids"] = option.get("targets", option.get("engagement_target_ids", []))
             options.append(o)
-        row["options"] = sorted(options, key=lambda o: o["action"] == "HOLD")
+        row["options"] = options
         approaches = row.get("movement", {}).get("approach_options", [])
         row["engagement_summary"] = {
+            "attack_in_range": list(dict.fromkeys(
+                t for o in options for t in o["attack_eligible_pre_move_ids"])),
             "contact_reachable": [a["target_id"] for a in approaches if a["reaches_footprint_contact"]],
             "advance_without_contact": [a["target_id"] for a in approaches if not a["reaches_footprint_contact"]],
         }
@@ -225,15 +241,30 @@ def tactical_projection(context):
                 {k: v for k, v in weapon.items() if k not in ("source", "revision")}
                 for weapon in original["mechanical_reference"]]
         if "reference_identity" in original:
-            # Same immutable encounter Rules profile for every row.
             result.setdefault("rules_reference_identity", original["reference_identity"])
-        priority = ("actor_id", "name", "selected_attack_doctrine", "standing_orders",
-                    "own_monster_tactics", "own_condition_codes", "engagement_summary", "options", "movement")
+        if original.get("source_guidance"):
+            row["source_guidance_ref"] = share("source_guidance", original["source_guidance"])
+        if original.get("own_monster_tactics"):
+            facts = original["own_monster_tactics"]
+            row["own_monster_tactics"] = {k: v for k, v in facts.items() if k != "description"}
+            if "description" in facts:
+                row["monster_source_ref"] = share("monster_source", facts)
+        if original.get("selected_attack_doctrine"):
+            doctrine = original["selected_attack_doctrine"]
+            row["selected_attack_doctrine"] = {k: v for k, v in doctrine.items() if k != "policy"}
+            if "policy" in doctrine:
+                row["attack_doctrine_ref"] = share("attack_doctrine", doctrine)
+        priority = ("actor_id", "name", "engagement_summary", "options", "movement",
+                    "selected_attack_doctrine", "standing_orders", "own_monster_tactics")
         result["actors"].append({**{k: row[k] for k in priority if k in row}, **row})
-    # Put the objective and instructions first, then the actor evidence.
-    return {**{k: result[k] for k in ("combat_objective", "autonomous_mandates",
-                "movement_contract") if k in result},
-            **result}
+    if shared:
+        result["shared_actor_facts"] = shared
+    # Environment action lists and geometry prose duplicate the contract.
+    if "environment" in result:
+        result["environment"] = {k: v for k, v in result["environment"].items()
+                                 if k not in ("supported_actions", "unsupported_actions", "geometry_guidance")}
+    return {**{k: result[k] for k in ("combat_objective", "round", "actors", "shared_actor_facts")
+                if k in result}, **result}
 
 
 class PartyPlanAgent(Braider):
@@ -669,12 +700,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             "Their objective is to defend themselves and overcome their opponents."
         )
     if engine._movement_enabled:
-        context["movement_contract"]=fragment_for("CB-01" if human else "CB-02","movement_contract")
+        if human:
+            context["movement_contract"]=fragment_for("CB-01","movement_contract")
         if not human and active_combat:
             # No blanket aggressive objective for allied NPCs. Their mandate
             # is independent of a hostile creature's selected Rules decision.
             context["combat_objective"]={"active_combat":True,"actor_specific":True}
-            context["autonomous_mandates"]=fragment_for("CB-02","autonomous_mandates")
             reviewed=engine._reviewed_movement
             selected=() if reviewed is None else reviewed.profile.selected(
                 "HOSTILE_MONSTER_TACTICS","DEFAULT_ATTACK_MODE")
