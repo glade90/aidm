@@ -273,6 +273,6 @@ def test_offensive_projection_distinguishes_stationary_attack_from_partial_advan
     assert tactical_projection(previous)==view
     # Different actual source facts must never collapse into a shared record.
     distinct=deepcopy(raw)
-    distinct["actors"][1]["own_monster_tactics"]["description"]="Different approved behaviour."
+    distinct["actors"][1]["own_monster_tactics"]={**source,"description":"Different approved behaviour."}
     projected=tactical_projection(distinct)
     assert len(projected["shared_actor_facts"]["monster_source"])==2
