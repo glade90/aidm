@@ -77,6 +77,9 @@ def test_repair_only_failed_rows_and_accept_first_attempt_zero():
     def transport(body,key,timeout):
         wire=json.loads(body)
         request=json.loads(wire["input"]); calls.append(request)
+        from aidm.prompt_registry import instructions_for
+        assert wire["instructions"]==instructions_for("CB-06")
+        assert "EXAMPLE FAILED_ROW_REPAIR" in wire["instructions"]
         r=reply(request["evaluation_ids"])
         if len(calls)==1: r["damage_modifiers"][1]=True
         assert wire["text"]["format"]["schema"]==batch_schema(request["N"])
@@ -269,3 +272,57 @@ def test_standing_plus_round_totals_are_applied_independently_by_engine():
     assert details["modifier_interpretation"]["special_hit"]==1
     assert details["modifier_interpretation"]["special_damage"]==2
     assert len(calls)==2 and dice.cursor==4
+
+
+def test_worked_examples_in_actual_cb06_prompt_match_batch_contract():
+    """Parse the authored examples themselves, not duplicated example responses."""
+    import re
+    from aidm.prompt_registry import instructions_for
+    from aidm.combat.batch_modifiers import Effect
+    prompt=instructions_for("CB-06")
+    examples=re.findall(r"^EXAMPLE ([A-Z_]+)\nGiven \(abbreviated synthetic input\):\n(.*?)\nResponse:\n(.*?)\nEND EXAMPLE$",prompt,re.MULTILINE|re.DOTALL)
+    expected={
+        "UNMODIFIED":("STANDING",[0,0,0],[0,0,0]),
+        "ALL_MODIFIED":("STANDING",[-1,-1,-1],[0,1,2]),
+        "MIXED_CONDITIONAL":("ROUND",[-1,0,1],[0,0,0]),
+        "INDEPENDENT_HIT_DAMAGE":("ROUND",[0,-1,0],[2,0,1]),
+        "UNRESOLVED":("ROUND",[0,0],[0,0]),
+        "FAILED_ROW_REPAIR":("ROUND",[0],[0]),
+    }
+    assert len(examples)==len(expected) and {e[0] for e in examples}==set(expected)
+    actors=canonical_three_vs_three().encounter.members[:3]
+    for name,given,response in examples:
+        context=json.loads(given)
+        result=json.loads(response)
+        scope,hit,damage=expected[name]
+        assert context["assessment_scope"]==scope
+        assert context["N"]==len(hit)==len(damage)
+        assert result["hit_modifiers"]==hit and result["damage_modifiers"]==damage
+        assert result["evaluation_ids"]==context["evaluation_ids"]
+        assert [r["evaluation_id"] for r in result["rows"]]==context["evaluation_ids"]
+        assert all(type(n) is int for n in hit+damage)
+        bundles={r["source_id"]:RuleBundle(r["source_id"],"example-v1",r["rules"],tuple(r["actor_ids"]))
+                 for r in context["authoritative_rules"]}
+        subjects=[]
+        for index,s in enumerate(context["subjects"]):
+            actor=replace(actors[index],encounter_actor_id=s["actor_id"])
+            prior=tuple(Effect(e["operation"],e["amount"],e["source_id"],e["source_excerpt"],
+                        tuple((p["fact"],p["value"]) for p in e["requires"])) for e in s.get("standing_effects",[]))
+            baseline=tuple((e["operation"],e["amount"],e["source_id"]) for e in s.get("baseline",[]))
+            subjects.append(Subject(s["evaluation_id"],s["actor_id"],actor,None,
+                tuple(bundles[k] for k in s["source_ids"]),s["facts"],{"action":"ATTACK_MELEE"},baseline,prior))
+        good,bad=parse_batch(response,tuple(subjects),scope)
+        if name=="UNRESOLVED":
+            assert set(bad)=={"ROUND:demo-b"}
+            assert "requires a ruling" in bad["ROUND:demo-b"]
+            assert set(good)=={"ROUND:demo-a"}
+        else:
+            assert not bad, (name,bad)
+            assert list(good)==context["evaluation_ids"]
+        if name in ("MIXED_CONDITIONAL","FAILED_ROW_REPAIR"):
+            row=good["ROUND:demo-b"]
+            assert row.totals({"FULL_DAYLIGHT":False})==(0,0)
+            assert row.totals({"FULL_DAYLIGHT":True})==(-1,0)
+        if name=="FAILED_ROW_REPAIR":
+            assert context["assessment_reason"]=="REPAIR"
+            assert list(context["repair_failures"])==context["evaluation_ids"]==["ROUND:demo-b"]
