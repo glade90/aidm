@@ -251,3 +251,45 @@ def test_stationary_default_weapon_and_unchanged_repeat_rejected_if_rewritten():
         r2=declare(client,r["combat"],"Repeat the same orders.",ident="repeat")
         assert r2["status"]=="NEEDS_PLAYER_INPUT" and "INHERITANCE_NOT_EXACT" in r2["message"]
         assert (e.snapshot(),e.journal(),source.cursor)==before
+
+
+def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
+    t1="b1-s25-goblin-01"
+    sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
+    alho_hold=row("alho",None,action="HOLD",approach=False)
+    dm=DMTransport([dm_reply("ACTION",None) for _ in range(6)])
+    app,svc,f,t,dice,mods=reviewed([
+        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),sho_hold),
+        proposal(alho_hold,sho_hold),
+        proposal(row("alho",t1,action="ATTACK_MISSILE",approach=False),sho_hold),
+        proposal(row("alho",t1,weapon="flail"),sho_hold),
+        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False,prior=1),
+                 row("sho-rembo",None,action="HOLD",approach=False,prior=1)),
+        proposal(row("alho",t1,approach=False),sho_hold),
+    ],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        assert e._wielded_refs["alho"]=="flail"
+        for index,(text,weapon,ammo,round_next) in enumerate((
+            ("Alho uses her shortbow on Goblin 1. Sho holds.","shortbow",3,2),
+            ("Both hold.","shortbow",3,3),
+            ("Alho attacks Goblin 1. Sho holds.","shortbow",2,4),
+            ("Alho switches back to her flail and attacks Goblin 1. Sho holds.","flail",2,5),
+            ("Repeat round one.","flail",2,5),
+            ("Alho attacks Goblin 1. Sho holds.","flail",2,6),
+        )):
+            before=e.snapshot(),e.journal(),dice.cursor
+            dice.values=[6,3]
+            reply=declare(client,v,text,ident=f"persistent-{index}")
+            v=reply["combat"]
+            assert v["current_round"]==round_next,reply
+            assert e._wielded_refs["alho"]==weapon
+            assert e.ammunition_snapshot()[("alho","shortbow")]==ammo
+            if index==4:
+                assert "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE" in reply["message"]
+                assert (e.snapshot(),e.journal(),dice.cursor)==before
+        assert len(events(e,"MISSILE_RESOLVED"))==2
+        assert len(events(e,"SIDE_INITIATIVE"))==5
+        assert [o[1][0].weapon_ref for o in a.round_history]==["shortbow",None,"shortbow","flail","flail"]
+        assert len(t.calls)==6
+        assert "Weapon persistence is mandatory" in instructions_for("CB-01")

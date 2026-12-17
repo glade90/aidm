@@ -640,6 +640,10 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
                     getattr(previous,"approach",False),getattr(previous,"target_only",False)) != (order.action, order.weapon_ref, order.target_id,getattr(order,"approach",False),target_only) or (
                         not getattr(order,"approach",False) and getattr(previous,"movement",None)!=move):
                 raise PlanError("INHERITANCE_NOT_EXACT", ident)
+            if order.action!="HOLD" and order.weapon_ref!=engine._wielded_refs[ident]:
+                # Repeating a prior round cannot silently re-equip a weapon.
+                # A player-authorised switch is a fresh explicit intention.
+                raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
         elif order.inherit_round is not None:
             raise PlanError("EXPLICIT_HAS_INHERITANCE", ident)
     else:
@@ -812,7 +816,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             # An explicit illegal weapon/target must not be silently replaced
             # by a different legal choice during model repair.
             if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
-                    "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "DRAFT_ACTOR_CHANGED","MOVEMENT_REPAIR_CHANGED_ACTION"):
+                    "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE",
+                    "DRAFT_ACTOR_CHANGED","MOVEMENT_REPAIR_CHANGED_ACTION"):
                 raise
             if budget.remaining <= 0:
                 break

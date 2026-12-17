@@ -20,7 +20,7 @@ BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
 DM_CONVERSATION_HASH = "4bc604fb664c847a196117a6e31da8905adc90e4db8d6f0a3791d63a0dab9d83"
 CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
-CB_HUMAN_PLAN_HASH = "e70b5e1fe98661d8b0f8c5d53d0d9074d861217ca3f02cd44eada0cb124dce6c"
+CB_HUMAN_PLAN_HASH = "261f0dd53ecb9a784742d18c7111725ea70355168aaf1b4e6711d72035fd45e4"
 CB_MODIFIER_BATCH_HASH = "216b8929ccc12e5c4df551cb557e9dea604472080ce1c18f8ee7fde80428b669"
 
 
@@ -36,7 +36,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.6.0" and b.prompt.revision == "1.6.0"
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.11.0" and b.prompt.revision == "1.5.0"
+            assert b.revision == "1.12.0" and b.prompt.revision == "1.6.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
