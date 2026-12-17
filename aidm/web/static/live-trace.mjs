@@ -1,5 +1,43 @@
 
 /* Private, opt-in diagnostic view. No gameplay commands or rule calculations. */
+// Selection and stored snapshots belong to the same comment. New arrivals
+// follow automatically only when the operator is already viewing the latest.
+export class TraceHistory {
+  constructor(limit=12) {
+    this.limit=limit;
+    this.entries=[];
+    this.selected=null;
+    this.phase="latest";
+  }
+  append(entry) {
+    const follow=!this.selected || this.selected===this.entries.at(-1);
+    this.entries.push(entry);
+    const removed=this.entries.length>this.limit?this.entries.shift():null;
+    if (follow) this.select(entry);
+    else if (this.selected===removed) this.select(this.entries[0]);
+    return removed;
+  }
+  select(entry) {
+    if (!this.entries.includes(entry)) return;
+    this.selected=entry;
+    this.phase="latest";
+  }
+  move(offset) {
+    const index=this.entries.indexOf(this.selected);
+    const next=this.entries[index+offset];
+    if (next) this.select(next);
+  }
+  live() { if(this.entries.length) this.select(this.entries.at(-1)); }
+  get isLive() { return !!this.selected && this.selected===this.entries.at(-1); }
+  get index() { return this.entries.indexOf(this.selected); }
+  get graph() {
+    const e=this.selected;
+    if(!e) return null;
+    if(this.phase==="before") return e.before?{markup:e.before,phase:"Before"}:null;
+    if(this.phase==="after") return e.after?{markup:e.after,phase:"After"}:null;
+    return e.after?{markup:e.after,phase:"After"}:e.before?{markup:e.before,phase:"Before"}:null;
+  }
+}
 export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.fetch(...args)) {
   const sidebar=doc.getElementById("trace-sidebar");
   if (!sidebar || sidebar.hidden) return null;
@@ -12,7 +50,11 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
     toggle.textContent=body.hidden?"▶ Show trace":"◀ Hide trace";
     toggle.setAttribute("aria-expanded",String(!body.hidden));
   });
-  let latest=0;
+  const history=new TraceHistory();
+  const previousButton=doc.getElementById("trace-previous"), nextButton=doc.getElementById("trace-next");
+  const liveButton=doc.getElementById("trace-live"), position=doc.getElementById("trace-comment-position");
+  const commentText=doc.getElementById("trace-comment-text");
+  const beforeButton=doc.getElementById("trace-before"), afterButton=doc.getElementById("trace-after");
   let count=0;
   function element(tag, cls, text) {
     const node=doc.createElement(tag);
@@ -40,21 +82,55 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
     const nodes=Array.from(parsed.body.childNodes,copy).filter(Boolean);
     graph.replaceChildren(...nodes);
   }
+  function refreshGraph() {
+    const selected=history.selected;
+    const snapshot=history.graph;
+    if(snapshot) {
+      showGraph(snapshot.markup);
+      graphStatus.textContent=snapshot.phase+" · Comment "+selected.number;
+    } else {
+      graph.replaceChildren();
+      graphStatus.textContent=selected?"Position graph unavailable for this comment.":"Waiting for encounter";
+    }
+    beforeButton.disabled=!selected?.before;
+    afterButton.disabled=!selected?.after;
+    beforeButton.setAttribute("aria-pressed",String(snapshot?.phase==="Before"));
+    afterButton.setAttribute("aria-pressed",String(snapshot?.phase==="After"));
+  }
+  function refreshSelection() {
+    const selected=history.selected;
+    for(const entry of history.entries) entry.turn.hidden=entry!==selected;
+    position.textContent=selected?`Comment ${selected.number} / ${count} · ${history.isLive?"Latest":"History"}`:"No comments";
+    commentText.textContent=selected?.comment || "";
+    previousButton.disabled=history.index<=0;
+    nextButton.disabled=history.index<0 || history.isLive;
+    liveButton.disabled=!selected || history.isLive;
+    refreshGraph();
+  }
+  function navigate(offset) {
+    history.move(offset);
+    refreshSelection();
+    body.scrollTop=0;
+  }
+  previousButton.addEventListener("click",()=>navigate(-1));
+  nextButton.addEventListener("click",()=>navigate(1));
+  liveButton.addEventListener("click",()=>{history.live();refreshSelection();body.scrollTop=0;});
+  beforeButton.addEventListener("click",()=>{history.phase="before";refreshGraph();});
+  afterButton.addEventListener("click",()=>{history.phase="after";refreshGraph();});
+  refreshSelection();
   return (correlationId, comment) => {
     // Independent random per-turn capability, never in URL, transcript or archive.
     const key=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
     const number=++count;
-    latest=number;
-    const turn=element("details","trace-turn");
-    turn.open=true;
-    // Preserve older calls and their disclosure state; collapse old comment groups.
-    for(const previous of turns.children) previous.open=false;
-    const title=element("summary",null,`Comment ${number} · ${comment || "Control"}`);
+    const turn=element("section","trace-turn");
     const status=element("p","trace-meta","Connecting…");
     const flow=element("div","trace-flow");
-    turn.append(title,status,flow); turns.appendChild(turn);
-    // Keep a bounded recent browser history, independent of disk archive.
-    while(turns.children.length>12) turns.firstElementChild.remove();
+    turn.append(status,flow); turns.appendChild(turn);
+    // Preserve each comment's DOM/disclosure state and both position snapshots.
+    const entry={number,comment:comment || "Control",turn,before:null,after:null};
+    const removed=history.append(entry);
+    if(removed) removed.turn.remove();
+    refreshSelection();
     const nodes=new Map();
     let cursor=0, finished=false, attempts=0, done=false;
     function update(step) {
@@ -93,9 +169,15 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
           for(const step of data.steps) update(step);
           cursor=data.revision;
           status.textContent=`${data.complete?"Complete":"Running"} · ${nodes.size} calls · ${data.dropped} omitted`;
-          if(number===latest && typeof data.graph==="string") {
-            showGraph(data.graph);
-            graphStatus.textContent=`${data.graph_phase} · Comment ${number}`;
+          if(typeof data.comment==="string") entry.comment=data.comment;
+          if(typeof data.graph_before==="string") entry.before=data.graph_before;
+          if(typeof data.graph_after==="string") entry.after=data.graph_after;
+          // Preserve the previous API projection for compatibility with older hosts.
+          if(typeof data.graph==="string" && data.graph_phase==="Before" && !entry.before) entry.before=data.graph;
+          if(typeof data.graph==="string" && data.graph_phase==="After" && !entry.after) entry.after=data.graph;
+          if(history.selected===entry) {
+            commentText.textContent=entry.comment;
+            if(typeof data.graph==="string" || typeof data.graph_before==="string" || typeof data.graph_after==="string") refreshGraph();
           }
           if(data.complete) {done=true; return;}
           attempts=0;

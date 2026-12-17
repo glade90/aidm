@@ -182,6 +182,10 @@ class TurnTrace:
                     for s in self.steps if s["revision"]>after]}
             if self.graph_revision>after:
                 before,after_graph=position_graphs(self.before,self.after)
+                if self.before:
+                    data["graph_before"]=before
+                if self.after:
+                    data["graph_after"]=after_graph
                 data["graph"]=after_graph if self.after else before
                 data["graph_phase"]="After" if self.after else "Before"
             return data

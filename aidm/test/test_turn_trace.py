@@ -94,3 +94,29 @@ def test_npc_graph_color_uses_role_not_name():
     graph,_=position_graphs(snap,None)
     assert 'fill="#16805b"' in graph
     assert "green allied NPCs" in graph
+
+
+def test_live_trace_graph_delta_retains_both_snapshots(tmp_path):
+    archive=TraceArchive(tmp_path/"private")
+    key="c"*32
+    row={"id":"p1","name":"Scout","kind":"actor","frame":("room","floor"),
+         "x":2,"y":4,"z":0,"party":True,"dead":False,"d1":4,"d2":2,"angle":0}
+    before={"version":1,"nodes":[row],"bounds":((0,0,0),(30,20,10)),"encounter":"battle"}
+    after={**before,"version":2,"nodes":[{**row,"x":12}]}
+    with trace_turn("graph",True,archive=archive,live_key=key) as trace:
+        with trace.lock:
+            trace.before=before
+            trace._touch()
+            trace.graph_revision=trace.revision
+        first=archive.read_live(key,0)
+        assert "graph version 1" in first["graph_before"]
+        assert "graph_after" not in first
+        with trace.lock:
+            trace.after=after
+            trace._touch()
+            trace.graph_revision=trace.revision
+        delta=archive.read_live(key,first["revision"])
+        assert "graph version 1" in delta["graph_before"]
+        assert "graph version 2" in delta["graph_after"]
+        assert delta["graph"]==delta["graph_after"]
+        assert "graph" not in archive.read_live(key,delta["revision"])
