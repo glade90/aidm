@@ -19,6 +19,7 @@ BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
 DM_CONVERSATION_HASH = "e12663d675f2a9558f81b11dffb4f227a70eb692ae329231003e404179f9c1c0"
+CB_INDEPENDENT_PLAN_HASH = "be14ed0ca481a09989829ffcdd3728b1723e7355257a3f18c2f0bc4ac5e38b5d"
 CB_HUMAN_PLAN_HASH = "47e2e88424bebc1fec35043a77f984d9827f0ad82a136b810e1d89c79e9d89bf"
 
 
@@ -39,7 +40,9 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-02":
-            assert b.revision == "1.8.0" and b.prompt.revision == "1.1.0"
+            assert b.revision == "1.10.0" and b.prompt.revision == "1.3.0"
+            expected = CB_INDEPENDENT_PLAN_HASH
+            assert "attack_eligible_pre_move_ids" in text
             assert "Chaotic alignment alone" in fragment_for(task,"autonomous_mandates")
             assert "Autonomous movement on EVERY round" in fragment_for(task,"movement_contract")
             assert "own_previous_round" in fragment_for(task,"movement_contract")
@@ -243,7 +246,8 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     assert set(before)==set(after) and len(before)==19
     dm_changed = {"EV-DM-01", "EV-DM-02", "EV-DM-01-repair", "DM-01-stats"}
     cb_changed = {"EV-PLAN-01", "EV-PLAN-01-repair"}
-    changed = dm_changed | cb_changed
+    independent_changed = {"EV-PLAN-02", "EV-PLAN-02-repair"}
+    changed = dm_changed | cb_changed | independent_changed
     for name in before:
         if name not in changed:
             assert before[name] == after[name]
@@ -254,7 +258,7 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
         for a, b in zip(old["calls"], new["calls"]):
             assert a["wire_sha256"] != b["wire_sha256"]
             assert b["instructions_sha256"] == (DM_CONVERSATION_HASH if name in dm_changed
-                                                else CB_HUMAN_PLAN_HASH)
+                                                else CB_HUMAN_PLAN_HASH if name in cb_changed else CB_INDEPENDENT_PLAN_HASH)
             excluded = {"wire_sha256", "instructions_sha256"}
             if name in cb_changed:
                 # Legal target labels are an intentional human-plan context change.

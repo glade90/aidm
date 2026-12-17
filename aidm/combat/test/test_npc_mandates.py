@@ -111,3 +111,93 @@ def test_exact_tactical_profile_and_source_scoped_context():
     # Not a forced-action rule: the model's mechanically legal HOLD survives.
     assert result.status=="PLAN" and all(o.action=="HOLD" for o in result.orders)
     assert "selected_attack_doctrine" not in plan_context(engine,allied,human=False)["actors"][0]
+
+
+def test_tactical_projection_separates_contact_and_engagement_without_mutation():
+    from copy import deepcopy
+    from aidm.combat.party_plan import tactical_projection
+    from aidm.prompt_registry import instructions_for
+    raw = {
+        "movement_mode": "REVIEWED_DATABASE",
+        "combat_objective": {"active_combat": True, "actor_specific": True},
+        "autonomous_mandates": "Selected source-backed mandate",
+        "actors": [{
+            "actor_id": "creature-a",
+            "selected_attack_doctrine": {"rule_id": "HR-010", "revision": "v1.0"},
+            "own_monster_tactics": {"alignment": "Chaotic", "description": "Aggressive"},
+            "options": [
+                {"action": "HOLD", "weapon_ref": None, "targets": []},
+                {"action": "ATTACK_MELEE", "weapon_ref": "sword", "targets": ["a", "b"],
+                 "currently_legal_targets": []},
+            ],
+            "movement": {"approach_options": [
+                {"target_id": "a", "destination": [5.0, 0.0, 0.0], "distance_ft": 20.0,
+                 "remaining_footprint_gap_ft": 0.0, "reaches_footprint_contact": True},
+                {"target_id": "b", "destination": [0.0, 30.0, 0.0], "distance_ft": 30.0,
+                 "remaining_footprint_gap_ft": 4.05, "reaches_footprint_contact": False},
+            ]},
+            "source_guidance": {"source@v1": "Specific attack exception"},
+            "mechanical_reference": [{"weapon_ref": "sword", "damage": "1d6",
+                                      "source": "rule", "revision": "v1"}],
+            "reference_identity": ["rules", "profile", "v1.3"],
+        }],
+    }
+    before = deepcopy(raw)
+    view = tactical_projection(raw)
+    assert raw == before
+    row = view["actors"][0]
+    assert list(view)[0] == "combat_objective"
+    assert list(row).index("selected_attack_doctrine") < list(row).index("options")
+    assert row["engagement_summary"] == {"contact_reachable": ["a"],
+                                         "advance_without_contact": ["b"]}
+    assert row["options"][0]["engagement_target_ids"] == ["a", "b"]
+    assert row["options"][0]["attack_eligible_pre_move_ids"] == []
+    assert "targets" not in row["options"][0] and "currently_legal_targets" not in row["options"][0]
+    assert row["options"][-1]["action"] == "HOLD"
+    assert row["movement"] == raw["actors"][0]["movement"]
+    assert row["source_guidance"] == raw["actors"][0]["source_guidance"]
+    assert row["selected_attack_doctrine"] == raw["actors"][0]["selected_attack_doctrine"]
+    assert row["weapon_capabilities"] == [{"weapon_ref": "sword", "damage": "1d6"}]
+    assert "mechanical_reference" not in row and "reference_identity" not in row
+    assert view["rules_reference_identity"] == raw["actors"][0]["reference_identity"]
+    assert "An empty attack_eligible_pre_move_ids list is NOT" in instructions_for("CB-02")
+    assert tactical_projection({"actors": []}) == {"actors": []}
+
+
+def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path):
+    from html import escape
+    from aidm.combat.party_plan import MOVEMENT_SCHEMA
+    from aidm.replay_cb02_trace import compare
+    # Minimal synthetic trace using the same actual HTML renderer markers.
+    # The owner uses the original private failing file, not this fixture.
+    context={"movement_mode":"REVIEWED_DATABASE","actors":[{
+        "actor_id":"creature-x","options":[{"action":"HOLD","weapon_ref":None,"targets":[]},
+            {"action":"ATTACK_MELEE","weapon_ref":"axe","targets":["opponent"],
+             "currently_legal_targets":[]}],
+        "selected_attack_doctrine":{"rule_id":"HR-010","revision":"v1.0"},
+        "movement":{"approach_options":[{"target_id":"opponent","distance_ft":30,
+            "reaches_footprint_contact":False,"remaining_footprint_gap_ft":4.05}]} }],
+        "request":{"operation":"INDEPENDENT","original_player_text":""}}
+    original={"model":"fixture-model","instructions":"Old instructions",
+        "input":json.dumps(context),"max_output_tokens":1200,"store":False,
+        "text":{"format":{"type":"json_schema","name":"combat_round_plan",
+            "strict":True,"schema":MOVEMENT_SCHEMA}}}
+    request={"capture_status":"CAPTURED","wire_body_available":True,
+        "request_body":json.dumps(original),"input_text":original["input"],
+        "rendered_instructions":original["instructions"]}
+    old_reply={"status":"PLAN","orders":[{"actor_id":"creature-x","action":"HOLD"}]}
+    html='<section id="comment-1" class="comment"><details class="call llm">'
+    html+='<summary><b>156. LLM CB-02 · attempt 1</b></summary>'
+    html+="<details class='payload'><summary>Expand llm.debug.request (100 characters)</summary><pre>"
+    html+=escape(json.dumps(request))+"</pre></details>"
+    html+="<h4>llm.debug.extracted</h4><pre>"+escape(json.dumps({"decoded_proposal":old_reply}))+"</pre></details></section>"
+    path=tmp_path/"trace.html"
+    path.write_text(html,encoding="utf-8")
+    r=compare(path)
+    assert r["original_request"]==original and r["original_response"]==old_reply
+    assert r["corrected_response"] is None and r["committed_movement"] is False
+    assert r["corrected_request"]["text"]==original["text"]
+    corrected=json.loads(r["corrected_request"]["input"])
+    assert list(corrected)[-1]=="request"
+    assert corrected["actors"][0]["engagement_summary"]["advance_without_contact"]==["opponent"]
+    assert path.read_text(encoding="utf-8")==html

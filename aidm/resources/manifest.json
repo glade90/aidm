@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.13.0",
+  "revision": "1.15.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -290,9 +290,9 @@
     {
       "id": "TASK-CB-02",
       "type": "task",
-      "revision": "1.1.0",
+      "revision": "1.3.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "5440926a4b30c09f3f1d2ec71d663b6a73b478c637b9832d4eeb3e54917ea689",
+      "sha256": "a54b64b92a1d4be8bf292849cb2fd0003923abbf09ebeba62f8ecc9c788a0414",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -306,9 +306,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.8.0",
+      "revision": "1.10.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "70f94cda4f69f738ed35383a5a2becd6d52a17e71645785984f8e4849c1f7835",
+      "sha256": "25c4750998acd8c68820c066b076abf2a7ce52bd9963069f1cdea62199f12974",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
@@ -317,12 +317,12 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-02@1.1.0",
+        "TASK-CB-02@1.3.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-05@1.2.0",
-        "FRAG-AUTONOMOUS-MOVEMENT@1.1.0",
-        "FRAG-AUTONOMOUS-MANDATES@1.0.0"
+        "FRAG-AUTONOMOUS-MOVEMENT@1.3.0",
+        "FRAG-AUTONOMOUS-MANDATES@1.1.0"
       ],
       "approval": "Owner-directed DES-018.7 UAT correction candidate"
     },
@@ -684,9 +684,9 @@
     {
       "id": "FRAG-AUTONOMOUS-MOVEMENT",
       "type": "fragment",
-      "revision": "1.1.0",
+      "revision": "1.3.0",
       "path": "fragments/autonomous-movement-round.md",
-      "sha256": "4464ac1d66f77c40a63fdf7b92ddb981403b5fd8a361e51209a09f8e0e91835c",
+      "sha256": "d5d196c25c82de7304bfd6377d43275da724ed4f6b3b6e5b4fc3c69caf1a5acc",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-018.7 ordinary named target death fallback and explicit exclusive order",
@@ -732,9 +732,9 @@
     {
       "id": "FRAG-AUTONOMOUS-MANDATES",
       "type": "fragment",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "fragments/autonomous-mandates.md",
-      "sha256": "8b9f928df6dca0a2acc6417b8256167b8d378daa5616d41966d63d99c16ab994",
+      "sha256": "d0bedc732516650e9685b102b6be530e4885a6c1febbd5b17c0c19ffaf25b8da",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 allied standing orders and selected hostile doctrine",

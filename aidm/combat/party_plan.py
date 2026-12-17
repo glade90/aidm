@@ -189,6 +189,53 @@ def parse_proposal(raw, *, movement_enabled=False):
     return Proposal(status, tuple(orders), actor, message)
 
 
+
+def tactical_projection(context):
+    """CB02 wire-only view: distinguish declared engagement from attack eligibility.
+
+    No choices, dice, movement or rules mutation. The full referee context
+    remains available to validation and to the Python trace.
+    """
+    if context.get("movement_mode") not in ("REVIEWED_DATABASE", "SYNTHETIC_FIXTURE"):
+        return context
+    result = {k: v for k, v in context.items()
+              if k != "actors"}
+    result["actors"] = []
+    for original in context["actors"]:
+        # Preserve own source facts, observed geometry and supported capabilities.
+        # Remove repeated technical provenance, not the actual tactical facts.
+        row = {k: v for k, v in original.items()
+               if k not in ("options", "mechanical_reference", "reference_identity")}
+        options = []
+        for option in original["options"]:
+            o = {k: v for k, v in option.items()
+                 if k not in ("targets", "currently_legal_targets")}
+            if o["action"] != "HOLD":
+                o["engagement_target_ids"] = option["targets"]
+                o["attack_eligible_pre_move_ids"] = option.get("currently_legal_targets", [])
+            options.append(o)
+        row["options"] = sorted(options, key=lambda o: o["action"] == "HOLD")
+        approaches = row.get("movement", {}).get("approach_options", [])
+        row["engagement_summary"] = {
+            "contact_reachable": [a["target_id"] for a in approaches if a["reaches_footprint_contact"]],
+            "advance_without_contact": [a["target_id"] for a in approaches if not a["reaches_footprint_contact"]],
+        }
+        if "mechanical_reference" in original:
+            row["weapon_capabilities"] = [
+                {k: v for k, v in weapon.items() if k not in ("source", "revision")}
+                for weapon in original["mechanical_reference"]]
+        if "reference_identity" in original:
+            # Same immutable encounter Rules profile for every row.
+            result.setdefault("rules_reference_identity", original["reference_identity"])
+        priority = ("actor_id", "name", "selected_attack_doctrine", "standing_orders",
+                    "own_monster_tactics", "own_condition_codes", "engagement_summary", "options", "movement")
+        result["actors"].append({**{k: row[k] for k in priority if k in row}, **row})
+    # Put the objective and instructions first, then the actor evidence.
+    return {**{k: result[k] for k in ("combat_objective", "autonomous_mandates",
+                "movement_contract") if k in result},
+            **result}
+
+
 class PartyPlanAgent(Braider):
     """One bounded structured invocation per proposal attempt, same transport."""
     def __init__(self, *, runtime, model_target):
@@ -215,8 +262,9 @@ class PartyPlanAgent(Braider):
         task = {"operation": operation, "original_player_text": text}
         if repair_reason is not None:
             task["repair_reason"] = repair_reason
+        wire_context = tactical_projection(context) if operation == "INDEPENDENT" else context
         result = self.invoke(json.dumps(task, ensure_ascii=True),
-            approved_context={ContextItem.TASK_CONTEXT: json.dumps(context, ensure_ascii=True)},
+            approved_context={ContextItem.TASK_CONTEXT: json.dumps(wire_context, ensure_ascii=True)},
             trace_id=trace_id,
             _instructions=instructions_for({"HUMAN":"CB-01","INDEPENDENT":"CB-02"}[operation]))
         LOG.warning("round_plan model=%s operation=%s trace=%s returned=%s response_sha256=%s",

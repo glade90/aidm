@@ -89,7 +89,7 @@ class OfferedOptionsTransport:
                 chosen=min(options,key=lambda o:sum((v-w)**2 for v,w in zip(
                     o["destination"],movement["position_ft"])))
                 action=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE"
-                    and chosen["target_id"] in o["targets"])
+                    and chosen["target_id"] in o.get("engagement_target_ids", o.get("targets", [])))
                 order=MovementOrder(ident,"ATTACK_MELEE",action["weapon_ref"],chosen["target_id"],
                     "EXPLICIT" if ctx["request"]["operation"]=="HUMAN" else "AGENT",None,None,
                     MoveIntent(ident,tuple(chosen["destination"])))
@@ -589,7 +589,7 @@ def test_autonomous_continues_partial_approach_in_rounds_two_and_three(diameters
                         assert previous["actual_movement_ft"]==pytest.approx(rate)
                         assert previous["attack_outcome"]=="NO_LEGAL_MELEE_TARGET"
                     order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],
-                        opt["targets"][0],"AGENT",None,None,approach=True)
+                        opt["engagement_target_ids"][0],"AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
@@ -677,7 +677,7 @@ def test_multiple_autonomous_actors_reassess_and_execute_different_tactics_each_
                         assert previous["attack_outcome"]=="ACTION_HELD"
                     opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
                     order=MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],
-                        opt["targets"][0],"AGENT",None,None,approach=True)
+                        opt["engagement_target_ids"][0],"AGENT",None,None,approach=True)
                 orders.append(order_dict(order,movement_enabled=True))
             response={"status":"PLAN","orders":orders,"clarify_actor":None,"message":None}
             return {"status":"completed","output":[{"type":"message","content":[
@@ -741,7 +741,7 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
                 ally=ident.startswith("exp-")
                 opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
                 chosen="wild-0" if ally else "exp-1"
-                assert chosen in opt["currently_legal_targets"]
+                assert chosen in opt["currently_legal_targets" if human else "attack_eligible_pre_move_ids"]
                 orders.append(order_dict(MovementOrder(ident,"ATTACK_MELEE",
                     opt["weapon_ref"],chosen,"EXPLICIT" if human else "AGENT",None,None,
                     target_only=target_only),movement_enabled=True))
