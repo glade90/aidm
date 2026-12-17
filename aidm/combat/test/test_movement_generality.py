@@ -741,7 +741,7 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
                 ally=ident.startswith("exp-")
                 opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
                 chosen="wild-0" if ally else "exp-1"
-                assert chosen in opt["currently_legal_targets" if human else "attack_eligible_now_ids"]
+                assert chosen in opt["currently_legal_targets" if human else "attack_eligible_pre_move_ids"]
                 orders.append(order_dict(MovementOrder(ident,"ATTACK_MELEE",
                     opt["weapon_ref"],chosen,"EXPLICIT" if human else "AGENT",None,None,
                     target_only=target_only),movement_enabled=True))
