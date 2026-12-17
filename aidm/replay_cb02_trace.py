@@ -58,8 +58,10 @@ def read_packet(path, comment=1, step=156):
 def compare(path, comment=1, step=156):
     original, context, old_reply = read_packet(path, comment, step)
     # Round agent appends the request last, using compact JSON. No new facts.
+    trusted = tactical_projection({k:v for k,v in context.items() if k!="request"})
+    trusted["request"] = context["request"]
     body = {**original, "instructions": instructions_for("CB-02"),
-            "input": json.dumps(tactical_projection(context), separators=(",",":"))}
+            "input": json.dumps(trusted, separators=(",",":"))}
     return {"original_request":original,"original_response":old_reply,
             "corrected_request":body,"corrected_response":None,
             "evidence_type":"PACKET_COMPARISON_ONLY","committed_movement":False}
