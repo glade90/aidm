@@ -589,8 +589,15 @@ def bind_movement_order(engine, order, *, human):
     if order.action!="ATTACK_MELEE" or not order.approach:
         return order
     try:
-        intent=engine.preflight_attack(order.actor_id,order.action,order.weapon_ref,
-            delay_source=order.delay_source,provenance=order.provenance)
+        try:
+            intent=engine.preflight_attack(order.actor_id,order.action,order.weapon_ref,
+                delay_source=order.delay_source,provenance=order.provenance)
+        except (UnsupportedRule,ValueError):
+            # Illegal human weapon/action is not a geometry problem. Never
+            # permit a path repair to reinterpret an explicit weapon choice.
+            if human:
+                raise PlanError("ILLEGAL_WEAPON_OR_ACTION",order.actor_id) from None
+            raise
         legal=engine.legal_intent_targets(intent)
         target=order.target_id
         if target is None or (human and order.provenance=="INHERITED" and not order.target_only and target in engine._actors and engine._is_dead(target)):

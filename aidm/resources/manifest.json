@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.21.0",
+  "revision": "1.22.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -268,9 +268,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.10.0",
+      "revision": "1.11.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "07ba1c2a7daddc3538fa3905e6462f2dbae4b2f6126731eef1d0f2b70cc808ff",
+      "sha256": "845e8dda44f64c66f8a43b68110a14d70786f79e7ac6f2a3d51c4ef50603c81a",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -283,7 +283,7 @@
         "PER-02@1.1.0",
         "SK-03@1.2.0",
         "SK-05@1.2.0",
-        "FRAG-MOVEMENT-ROUND@1.6.0"
+        "FRAG-MOVEMENT-ROUND@1.7.0"
       ],
       "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
@@ -664,9 +664,9 @@
     {
       "id": "FRAG-MOVEMENT-ROUND",
       "type": "fragment",
-      "revision": "1.6.0",
+      "revision": "1.7.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "2517fdf88df3b23d98cc1866b3e477dda5b20298b1eee2004b49b294f9d0d6af",
+      "sha256": "00850ec25dd2d024e05c58b25615112a77147e2c4900cb7910c72dd60a75f593",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",

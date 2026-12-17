@@ -186,7 +186,11 @@ def test_explicit_bow_is_honoured_and_unknown_weapon_never_substituted():
         assert a.round_history[0][1][0].weapon_ref=="shortbow"
         assert a.round_history[0][1][1].action=="HOLD"
         assert e.ammunition_snapshot()[("alho","shortbow")]==3
-        assert len(events(e,"MISSILE_RESOLVED"))==1 and len(mods)==2
+        assert len(events(e,"MISSILE_RESOLVED"))==1
+        # An explicit weapon change legitimately invalidates just Alho\'s standing assessment.
+        assert [(x["assessment_scope"],x["assessment_reason"],x["N"]) for x in mods]==[
+            ("STANDING","NORMAL",9),("STANDING","INVALIDATED_STANDING",1),("ROUND","NORMAL",9)]
+        assert mods[1]["subjects"][0]["actor_id"]=="alho"
 
 
 @pytest.mark.parametrize("target_only,relative",[(True,False),(False,False),(False,True)])
