@@ -162,3 +162,42 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 @media (max-width: 600px) {
   .game-clock { padding: 8px 10px; line-height: 1.6; }
 }
+
+/* Owner-only trace console; independent scrolling and collapsible left rail. */
+.app-layout { display:flex; align-items:flex-start; min-height:100vh; }
+.trace-sidebar[hidden], .trace-body[hidden] { display:none; }
+.trace-sidebar { position:sticky; top:0; flex:0 0 min(43vw, 560px); height:100vh; height:100dvh; padding:10px; background:#f7f8fb; border-right:1px solid #cbd5e1; display:flex; flex-direction:column; min-width:0; }
+.trace-sidebar.is-collapsed { flex-basis:44px; padding:4px; }
+#trace-toggle { padding:8px; font-size:.8rem; flex:none; }
+.trace-sidebar.is-collapsed #trace-toggle { writing-mode:vertical-rl; min-height:100px; }
+.trace-body { overflow:auto; flex:1; min-height:0; padding:8px 4px; }
+.trace-body h2 { font-size:.95rem; margin:10px 0 4px; }
+.trace-meta { font-size:.75rem; color:#526075; margin:4px 0; overflow-wrap:anywhere; }
+#trace-graph .graph { padding:4px; background:white; border:1px solid #cbd5e1; border-radius:6px; }
+#trace-graph svg { width:100%; max-height:320px; display:block; }
+.trace-turn { margin:8px 0 16px; overflow-wrap:anywhere; }
+.trace-turn > summary { font-weight:700; cursor:pointer; font-size:.85rem; }
+.trace-call { background:#dfebfc; border:1px solid #aac5e8; border-radius:6px; padding:6px; margin:5px 0; min-width:0; }
+.trace-call.llm { background:#e7d5fa; border-color:#a67bd0; }
+.trace-call summary, .trace-payload summary { cursor:pointer; font-size:.78rem; overflow-wrap:anywhere; }
+.trace-call pre { background:#f8fafc; color:#172033; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.72rem; padding:7px; margin:5px 0; }
+.trace-call .trace-meta { display:block; }
+.trace-children { padding-left:12px; border-left:1px solid #b4bfd0; }
+.trace-node { min-width:0; }
+.trace-sidebar:not([hidden]) + .chat-app { flex:1; min-width:0; }
+@media(max-width:700px) {
+  .app-layout { display:block; }
+  .trace-sidebar { position:relative; width:100%; height:min(65vh,520px); }
+  .trace-sidebar.is-collapsed { width:100%; height:auto; }
+  .trace-sidebar.is-collapsed #trace-toggle { writing-mode:horizontal-tb; min-height:0; }
+}
+
+/* Comment navigation and graph selection share the same historical record. */
+.trace-navigation { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.trace-navigation #trace-comment-position { flex:1; text-align:center; min-width:100px; }
+.trace-navigation button, .trace-graph-controls button { font-size:.75rem; padding:6px 9px; }
+.trace-comment-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.82rem; padding:7px; margin:8px 0; background:#fff; border:1px solid #cbd5e1; border-radius:5px; }
+.trace-comment-text:empty, .trace-turn[hidden] { display:none; }
+.trace-graph-controls { display:flex; gap:6px; margin-bottom:6px; }
+.trace-graph-controls button[aria-pressed="true"] { background:#284b4b; box-shadow:inset 0 0 0 2px #a6dfc3; }
+.trace-graph-controls button[aria-pressed="false"]:not(:disabled) { background:#687781; }

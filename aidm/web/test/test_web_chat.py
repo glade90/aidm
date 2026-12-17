@@ -381,3 +381,57 @@ def test_fixed_aidm_prefix_reuses_single_app_and_contract():
         for path in ("/aidm/docs", "/aidm/unknown", "/aidm/aidm/chat", "/aidmish/chat"):
             assert client.get(path).status_code == 404
         assert client.post("/aidm", json={}).status_code == 404
+
+
+def test_live_trace_disabled_by_default():
+    with TestClient(app()) as client:
+        assert 'id="trace-sidebar" hidden' in client.get("/chat").text
+        assert client.get("/api/live-trace",headers={"X-AIDM-Trace-Key":"a"*32}).status_code==404
+
+
+def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from aidm.turn_trace import TraceArchive, traced
+    entered=Event()
+    release=Event()
+
+    @traced("value")
+    def observed(value):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("Test synchronization failed")
+        return value
+
+    def handler(request):
+        observed("sk-aaaaaaaaaaaaaaaaaaaa")
+        return safe_failure(request,ErrorCode.UNSUPPORTED_RULE,status=ResultStatus.BLOCKED)
+
+    instance=app(dm_handler=handler)
+    instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    key="a"*32
+    headers={"X-AIDM-Trace-Key":key}
+    with TestClient(instance) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        assert 'id="trace-sidebar" hidden' not in client.get("/chat").text
+        assert client.get("/static/live-trace.mjs").status_code==200
+        pending=pool.submit(client.post,"/api/turn",headers=headers,json={
+            "message":"Inspect", "session_id":"trace-test", "correlation_id":"trace-turn"})
+        try:
+            assert entered.wait(5)
+            assert not pending.done()
+            response=client.get("/aidm/api/live-trace",headers=headers)
+            assert response.status_code==200
+            assert response.headers["cache-control"]=="no-store"
+            first=response.json()
+            assert first["complete"] is False
+            assert first["steps"][1]["parent"]==first["steps"][0]["id"]
+            assert "sk-aaaaaaaaaaaaaaaaaaaa" not in response.text
+            assert client.get("/api/live-trace").status_code==404
+            assert client.get("/api/live-trace",headers={"X-AIDM-Trace-Key":"b"*32}).status_code==404
+        finally:
+            release.set()
+        pending.result(timeout=10)
+        last=client.get("/api/live-trace",headers=headers,params={"after":first["revision"]}).json()
+        assert last["complete"] is True
+        assert any(s["elapsed_ms"] is not None for s in last["steps"])
+        assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(last)

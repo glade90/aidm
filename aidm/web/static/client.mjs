@@ -27,12 +27,14 @@ export class ChatApiClient {
     idFactory = createId,
     sessionId,
     endpoint = "/api/turn",
+    traceObserver = null,
   } = {}) {
     if (typeof fetcher !== "function" || typeof idFactory !== "function") {
       throw new TypeError("A fetch function and ID factory are required");
     }
     this.fetcher = fetcher;
     this.endpoint = endpoint;
+    this.traceObserver = traceObserver;
     this.idFactory = idFactory;
     // The current Meta contract *echoes* the client's session ID; it does
     // not mint or persist one. Never claim this is authoritative game memory.
@@ -148,11 +150,13 @@ export class ChatApiClient {
       };
     }
 
+    let diagnostic = null;
+    try { diagnostic = this.traceObserver?.(correlationId, message || combat?.kind); } catch { /* optional */ }
     try {
-      // The ONLY network call made by this client.
+      // The ONLY game network call made by this client.
       const response = await this.fetcher(this.endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key} : {}) },
         body: JSON.stringify({
           ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
           session_id: this.sessionId, correlation_id: correlationId,
@@ -220,6 +224,8 @@ export class ChatApiClient {
         status: "ERROR", message: ERROR_MESSAGE,
         correlationId, sessionId: this.sessionId, simulated: false,
       };
+    } finally {
+      try { diagnostic?.finish(); } catch { /* never affect gameplay */ }
     }
   }
 

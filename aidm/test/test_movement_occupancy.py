@@ -532,7 +532,7 @@ def test_bon_autonomous_allied_and_hostile_approaches_are_available_and_separate
     assert {r["actor_id"] for r in allied["actors"]}=={"evro"}
     assert {r["actor_id"] for r in enemy["actors"]}==set(ids)
     for ctx in (allied,enemy):
-        assert "For stationary HOLD explain the concrete tactical advantage" in ctx["movement_contract"]
+        assert "movement_contract" not in ctx and "autonomous_mandates" not in ctx
         assert ctx["request"]["original_player_text"]=="" and ctx["accepted_history"]==[]
         assert ctx["draft"]==[]
         assert any(r["movement"]["approach_options"] for r in ctx["actors"])

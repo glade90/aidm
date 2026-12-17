@@ -61,3 +61,62 @@ def test_position_graph_uses_same_authoritative_frame_and_scale():
     assert "graph version 1" in a and "graph version 2" in b
     assert "Scout" in a and "Scout" in b
     assert "unavailable" in position_graphs(None,None)[0]
+
+
+def test_live_trace_capability_incremental_nesting_and_redaction(tmp_path):
+    key="a"*32
+    archive=TraceArchive(tmp_path/"private")
+    @traced("value")
+    def child(value):
+        return value
+    @traced("value")
+    def parent(value):
+        child(value)
+        live=archive.read_live(key,0)
+        assert live["complete"] is False
+        assert live["steps"][1]["parent"]==live["steps"][0]["id"]
+        assert live["steps"][1]["depth"]==1
+        assert "private-key-test" not in json.dumps(live)
+        return live["revision"]
+    with trace_turn("test",True,archive=archive,secret="private-key-test",live_key=key) as trace:
+        assert archive.read_live("b"*32,0) is None
+        cursor=parent("private-key-test")
+        delta=archive.read_live(key,cursor)
+        assert len(delta["steps"])==1 and delta["steps"][0]["label"].endswith("parent")
+    assert archive.read_live(key,delta["revision"])["complete"] is True
+    assert not archive.read_live(key,delta["revision"])["steps"]
+
+
+def test_npc_graph_color_uses_role_not_name():
+    row={"id":"any-npc","name":"Retainer","kind":"actor","frame":("room","floor"),
+         "x":2,"y":4,"z":0,"party":True,"npc":True,"dead":False,"d1":4,"d2":2,"angle":0}
+    snap={"version":1,"nodes":[row],"bounds":None,"encounter":"battle"}
+    graph,_=position_graphs(snap,None)
+    assert 'fill="#16805b"' in graph
+    assert "green allied NPCs" in graph
+
+
+def test_live_trace_graph_delta_retains_both_snapshots(tmp_path):
+    archive=TraceArchive(tmp_path/"private")
+    key="c"*32
+    row={"id":"p1","name":"Scout","kind":"actor","frame":("room","floor"),
+         "x":2,"y":4,"z":0,"party":True,"dead":False,"d1":4,"d2":2,"angle":0}
+    before={"version":1,"nodes":[row],"bounds":((0,0,0),(30,20,10)),"encounter":"battle"}
+    after={**before,"version":2,"nodes":[{**row,"x":12}]}
+    with trace_turn("graph",True,archive=archive,live_key=key) as trace:
+        with trace.lock:
+            trace.before=before
+            trace._touch()
+            trace.graph_revision=trace.revision
+        first=archive.read_live(key,0)
+        assert "graph version 1" in first["graph_before"]
+        assert "graph_after" not in first
+        with trace.lock:
+            trace.after=after
+            trace._touch()
+            trace.graph_revision=trace.revision
+        delta=archive.read_live(key,first["revision"])
+        assert "graph version 1" in delta["graph_before"]
+        assert "graph version 2" in delta["graph_after"]
+        assert delta["graph"]==delta["graph_after"]
+        assert "graph" not in archive.read_live(key,delta["revision"])

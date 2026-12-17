@@ -4,6 +4,7 @@
  */
 import { ChatApiClient } from "./client.mjs";
 import { monitorBuildIdentity } from "./build-identity.mjs";
+import { mountLiveTrace } from "./live-trace.mjs";
 
 // These symbols are presentation-only. The server supplies a validated cue
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
@@ -395,7 +396,8 @@ export function mountChat({
 
 if (typeof document !== "undefined") {
   // Resolve relative to the actual same-origin module URL (bare or /aidm).
-  mountChat({ client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname }) });
+  const traceObserver = mountLiveTrace(document, new URL("../api/live-trace", import.meta.url).pathname);
+  mountChat({ client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname, traceObserver }) });
   monitorBuildIdentity(document.getElementById("build-identity"), {
     endpoint: new URL("../status", import.meta.url).pathname,
   });

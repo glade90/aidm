@@ -19,7 +19,7 @@ BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
 DM_CONVERSATION_HASH = "e12663d675f2a9558f81b11dffb4f227a70eb692ae329231003e404179f9c1c0"
-CB_INDEPENDENT_PLAN_HASH = "be14ed0ca481a09989829ffcdd3728b1723e7355257a3f18c2f0bc4ac5e38b5d"
+CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
 CB_HUMAN_PLAN_HASH = "47e2e88424bebc1fec35043a77f984d9827f0ad82a136b810e1d89c79e9d89bf"
 
 
@@ -40,14 +40,16 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-02":
-            assert b.revision == "1.10.0" and b.prompt.revision == "1.3.0"
+            assert b.revision == "1.11.0" and b.prompt.revision == "1.4.0"
             expected = CB_INDEPENDENT_PLAN_HASH
             assert "attack_eligible_pre_move_ids" in text
-            assert "Chaotic alignment alone" in fragment_for(task,"autonomous_mandates")
-            assert "Autonomous movement on EVERY round" in fragment_for(task,"movement_contract")
-            assert "own_previous_round" in fragment_for(task,"movement_contract")
-            assert "reposition_options" in fragment_for(task,"movement_contract")
-        if task in ("CB-01","CB-02"):
+            assert not b.fragments and not b.repair_skills
+            assert "Chaotic alignment alone" in text
+            assert "own_previous_round" in text
+            assert "reposition_options" in text
+            assert "attack_in_range" in text
+            assert "target_only" in text
+        if task == "CB-01":
             assert "approach_options" in fragment_for(task,"movement_contract")
             assert "target_only" in fragment_for(task,"movement_contract")
         assert sha256(text.encode("utf-8")).hexdigest() == expected

@@ -1,6 +1,6 @@
 """Owner-only, opt-in HTML trace of one existing player turn.
 
-No extra provider calls, no game state ownership, no HTTP serving of raw traces.
+No extra provider calls or game state ownership. Live projection is opt-in and per-turn capability scoped.
 Explicitly selected function arguments/results only; never inspect self or locals.
 """
 from contextlib import contextmanager
@@ -22,6 +22,8 @@ from uuid import uuid4
 from collections.abc import Mapping
 
 _CURRENT=ContextVar("html_turn_trace",default=None)
+_PARENT=ContextVar("html_turn_trace_parent",default=None)
+_LIVE_KEY=re.compile(r"[a-f0-9]{32}\Z")
 _SECRET=re.compile(r"(?i)\bBearer\s+[^\s\"\\]+|\bsk-[A-Za-z0-9_-]{12,}|\b(?:password|api[_ -]?key|authorization)\s*[:=]\s*\S+")
 _KEY=re.compile(r"(?i)^(authorization|api[_-]?key|password|secret|credential|cookie|headers?)$")
 _MAX_BYTES=2_000_000
@@ -64,6 +66,9 @@ class TurnTrace:
         self.after=None
         self.comment=''
         self.started=perf_counter()
+        self.revision=0
+        self.graph_revision=0
+        self.complete=False
 
     def _encode(self,value):
         value=json.dumps(_project(value),ensure_ascii=False,indent=2,allow_nan=False)
@@ -79,8 +84,18 @@ class TurnTrace:
             return None
         step={"label":label,"sections":[],"started_ms":round((perf_counter()-self.started)*1000,2),
               "thread":current_thread().name,"elapsed_ms":None}
+        parent=_PARENT.get()
+        step["id"]=len(self.steps)+1
+        step["parent"]=parent[1] if parent and parent[0] is self else None
+        step["depth"]=self.steps[step["parent"]-1]["depth"]+1 if step["parent"] else 0
         self.steps.append(step)
+        self._touch(step)
         return step
+
+    def _touch(self, step=None):
+        self.revision+=1
+        if step is not None:
+            step["revision"]=self.revision
 
     def _section(self,step,label,value):
         if step is None:
@@ -92,11 +107,14 @@ class TurnTrace:
             return
         self.bytes+=n
         step["sections"].append((label,rendered))
+        self._touch(step)
 
     def start(self,label,data):
         with self.lock:
             step=self._new(label)
             self._section(step,"Input",data)
+            if step is not None:
+                _PARENT.set((self,step["id"]))
             return step
 
     def finish(self,step,data):
@@ -104,6 +122,10 @@ class TurnTrace:
             if step is not None:
                 step["elapsed_ms"]=round((perf_counter()-self.started)*1000-step["started_ms"],2)
             self._section(step,"Output",data)
+            if step is not None:
+                self._touch(step)
+                if _PARENT.get()==(self,step["id"]):
+                    _PARENT.set((self,step["parent"]) if step["parent"] else None)
 
     def provider(self,event,fields,payload):
         with self.lock:
@@ -130,19 +152,43 @@ class TurnTrace:
                 rows.append({"id":n.entity_id,"name":actor.display_name if actor else n.entity_id,
                     "kind":n.kind,"frame":(n.area_id,n.frame_id),"x":n.x_ft,"y":n.y_ft,"z":n.z_ft,
                     "party":actor is not None and actor.side_id==engine.definition.party.side.side_id,
+                    "npc":actor is not None and (actor.origin.value=="NPC" or actor.controller.value!="HUMAN"),
                     "dead":actor is not None and engine._is_dead(n.entity_id),
                     "d1":shape.d1_ft if shape else None,"d2":shape.d2_ft if shape else None,
                     "angle":shape.orientation_degrees if shape else 0})
             snap={"version":graph.graph_snapshot_version,"nodes":rows,
                   "bounds":(scene.lower,scene.upper) if scene else None,
                   "encounter":engine.definition.encounter_id}
-            if phase=="before":
-                self.before=snap
-            else:
-                self.after=snap
+            # Use the same credential filter as all other trace data.
+            safe=json.loads(self._encode(snap))
+            if not isinstance(safe,dict):
+                return
+            with self.lock:
+                if phase=="before":
+                    self.before=safe
+                else:
+                    self.after=safe
+                self._touch()
+                self.graph_revision=self.revision
         except Exception:
             # No fabricated position graph when snapshot unavailable.
             pass
+
+    def live_view(self, after):
+        """Incremental copies of already-redacted trace sections, never the archive file."""
+        with self.lock:
+            data={"revision":self.revision,"complete":self.complete,"comment":self.comment,
+                  "dropped":self.dropped,"steps":[{**s,"sections":list(s["sections"])}
+                    for s in self.steps if s["revision"]>after]}
+            if self.graph_revision>after:
+                before,after_graph=position_graphs(self.before,self.after)
+                if self.before:
+                    data["graph_before"]=before
+                if self.after:
+                    data["graph_after"]=after_graph
+                data["graph"]=after_graph if self.after else before
+                data["graph_phase"]="After" if self.after else "Before"
+            return data
 
     def panel(self, sequence):
         sections=[]
@@ -159,14 +205,14 @@ class TurnTrace:
             timing=(" · "+str(elapsed)+" ms") if isinstance(elapsed,(int,float)) else ""
             kind="LLM" if step["label"].startswith("LLM ") else "Python"
             label=f'{i+1}. {step["label"]}'
-            sections.append('<details class="call '+kind.lower()+'"><summary><b>'+escape(label)+
+            sections.append('<details class="call '+kind.lower()+'" style="margin-left:'+str(min(step["depth"],8)*1.25)+'rem"><summary><b>'+escape(label)+
                 '</b><span>'+kind+' · +'+str(step["started_ms"])+' ms'+timing+
                 ' · '+escape(step["thread"])+'</span></summary>'+''.join(contents)+'</details>')
         graphs=position_graphs(self.before,self.after)
         return (f'<section id="comment-{sequence}" class="comment"><h2>Comment {sequence}</h2>'+
             '<p class="meta">'+escape(self.correlation_id)+'</p><blockquote>'+escape(self.comment)+
             '</blockquote><h3>Position graph — before</h3>'+graphs[0]+
-            '<h3>Execution flow</h3><p class="meta">Actual call-start order; nested and parallel calls can overlap. '+
+            '<h3>Execution flow</h3><p class="meta">Actual call-start order; indentation shows captured caller ancestry; parallel calls can overlap. '+
             'Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
             ''.join(sections)+'</div><h3>Position graph — after</h3>'+graphs[1]+'</section>')
 
@@ -205,16 +251,16 @@ def position_graphs(before,after):
             svg.append(f'<rect x="40" y="35" width="{w-80:.3f}" height="{h-70:.3f}" fill="#fafafa" stroke="#9ca3af"/>')
             for n in nodes:
                 x,y=xy(n["x"],n["y"])
-                color="#2563eb" if n["party"] else "#b91c1c" if n["kind"]=="actor" else "#64748b"
+                color=("#16805b" if n.get("npc") else "#2563eb") if n["party"] else "#b91c1c" if n["kind"]=="actor" else "#64748b"
                 title=escape(f'{n["name"]} ({n["x"]:.3f}, {n["y"]:.3f}, {n["z"]:.3f}) ft'+(" · dead" if n["dead"] else ""))
                 if n["d1"] and n["d2"]:
                     svg.append(f'<ellipse cx="{x:.3f}" cy="{y:.3f}" rx="{n["d1"]*scale/2:.3f}" ry="{n["d2"]*scale/2:.3f}" transform="rotate({-n["angle"]:.3f} {x:.3f} {y:.3f})" fill="{color}" fill-opacity="{0.23 if n["dead"] else 0.65}" stroke="{color}"><title>{title}</title></ellipse>')
                 else:
                     svg.append(f'<circle cx="{x:.3f}" cy="{y:.3f}" r="4" fill="{color}"><title>{title}</title></circle>')
                 svg.append(f'<text x="{x:.3f}" y="{y-9:.3f}" text-anchor="middle" font-size="10">{escape(n["name"])}</text>')
-            svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet · blue party / red opponents</text></svg>')
+            svg.append(f'<text x="40" y="{h-9:.3f}" font-size="10">X → feet · Y ↑ feet</text></svg>')
             parts.append('<div class="graph"><p class="meta">Frame '+escape(" / ".join(frame[1:]))+
-                ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'</div>')
+                ' · graph version '+str(snap["version"])+'</p>'+''.join(svg)+'<p class="meta">blue PCs / green allied NPCs / red opponents</p></div>')
         return ''.join(parts) or '<p class="meta">No positioned entities.</p>'
     return render(before),render(after)
 
@@ -227,6 +273,28 @@ class TraceArchive:
         self.next_sequence=0
         self.panels={}
         self.path=None
+        self.live={}
+
+    def register_live(self,key,trace):
+        if not isinstance(key,str) or not _LIVE_KEY.fullmatch(key):
+            return
+        with self.lock:
+            if key in self.live:
+                return
+            # Bound retained live payloads; never evict an active trace to admit another.
+            if len(self.live)>=4:
+                oldest=next((k for k,v in self.live.items() if v.complete),None)
+                if oldest is None:
+                    return
+                del self.live[oldest]
+            self.live[key]=trace
+
+    def read_live(self,key,after):
+        if not isinstance(key,str) or not _LIVE_KEY.fullmatch(key):
+            return None
+        with self.lock:
+            trace=self.live.get(key)
+        return trace.live_view(after) if trace is not None else None
 
     def reserve(self):
         with self.lock:
@@ -259,8 +327,8 @@ blockquote{margin:0;padding:1rem;background:#eaf1fb;border-left:4px solid #2563e
 .meta{font-size:12px;color:#596579}
 .graph{border:1px solid #d5dce6;padding:.6rem;border-radius:.4rem}.graph svg{width:100%;max-height:380px}
 .flow{display:flex;flex-direction:column;gap:1.25rem;padding:0 1rem}
-.call{position:relative;border:1px solid #c5d1e0;border-left:4px solid #2563eb;border-radius:.4rem;padding:.7rem}
-.call.llm{border-left-color:#8053a9}.call:not(:last-child):after{content:"↓";position:absolute;left:50%;bottom:-1.25rem;color:#64748b}
+.call{position:relative;border:1px solid #aac5e8;background:#e0ecfc;border-radius:.4rem;padding:.7rem;min-width:0}
+.call.llm{background:#e7d5fa;border-color:#a67bd0}
 .call summary{cursor:pointer}.call summary span{display:block;margin:.25rem 0 0 1rem;font-size:12px;color:#596579}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem;font:13px monospace}
 .payload summary{background:#edf1f7;padding:.5rem;cursor:pointer}
@@ -278,7 +346,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem
 
 
 @contextmanager
-def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment="", sequence=None):
+def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment="", sequence=None, live_key=None):
     trace=None
     if enabled:
         try:
@@ -286,14 +354,20 @@ def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive
             sequence=sequence if sequence is not None else archive.reserve()
             trace=TurnTrace(correlation_id,secret=secret,root=root)
             trace.comment=json.loads(trace._encode(comment))
+            archive.register_live(live_key,trace)
         except Exception:
             trace=None
     token=_CURRENT.set(trace)
+    parent_token=_PARENT.set(None)
     try:
         yield trace
     finally:
+        _PARENT.reset(parent_token)
         _CURRENT.reset(token)
         if trace is not None:
+            with trace.lock:
+                trace.complete=True
+                trace._touch()
             try:
                 archive.append(sequence,trace)
             except Exception:

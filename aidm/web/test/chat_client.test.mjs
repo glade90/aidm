@@ -273,3 +273,25 @@ test("prefixed browser endpoint sends only the same Meta POST contract", async (
   assert.equal(calls[0].url, "/aidm/api/turn");
   assert.equal(calls[0].options.method, "POST");
 });
+
+
+test("optional diagnostic capability is header-only and completes independently of turn outcome", async () => {
+  const key="a".repeat(32);
+  let finished=0;
+  const client=new ChatApiClient({
+    idFactory:ids(),
+    traceObserver(correlation,comment) {
+      assert.equal(correlation,"turn-2");
+      assert.equal(comment,"Inspect");
+      return {key,finish(){finished++;}};
+    },
+    fetcher:async (url,options)=>{
+      assert.equal(url,"/api/turn");
+      assert.equal(options.headers["X-AIDM-Trace-Key"],key);
+      assert.ok(!options.body.includes(key));
+      return reply();
+    },
+  });
+  assert.equal((await client.send("Inspect")).status,"COMPLETED");
+  assert.equal(finished,1);
+});

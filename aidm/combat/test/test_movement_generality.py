@@ -575,7 +575,8 @@ def test_autonomous_continues_partial_approach_in_rounds_two_and_three(diameters
                     order=MovementOrder(ident,"HOLD",None,None,"EXPLICIT",None,None)
                 else:
                     opt=next(o for o in row["options"] if o["action"]=="ATTACK_MELEE")
-                    assert "Autonomous movement on EVERY round" in ctx["movement_contract"]
+                    assert "OFFENSIVE DEFAULT" in packet["instructions"]
+                    assert "movement_contract" not in ctx
                     assert row["movement"]["approach_options"]
                     preview=row["movement"]["approach_options"][0]
                     assert preview["reaches_footprint_contact"]==(ctx["round"]==3)
