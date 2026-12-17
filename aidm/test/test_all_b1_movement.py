@@ -18,7 +18,18 @@ from aidm.combat.session import CombatSessionService
 from aidm.combat.dice import FixedRollSource
 from aidm.combat.test.test_party_plan import Transport, NarrationPolicy
 from aidm.computed_geometry import REVIEWED_PROVENANCE
-from aidm.movement import MoveIntent
+from aidm.combat.modifiers import ModifierDecision
+from aidm.combat.test.test_movement import managed_order, movement_plan
+from aidm.combat.test.test_party_plan import start, declare
+from aidm.combat.test.test_combat_session import FakeLogger
+from aidm.config import load_config
+from aidm.web.app import create_chat_app
+from fastapi.testclient import TestClient
+
+
+class OrdinaryModifierDouble:
+    def interpret(self, ctx):
+        return ModifierDecision(ctx, "NO_MODIFIER", "Offline ordinary attack oracle", (), contract="melee-v4")
 
 
 def inputs():
@@ -102,7 +113,7 @@ def test_five_complete_real_admissions_and_isolated_engine_reset():
     svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
         intent_policy=NarrationPolicy(),roll_source_factory=lambda:FixedRollSource((6,3,1)),
         battle_fixtures=playable,require_authoritative_rules=True,
-        fixture_modifier_policy=object())
+        fixture_modifier_policy=OrdinaryModifierDouble())
     for c in read_candidates():
         f=next(f for f in playable if f.fixture_id==c.fixture_id)
         orig=next(s for s in stationary if s.fixture_id==c.fixture_id)
@@ -144,3 +155,51 @@ def test_invalid_multi_review_fails_closed(fault):
     elif fault=="overlap": r["positions"]["alho"]=deepcopy(r["positions"]["evro"])
     elif fault=="bounds": r["positions"]["alho"]["xyz"]=[1000,0,0]
     with pytest.raises(ValueError): prepare_playable_fixtures(query,cfg,stationary)
+
+
+def test_all_five_playable_selectors_execute_round_and_reset():
+    query,base,config=inputs()
+    cfg=approved(config)
+    _,results=prepare_reviewed_battles(query,cfg)
+    fixtures=prepare_playable_fixtures(query,cfg,tuple(r.fixture for r in results))
+    base.closed=True
+    # All paths use actual managed combat, deterministic movement and clock;
+    # only CB01/02 intentions and CB06 ordinary miss modifier are doubles.
+    for i,c in enumerate(read_candidates()):
+        f=next(f for f in fixtures if f.fixture_id==c.fixture_id)
+        foes=f.definition.opposing_forces[0].side.members
+        first,second=foes[:2]
+        humans=movement_plan(managed_order("alho",weapon="flail",target=first.encounter_actor_id,
+                                            destination=(20,0,0)),managed_order("sho-rembo"))
+        ally=movement_plan(managed_order("evro",agent=True))
+        opposing=movement_plan(*(managed_order(a.encounter_actor_id,agent=True,
+                      weapon=a.selected_weapon_ref if a==second else None,
+                      target="evro" if a==second else None,
+                      destination=(5,10,0) if a==second else None) for a in foes))
+        transport=Transport([humans,ally,opposing])
+        faces=((6,3),(3,6),(4,4))[i%3]
+        source=FixedRollSource((*faces,*([1]*20)))
+        service=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
+            intent_policy=NarrationPolicy(),roll_source_factory=lambda:source,
+            battle_fixtures=fixtures,require_authoritative_rules=True,
+            fixture_modifier_policy=OrdinaryModifierDouble())
+        app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),
+                            logger=FakeLogger(),combat_session_handler=service)
+        with TestClient(app) as client:
+            view=start(client,f)
+            e=service._sessions["s1"].engine
+            before=e.spatial_provider.snapshot()
+            reply=declare(client,view,"Controlled advance and attack.",ident="test-"+c.source_id)
+            assert reply["combat"]["current_round"]==2, reply
+            assert not e._blocked_reason
+            moves=[x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED" and x.details["actual_feet"]>0]
+            assert {x.actor_id for x in moves}=={"alho",second.encounter_actor_id}
+            assert {x.actor_id for x in e.journal() if x.kind=="MELEE_RESOLVED"}=={"alho",second.encounter_actor_id}
+            assert e.clock_runtime.player_clock()["completed_combat_rounds"]==1
+            assert source.cursor==4
+            reset=client.post("/api/turn",json={"session_id":"s1",
+                "combat":{"kind":"RESET","encounter_id":view["encounter_id"],"fixture_id":f.fixture_id}})
+            assert reset.status_code==200
+            fresh=service._sessions["s1"].engine
+            assert fresh is not e and fresh.spatial_provider.snapshot()==before
+            assert fresh.clock_runtime.player_clock()["completed_combat_rounds"]==0
