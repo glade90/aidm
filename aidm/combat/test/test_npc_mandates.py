@@ -162,3 +162,42 @@ def test_tactical_projection_separates_contact_and_engagement_without_mutation()
     assert view["rules_reference_identity"] == raw["actors"][0]["reference_identity"]
     assert "An empty attack_eligible_now_ids list is NOT" in instructions_for("CB-02")
     assert tactical_projection({"actors": []}) == {"actors": []}
+
+
+def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path):
+    from html import escape
+    from aidm.combat.party_plan import MOVEMENT_SCHEMA
+    from aidm.replay_cb02_trace import compare
+    # Minimal synthetic trace using the same actual HTML renderer markers.
+    # The owner uses the original private failing file, not this fixture.
+    context={"movement_mode":"REVIEWED_DATABASE","actors":[{
+        "actor_id":"creature-x","options":[{"action":"HOLD","weapon_ref":None,"targets":[]},
+            {"action":"ATTACK_MELEE","weapon_ref":"axe","targets":["opponent"],
+             "currently_legal_targets":[]}],
+        "selected_attack_doctrine":{"rule_id":"HR-010","revision":"v1.0"},
+        "movement":{"approach_options":[{"target_id":"opponent","distance_ft":30,
+            "reaches_footprint_contact":False,"remaining_footprint_gap_ft":4.05}]} }],
+        "request":{"operation":"INDEPENDENT","original_player_text":""}}
+    original={"model":"fixture-model","instructions":"Old instructions",
+        "input":json.dumps(context),"max_output_tokens":1200,"store":False,
+        "text":{"format":{"type":"json_schema","name":"combat_round_plan",
+            "strict":True,"schema":MOVEMENT_SCHEMA}}}
+    request={"capture_status":"CAPTURED","wire_body_available":True,
+        "request_body":json.dumps(original),"input_text":original["input"],
+        "rendered_instructions":original["instructions"]}
+    old_reply={"status":"PLAN","orders":[{"actor_id":"creature-x","action":"HOLD"}]}
+    html='<section id="comment-1" class="comment"><details class="call llm">'
+    html+='<summary><b>156. LLM CB-02 · attempt 1</b></summary>'
+    html+="<details class='payload'><summary>Expand llm.debug.request (100 characters)</summary><pre>"
+    html+=escape(json.dumps(request))+"</pre></details>"
+    html+="<h4>llm.debug.extracted</h4><pre>"+escape(json.dumps({"decoded_proposal":old_reply}))+"</pre></details></section>"
+    path=tmp_path/"trace.html"
+    path.write_text(html,encoding="utf-8")
+    r=compare(path)
+    assert r["original_request"]==original and r["original_response"]==old_reply
+    assert r["corrected_response"] is None and r["committed_movement"] is False
+    assert r["corrected_request"]["text"]==original["text"]
+    corrected=json.loads(r["corrected_request"]["input"])
+    assert list(corrected)[-1]=="request"
+    assert corrected["actors"][0]["engagement_summary"]["advance_without_contact"]==["opponent"]
+    assert path.read_text(encoding="utf-8")==html
