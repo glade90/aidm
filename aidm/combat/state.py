@@ -464,6 +464,8 @@ class EncounterDefinition:
         _unique([m.encounter_actor_id for m in all_members], "encounter actor ID")
         placements = self.battleground.initial_placements
         _require({p.actor_id for p in placements} == {m.encounter_actor_id for m in all_members}, "Missing or orphan initial actor placement")
+        commanded=[a.source_ref for a in self.party.members if a.commanding_pc_ref is not None]
+        _unique(commanded, "standing-order actor source")
         listed = {m.definition_ref for m in self.monster_definitions}
         _unique([m.definition_ref for m in self.monster_definitions], "monster definition")
         for member in all_members:
