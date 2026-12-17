@@ -1,0 +1,49 @@
+{
+  "format": "webp",
+  "width": 256,
+  "height": 256,
+  "assets": [
+    {
+      "path": "assets/images/counters/sho-rembo.webp",
+      "size": 30866,
+      "sha256": "e65c04979d109429561ff2fff27295a72c2f50c1382bd137829d7fd538b163b9",
+      "git_sha": "0cd33397bddb5af12b0c1076ef15f3528e526a30"
+    },
+    {
+      "path": "assets/images/counters/evro.webp",
+      "size": 28298,
+      "sha256": "f3265e6510bb47d6e325cc54f9d917db8e6dd092ac87c26df99079e7f6092c45",
+      "git_sha": "308ff24771bb45c2dfee3b13fdb227f0b6dd34f7"
+    },
+    {
+      "path": "assets/images/counters/alho.webp",
+      "size": 27538,
+      "sha256": "7f35d197731e97ac1b3448acc5b9c69da26ddbdec1b018dff1a349ca3fc59fe2",
+      "git_sha": "b6e9b0fa3d09f22b987a16d1006134cad0d03212"
+    },
+    {
+      "path": "assets/images/counters/goblin-numbered-example.webp",
+      "size": 29100,
+      "sha256": "973e94c16da949e3d9d342320a37f0723e6070b03151b905765236b5864f6d53",
+      "git_sha": "f51849487e306cf42e336298dd056ca75f3b7f33"
+    },
+    {
+      "path": "assets/images/counters/bandit.webp",
+      "size": 28118,
+      "sha256": "e732afccad7d6e4ff0fa404cbf65b429bf0b9538e11a706047dc8ceaca0f4b32",
+      "git_sha": "3065e9a18a8181e846c4a931fb75c28e28ed1507"
+    },
+    {
+      "path": "assets/images/counters/gnoll.webp",
+      "size": 30004,
+      "sha256": "ee12e715581b73f00807c33b25d416e242768ca3dfe5ed623994cec665699f40",
+      "git_sha": "29af959a164a988bd53d1ddcfa7b105b8d95335e"
+    },
+    {
+      "path": "assets/images/counters/hobgoblin.webp",
+      "size": 27744,
+      "sha256": "253163e2bfbbe005cefc4e6c01dd22bec7e8656c94cc7b5ff0eb398c3226d099",
+      "git_sha": "0bbd925e44a5eb281bc93ce7dd10becae99f85e5"
+    }
+  ]
+}
