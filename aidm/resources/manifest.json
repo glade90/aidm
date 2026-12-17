@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.20.0",
+  "revision": "1.21.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -252,9 +252,9 @@
     {
       "id": "TASK-CB-01",
       "type": "task",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/combat/plan-human-round.md",
-      "sha256": "cdab291b06111810bb63ec5ee94400bdb17cda842f14c89ecbb5920cd7c7f34c",
+      "sha256": "c5ce0e0993ab03886269ebd830ec7c6b57677f60242551b671e1d082023c9e28",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -268,9 +268,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.9.0",
+      "revision": "1.10.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "7d68c1c3ca21c0a464d5e50e614bb6297b92d0aaa9b5cab2eda3d812767ec030",
+      "sha256": "07ba1c2a7daddc3538fa3905e6462f2dbae4b2f6126731eef1d0f2b70cc808ff",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -279,7 +279,7 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-01@1.4.0",
+        "TASK-CB-01@1.5.0",
         "PER-02@1.1.0",
         "SK-03@1.2.0",
         "SK-05@1.2.0",
