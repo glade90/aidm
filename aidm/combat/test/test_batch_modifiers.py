@@ -1,7 +1,6 @@
 """DES-001.7.4.5 — synthetic contract and integrated cadence, no paid calls."""
 import json
 from dataclasses import replace
-from types import SimpleNamespace
 import pytest
 
 from aidm.combat.batch_modifiers import BatchModifierAgent, Subject, parse_batch, batch_schema
@@ -105,7 +104,6 @@ def test_repair_only_failed_rows_and_accept_first_attempt_zero():
 
 def test_reviewed_nine_actor_five_round_cadence_and_actual_dice():
     from aidm.test.test_movement_occupancy import offline_reviewed_battle, BON_ADVANCE
-    from aidm.combat.test.test_movement_generality import SemanticTransport
     from aidm.combat.test.test_party_plan import start, declare
     from aidm.combat.test.test_combat_session import FakeLogger
     from aidm.combat.party_plan import MovementOrder, order_dict, PartyPlanAgent
@@ -136,8 +134,6 @@ def test_reviewed_nine_actor_five_round_cadence_and_actual_dice():
         def __init__(self): self.values=[]
         def roll_sequence(self,sides):
             return tuple(SourceFace(self.values.pop(0) if self.values else 1) for _ in sides)
-    class Narration:
-        def narrate(self,**kwargs): return None
     dice=Dice()
     plan=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(
         OpenAIResponsesPolicy(api_key="test",model="fixture",transport=Planning())))
@@ -165,3 +161,42 @@ def test_reviewed_nine_actor_five_round_cadence_and_actual_dice():
         assert len(calls)==6,[(r["assessment_scope"],r["assessment_reason"],r["N"]) for r in calls]
         assert all(r["N"]==9 and r["assessment_reason"]=="NORMAL" for r in calls)
         assert [r["assessment_scope"] for r in calls]==["STANDING"]+["ROUND"]*5
+
+
+def test_defender_specific_rule_is_conditional_and_changes_target_without_new_call():
+    from aidm.combat.batch_modifiers import target_rule_fact
+    s=subjects()[0]
+    defender=canonical_three_vs_three().encounter.opposing_forces[0].side.members[0]
+    source=RuleBundle("defender-rule","v1","This defender causes a one point penalty to enemy hit rolls.",
+                      (defender.encounter_actor_id,))
+    key=target_rule_fact(source.source_id)
+    s=replace(s,bundles=(*s.bundles,source),defenders=(defender,),
+              facts={**s.facts,key:False},target_predicates=((key,source.source_id),))
+    raw=reply([s.evaluation_id])
+    e={"operation":"MELEE_TO_HIT","amount":-1,"source_id":source.source_id,
+       "source_excerpt":source.combat_guidance,"requires":[{"fact":key,"value":True}]}
+    raw["rows"][0]["effects"]=[e]
+    good,bad=parse_batch(json.dumps(raw),(s,),"ROUND")
+    assert not bad
+    row=good[s.evaluation_id]
+    assert row.totals(s.facts)==(0,0)
+    assert row.totals({**s.facts,key:True})==(-1,0)
+    assert "target_source" not in row.reassess_on
+    e["requires"]=[]
+    assert parse_batch(json.dumps(raw),(s,),"ROUND")[1]
+
+
+def test_conditional_expiry_removes_only_affected_contribution():
+    s=subjects()[0]
+    source=RuleBundle("timed-rule","v1","While the approved timed effect is active, add one to damage.",
+                      (s.actor_id,))
+    key="ACTOR_CONDITION.TIMED"
+    s=replace(s,bundles=(source,),facts={key:True})
+    raw=reply([s.evaluation_id])
+    raw["damage_modifiers"]=[1]
+    raw["rows"][0]["effects"]=[{"operation":"MELEE_DAMAGE","amount":1,"source_id":source.source_id,
+       "source_excerpt":source.combat_guidance,"requires":[{"fact":key,"value":True}]}]
+    good,bad=parse_batch(json.dumps(raw),(s,),"ROUND")
+    assert not bad
+    assert good[s.evaluation_id].totals({key:True})==(0,1)
+    assert good[s.evaluation_id].totals({key:False})==(0,0)

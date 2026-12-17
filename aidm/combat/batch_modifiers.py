@@ -20,6 +20,14 @@ DEPENDENCIES=("weapon","action","target_identity","target_source","target_condit
               "actor_conditions","group_alive","environment","relation","baseline","sources")
 
 
+def target_rule_fact(source_id):
+    return "TARGET_RULE."+hashlib.sha256(source_id.encode()).hexdigest()[:20]
+
+
+def actor_fact(prefix,actor_id):
+    return prefix+hashlib.sha256(actor_id.encode()).hexdigest()[:20]
+
+
 def _obj(properties):
     return {"type":"object","additionalProperties":False,"properties":properties,"required":list(properties)}
 
@@ -57,11 +65,17 @@ class Subject:
     baseline: tuple
     standing: tuple=()
     roles: tuple=()
+    defenders: tuple=()
+    target_predicates: tuple=()
+    group_predicates: tuple=()
 
     def packet(self,shared_facts=None,shared_environment=None):
         return {"evaluation_id":self.evaluation_id,"actor_id":self.actor_id,
                 "target_id":self.target.encounter_actor_id if self.target else None,
                 "source_ids":[b.source_id for b in self.bundles],
+                "candidate_defender_ids":[a.encounter_actor_id for a in self.defenders],
+                "target_predicates":dict(self.target_predicates),
+                "group_member_alive_predicates":dict(self.group_predicates),
                 "facts":{k:v for k,v in self.facts.items() if k not in (shared_facts or {})},
                 "state":{k:v for k,v in self.state.items() if k!="environment" or shared_environment is None},
                 "baseline":[{"operation":op,"amount":n,"source_id":s} for op,n,s in self.baseline],
@@ -122,10 +136,9 @@ def _row(raw,hit,damage,subject,scope):
     # The actor's source, weapon and independently applied baseline are always
     # invalidation boundaries, even for a zero assessment.
     deps=set(deps)|{"weapon","sources","baseline"}
-    if scope=="ROUND":
-        # A different defender source/variant can introduce an unassessed rule,
-        # even if the old answer was zero. Same-source ordinary retargets reuse.
-        deps.add("target_source")
+    # Candidate defender sources are reviewed together. A routine retarget
+    # does not itself invalidate the row; target-dependent predicates and
+    # explicitly selected dependencies handle applicable differences.
     sources={b.source_id:b for b in subject.bundles}
     effects=[]
     for item in raw["effects"]:
@@ -153,9 +166,9 @@ def _row(raw,hit,damage,subject,scope):
         if any(_overlap(e,x) for x in (*effects,*subject.standing)):
             raise ModifierError("Duplicate standing or round effect")
         if subject.actor_id not in sources[sid].actor_ids:
-            if scope=="STANDING" or subject.target is None or subject.target.encounter_actor_id not in sources[sid].actor_ids:
-                raise ModifierError("Source not applicable to actor or defender")
-            deps.add("target_source")
+            if (scope=="STANDING" or not any(a.encounter_actor_id in sources[sid].actor_ids for a in subject.defenders)
+                    or (target_rule_fact(sid),True) not in predicates):
+                raise ModifierError("Defender-only source requires its exact target-source predicate")
         effects.append(e)
     row=Row(subject,tuple(effects),tuple(sorted(deps)))
     if row.totals(subject.facts)!=(hit,damage):
@@ -198,7 +211,7 @@ def packet(scope,subjects,failures,profile,round_index,assessment_reason="NORMAL
                 old["actor_ids"]=list(dict.fromkeys(old["actor_ids"]+value["actor_ids"]))
             else:
                 sources[b.source_id]=value
-        for actor in (s.actor,s.target):
+        for actor in (s.actor,s.target,*s.defenders):
             if actor is not None:
                 species=next((b.species for b in s.bundles if b.source_id==actor.source_ref),None)
                 roster[actor.encounter_actor_id]={**_actor(actor,dict(s.roles).get(actor.encounter_actor_id),species),
@@ -265,9 +278,11 @@ class BatchModifierLedger:
         engine=self.engine
         actor=engine._actors[actor_id]
         target=engine._actors.get(target_id)
+        defenders=tuple(a for a in engine.definition.members if a.side_id!=actor.side_id) if scope=="ROUND" else ()
+        defender_ids={a.encounter_actor_id for a in defenders}
         by_source={}
         for b in self.plan.bundles:
-            if actor_id not in b.actor_ids and (target_id is None or target_id not in b.actor_ids):
+            if actor_id not in b.actor_ids and not defender_ids.intersection(b.actor_ids):
                 continue
             prior=by_source.get(b.source_id)
             if prior is not None:
@@ -281,6 +296,23 @@ class BatchModifierLedger:
             raise ModifierError("Actor has no pinned modifier sources")
         facts=dict(self.plan.facts)
         roles=dict(self.plan.roles)
+        target_predicates={}
+        for candidate in defenders:
+            key=actor_fact("TARGET_ACTOR.",candidate.encounter_actor_id)
+            facts[key]=target_id==candidate.encounter_actor_id
+            target_predicates[key]=candidate.encounter_actor_id
+        for b in bundles:
+            if defender_ids.intersection(b.actor_ids):
+                key=target_rule_fact(b.source_id)
+                facts[key]=target_id is not None and target_id in b.actor_ids
+                target_predicates[key]=b.source_id
+        group_predicates={}
+        if actor.group_id is not None:
+            for a in engine.definition.members:
+                if a.group_id==actor.group_id:
+                    key=actor_fact("GROUP_ALIVE.",a.encounter_actor_id)
+                    facts[key]=not engine._is_dead(a.encounter_actor_id)
+                    group_predicates[key]=a.encounter_actor_id
         def conditions(ident,prefix):
             if ident is None:
                 return []
@@ -307,7 +339,7 @@ class BatchModifierLedger:
                 pass
         # Source/weapon/condition data are immutable projections of current
         # combat state. No global state version invalidation after every hit.
-        state={"weapon":weapon or actor.selected_weapon_ref,"action":action,
+        state={"weapon":weapon or engine._wielded_refs.get(actor_id,actor.selected_weapon_ref),"action":action,
                "target_identity":target_id,"target_source":(target.source_ref,roles.get(target_id),
                    tuple((b.source_id,b.source_version) for b in bundles if target_id in b.actor_ids)) if target else None,
                "actor_conditions":actor_conditions,"target_conditions":target_conditions,
@@ -317,7 +349,8 @@ class BatchModifierLedger:
                "sources":[(b.source_id,b.source_version) for b in own]}
         existing=self.standing.get(actor_id)
         standing=existing.effects if scope=="ROUND" and existing else ()
-        return Subject(scope+":"+actor_id,actor_id,actor,target,bundles,facts,state,baseline,standing,self.plan.roles)
+        return Subject(scope+":"+actor_id,actor_id,actor,target,bundles,facts,state,baseline,standing,self.plan.roles,
+                       defenders,tuple(target_predicates.items()),tuple(group_predicates.items()))
 
     def _assess(self,scope,subjects,reason="NORMAL"):
         return self.agent.assess(scope,subjects,profile=self.engine.profile.profile_id,
@@ -384,7 +417,18 @@ class BatchModifierLedger:
         row=self.round[ident]
         # A change affecting a row that cannot be evaluated by its explicit
         # predicates is an exceptional targeted assessment, not a routine batch.
-        if row.stale(current) or row.subject.standing!=current.standing:
+        def newly_unassessed_conditions(old,new):
+            # A known predicate may change without a call. Newly active source
+            # instances with no captured predicate require a targeted decision.
+            captured={k for e in (*old.effects,*new.standing) for k,_ in e.requires}
+            for field,prefix in (("actor_conditions","ACTOR_CONDITION."),("target_conditions","TARGET_CONDITION.")):
+                before=old.subject.state[field]
+                for condition in new.state[field]:
+                    if condition not in before and isinstance(condition,dict) and prefix+condition["code"] not in captured:
+                        return True
+            return False
+        if (row.stale(current) or row.subject.standing!=current.standing
+                or newly_unassessed_conditions(row,current)):
             row,=self._assess("ROUND",(current,),"MID_ROUND_REASSESSMENT")
             self.round[ident]=row
         effects=[]
@@ -399,7 +443,8 @@ class BatchModifierLedger:
             raise ModifierError("Combined additional modifier out of range")
         ctx=ModifierContext(command.command_id,"MELEE_ATTACK",ident,command.target_id,
             current.actor.group_id,engine.definition.encounter_id,engine.version,engine.profile.profile_id,
-            tuple(current.facts.items()),current.bundles,self.plan.roles,scene_narrative=self.plan.scene,
+            tuple(current.facts.items()),tuple(b for b in current.bundles if ident in b.actor_ids or command.target_id in b.actor_ids),
+            self.plan.roles,scene_narrative=self.plan.scene,
             action_narrative="Verified standing and round assessments",round_index=engine.round_index,
             baseline_modifiers=current.baseline,attacker=current.actor,target=current.target)
         contributions=tuple(ModifierContribution(e.operation,e.amount,e.source_id,e.source_excerpt,
