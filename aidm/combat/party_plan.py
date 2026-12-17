@@ -609,7 +609,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         text,history,draft="",(),()
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
     context_ms=(perf_counter()-started)*1000
-    if active_combat and not human:
+    if active_combat and not human and not engine._movement_enabled:
         # DES-004.3.2: the host has entered an active opposed battle. Supply
         # its purpose, not the player's secret orders or an invented target.
         # Use the measured S15 wording for melee-only opportunities. This is
@@ -636,6 +636,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     actor=engine._actors[row["actor_id"]]
                     if (actor.side_id!=engine.definition.party.side.side_id and actor.origin is Origin.CREATURE
                             and actor.tactical_source_ref is not None
+                            and (actor.tactical_description or row.get("source_guidance"))
                             and (actor.tactical_alignment or "").strip().upper()==decision.selected_value["alignment"]):
                         row["selected_attack_doctrine"]={"rule_id":decision.rule_id,
                             "revision":decision.revision,"policy":decision.selected_value,
