@@ -751,6 +751,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             for raw in p.orders:
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")
+                # CB-01 explicitly uses null for a fresh attack with no weapon choice.
+                # Only the current wielded weapon is bound; never choose an alternative.
+                if human and raw.provenance=="EXPLICIT" and raw.action!="HOLD" and raw.weapon_ref is None:
+                    raw=replace(raw,weapon_ref=engine._wielded_refs[raw.actor_id])
                 o=bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
                         not human or o.provenance!="EXPLICIT" or repair_choices is not None):

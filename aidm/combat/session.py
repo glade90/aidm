@@ -31,7 +31,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for)
+                                    independent_orders, validate_order, options_for, order_dict)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
@@ -605,9 +605,11 @@ class CombatSessionService:
             facts["verified_actor_identities"] = [public_identity(engine._actors[a["actor_id"]])
                 for a in engine.player_query_actors() if a["side_id"]==engine.definition.party.side.side_id]
             facts["previous_party_intentions"] = [
-                {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
-                    "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
+                {"round": n, "orders": [order_dict(o,movement_enabled=engine._movement_enabled)
+                                        for o in orders]}
                 for n, orders in active.round_history]
+            facts["pending_party_draft"] = [order_dict(o,movement_enabled=engine._movement_enabled)
+                                             for o in active.round_draft]
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
@@ -647,7 +649,10 @@ class CombatSessionService:
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
-            active.round_inputs = [*active.round_inputs, text][-4:]
+            # Keep the initial declaration as well as recent clarification replies.
+            # A long exchange must not erase the original intention.
+            inputs = [*active.round_inputs, text]
+            active.round_inputs = inputs if len(inputs)<=4 else [inputs[0],*inputs[-3:]]
             # A stale clarification request cannot alter a newer draft.
             active.round_token = "declare-" + uuid4().hex
             # Preserve the clarification exchange across its new decision token.
