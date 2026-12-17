@@ -12,7 +12,7 @@ from datetime import datetime,timezone
 
 from .catalogue import (CatalogueError, SqlServerReader, read_character_occupancy,
     read_monster_occupancy)
-from .rule_profiles import RuleProfileRepository, MOVEMENT_PINS, DEAD_MOVEMENT_PINS
+from .rule_profiles import RuleProfileRepository, MOVEMENT_PINS, DEAD_MOVEMENT_PINS, TACTICAL_MOVEMENT_PINS
 from .rule_profile_readback import readback as historical_profiles
 
 # Operator acceptance oracle only, not movement defaults or runtime authority.
@@ -44,14 +44,21 @@ def readback(query, *, profile_revision="v1.1"):
                 or row.movement_round_ft!=30 or row.short_exception is not False):
             raise CatalogueError("Monster occupancy differs from approved migration")
     historical=(base,old)
-    if profile_revision=="v1.2":
+    if profile_revision in ("v1.2","v1.3"):
         revised=RuleProfileRepository(query).load("AIDM_BASIC_APPROVED","v1.2")
         if (frozenset(d.key for d in revised.decisions)!=DEAD_MOVEMENT_PINS
                 or any(revised.require(*d.key)!=d for d in active.decisions if d.rule_id!="HR-009")):
             raise CatalogueError("New profile differs beyond approved occupancy revision")
         historical=(*historical,active)
         active=revised
-    elif profile_revision!="v1.1":
+    if profile_revision=="v1.3":
+        tactical=RuleProfileRepository(query).load("AIDM_BASIC_APPROVED","v1.3")
+        if (frozenset(d.key for d in tactical.decisions)!=TACTICAL_MOVEMENT_PINS
+                or any(tactical.require(*d.key)!=d for d in active.decisions)):
+            raise CatalogueError("Tactical profile differs beyond approved doctrine")
+        historical=(*historical,active)
+        active=tactical
+    elif profile_revision not in ("v1.1","v1.2"):
         raise CatalogueError("Unreviewed profile revision")
     return {"historical_profiles":[{"code":p.profile_code,"revision":p.revision,"count":len(p.decisions)}
                for p in historical],
@@ -64,7 +71,7 @@ def main(argv=None):
     parser.add_argument("--database",choices=("DnD","DnD_0031_Test"),required=True)
     parser.add_argument("--driver",choices=("ODBC Driver 17 for SQL Server","ODBC Driver 18 for SQL Server"),
                         default="ODBC Driver 17 for SQL Server")
-    parser.add_argument("--profile-revision",choices=("v1.1","v1.2"),default="v1.1")
+    parser.add_argument("--profile-revision",choices=("v1.1","v1.2","v1.3"),default="v1.1")
     args=parser.parse_args(argv)
     if os.name!="nt" or os.environ.get("COMPUTERNAME","").upper()!="PEQUOD":
         print("BLOCKED: local PEQUOD Windows readback only")
