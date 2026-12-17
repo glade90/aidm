@@ -29,7 +29,7 @@ def require_movement_profile(profile):
     pins=MOVEMENT_PROFILE_PINS.get(identity)
     _require(pins is not None and frozenset(d.key for d in profile.decisions)==pins
              and len(profile.decisions)==len(pins),
-             "Exact approved movement profile and thirteen decisions required")
+             "Exact approved movement profile and pinned decisions required")
     return ":".join(identity)
 
 @dataclass(frozen=True,slots=True)
