@@ -111,3 +111,54 @@ def test_exact_tactical_profile_and_source_scoped_context():
     # Not a forced-action rule: the model's mechanically legal HOLD survives.
     assert result.status=="PLAN" and all(o.action=="HOLD" for o in result.orders)
     assert "selected_attack_doctrine" not in plan_context(engine,allied,human=False)["actors"][0]
+
+
+def test_tactical_projection_separates_contact_and_engagement_without_mutation():
+    from copy import deepcopy
+    from aidm.combat.party_plan import tactical_projection
+    from aidm.prompt_registry import instructions_for
+    raw = {
+        "movement_mode": "REVIEWED_DATABASE",
+        "combat_objective": {"active_combat": True, "actor_specific": True},
+        "autonomous_mandates": "Selected source-backed mandate",
+        "actors": [{
+            "actor_id": "creature-a",
+            "selected_attack_doctrine": {"rule_id": "HR-010", "revision": "v1.0"},
+            "own_monster_tactics": {"alignment": "Chaotic", "description": "Aggressive"},
+            "options": [
+                {"action": "HOLD", "weapon_ref": None, "targets": []},
+                {"action": "ATTACK_MELEE", "weapon_ref": "sword", "targets": ["a", "b"],
+                 "currently_legal_targets": []},
+            ],
+            "movement": {"approach_options": [
+                {"target_id": "a", "destination": [5.0, 0.0, 0.0], "distance_ft": 20.0,
+                 "remaining_footprint_gap_ft": 0.0, "reaches_footprint_contact": True},
+                {"target_id": "b", "destination": [0.0, 30.0, 0.0], "distance_ft": 30.0,
+                 "remaining_footprint_gap_ft": 4.05, "reaches_footprint_contact": False},
+            ]},
+            "source_guidance": {"source@v1": "Specific attack exception"},
+            "mechanical_reference": [{"weapon_ref": "sword", "damage": "1d6",
+                                      "source": "rule", "revision": "v1"}],
+            "reference_identity": ["rules", "profile", "v1.3"],
+        }],
+    }
+    before = deepcopy(raw)
+    view = tactical_projection(raw)
+    assert raw == before
+    row = view["actors"][0]
+    assert list(view)[0] == "combat_objective"
+    assert list(row).index("selected_attack_doctrine") < list(row).index("options")
+    assert row["engagement_summary"] == {"contact_reachable": ["a"],
+                                         "advance_without_contact": ["b"]}
+    assert row["options"][0]["engagement_target_ids"] == ["a", "b"]
+    assert row["options"][0]["attack_eligible_now_ids"] == []
+    assert "targets" not in row["options"][0] and "currently_legal_targets" not in row["options"][0]
+    assert row["options"][-1]["action"] == "HOLD"
+    assert row["movement"] == raw["actors"][0]["movement"]
+    assert row["source_guidance"] == raw["actors"][0]["source_guidance"]
+    assert row["selected_attack_doctrine"] == raw["actors"][0]["selected_attack_doctrine"]
+    assert row["weapon_capabilities"] == [{"weapon_ref": "sword", "damage": "1d6"}]
+    assert "mechanical_reference" not in row and "reference_identity" not in row
+    assert view["rules_reference_identity"] == raw["actors"][0]["reference_identity"]
+    assert "An empty attack_eligible_now_ids list is NOT" in instructions_for("CB-02")
+    assert tactical_projection({"actors": []}) == {"actors": []}
