@@ -83,8 +83,10 @@ def test_exact_tactical_profile_and_source_scoped_context():
         RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.3")
     fixture=offline_reviewed_battle(protected=True,tactical_rule=True)
     transport=ContextTransport()
+    from aidm.test.test_movement_occupancy import OrdinaryModifierPolicy
     svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
-        intent_policy=NarrationPolicy(),battle_fixtures=(fixture,),require_authoritative_rules=True)
+        intent_policy=NarrationPolicy(),battle_fixtures=(fixture,),require_authoritative_rules=True,
+        fixture_modifier_policy=OrdinaryModifierPolicy())
     engine=svc._fresh_encounter("source-mandates",fixture.fixture_id).engine
     foes=tuple(a.encounter_actor_id for a in fixture.definition.opposing_forces[0].side.members)
     allied=tuple(a.encounter_actor_id for a in fixture.definition.party.members if a.controller is Controller.AGENT)
