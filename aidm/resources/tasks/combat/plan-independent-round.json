@@ -1,7 +1,7 @@
 {
   "task_id": "CB-02",
-  "revision": "1.9.0",
-  "prompt": "TASK-CB-02@1.2.0",
+  "revision": "1.10.0",
+  "prompt": "TASK-CB-02@1.3.0",
   "persona": "PER-02@1.1.0",
   "skills": [
     "SK-01@1.1.0"
@@ -20,7 +20,7 @@
   ],
   "composition": "DECOMPOSED_EXACT",
   "compatibility_fragments": {
-    "movement_contract": "FRAG-AUTONOMOUS-MOVEMENT@1.2.0",
+    "movement_contract": "FRAG-AUTONOMOUS-MOVEMENT@1.3.0",
     "autonomous_mandates": "FRAG-AUTONOMOUS-MANDATES@1.1.0"
   },
   "components": {
