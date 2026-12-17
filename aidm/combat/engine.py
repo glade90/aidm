@@ -522,6 +522,7 @@ class CombatEngine:
                     "modifier_pause_attempts": self._modifier_pause_attempts,
                     "rules_profile_ref": self.profile.profile_id,
                     "house_rule_overlays": list(self.profile.house_rule_overlays),
+                    **({"standing_orders": self.standing_orders_for_bookkeeper()} if self._standing_orders else {}),
                     "morale_escaped_actor_ids": (
                         sorted(self._morale.escaped_actor_ids) if self._morale else [])}
 
