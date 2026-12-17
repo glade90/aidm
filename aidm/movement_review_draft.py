@@ -66,18 +66,58 @@ def draft_movement_review(config, *, source_id="S25", missile=False):
         "missile":missiles}
     return proposal
 
+def draft_all_movement_reviews(config):
+    """Copy the approved reference party; propose five distinct test scenes.
+
+    Never change the existing reference or stationary receipts. The new
+    scene/party receipts are intentionally absent until BON reviews them.
+    """
+    if (not isinstance(config,dict) or "movement_reviews" in config
+            or not isinstance(config.get("movement_review"),dict)):
+        raise NotPlayable("Existing single movement review required")
+    reference=config["movement_review"]
+    if reference.get("profile_revision")!="v1.3":
+        raise NotPlayable("Current v1.3 reference review required")
+    proposal=deepcopy(config)
+    reviews={}
+    for candidate in read_candidates():
+        ident=candidate.source_id
+        if ident not in config["reviews"]:
+            raise NotPlayable("Complete original B1 reviews required")
+        review=deepcopy(reference)
+        review.update(source_id=ident,scene_review_ref=None,party_review_ref=None,
+            scene=f"Proposed {ident} separate open planar test arena; confirm environmental facts and equipment.",
+            facts=deepcopy(config["reviews"][ident]["facts"]),
+            lower=[-5,-5,-1],upper=[45,max(20,(candidate.count_max-1)*10)+5,10])
+        # Explicit proposed positions, roster order only; never a species rule.
+        positions={actor_id:{"xyz":[0,i*10,0],"orientation_degrees":0}
+                   for i,actor_id in enumerate(reference["actors"])}
+        for i,row in enumerate(candidate.roster()):
+            positions[row["actor_id"]]={"xyz":[25,i*10,0],"orientation_degrees":180}
+        review["positions"]=positions
+        reviews[ident]=review
+    proposal["movement_reviews"]=reviews
+    return proposal
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--review",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--source-id",default="S25")
     p.add_argument("--missile",action="store_true")
+    p.add_argument("--all-five",action="store_true",help="Propose all five from current v1.3 reference")
     a=p.parse_args(argv)
     try:
         if a.review.resolve()==a.output.resolve():
             raise NotPlayable("Original private review cannot be overwritten")
-        draft=draft_movement_review(json.loads(a.review.read_text(encoding="utf-8")),
-                                    source_id=a.source_id,missile=a.missile)
+        config=json.loads(a.review.read_text(encoding="utf-8"))
+        if a.all_five:
+            if a.missile or a.source_id!="S25":
+                raise NotPlayable("All-five proposal preserves existing reference loadout")
+            draft=draft_all_movement_reviews(config)
+        else:
+            draft=draft_movement_review(config,source_id=a.source_id,missile=a.missile)
         with a.output.open("x",encoding="utf-8") as out:
             json.dump(draft,out,indent=2,ensure_ascii=False)
             out.write("\n")
