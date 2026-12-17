@@ -12,10 +12,14 @@ The existing trusted roster can carry optional bounded standing_orders and
 commanding_pc_ref (exact character source identity). The commander must be
 one allied human-controlled character in the same encounter. No monster or
 unrelated character can receive this association. The protected movement
-review may include both fields on its existing actor entry. For example,
-the owner-reviewed Evro entry should use "Aggressively engage in melee;
-advance to a suitable opponent when necessary." The actual commanding PC
-reference must come from the owner/Bookkeeper, not a guessed name.
+review may include both fields on its existing actor entry. The existing
+canonical mock roster now stores Evro\'s standing order next to his other
+mock character facts: "Aggressively engage in melee; advance to a suitable
+opponent whenever necessary." Alho is the provisional commanding PC in the
+mock only, subject to owner confirmation. Existing protected movement
+reviews inherit these mocked values unless explicitly overridden; the
+bootstrap rebinds the commander reference through the resolved roster.
+No name-specific runtime branch or separate standing-order file.
 An alternative magic-user/support order can say to remain behind the frontline
 and provide only currently supported assistance; no spellcasting is enabled by
 this change.
