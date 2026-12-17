@@ -478,7 +478,7 @@ class CombatSessionService:
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = current
-            with current.lock:
+            with current.lock, trace_positions(current.engine):
                 self._advance(current)
                 return self._result(
                     request, current, body,
@@ -517,7 +517,7 @@ class CombatSessionService:
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = fresh
-                with fresh.lock:
+                with fresh.lock, trace_positions(fresh.engine):
                     self._advance(fresh)
                     return self._result(
                         request, fresh, body,

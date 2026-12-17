@@ -61,3 +61,36 @@ def test_position_graph_uses_same_authoritative_frame_and_scale():
     assert "graph version 1" in a and "graph version 2" in b
     assert "Scout" in a and "Scout" in b
     assert "unavailable" in position_graphs(None,None)[0]
+
+
+def test_live_trace_capability_incremental_nesting_and_redaction(tmp_path):
+    key="a"*32
+    archive=TraceArchive(tmp_path/"private")
+    @traced("value")
+    def child(value):
+        return value
+    @traced("value")
+    def parent(value):
+        child(value)
+        live=archive.read_live(key,0)
+        assert live["complete"] is False
+        assert live["steps"][1]["parent"]==live["steps"][0]["id"]
+        assert live["steps"][1]["depth"]==1
+        assert "private-key-test" not in json.dumps(live)
+        return live["revision"]
+    with trace_turn("test",True,archive=archive,secret="private-key-test",live_key=key) as trace:
+        assert archive.read_live("b"*32,0) is None
+        cursor=parent("private-key-test")
+        delta=archive.read_live(key,cursor)
+        assert len(delta["steps"])==1 and delta["steps"][0]["label"].endswith("parent")
+    assert archive.read_live(key,delta["revision"])["complete"] is True
+    assert not archive.read_live(key,delta["revision"])["steps"]
+
+
+def test_npc_graph_color_uses_role_not_name():
+    row={"id":"any-npc","name":"Retainer","kind":"actor","frame":("room","floor"),
+         "x":2,"y":4,"z":0,"party":True,"npc":True,"dead":False,"d1":4,"d2":2,"angle":0}
+    snap={"version":1,"nodes":[row],"bounds":None,"encounter":"battle"}
+    graph,_=position_graphs(snap,None)
+    assert 'fill="#16805b"' in graph
+    assert "green allied NPCs" in graph

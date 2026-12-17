@@ -286,7 +286,13 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
     with runtime.correlation(boundary.correlation_id):
         # Only host startup configuration controls tracing; never browser input.
         archive=request.app.state.html_trace_archive
-        enabled=bool(archive is not None and payload.message)
+        live_key=request.headers.get("X-AIDM-Trace-Key")
+        # The browser cannot enable tracing on an unarmed host. A per-turn
+        # secret capability allows only the originating browser to poll it.
+        from aidm.turn_trace import _LIVE_KEY
+        live_key=live_key if live_key and _LIVE_KEY.fullmatch(live_key) else None
+        enabled=bool(archive is not None and (payload.message or (live_key and payload.combat)))
+        trace_comment=payload.message or (payload.combat.kind if payload.combat else "")
         secret = None
         if enabled:
             try:
@@ -297,7 +303,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         def rejected(result):
             # A valid comment refused before dispatch is still a comment tab.
             with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
-                            comment=payload.message or '',sequence=sequence) as report:
+                            comment=trace_comment,sequence=sequence,live_key=live_key) as report:
                 if report is not None:
                     try:
                         step=report.start("Meta.player_turn",boundary.payload)
@@ -340,7 +346,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         def worker():
             timing("turn.worker.started")
             with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
-                            comment=payload.message or '',sequence=sequence) as report:
+                            comment=trace_comment,sequence=sequence,live_key=live_key) as report:
                 step=None
                 if report is not None:
                     try:

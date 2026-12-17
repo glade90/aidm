@@ -18,8 +18,8 @@ import mimetypes
 import re
 from html import escape
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Scope, Receive, Send
 
@@ -64,7 +64,7 @@ class AidmPrefix:
                 return await RedirectResponse("/aidm/chat", status_code=307)(scope, receive, send)
             if path.startswith("/aidm/"):
                 alias = path[len("/aidm"):]
-                if alias in ("/chat", "/api/turn", "/status", "/health") or alias.startswith("/static/"):
+                if alias in ("/chat", "/api/turn", "/api/live-trace", "/status", "/health") or alias.startswith("/static/"):
                     raw = scope.get("raw_path", path.encode("utf-8"))
                     scope = dict(scope, path=alias, raw_path=raw[len(b"/aidm"):] if raw.startswith(b"/aidm/") else alias.encode("utf-8"))
         await self.app(scope, receive, send)
@@ -200,11 +200,22 @@ def create_chat_app(
     def entry() -> RedirectResponse:
         return RedirectResponse("/chat", status_code=307)
 
+    @app.get("/api/live-trace", include_in_schema=False)
+    async def live_trace(request: Request, after: int = 0):
+        # No directory listing or access by public session/correlation ID.
+        # The host must arm tracing; the capability is sent in a header, not a URL.
+        archive=request.app.state.html_trace_archive
+        data=archive.read_live(request.headers.get("X-AIDM-Trace-Key"),max(0,after)) if archive else None
+        return JSONResponse(content=data if data is not None else {},status_code=200 if data is not None else 404,
+                            headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+
     @app.get("/chat", include_in_schema=False)
     def chat() -> HTMLResponse:
         # Same test/admin page and existing turn endpoint; only safe labels.
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
+        if app.state.html_trace_archive is not None:
+            page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"')
 
         if fixture_options:
             options = []
