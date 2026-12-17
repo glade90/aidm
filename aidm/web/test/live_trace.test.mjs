@@ -1,7 +1,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import {TraceHistory} from "../static/live-trace.mjs";
+import {TraceHistory,safeCounterAttribute} from "../static/live-trace.mjs";
 
 test("history navigation switches the exact comment and graph; live follows only latest",()=>{
   const h=new TraceHistory();
@@ -43,4 +43,20 @@ test("bounded history evicts only oldest and never leaves dangling selection",()
   assert.equal(h.index,0);
   h.move(-1); assert.equal(h.selected,b);
   h.move(1); assert.equal(h.selected,c);
+});
+
+
+test("counter markup admits only bounded WebP data and local graph symbols",()=>{
+  const id="aidm-counter-"+"a".repeat(32);
+  const symbols=new Set([id]);
+  assert.equal(safeCounterAttribute("symbol","id",id,symbols),true);
+  assert.equal(safeCounterAttribute("image","href","data:image/webp;base64,UklGAAAA",symbols),true);
+  assert.equal(safeCounterAttribute("use","href","#"+id,symbols),true);
+  for(const bad of ["https://example.com/x.webp","javascript:alert(1)","data:image/svg+xml;base64,UklGAAAA",
+                    "data:image/webp;base64,UklG<script>","data:image/webp;base64,UklG"+"A".repeat(90000)]) {
+    assert.equal(safeCounterAttribute("image","href",bad,symbols),false);
+  }
+  assert.equal(safeCounterAttribute("use","href","#aidm-counter-"+"b".repeat(32),symbols),false);
+  assert.equal(safeCounterAttribute("image","onload","alert(1)",symbols),false);
+  assert.equal(safeCounterAttribute("div","id",id,symbols),false);
 });

@@ -30,25 +30,29 @@ def source_key(actor):
 
 
 @lru_cache(maxsize=1)
-def load_counters():
+def _load_registry():
     """Only manifest-listed, verified, bounded WebP files from the release."""
     assets={}
+    identities={}
     try:
         manifest=_ROOT/"manifest.json"
         if manifest.stat().st_size>65536 or manifest.is_symlink():
-            return assets
+            return assets, identities
         data=json.loads(manifest.read_text(encoding="utf-8"))
         if data["format"]!="webp" or (data["width"],data["height"])!=(256,256):
-            return assets
+            return assets, identities
         rows=data["assets"]
         if not isinstance(rows,list) or len(rows)>256:
-            return assets
+            return assets, identities
         for row in rows:
             path=row["path"]
             if not isinstance(path,str) or not path.startswith(_PREFIX) or not path.endswith(".webp"):
                 continue
             key=path[len(_PREFIX):-5]
-            if not _KEY.fullmatch(key) or key in assets:
+            kind, identity=row.get("source_kind"),row.get("source_key")
+            if (not _KEY.fullmatch(key) or key in assets or kind not in ("character","creature")
+                    or not isinstance(identity,str) or not _KEY.fullmatch(identity)
+                    or (kind,identity) in identities):
                 continue
             p=_ROOT/(key+".webp")
             try:
@@ -61,9 +65,14 @@ def load_counters():
                     or raw[:4]!=b"RIFF" or raw[8:12]!=b"WEBP"):
                 continue
             assets[key]="data:image/webp;base64,"+b64encode(raw).decode("ascii")
+            identities[(kind,identity)]=key
     except (OSError,ValueError,KeyError,TypeError):
-        return {}
-    return assets
+        return {}, {}
+    return assets, identities
+
+
+def load_counters():
+    return _load_registry()[0]
 
 
 def counter_metadata(members):
@@ -74,10 +83,11 @@ def counter_metadata(members):
     """
     groups=defaultdict(list)
     metadata={}
+    _, identities=_load_registry()
     for actor in members:
         identity=source_key(actor)
-        key=identity[1] if identity and _KEY.fullmatch(identity[1]) else None
-        metadata[actor.encounter_actor_id]={"counter":key if key in load_counters() else None,
+        key=identities.get(identity)
+        metadata[actor.encounter_actor_id]={"counter":key,
                                           "number":None}
         if actor.origin.value=="CREATURE":
             groups[identity or ("creature-source",actor.source_ref)].append(actor)
