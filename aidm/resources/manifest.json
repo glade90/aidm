@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.12.0",
+  "revision": "1.13.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -306,12 +306,12 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.7.0",
+      "revision": "1.8.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "a4b550cb02e3788ca26430ab0a5fbb8c98a8d3a9aa78f66594e27553ef1a1923",
+      "sha256": "70f94cda4f69f738ed35383a5a2becd6d52a17e71645785984f8e4849c1f7835",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-018.7 typed named target death fallback",
+      "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
       "allowed_tasks": [
         "CB-02"
       ],
@@ -321,7 +321,8 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-05@1.2.0",
-        "FRAG-AUTONOMOUS-MOVEMENT@1.1.0"
+        "FRAG-AUTONOMOUS-MOVEMENT@1.1.0",
+        "FRAG-AUTONOMOUS-MANDATES@1.0.0"
       ],
       "approval": "Owner-directed DES-018.7 UAT correction candidate"
     },
@@ -727,6 +728,22 @@
       "role": "PER-01",
       "dependencies": [],
       "approval": "DES-018.7 defect correction"
+    },
+    {
+      "id": "FRAG-AUTONOMOUS-MANDATES",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "fragments/autonomous-mandates.md",
+      "sha256": "8b9f928df6dca0a2acc6417b8256167b8d378daa5616d41966d63d99c16ab994",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-004.3.9/.10 allied standing orders and selected hostile doctrine",
+      "allowed_tasks": [
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "Owner-directed DES-004.3.9/.10 build candidate"
     }
   ]
 }
