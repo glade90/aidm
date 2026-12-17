@@ -22,10 +22,10 @@
       "git_sha": "b6e9b0fa3d09f22b987a16d1006134cad0d03212"
     },
     {
-      "path": "assets/images/counters/goblin-numbered-example.webp",
-      "size": 29100,
-      "sha256": "973e94c16da949e3d9d342320a37f0723e6070b03151b905765236b5864f6d53",
-      "git_sha": "f51849487e306cf42e336298dd056ca75f3b7f33"
+      "path": "assets/images/counters/goblin.webp",
+      "size": 28964,
+      "sha256": "df94c252984453b71429bc99a334a0b5721d14f80f6691c535e0963953fd1f98",
+      "git_sha": "3a2739317f7b39665033f4e471ef53c8e444fc0a"
     },
     {
       "path": "assets/images/counters/bandit.webp",
