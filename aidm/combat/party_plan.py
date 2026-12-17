@@ -381,6 +381,23 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             row["own_max_hp"]=engine._actors[ident].hp_max
             row["available_ammunition"]={w:n for (a,w),n in engine._ammo.items() if a==ident}
             row["own_previous_round"]=own_previous.get(ident)
+            actor=engine._actors[ident]
+            if actor.side_id==engine.definition.party.side.side_id and actor.origin is not Origin.CREATURE:
+                orders=engine.standing_order_for(ident)
+                row["standing_orders"]={"status":"RECORDED" if orders else "MISSING",
+                    "orders":orders,"commanding_pc_ref":actor.commanding_pc_ref}
+                row["own_class_level_ref"]=actor.class_level_ref
+                from aidm.combat.rules_reference import effective_ability_score
+                abilities={}
+                for ability in actor.ability_scores:
+                    try:
+                        abilities[ability.name]=effective_ability_score(actor,ability.name)[0]
+                    except UnsupportedRule:
+                        continue
+                row["own_abilities"]=abilities
+            elif actor.origin is Origin.CREATURE and actor.tactical_source_ref is not None:
+                row["own_monster_tactics"]={"source_ref":actor.tactical_source_ref,
+                    "alignment":actor.tactical_alignment,"description":actor.tactical_description}
         if human:
             from aidm.character_identity import public_identity
             row.update(public_identity(engine._actors[ident]))
