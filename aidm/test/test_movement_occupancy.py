@@ -241,10 +241,12 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
     chars=[]
     inputs=[]
     heights=dict(receipt._CHARACTERS)
+    source_map={a.source_ref:f"characters.Character:{a.display_name}:2026-10-18" for a in roster()[:3]}
     for a in roster()[:3]:
         name=a.display_name
         source=f"characters.Character:{name}:2026-10-18"
         actor=replace(a,source_ref=source,sex=CharacterSex.FEMALE,sex_source_ref=source,
+            commanding_pc_ref=source_map.get(a.commanding_pc_ref,a.commanding_pc_ref),
             armor_class_source=None,equipped_items=tuple(replace(i,source_ref=party_ref,
                 verification="REVIEWED_TEST_LOADOUT") for i in a.equipped_items))
         chars.append(actor)
@@ -350,7 +352,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
         if standing_orders:
             config["movement_review"]["actors"]["evro"].update(
                 commanding_pc_ref=by_name["Alho"].source_ref,
-                standing_orders="Aggressively engage in melee; advance when necessary.")
+                standing_orders="Remain behind the frontline and provide supported assistance.")
         if missile:
             config["movement_review"]["actors"]["alho"]["equipment"].append(
                 {"item_ref":"shortbow","label":"Shortbow"})
