@@ -199,7 +199,7 @@ def tactical_projection(context):
     if context.get("movement_mode") not in ("REVIEWED_DATABASE", "SYNTHETIC_FIXTURE"):
         return context
     result = {k: v for k, v in context.items()
-              if k not in ("actors", "accepted_history", "draft")}
+              if k != "actors"}
     result["actors"] = []
     for original in context["actors"]:
         # Preserve own source facts, observed geometry and supported capabilities.
@@ -227,7 +227,9 @@ def tactical_projection(context):
         if "reference_identity" in original:
             # Same immutable encounter Rules profile for every row.
             result.setdefault("rules_reference_identity", original["reference_identity"])
-        result["actors"].append(row)
+        priority = ("actor_id", "name", "selected_attack_doctrine", "standing_orders",
+                    "own_monster_tactics", "own_condition_codes", "engagement_summary", "options", "movement")
+        result["actors"].append({**{k: row[k] for k in priority if k in row}, **row})
     # Put the objective and instructions first, then the actor evidence.
     return {**{k: result[k] for k in ("combat_objective", "autonomous_mandates",
                 "movement_contract") if k in result},
