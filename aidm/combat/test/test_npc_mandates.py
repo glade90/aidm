@@ -151,7 +151,7 @@ def test_tactical_projection_separates_contact_and_engagement_without_mutation()
     assert row["engagement_summary"] == {"contact_reachable": ["a"],
                                          "advance_without_contact": ["b"]}
     assert row["options"][0]["engagement_target_ids"] == ["a", "b"]
-    assert row["options"][0]["attack_eligible_now_ids"] == []
+    assert row["options"][0]["attack_eligible_pre_move_ids"] == []
     assert "targets" not in row["options"][0] and "currently_legal_targets" not in row["options"][0]
     assert row["options"][-1]["action"] == "HOLD"
     assert row["movement"] == raw["actors"][0]["movement"]
@@ -160,7 +160,7 @@ def test_tactical_projection_separates_contact_and_engagement_without_mutation()
     assert row["weapon_capabilities"] == [{"weapon_ref": "sword", "damage": "1d6"}]
     assert "mechanical_reference" not in row and "reference_identity" not in row
     assert view["rules_reference_identity"] == raw["actors"][0]["reference_identity"]
-    assert "An empty attack_eligible_now_ids list is NOT" in instructions_for("CB-02")
+    assert "An empty attack_eligible_pre_move_ids list is NOT" in instructions_for("CB-02")
     assert tactical_projection({"actors": []}) == {"actors": []}
 
 
