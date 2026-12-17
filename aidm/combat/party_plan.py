@@ -212,7 +212,7 @@ def tactical_projection(context):
                  if k not in ("targets", "currently_legal_targets")}
             if o["action"] != "HOLD":
                 o["engagement_target_ids"] = option["targets"]
-                o["attack_eligible_now_ids"] = option.get("currently_legal_targets", [])
+                o["attack_eligible_pre_move_ids"] = option.get("currently_legal_targets", [])
             options.append(o)
         row["options"] = sorted(options, key=lambda o: o["action"] == "HOLD")
         approaches = row.get("movement", {}).get("approach_options", [])
