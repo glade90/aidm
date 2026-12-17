@@ -81,7 +81,7 @@ def test_exact_tactical_profile_and_source_scoped_context():
     reader.rows.pop()
     with pytest.raises(CatalogueError):
         RuleProfileRepository(reader).load("AIDM_BASIC_APPROVED","v1.3")
-    fixture=offline_reviewed_battle(protected=True,tactical_rule=True,standing_orders=True)
+    fixture=offline_reviewed_battle(protected=True,tactical_rule=True)
     transport=ContextTransport()
     svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
         intent_policy=NarrationPolicy(),battle_fixtures=(fixture,),require_authoritative_rules=True)
@@ -92,6 +92,12 @@ def test_exact_tactical_profile_and_source_scoped_context():
     own=ask_plan(transport.agent(),engine,text="",required=allied,human=False,active_combat=True)
     context=transport.contexts[-1]
     assert context["actors"][0]["standing_orders"]["status"]=="RECORDED"
+    # Use the actual canonical mock data, not an order injected by this test.
+    from aidm.combat.fixtures import canonical_three_vs_three
+    mock=next(a for a in canonical_three_vs_three().encounter.party.members if a.controller is Controller.AGENT)
+    assert context["actors"][0]["standing_orders"]["orders"]==mock.standing_orders
+    assert context["actors"][0]["standing_orders"]["commanding_pc_ref"]==next(
+        a.source_ref for a in fixture.definition.party.members if a.encounter_actor_id=="alho")
     assert "own_monster_tactics" not in context["actors"][0]
     result=ask_plan(transport.agent(),engine,text="",required=foes,human=False,active_combat=True)
     context=transport.contexts[-1]
