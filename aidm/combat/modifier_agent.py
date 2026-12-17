@@ -26,6 +26,15 @@ class CombatAgentModifierResolver:
         self._policy = policy
         self._context_factory = context_factory
 
+    def batch_ledger(self, engine):
+        """Only a reviewed complete roster plan and live batch specialist activate this path."""
+        from aidm.fixture_modifiers import FixtureMeleePlan
+        agent = getattr(self._policy,"batch_agent",None)
+        if agent is None or not isinstance(self._context_factory,FixtureMeleePlan):
+            return None
+        from .batch_modifiers import BatchModifierLedger
+        return BatchModifierLedger(engine,self._context_factory,agent)
+
     def _call(self, command: "CombatCommand", engine: "CombatEngine",
               event_kind: str, group_id: str | None = None) -> ModifierDecision:
         try:

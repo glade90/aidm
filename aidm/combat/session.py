@@ -198,6 +198,7 @@ class _ActiveEncounter:
     round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
     round_inputs: list[str] = field(default_factory=list)
     round_bundles: tuple = ()
+    modifier_batch: object | None = None
 
 
 class CombatSessionService:
@@ -458,6 +459,9 @@ class CombatSessionService:
         active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
         if selected is not None and selected.melee_plan is not None:
             active.round_bundles = selected.melee_plan.bundles
+        if self._whole_party and resolver is not None:
+            active.modifier_batch = resolver.batch_ledger(engine)
+            engine._batch_modifier_enabled = active.modifier_batch is not None
         return active
 
     def _start(self, request: InternalRequest) -> InternalResult:
@@ -479,6 +483,11 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = current
             with current.lock, trace_positions(current.engine):
+                if current.modifier_batch is not None:
+                    try:
+                        current.modifier_batch.initialize()
+                    except ModifierError:
+                        return self._result(request,current,body,message="Standing modifier assessment requires a ruling.",status=ResultStatus.BLOCKED,read_only=True)
                 self._advance(current)
                 return self._result(
                     request, current, body,
@@ -518,6 +527,12 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = fresh
                 with fresh.lock, trace_positions(fresh.engine):
+                    if fresh.modifier_batch is not None:
+                        try:
+                            fresh.modifier_batch.initialize()
+                        except ModifierError:
+                            self._sessions[request.session_id]=current
+                            return self._result(request,current,body,message="Standing modifier assessment requires a ruling; original encounter retained.",status=ResultStatus.BLOCKED,read_only=True)
                     self._advance(fresh)
                     return self._result(
                         request, fresh, body,
@@ -645,7 +660,7 @@ class CombatSessionService:
         original = "\n".join([*active.round_inputs, text])[:16000]
         try:
             self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget)
-        except (PlanError, UnsupportedRule, CombatError):
+        except (PlanError, UnsupportedRule, CombatError, ModifierError):
             return self._result(request, active, body,
                 message="The complete round plan could not be verified. No initiative was rolled.",
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
@@ -694,6 +709,8 @@ class CombatSessionService:
                         raise PlanError("NO_VERIFIED_TARGET", ident)
             intents.append(intent)
             targets[ident] = preference
+        if active.modifier_batch is not None:
+            active.modifier_batch.prepare_round(tuple(intents),targets)
         engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only))
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
@@ -750,7 +767,7 @@ class CombatSessionService:
                 autonomous_round_started = True
                 try:
                     self._accept_party_plan(active, (), "", "independent-" + uuid4().hex)
-                except (PlanError, UnsupportedRule, CombatError):
+                except (PlanError, UnsupportedRule, CombatError, ModifierError):
                     engine._blocked_reason = "Independent round intention unavailable"
                     return
             decision = engine.next_decision()
@@ -780,7 +797,9 @@ class CombatSessionService:
                     original_player_text=engine._accepted_text if actor.controller is Controller.HUMAN else None,
                     correlation_id=engine._accepted_correlation)
                 if kind == "ATTACK_MELEE" and active.modifier_resolver is not None:
-                    command = replace(command, modifier_decision=active.modifier_resolver.for_attack(command, engine))
+                    decision_modifiers = (active.modifier_batch.for_attack(command) if active.modifier_batch is not None
+                                          else active.modifier_resolver.for_attack(command, engine))
+                    command = replace(command, modifier_decision=decision_modifiers)
                 engine.submit(command)
             except (CombatError, ModifierError):
                 if not engine._blocked_reason:

@@ -10,7 +10,7 @@ No species is encoded as a Python conditional, keyword parser or lookup table.
 from __future__ import annotations
 from aidm.prompt_registry import instructions_for, fragment_for
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import logging
 import re
@@ -174,7 +174,7 @@ class ModifierContext:
         if (type(self.bundles) is not tuple or not self.bundles or
                 len({b.source_id for b in self.bundles}) != len(self.bundles)
                 or any(not isinstance(b, RuleBundle) or
-                       self.actor_id not in b.actor_ids for b in self.bundles)):
+                       (self.actor_id not in b.actor_ids and self.target_id not in b.actor_ids) for b in self.bundles)):
             raise ModifierError("Unbound or duplicate rules sources")
         if self.event_kind == "MELEE_ATTACK" and self.target_id is None:
             raise ModifierError("Melee action requires trusted target")
@@ -370,6 +370,14 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
     if decision.contract == "melee-v4":
         from .simple_melee import validate_simple_decision
         return validate_simple_decision(decision)
+    if decision.contract == "batch-v1":
+        if (decision.context.attacker is None or decision.context.target is None
+                or decision.context.attacker.encounter_actor_id!=decision.context.actor_id
+                or decision.context.target.encounter_actor_id!=decision.context.target_id
+                or any(e.scope!="ACTION" for e in decision.effects)):
+            raise ModifierError("Invalid batch checkpoint projection")
+        validate_modifier_decision(replace(decision,contract="legacy"))
+        return decision
     if decision.contract != "legacy":
         raise ModifierError("Unknown modifier contract")
     payload = {
@@ -557,6 +565,7 @@ class ModelModifierAgent(LegacyModelModifierAgent):
                  max_attempts: int | None = None, melee_runtime: ModelRuntime | None = None):
         super().__init__(runtime=runtime,model_target=model_target,max_attempts=max_attempts)
         from .simple_melee import MELEE_PROMPT
+        self.batch_agent = None  # explicit live composition below; legacy injected policies unchanged
         self._melee = Braider(runtime=melee_runtime or runtime,
             model_targets={ModelChoice.BALANCED:model_target},
             model_choice=ModelChoice.BALANCED,
@@ -565,10 +574,13 @@ class ModelModifierAgent(LegacyModelModifierAgent):
     @classmethod
     def from_live_policy(cls, policy: OpenAIResponsesPolicy, *, max_attempts=None):
         from .simple_melee import MELEE_SCHEMA
-        return cls(runtime=ResponsesBraiderRuntime(policy,max_output_tokens=1200,max_text_chars=12000),
+        agent = cls(runtime=ResponsesBraiderRuntime(policy,max_output_tokens=1200,max_text_chars=12000),
                    melee_runtime=ResponsesBraiderRuntime(policy,max_output_tokens=700,
                        max_text_chars=6000,response_schema=MELEE_SCHEMA),
                    model_target=ModelTarget("openai",policy.model),max_attempts=max_attempts)
+        from .batch_modifiers import BatchModifierAgent
+        agent.batch_agent = BatchModifierAgent(policy, agent._max_attempts)
+        return agent
 
     def interpret(self, context: ModifierContext, *, on_failed_attempt=None) -> ModifierDecision:
         if not isinstance(context,ModifierContext):
