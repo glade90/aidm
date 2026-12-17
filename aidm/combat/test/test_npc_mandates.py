@@ -47,7 +47,9 @@ def test_standing_orders_authority_and_current_mandate():
     before=engine.snapshot()
     engine.set_standing_orders(commander_actor_id=pc.encounter_actor_id,
         npc_actor_id=npc.encounter_actor_id,orders="Remain behind the frontline and provide supported assistance.")
-    assert engine.snapshot()==before
+    after=engine.snapshot()
+    assert {k:v for k,v in after.items() if k!="standing_orders"}=={
+        k:v for k,v in before.items() if k!="standing_orders"}
     assert engine.standing_orders_for_bookkeeper()==((npc.source_ref,pc.source_ref,
         "Remain behind the frontline and provide supported assistance."),)
     ids=(npc.encounter_actor_id,unassigned.encounter_actor_id)
@@ -60,7 +62,7 @@ def test_standing_orders_authority_and_current_mandate():
     assert rows[ids[1]]["standing_orders"]["status"]=="MISSING"
     assert "selected_attack_doctrine" not in rows[ids[0]]
     assert all(o.action=="HOLD" for o in result.orders)
-    assert engine.snapshot()==before
+    assert engine.snapshot()==after
     # The exact commanding association is validated at the encounter boundary.
     wrong=replace(npc,commanding_pc_ref="foreign-character")
     with pytest.raises(FixtureError,match="Commanding PC"):
