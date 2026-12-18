@@ -178,8 +178,9 @@ def prepare_reviewed_battles(reader, config):
         raise NotPlayable("Explicit review configuration required")
     authority = "combat_reference" in config
     _exact(config, "chart_version party reviews" + (" combat_reference" if authority else "")
-           + (" movement_review" if "movement_review" in config else ""))
-    if "movement_review" in config and not authority:
+           + (" movement_review" if "movement_review" in config else "")
+           + (" movement_reviews" if "movement_reviews" in config else ""))
+    if ("movement_review" in config or "movement_reviews" in config) and not authority:
         raise NotPlayable("Movement requires authoritative reference versions")
     chart=load_monster_hit_chart(reader,record_date=config["chart_version"])
     factory, profile_id = None, None
@@ -306,16 +307,16 @@ def main(argv=None):
         config=reviewed_reference_config(json.loads(args.review.read_text(encoding="utf-8")))
         chart,results=prepare_reviewed_battles(reader,config)
         fixtures=tuple(r.fixture for r in results if r.status=="READY")
-        from aidm.movement_live import prepare_movement_option
-        movement=prepare_movement_option(reader,config,fixtures)
+        from aidm.movement_live import prepare_playable_fixtures
+        playable=prepare_playable_fixtures(reader,config,fixtures)
         for r in results:
             print(r.source_id,r.status,",".join(r.blockers))
         print(f"READY {len(fixtures)}/5 SOURCE {sha}")
         if len(fixtures)<args.minimum_ready:
             return 1
-        for f in movement:
-            print(f.fixture_id,f.status)
-        fixtures=(*fixtures,*movement)
+        for f in playable:
+            print(f.fixture_id,f.status,"MOVEMENT" if f.movement_snapshot is not None else "STATIONARY")
+        fixtures=playable
         if args.mode=="check":
             return 0
         from aidm.config import load_config

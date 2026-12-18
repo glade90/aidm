@@ -66,18 +66,82 @@ def draft_movement_review(config, *, source_id="S25", missile=False):
         "missile":missiles}
     return proposal
 
+# Authored test-scene proposals only, indexed by encounter identity rather
+# than species. Entries are (name, party xy, opposing xy, upper bounds).
+# Order is canonical party roster / exact printed source roster respectively.
+# No coordinates or formation policy are embedded in the combat runtime.
+_FORMATIONS = {
+    "S12": ("staggered wedge", ((5,0),(0,14),(4,28)),
+            ((27,0),(30,14),(40,7),(40,25)), (50,38,10)),
+    "S15": ("two staggered ranks", ((5,0),(-2,14),(8,28)),
+            ((30,0),(26,14),(37,0),(39,14),(32,28)), (50,38,10)),
+    "S16": ("spread cluster with reserves", ((0,0),(4,14),(-2,28)),
+            ((25,0),(31,14),(25,28),(39,0),(43,14),(39,28),(34,40),(48,40)),
+            (58,50,10)),
+    "S20": ("split flank approach", ((5,0),(2,14),(10,28)),
+            ((23,0),(30,14),(14,39),(33,32)), (45,49,10)),
+    "S25": ("broad crescent and rear support", ((4,0),(-2,14),(4,28)),
+            ((29,0),(27,14),(29,28),(40,7),(44,20),(40,35)), (54,45,10)),
+}
+
+
+def draft_all_movement_reviews(config):
+    """Copy the approved reference party; propose five distinct test scenes.
+
+    Never change the existing reference or stationary receipts. The new
+    scene/party receipts are intentionally absent until BON reviews them.
+    """
+    if (not isinstance(config,dict) or "movement_reviews" in config
+            or not isinstance(config.get("movement_review"),dict)):
+        raise NotPlayable("Existing single movement review required")
+    reference=config["movement_review"]
+    if reference.get("profile_revision")!="v1.3":
+        raise NotPlayable("Current v1.3 reference review required")
+    proposal=deepcopy(config)
+    reviews={}
+    party_ids=tuple(a.encounter_actor_id for a in canonical_three_vs_three().encounter.party.members)
+    if set(reference["actors"])!=set(party_ids):
+        raise NotPlayable("Complete reference party required")
+    for candidate in read_candidates():
+        ident=candidate.source_id
+        if ident not in config["reviews"]:
+            raise NotPlayable("Complete original B1 reviews required")
+        formation, party_xy, enemy_xy, upper = _FORMATIONS[ident]
+        if len(party_xy)!=len(party_ids) or len(enemy_xy)!=candidate.count_max:
+            raise NotPlayable("Formation must cover the exact source roster")
+        review=deepcopy(reference)
+        review.update(source_id=ident,scene_review_ref=None,party_review_ref=None,
+            scene=f"Proposed {ident} separate open planar test arena, {formation}; confirm environmental facts and equipment.",
+            facts=deepcopy(config["reviews"][ident]["facts"]),
+            lower=[-10,-10,-1],upper=list(upper))
+        positions={actor_id:{"xyz":[x,y,0],"orientation_degrees":0}
+                   for actor_id,(x,y) in zip(party_ids,party_xy,strict=True)}
+        for row,(x,y) in zip(candidate.roster(),enemy_xy,strict=True):
+            positions[row["actor_id"]]={"xyz":[x,y,0],"orientation_degrees":180}
+        review["positions"]=positions
+        reviews[ident]=review
+    proposal["movement_reviews"]=reviews
+    return proposal
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--review",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--source-id",default="S25")
     p.add_argument("--missile",action="store_true")
+    p.add_argument("--all-five",action="store_true",help="Propose all five from current v1.3 reference")
     a=p.parse_args(argv)
     try:
         if a.review.resolve()==a.output.resolve():
             raise NotPlayable("Original private review cannot be overwritten")
-        draft=draft_movement_review(json.loads(a.review.read_text(encoding="utf-8")),
-                                    source_id=a.source_id,missile=a.missile)
+        config=json.loads(a.review.read_text(encoding="utf-8"))
+        if a.all_five:
+            if a.missile or a.source_id!="S25":
+                raise NotPlayable("All-five proposal preserves existing reference loadout")
+            draft=draft_all_movement_reviews(config)
+        else:
+            draft=draft_movement_review(config,source_id=a.source_id,missile=a.missile)
         with a.output.open("x",encoding="utf-8") as out:
             json.dump(draft,out,indent=2,ensure_ascii=False)
             out.write("\n")
