@@ -131,11 +131,11 @@ def _compose_app(settings, logger, review, driver, identity):
         if (len(fixtures) != len(expected)
                 or {f.fixture_id for f in fixtures if f is not None} != expected):
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
-        if "movement_review" in config:
-            from aidm.movement_live import prepare_movement_option
+        if "movement_review" in config or "movement_reviews" in config:
+            from aidm.movement_live import prepare_playable_fixtures
             try:
-                fixtures=(*fixtures,*prepare_movement_option(reader,config,fixtures))
-            except ValueError:
+                fixtures=prepare_playable_fixtures(reader,config,fixtures)
+            except (ValueError,TypeError,KeyError):
                 raise RuntimeBlocked("REVIEWED_MOVEMENT_NOT_READY") from None
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
