@@ -11,7 +11,7 @@ import hashlib
 from aidm.prompt_registry import instructions_for
 from aidm.provider_audit import provider_task, begin_attempt, domain_validation
 from aidm.turn_trace import traced
-from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, validate_modifier_decision
+from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, validate_modifier_decision, duplicates_applied_baseline
 from .simple_melee import _actor, _pairs
 
 OPS=("MELEE_TO_HIT","MELEE_DAMAGE")
@@ -79,7 +79,7 @@ class Subject:
                 "group_member_alive_predicates":dict(self.group_predicates),
                 "facts":{k:v for k,v in self.facts.items() if k not in (shared_facts or {})},
                 "state":{k:v for k,v in self.state.items() if k!="environment" or shared_environment is None},
-                "baseline":[{"operation":op,"amount":n,"source_id":s} for op,n,s in self.baseline],
+                "baseline":[{"operation":op,"amount":n,"source_id":s,"already_applied":n!=0} for op,n,s in self.baseline],
                 "standing_effects":[asdict(e) for e in self.standing],
                 "standing_totals":[sum(e.amount for e in self.standing if e.operation==op and e.active(self.facts)) for op in OPS]}
 
@@ -153,7 +153,7 @@ def _row(raw,hit,damage,subject,scope):
                 or quote not in sources[sid].narrative
                 or type(requires) is not list or len(requires)>16):
             raise ModifierError("Invalid signed source evidence")
-        if any(bop==op and bsid==sid for bop,_,bsid in subject.baseline):
+        if duplicates_applied_baseline(subject.baseline,op,sid):
             raise ModifierError("Duplicate deterministic baseline source")
         predicates=[]
         for req in requires:
