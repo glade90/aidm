@@ -588,6 +588,7 @@ class CombatSessionService:
         ordinary = {}
         alternatives = {}
         unverified_weapons = set()
+        continuation_rounds = {}
         addressed = None
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
@@ -647,7 +648,7 @@ class CombatSessionService:
             # player choices, never execution authority. Weapon choices are
             # scoped to the pending round, not to historical conversation.
             try:
-                weapons, ordinary, alternatives, unverified_weapons = ground_intent_updates(engine, required, text,
+                weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, required, text,
                     decision.intent_updates or (), previous=weapons)
                 if decision.intent_updates is not None:
                     addressed = frozenset(u.actor_id for u in decision.intent_updates)
@@ -663,7 +664,8 @@ class CombatSessionService:
                                "earlier_player_text": list(active.round_inputs)},
                 trace_id=request.correlation_id, budget=budget,
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
-                target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons)
+                target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
+                continuation_rounds=continuation_rounds)
         except PlanError as exc:
             if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
                             "RESOLVED_INTENT_REJECTED"):

@@ -48,6 +48,10 @@ def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, targ
             "ordinary_attack":ordinary,"target_id":target,"target_alternatives":list(alternatives)}
 
 
+def continuation(actor, quote, round_number=1):
+    return {"actor_id":actor,"quote":quote,"inherit_round":round_number}
+
+
 def dm_action(*updates):
     return {**dm_reply("ACTION",None),"intent_updates":list(updates)}
 
@@ -205,14 +209,18 @@ def test_explicit_bow_is_honoured_and_unknown_weapon_never_substituted():
 
 
 @pytest.mark.parametrize("target_only,relative",[(True,False),(False,False),(False,True)])
-def test_generic_repeat_exact_intention_and_current_geometry(target_only,relative):
+@pytest.mark.parametrize("typed_continuation",[False,True])
+def test_generic_repeat_exact_intention_and_current_geometry(target_only,relative,typed_continuation):
     fixture,allowance=general_battle(1,1,18,(4,2),(23,12))
     ident="exp-0"; target=None if relative else "wild-0"
     original=row(ident,target,only=target_only)
     repeated=row(ident,target,weapon="longsword",prior=1,only=target_only)
-    planning=Planning([proposal(original),proposal(repeated)])
+    # The host's resolved reference wins even if the second interpreter
+    # supplies an unrelated explicit HOLD instead of copying history.
+    wrong=row(ident,None,action="HOLD",approach=False)
+    planning=Planning([proposal(original),proposal(wrong if typed_continuation else repeated)])
     dm=DMTransport([dm_reply("ACTION",None),dm_reply("INFORMATION","Explorer 0 has a longsword.",("actor:exp-0",)),
-                    dm_reply("ACTION",None)])
+                    dm_action(continuation(ident,"Same again, please.")) if typed_continuation else dm_reply("ACTION",None)])
     dice=LowDice(); svc=CombatSessionService(whole_party=True,party_plan_agent=planning.agent(),
         intent_policy=NarrationPolicy(),conversation_agent=dm.agent(),roll_source_factory=lambda:dice,
         battle_fixtures=(fixture,),movement_allowance_factory=allowance)
@@ -242,6 +250,8 @@ def test_generic_repeat_exact_intention_and_current_geometry(target_only,relativ
         assert len(events(e,"SIDE_INITIATIVE"))==2 and e.clock_runtime.player_clock()["completed_combat_rounds"]==2
         assert len(planning.calls)==2
         assert planning.calls[1]["accepted_history"][0]["orders"]==[order_dict(first,movement_enabled=True)]
+        if typed_continuation:
+            assert planning.calls[1]["resolved_continuations"]==[order_dict(second,movement_enabled=True)]
         facts=json.loads(dm.calls[-1]["input"])["facts"]
         assert facts["previous_party_intentions"][0]["orders"]==[order_dict(first,movement_enabled=True)]
         assert "affirmative reply to a concrete pending proposition" in dm.calls[-1]["instructions"]
@@ -264,7 +274,8 @@ def test_stationary_default_weapon_and_unchanged_repeat_rejected_if_rewritten():
         assert (e.snapshot(),e.journal(),source.cursor)==before
 
 
-def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
+@pytest.mark.parametrize("typed_continuation",[False,True])
+def test_weapon_persists_across_bow_hold_and_explicit_switch_back(typed_continuation):
     t1="b1-s25-goblin-01"
     sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
     alho_hold=row("alho",None,action="HOLD",approach=False)
@@ -273,15 +284,15 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
         dm_action(), dm_action(),
         dm_action(update("alho","Alho switches back to melee and attacks Goblin 1",
                          weapon="flail",weapon_quote="melee")),
-        dm_action(), dm_action(),
+        dm_action(continuation("alho","Repeat round one."),continuation("sho-rembo","Repeat round one.")) if typed_continuation else dm_action(), dm_action(),
     ])
     app,svc,f,t,dice,mods=reviewed([
         proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),sho_hold),
         proposal(alho_hold,sho_hold),
         proposal(row("alho",t1,action="ATTACK_MISSILE",approach=False),sho_hold),
         proposal(row("alho",t1,weapon="flail"),sho_hold),
-        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False,prior=1),
-                 row("sho-rembo",None,action="HOLD",approach=False,prior=1)),
+        *([] if typed_continuation else [proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False,prior=1),
+                 row("sho-rembo",None,action="HOLD",approach=False,prior=1))]),
         proposal(row("alho",t1,approach=False),sho_hold),
     ],dm)
     with TestClient(app) as client:
@@ -308,7 +319,7 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
         assert len(events(e,"MISSILE_RESOLVED"))==2
         assert len(events(e,"SIDE_INITIATIVE"))==5
         assert [o[1][0].weapon_ref for o in a.round_history]==["shortbow",None,"shortbow","flail","flail"]
-        assert len(t.calls)==6
+        assert len(t.calls)==(5 if typed_continuation else 6)
         assert "Weapon persistence is mandatory" in instructions_for("CB-01")
 
 
@@ -547,3 +558,64 @@ def test_correction_cannot_overwrite_unaffected_draft_actor():
         assert r["combat"]["current_round"]==2,r
         assert a.round_history[0][1][1]==saved[0] and saved[0].target_id==t4
         assert len(events(e,"SIDE_INITIATIVE"))==1
+
+
+@pytest.mark.parametrize("bad_kind",["singleton","ordinary_with_alternatives","duplicate"])
+def test_live_repeat_target_alternatives_repair_requires_typed_continuation(bad_kind):
+    # Exact BON two utterances; the original raw response was not available.
+    # Exercise each distinct malformed alternative shape without accepting it.
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    initial="Alho attacks Goblin 1. Sho goes for Goblin 4."
+    repeat="Keep attacking the same opponents."
+    bad=update("alho",repeat,ordinary=bad_kind=="ordinary_with_alternatives",
+               target=t1 if bad_kind=="ordinary_with_alternatives" else None,
+               alternatives={"singleton":(t1,),"ordinary_with_alternatives":(t1,t4),"duplicate":(t1,t1)}[bad_kind])
+    dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1.",ordinary=True,target=t1),
+                              update("sho-rembo","Sho goes for Goblin 4.",ordinary=True,target=t4)),
+                    dm_action(bad),dm_action(continuation("alho",repeat),continuation("sho-rembo",repeat))])
+    # A valid but incorrect CB-01 row cannot rewrite a verified continuation.
+    wrong=proposal(row("alho",t4,weapon="shortbow",action="ATTACK_MISSILE",approach=False),
+                   row("sho-rembo",None,action="HOLD",approach=False))
+    app,svc,f,t,dice,mods=reviewed([proposal(),wrong],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        dice.values=[6,3]
+        r=declare(client,v,initial,ident="initial")
+        assert r["combat"]["current_round"]==2,r
+        before=a.round_history[-1][1]
+        dice.values=[6,3]
+        r=declare(client,r["combat"],repeat,ident="repeat")
+        assert r["combat"]["current_round"]==3,r
+        after=a.round_history[-1][1]
+        assert len(dm.calls)==3 and len(t.calls)==2
+        assert json.loads(dm.calls[-1]["input"])["request"]["repair_reason"]=="INVALID_TARGET_ALTERNATIVES"
+        for x,y in zip(before,after):
+            assert (y.actor_id,y.action,y.weapon_ref,y.target_id,y.target_only,y.approach)==(
+                x.actor_id,x.action,x.weapon_ref,x.target_id,x.target_only,x.approach)
+            assert y.provenance=="INHERITED" and y.inherit_round==1
+        assert len(t.calls[-1]["resolved_continuations"])==2
+        assert e._wielded_refs["alho"]=="flail" and e.ammunition_snapshot()[("alho","shortbow")]==4
+        assert len(events(e,"SIDE_INITIATIVE"))==2
+
+
+def test_continuation_schema_has_disjoint_shapes_and_invalid_refs_fail_closed():
+    from aidm.dm.combat_queries import ROUND_SCHEMA, validate_decision, DecisionError, ContinuationUpdate
+    variants=ROUND_SCHEMA["properties"]["intent_updates"]["items"]["anyOf"]
+    assert set(variants[0]["required"])=={"actor_id","quote","inherit_round"}
+    assert variants[-1]["properties"]["target_alternatives"]["minItems"]==2
+    assert all(v["properties"]["target_alternatives"]["maxItems"]==0 for v in variants[1:3])
+    with pytest.raises(DecisionError,match="INVALID_INTENT_UPDATE"):
+        validate_decision(json.dumps(dm_action({**continuation("alho","As before."),
+                                                "target_alternatives":["a","b"]})),{})
+    with pytest.raises(DecisionError,match="INVALID_CONTINUATION"):
+        validate_decision(json.dumps(dm_action(continuation("alho","As before.",True))),{})
+    decision=validate_decision(json.dumps(dm_action(continuation("alho","As before.",4))),{})
+    assert decision.intent_updates==(ContinuationUpdate("alho","As before.",4),)
+    dm=DMTransport([dm_action(continuation("alho","As before.",4))])
+    app,svc,f,t,dice,mods=reviewed([],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        before=e.snapshot(),e.journal(),dice.cursor
+        r=declare(client,v,"As before.",ident="no-history")
+        assert "INHERITANCE_NOT_EXACT" in r["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before and not t.calls

@@ -621,11 +621,15 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
     ordinary = {}
     alternatives = {}
     unverified = set()
+    continuations = {}
     visible = {a["actor_id"] for a in engine.player_query_actors()}
     for u in updates:
         if u.actor_id not in required or not u.quote or u.quote not in text:
             raise PlanError("UNGROUNDED_PLAYER_INTENT", u.actor_id)
         ident = u.actor_id
+        if getattr(u, "inherit_round", None) is not None:
+            continuations[ident] = u.inherit_round
+            continue
         if u.weapon_ref is not None:
             selected = weapons.get(ident, engine._wielded_refs[ident])
             item = next((i for i in engine._actors[ident].equipped_items
@@ -667,7 +671,7 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
                    for t in u.target_alternatives):
                 raise PlanError("UNGROUNDED_PLAYER_TARGET",ident)
             alternatives[ident] = u.target_alternatives
-    return weapons, ordinary, alternatives, unverified
+    return weapons, ordinary, alternatives, unverified, continuations
 
 
 def _ordinary_order(engine, ident, target, weapons, required, history):
@@ -695,6 +699,24 @@ def _ordinary_order(engine, ident, target, weapons, required, history):
         # Preserve the requested target for the specialist to explain or
         # clarify. Do not substitute a legal target or execute an illegal one.
         return None
+    return row
+
+
+def _continuation_order(engine, ident, round_number, required, history, weapons):
+    """Copy accepted semantics, not model-authored target/weapon data."""
+    previous = next((o for n, rows in history if n == round_number
+                     for o in rows if o.actor_id == ident), None)
+    if previous is None:
+        raise PlanError("INHERITANCE_NOT_EXACT", ident)
+    # Preserve exact explicit movement; recompute only semantic approach
+    # using the existing geometry binding and current legal constraints.
+    row = replace(previous, provenance="INHERITED", inherit_round=round_number)
+    if getattr(row, "approach", False):
+        row = replace(row, movement=None)
+    if row.action != "HOLD" and row.weapon_ref != engine._wielded_refs[ident]:
+        raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
+    row = bind_movement_order(engine, row, human=True)
+    validate_order(engine, row, allowed=required, history=history, authorized_weapons=weapons)
     return row
 
 
@@ -820,7 +842,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
-             target_alternatives=None, unverified_weapon_claims=None):
+             target_alternatives=None, unverified_weapon_claims=None, continuation_rounds=None):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
@@ -864,6 +886,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     ordinary_attacks = ordinary_attacks or {}
     target_alternatives = target_alternatives or {}
     unverified_weapon_claims = unverified_weapon_claims or set()
+    continuation_rounds = continuation_rounds or {}
     resolved = {}
     if human:
         # Only the currently wielded or independently authorised weapon is
@@ -883,6 +906,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         context["resolved_ordinary_attacks"] = [
             order_dict(o,movement_enabled=engine._movement_enabled) for o in resolved.values()]
         context["ordinary_target_preferences"] = ordinary_attacks
+        if continuation_rounds:
+            repeated = {ident: _continuation_order(engine, ident, n, required, history, authorized_weapons)
+                        for ident, n in continuation_rounds.items()}
+            context["resolved_continuations"] = [
+                order_dict(o,movement_enabled=engine._movement_enabled) for o in repeated.values()]
+            resolved.update(repeated)
         if unverified_weapon_claims:
             context["unverified_weapon_claim_actor_ids"] = [i for i in required if i in unverified_weapon_claims]
         context["unresolved_target_alternatives"] = target_alternatives
@@ -894,7 +923,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     repair_choices = None
     repair_rows = None
     existing = {o.actor_id: o for o in draft
-                if o.actor_id not in ordinary_attacks and o.actor_id not in target_alternatives}
+                if o.actor_id not in ordinary_attacks and o.actor_id not in target_alternatives
+                and o.actor_id not in continuation_rounds}
     existing.update(resolved)
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
@@ -934,7 +964,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     # host has preflighted it. CB-01 cannot overwrite the
                     # target or equipment; no model-generated tactic is used.
                     if raw != resolved[raw.actor_id]:
-                        LOG.warning("ordinary_attack retained_grounded_intent actor=%s", raw.actor_id)
+                        LOG.warning("resolved_order retained_grounded_intent actor=%s", raw.actor_id)
                     continue
                 if human and raw.actor_id in ordinary_attacks:
                     if raw.action == "HOLD" or raw.target_id != ordinary_attacks[raw.actor_id]:

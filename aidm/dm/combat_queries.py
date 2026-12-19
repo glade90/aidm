@@ -33,21 +33,50 @@ SCHEMA = {
 # routing. Legacy actor decisions and read-only fact rendering are untouched.
 ROUND_SCHEMA = deepcopy(SCHEMA)
 ROUND_SCHEMA["required"].append("intent_updates")
-ROUND_SCHEMA["properties"]["intent_updates"] = {
-    "type": "array", "items": {
-        "type": "object", "additionalProperties": False,
-        "required": ["actor_id", "quote", "weapon_ref", "weapon_quote",
-                     "ordinary_attack", "target_id", "target_alternatives"],
-        "properties": {
-            "actor_id": {"type": "string"},
-            "quote": {"type": "string"},
-            "weapon_ref": {"type": ["string", "null"]},
-            "weapon_quote": {"type": ["string", "null"]},
-            "ordinary_attack": {"type": "boolean"},
-            "target_id": {"type": ["string", "null"]},
-            "target_alternatives": {"type": "array", "items": {"type": "string"}},
-        },
+# An unchanged continuation is a reference, not a second declaration.
+# Mutually exclusive structured variants stop a repeat being represented
+# as a list of competing targets. No natural-language phrase rules.
+_UPDATE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["actor_id", "quote", "weapon_ref", "weapon_quote",
+                 "ordinary_attack", "target_id", "target_alternatives"],
+    "properties": {
+        "actor_id": {"type": "string"},
+        "quote": {"type": "string"},
+        "weapon_ref": {"type": ["string", "null"]},
+        "weapon_quote": {"type": ["string", "null"]},
+        "ordinary_attack": {"type": "boolean"},
+        "target_id": {"type": ["string", "null"]},
+        "target_alternatives": {"type": "array", "items": {"type": "string"}},
     },
+}
+_CONTINUATION_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["actor_id", "quote", "inherit_round"],
+    "properties": {
+        "actor_id": {"type": "string"},
+        "quote": {"type": "string"},
+        "inherit_round": {"type": "integer",
+                          "description": "Exact accepted round containing this actor's unchanged instruction"},
+    },
+}
+# Ordinary / deferred declarations have NO alternatives. Genuine competing
+# target choices have at least two IDs, a null target and no ordinary attack.
+# Keep the host checks as well: the model/schema is never execution authority.
+_EMPTY_CHOICES_SCHEMA = deepcopy(_UPDATE_SCHEMA)
+_EMPTY_CHOICES_SCHEMA["properties"]["target_alternatives"]["maxItems"] = 0
+_ORDINARY_SCHEMA = deepcopy(_EMPTY_CHOICES_SCHEMA)
+_ORDINARY_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [True]}
+_DEFERRED_SCHEMA = deepcopy(_EMPTY_CHOICES_SCHEMA)
+_DEFERRED_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [False]}
+_DEFERRED_SCHEMA["properties"]["target_id"] = {"type": "null"}
+_ALTERNATIVES_SCHEMA = deepcopy(_UPDATE_SCHEMA)
+_ALTERNATIVES_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [False]}
+_ALTERNATIVES_SCHEMA["properties"]["target_id"] = {"type": "null"}
+_ALTERNATIVES_SCHEMA["properties"]["target_alternatives"].update(minItems=2, maxItems=32)
+ROUND_SCHEMA["properties"]["intent_updates"] = {
+    "type": "array", "items": {"anyOf": [
+        _CONTINUATION_SCHEMA, _ORDINARY_SCHEMA, _DEFERRED_SCHEMA, _ALTERNATIVES_SCHEMA]},
 }
 
 
@@ -62,6 +91,13 @@ class IntentUpdate:
     target_alternatives: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class ContinuationUpdate:
+    actor_id: str
+    quote: str
+    inherit_round: int
+
+
 ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"))
 INSTRUCTIONS = instructions_for("DM-01")
 
@@ -71,7 +107,7 @@ class ConversationDecision:
     route: str
     answer: str = ""
     evidence: tuple[str, ...] = ()
-    intent_updates: tuple[IntentUpdate, ...] | None = None
+    intent_updates: tuple[IntentUpdate | ContinuationUpdate, ...] | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -198,6 +234,15 @@ def validate_decision(raw: str, facts: dict):
             raise DecisionError("INVALID_INTENT_UPDATES")
         parsed = []
         for row in updates:
+            if isinstance(row, dict) and set(row) == set(ContinuationUpdate.__dataclass_fields__):
+                if (not isinstance(row["actor_id"], str)
+                        or not isinstance(row["quote"], str) or not row["quote"].strip()
+                        or type(row["inherit_round"]) is not int or row["inherit_round"] < 1):
+                    raise DecisionError("INVALID_CONTINUATION")
+                # This is only a semantic reference. The host checks the
+                # actual actor, utterance and immutable accepted history.
+                parsed.append(ContinuationUpdate(**row))
+                continue
             if (not isinstance(row, dict) or set(row) not in (
                     set(IntentUpdate.__dataclass_fields__),set(IntentUpdate.__dataclass_fields__)-{"target_alternatives"})
                     or not isinstance(row["actor_id"], str)
@@ -245,7 +290,14 @@ def _diagnostic_projection(raw, facts):
                 "unknown_evidence_count": sum(not isinstance(x, str) or x not in facts for x in refs[:64])
                     if isinstance(refs, list) else None,
                 "answer_chars": len(answer) if isinstance(answer, str) else None,
-                "answer_redacted": True}
+                "answer_redacted": True,
+                "intent_update_shapes": [
+                    {"kind": "continuation" if "inherit_round" in u else "declaration",
+                     "alternatives_count": len(u["target_alternatives"])
+                         if isinstance(u.get("target_alternatives"), list) else None,
+                     "ordinary_attack": u.get("ordinary_attack") is True}
+                    for u in obj.get("intent_updates", [])[:128] if isinstance(u, dict)]
+                    if isinstance(obj.get("intent_updates"), list) else []}
     except (ValueError, TypeError):
         return {"shape": "invalid_json"}
 

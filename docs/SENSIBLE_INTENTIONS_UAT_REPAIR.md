@@ -106,3 +106,48 @@ reports the exact failing case and separates the melee-repeat and
 weapon-switch sequences so it never relies on shooting at melee contact.
 The smoke is still a live-provider gate; offline passes are not semantic
 acceptance.
+
+## COMBAT-003 — live continuation regression
+
+BON's configured gpt-4.1-mini smoke on 267578267d40c0d62e1e02c5daeb0f531717a6ae
+passed the initial natural attack, then "Keep attacking the same opponents."
+failed in DM-01 validation on all three attempts with
+INVALID_TARGET_ALTERNATIVES (trace 2289947991cb3df5), at round 2.
+No CB-01 proposal or initiative was reached for that continuation.
+The receipt includes request/response hashes and the validation code, not
+the raw response JSON; the precise invalid array/ordinary flag cannot be
+reconstructed. The validator returned this code for a singleton, duplicate,
+overlong/non-string array, or a nonempty array on an ordinary attack.
+
+Root cause at the interface: the old DM-01 contract forced every affected
+actor into the fresh-declaration shape, including an alternatives array
+and no typed way to reference an unchanged accepted order. It depended on
+the model leaving irrelevant fields empty; the independent repeat semantics
+already supported by CB-01 could never be reached after DM validation failed.
+
+The round-specific response contract now separates an unchanged continuation
+(actor ID, exact latest quote and accepted round number) from fresh ordinary,
+deferred and genuinely ambiguous declarations. A true alternative requires
+at least two target IDs, null resolved target and no ordinary flag. Python
+continues rejecting malformed/mixed/duplicate alternatives. The host
+verifies actor, verbatim latest quote and immutable accepted history, copies
+the exact historical action/weapon/target/preferences/explicit movement,
+rebinds existing semantic approach under current geometry, and runs the
+same deterministic validation and commit guard. CB-01 cannot overwrite a
+resolved continuation. If the historical weapon differs from the currently
+wielded one, no round can be committed without a new explicit choice.
+No phrase matching, new tactical mechanics, CB-02/CB-06 changes or extra
+routine model calls.
+
+Controlled regressions exercise the exact two smoke utterances with
+multiple invalid alternative shapes, successful typed replacement,
+host protection against CB-01 changing the repeat, unknown round reference,
+strict/relative target flags, and a historical weapon mismatch. Actual
+provider packets are still necessary to establish semantic success.
+
+The independent live smoke groups now run even if another group fails,
+print accepted intentions, and emit synthetic-fixture DM-01/CB-01 input
+and response JSON for failed groups (never an authentication key). The
+smoke exits nonzero if any group fails. Dependent cases within a failed
+sequence stop, rather than executing against invalid state. The full
+configured-model gate remains required before the story returns to BON.

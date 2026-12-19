@@ -6,9 +6,26 @@ ACTION: at a combat declaration boundary, route any intended order, continuation
 When facts.intent_scope is provided, also return intent_updates, an independent
 semantic reading of the LATEST utterance, one entry per affected human actor
 (omit entirely unaddressed actors). For every other route return [].
-Each entry contains actor_id, quote (exact contiguous words from the latest
-utterance that support this update), weapon_ref, weapon_quote, ordinary_attack,
-target_id, target_alternatives (array of exact IDs; empty unless an explicit target alternative remains). Use only listed IDs; do not invent evidence.
+There are two entry shapes. Always use only listed actor and target IDs.
+- UNCHANGED CONTINUATION: when the latest utterance means carry on or repeat
+  unchanged accepted orders, reference the exact prior order by returning
+  ONLY actor_id, quote, inherit_round. quote is an exact contiguous substring
+  of the latest player utterance. inherit_round is the most recent accepted
+  round for that actor (or the actual earlier round expressly requested),
+  from facts.previous_party_intentions. For a collective continuation include
+  one reference for each affected human actor. Do not copy past targets,
+  list them as alternatives, infer a new weapon or include any declaration
+  fields. The host copies the prior order exactly. An instruction changing
+  an actor's action, weapon, target or movement is a declaration, not this
+  unchanged reference; independent actors may still continue unchanged.
+- DECLARATION: actor_id, quote (exact contiguous words in the latest
+  utterance), weapon_ref, weapon_quote, ordinary_attack, target_id,
+  target_alternatives. target_alternatives is [] EXCEPT when that actor's
+  player instruction genuinely offers at least two competing targets without
+  choosing one. For that case only, ordinary_attack=false and target_id=null.
+  A single named target, a resolved choice, a historical target or several
+  distinct characters each attacking their own target are not alternatives.
+  Do not copy the accepted orders into these fields.
 - weapon_ref and weapon_quote are null unless the player expressly chooses
   a particular equipped weapon in the latest utterance. A plain attack
   never fills these fields merely to report the wielded weapon. If the
@@ -38,12 +55,16 @@ target_id, target_alternatives (array of exact IDs; empty unless an explicit tar
 - When the player expressly offers multiple different named targets without
   choosing between them, include their exact IDs in target_alternatives and
   set ordinary_attack=false, target_id=null. Do not include invented options.
-- For unresolved alternatives, HOLD, movements, strict targets, repeats,
-  or other nonordinary orders set ordinary_attack=false and target_id=null;
+- For unresolved alternatives, HOLD, movements, strict targets,
+  or other nonordinary new orders set ordinary_attack=false and target_id=null;
   still record any explicitly chosen weapon. Never resolve an ambiguous
   actor or choice by guessing. A request for help/example/explanation of
   syntax is INFORMATION, not authority to execute an example.
-When intent_scope is absent use only route, answer, evidence.
+If repair_reason is INVALID_TARGET_ALTERNATIVES, review the shape: an unchanged
+continuation references its accepted round; fresh resolved and deferred
+declarations have an empty alternatives array; genuine alternatives require
+two or more distinct target IDs. Do not invent or duplicate targets to repair
+the array. When intent_scope is absent use only route, answer, evidence.
 
 INFORMATION: [[AIDM:SK-04]]
 Answer ordinary questions naturally using the supplied player-visible facts.
