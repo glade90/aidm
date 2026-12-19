@@ -31,7 +31,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for)
+                                    independent_orders, validate_order, options_for, order_dict, ground_intent_updates)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
@@ -197,6 +197,7 @@ class _ActiveEncounter:
     round_draft: tuple[Order, ...] = ()
     round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
     round_inputs: list[str] = field(default_factory=list)
+    round_weapon_choices: dict[str, str] = field(default_factory=dict)
     round_bundles: tuple = ()
     modifier_batch: object | None = None
 
@@ -583,6 +584,12 @@ class CombatSessionService:
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         required = required_ids(engine, human=True)
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
+        weapons = dict(active.round_weapon_choices)
+        ordinary = {}
+        alternatives = {}
+        unverified_weapons = set()
+        continuation_rounds = {}
+        addressed = None
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
         if self._conversation_agent is not None:
@@ -605,9 +612,22 @@ class CombatSessionService:
             facts["verified_actor_identities"] = [public_identity(engine._actors[a["actor_id"]])
                 for a in engine.player_query_actors() if a["side_id"]==engine.definition.party.side.side_id]
             facts["previous_party_intentions"] = [
-                {"round": n, "orders": [{"actor_id": o.actor_id, "action": o.action,
-                    "weapon_ref": o.weapon_ref, "target_id": o.target_id} for o in orders]}
+                {"round": n, "orders": [order_dict(o,movement_enabled=engine._movement_enabled)
+                                        for o in orders]}
                 for n, orders in active.round_history]
+            facts["pending_party_draft"] = [order_dict(o,movement_enabled=engine._movement_enabled)
+                                             for o in active.round_draft]
+            facts["intent_scope"] = {
+                "actors": [{"actor_id": i, "name": public_names[i],
+                            "wielded_ref": engine._wielded_refs[i],
+                            "pending_weapon_choice": weapons.get(i),
+                            "equipped": [{"weapon_ref": item.item_ref, "label": item.label}
+                                         for item in engine._actors[i].equipped_items]}
+                           for i in required],
+                "target_choices": [{"target_id": t, "name": public_names[t]}
+                                   for t in prompt["allowed_targets"] if t in public_names],
+                "earlier_player_text": list(active.round_inputs),
+            }
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
@@ -624,16 +644,39 @@ class CombatSessionService:
                 return self._result(request, active, body, message=decision.answer,
                                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
                                     repeat_prompt=False)
-            # At a round declaration, Combat alone clarifies or rejects orders.
-            # DM may classify an information request but cannot veto a plan.
+            # DM's independent, source-grounded interpretation provides
+            # player choices, never execution authority. Weapon choices are
+            # scoped to the pending round, not to historical conversation.
+            try:
+                weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, required, text,
+                    decision.intent_updates or (), previous=weapons)
+                if decision.intent_updates is not None:
+                    addressed = frozenset(u.actor_id for u in decision.intent_updates)
+            except PlanError as exc:
+                return self._result(request, active, body,
+                    message=f"I couldn't verify the intended choice ({exc.code}). No action was taken.",
+                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
         budget = ProposalBudget()
         try:
             proposal = ask_plan(self._party_agent, engine, text=text, required=required,
                 history=tuple(active.round_history), draft=active.round_draft,
                 clarification={"actor_id": active.round_focus, "question": active.round_question,
-                               "earlier_player_text": active.round_inputs[-4:]},
-                trace_id=request.correlation_id, budget=budget)
+                               "earlier_player_text": list(active.round_inputs)},
+                trace_id=request.correlation_id, budget=budget,
+                authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
+                target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
+                continuation_rounds=continuation_rounds)
         except PlanError as exc:
+            if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
+                            "RESOLVED_INTENT_REJECTED"):
+                # Keep actual answers; never echo another identical question
+                # or consume initiative on a failed semantic repair.
+                self._remember_round_input(active, text)
+                active.round_weapon_choices = weapons
+                return self._result(request, active, body,
+                    message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
+                            "you may restate only the remaining intention. No initiative was rolled.",
+                    status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
                          "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
@@ -647,7 +690,8 @@ class CombatSessionService:
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
-            active.round_inputs = [*active.round_inputs, text][-4:]
+            self._remember_round_input(active, text)
+            active.round_weapon_choices = weapons
             # A stale clarification request cannot alter a newer draft.
             active.round_token = "declare-" + uuid4().hex
             # Preserve the clarification exchange across its new decision token.
@@ -659,7 +703,8 @@ class CombatSessionService:
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         original = "\n".join([*active.round_inputs, text])[:16000]
         try:
-            self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget)
+            self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget,
+                                    authorized_weapons=weapons)
         except (PlanError, UnsupportedRule, CombatError, ModifierError):
             return self._result(request, active, body,
                 message="The complete round plan could not be verified. No initiative was rolled.",
@@ -668,8 +713,16 @@ class CombatSessionService:
         self._advance(active)
         return self._result(request, active, body, message="Combat action accepted.")
 
+    @staticmethod
+    def _remember_round_input(active, text):
+        # Preserve the first declaration and up to 15 latest answers; the
+        # structured draft and verified weapon choices survive separately.
+        inputs = [*active.round_inputs, text]
+        active.round_inputs = inputs if len(inputs)<=16 else [inputs[0],*inputs[-15:]]
+
     @traced("humans","text","correlation_id")
-    def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None):
+    def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None,
+                           authorized_weapons=None):
         engine = active.engine
         required_h = required_ids(engine, human=True)
         required_a = required_ids(engine, human=False)
@@ -693,7 +746,8 @@ class CombatSessionService:
                 order = all_orders[ident]
                 human = actor.controller is Controller.HUMAN
                 intent = validate_order(engine, order, allowed=required_h if human else required_a,
-                    history=tuple(active.round_history), human=human, bundles=active.round_bundles)
+                    history=tuple(active.round_history), human=human, bundles=active.round_bundles,
+                    authorized_weapons=authorized_weapons)
                 preference = order.target_id
                 if getattr(order,"target_only",False):
                     target_only.add(ident)
@@ -719,6 +773,7 @@ class CombatSessionService:
         active.round_question = None
         active.round_draft = ()
         active.round_inputs.clear()
+        active.round_weapon_choices.clear()
         active.conversation.clear()
         active.conversation_token = None
 

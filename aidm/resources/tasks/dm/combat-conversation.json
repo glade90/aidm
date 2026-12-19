@@ -1,7 +1,7 @@
 {
   "task_id": "DM-01",
-  "revision": "1.5.0",
-  "prompt": "TASK-DM-01@1.5.0",
+  "revision": "1.11.0",
+  "prompt": "TASK-DM-01@1.11.0",
   "persona": "PER-01@1.1.0",
   "skills": [
     "SK-03@1.2.0",

@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.19.0",
+  "revision": "1.28.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -214,78 +214,78 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.5.0",
+      "revision": "1.11.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "d5e2839f18b23aebbcbedf0e7197086c7fdb19920d3890b40b9b30fb5684d155",
+      "sha256": "a263c51c04cdeff912aeec0d22646770c2a315c9a692b79be5684f246371f4f2",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
+      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [],
-      "approval": "Owner directive / DES-004.3.4 candidate"
+      "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.5.0",
+      "revision": "1.11.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "762d96a9a12d8935f18ca3b5c8e4df3033a693d0e36cd22805d12ded0454ab57",
+      "sha256": "97ad43e03d4aa7fe9af2a654320adb96e17a6abe879017e29fe7c928525e7766",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
+      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.5.0",
+        "TASK-DM-01@1.11.0",
         "PER-01@1.1.0",
         "SK-03@1.2.0",
         "SK-04@1.1.0",
         "SK-05@1.2.0"
       ],
-      "approval": "Owner directive / DES-004.3.4 candidate"
+      "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
     {
       "id": "TASK-CB-01",
       "type": "task",
-      "revision": "1.3.0",
+      "revision": "1.10.0",
       "path": "tasks/combat/plan-human-round.md",
-      "sha256": "6703760f2e6b80b54a888a8f5168a64bf87109bb60da20086cb7c8beb89339c1",
+      "sha256": "2a003fb3dcd8752f8174e88f1ade530a724f4a3a78d1516a22c4f65c2eaf1f9e",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.4 owner-directed declaration and clarification correction",
+      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
       "allowed_tasks": [
         "CB-01"
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "Owner directive / DES-004.3.4 candidate"
+      "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.8.0",
+      "revision": "1.16.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "04223f914f38dcd4ffa6b9659127530e06ad43c76af1bf3d51b0f7dd8d032ee2",
+      "sha256": "fd38c5a99769db4694e6c84cd1842a7fe9b92792dd21afaff4d93b43ddf88381",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-018.7 superseding player declarations",
+      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
       "allowed_tasks": [
         "CB-01"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-01@1.3.0",
+        "TASK-CB-01@1.10.0",
         "PER-02@1.1.0",
         "SK-03@1.2.0",
         "SK-05@1.2.0",
-        "FRAG-MOVEMENT-ROUND@1.5.0"
+        "FRAG-MOVEMENT-ROUND@1.7.0"
       ],
-      "approval": "Owner directive / DES-004.3.4 candidate"
+      "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
     {
       "id": "TASK-CB-02",
@@ -664,19 +664,19 @@
     {
       "id": "FRAG-MOVEMENT-ROUND",
       "type": "fragment",
-      "revision": "1.5.0",
+      "revision": "1.7.0",
       "path": "fragments/movement-round-contract.md",
-      "sha256": "2feb617a62adf2e2980e6f29a4a9167662030168fc4851337ae3f71032f76d3f",
+      "sha256": "00850ec25dd2d024e05c58b25615112a77147e2c4900cb7910c72dd60a75f593",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-018.7 current explicit player intention precedence and movement validation",
+      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
       "allowed_tasks": [
         "CB-01",
         "CB-02"
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "Owner-directed DES-018.7 UAT correction candidate"
+      "approval": "Owner directive 17 Dec / DES-004.3.12"
     },
     {
       "id": "FRAG-AUTONOMOUS-MOVEMENT",

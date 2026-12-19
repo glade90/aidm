@@ -303,7 +303,12 @@ def test_weapon_switch_with_different_damage_die_and_read_only_query():
     a=replace(a,equipped_items=(*a.equipped_items,EquipmentRef("handaxe","Handaxe","synthetic")),
               armor_class_source=3)
     d=replace(d,party=replace(d.party,side=replace(d.party.side,members=(a,*d.party.members[1:]))))
-    app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="handaxe"),SHO)],prototype=d)
+    from aidm.combat.test.test_read_only_queries import Transport as DMTransport
+    dm=DMTransport([{"route":"ACTION","answer":None,"evidence":[],"intent_updates":[
+        {"actor_id":"alho","quote":"Alho switches to his handaxe","weapon_ref":"handaxe",
+         "weapon_quote":"handaxe","ordinary_attack":False,"target_id":None}]}])
+    app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="handaxe"),SHO)],prototype=d,
+                                  conversation=dm.agent())
     with TestClient(app) as client:
         v=start(client); active=svc._sessions["s1"]; engine=active.engine
         assert engine.dice.damage["alho"].sides==8
@@ -560,3 +565,4 @@ def test_action_acknowledgement_cannot_resolve_specialist_ambiguity():
         assert source.cursor == 0 and len(t.calls) == 1
         assert "Both attack Goblin 1." not in t.calls[0]["input"]
         assert not events(svc._sessions["s1"].engine,"SIDE_INITIATIVE")
+
