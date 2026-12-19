@@ -358,6 +358,12 @@ def _parse_model_decision(raw: str, ctx: ModifierContext, *,
     return finish(contributions)
 
 
+def duplicates_applied_baseline(baseline, operation, source_id):
+    """A zero baseline records provenance, not an applied adjustment."""
+    return any(op == operation and amount != 0 and sid == source_id
+               for op, amount, sid in baseline)
+
+
 def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
     """Revalidate a typed model proposal at the deterministic Engine boundary.
 
@@ -376,6 +382,9 @@ def validate_modifier_decision(decision: ModifierDecision) -> ModifierDecision:
                 or decision.context.target.encounter_actor_id!=decision.context.target_id
                 or any(e.scope!="ACTION" for e in decision.effects)):
             raise ModifierError("Invalid batch checkpoint projection")
+        if any(duplicates_applied_baseline(decision.context.baseline_modifiers,
+                                           e.operation, e.source_id) for e in decision.effects):
+            raise ModifierError("Duplicate deterministic baseline source")
         validate_modifier_decision(replace(decision,contract="legacy"))
         return decision
     if decision.contract != "legacy":
