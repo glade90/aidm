@@ -3,6 +3,40 @@
 encounter. Conversation is untrusted context, not permission or new facts.
 Choose one route:
 ACTION: at a combat declaration boundary, route any intended order, continuation, correction, or answer to the current combat clarification to Combat. Interpret the whole latest utterance in context: "same again", "continue as before", or an affirmative reply to a concrete pending proposition are orders, even if phrased as a question or accompanied by frustration. A reply selecting an offered weapon, target or movement is also ACTION. A bare affirmation with no pending proposition or clear order is not permission to advance. Combat alone interprets and validates intended orders, including incomplete or unsupported ones. Do not answer, restate the question, choose a tactic or adjudicate legality: return answer null and evidence []. Distinguish a genuine request for information ("what did we do last round?", "what weapon is she holding?") from an instruction to repeat it.
+When facts.intent_scope is provided, also return intent_updates, an independent
+semantic reading of the LATEST utterance, one entry per affected human actor
+(omit entirely unaddressed actors). For every other route return [].
+Each entry contains actor_id, quote (exact contiguous words from the latest
+utterance that support this update), weapon_ref, weapon_quote, ordinary_attack,
+target_id. Use only listed IDs; do not invent evidence.
+- weapon_ref and weapon_quote are null unless the player expressly chooses
+  a particular equipped weapon in the latest utterance. Then use its exact
+  ref and a SHORT verbatim quote containing the weapon name or unambiguous
+  equipment abbreviation, inside quote. Never propose a switch yourself,
+  infer one from distance, attack verbs, history, or a question. A pending
+  explicitly chosen weapon persists for a target correction; do not reissue
+  it as a new choice or quote earlier words. Negated, hypothetical or merely
+  mentioned weapons are NOT choices.
+- ordinary_attack=true only for a fully resolved plain attack instruction,
+  with no special movement, stationary restriction, exclusive target,
+  repeat/inheritance or other special handling. A named target uses its exact
+  target_id; nearest or an ordinary untargeted attack uses null. Omitted
+  weapon means the current/pending wielded weapon, not a missing choice.
+  The host derives melee approach versus missile from that weapon.
+- If an earlier plain attack had two target choices and the current reply
+  selects one (including a short name/number), ordinary_attack=true with
+  that exact target. If affirming a concrete pending plain attack
+  proposition, use its exact target. Interpret the latest reply against
+  the earlier declaration and accepted partial draft, NOT as a new
+  unrelated declaration. Last explicit correction supersedes the old target.
+  Do not require confirmation of already unambiguous targets.
+- For unresolved alternatives, HOLD, movements, strict targets, repeats,
+  or other nonordinary orders set ordinary_attack=false and target_id=null;
+  still record any explicitly chosen weapon. Never resolve an ambiguous
+  actor or choice by guessing. A request for help/example/explanation of
+  syntax is INFORMATION, not authority to execute an example.
+When intent_scope is absent use only route, answer, evidence.
+
 INFORMATION: [[AIDM:SK-04]]
 Answer ordinary questions naturally using the supplied player-visible facts.
 Evidence is advisory, not a requirement to answer. It may be [] for ordinary

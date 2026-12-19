@@ -14,6 +14,7 @@ from aidm.movement import MoveIntent
 import json
 import logging
 import hashlib
+import re
 
 from aidm.provider_audit import begin_attempt, domain_validation, prepare_parallel_audit, independent_audit_branch
 from concurrent.futures import ThreadPoolExecutor
@@ -577,6 +578,80 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     return result
 
 
+def _weapon_words(value):
+    # Evidence grounding, not a command grammar: names come exclusively
+    # from the current actor's authoritative equipment catalogue.
+    return re.findall(r"\w+", value.casefold())
+
+
+def ground_intent_updates(engine, required, text, updates, previous=()):
+    """Ground independent DM semantics in the actual latest player message.
+
+    A CB-01 EXPLICIT label never grants weapon authority. A weapon change
+    needs a separate per-actor semantic choice and literal equipment evidence
+    from the current player message (not from history, a question or model
+    output). A validated choice may survive a pending target clarification.
+    """
+    weapons = dict(previous)
+    ordinary = {}
+    for u in updates:
+        if u.actor_id not in required or not u.quote or u.quote not in text:
+            raise PlanError("UNGROUNDED_PLAYER_INTENT", u.actor_id)
+        ident = u.actor_id
+        if u.weapon_ref is not None:
+            items = engine._actors[ident].equipped_items
+            item = next((i for i in items if i.item_ref == u.weapon_ref), None)
+            if (item is None or not u.weapon_quote or u.weapon_quote not in u.quote):
+                raise PlanError("UNGROUNDED_WEAPON_CHOICE", ident)
+            words = _weapon_words(u.weapon_quote)
+            # Full catalogue name or unambiguous name abbreviation, e.g.
+            # the suffix "bow" of the only recorded bow. Never infer a
+            # weapon from an action verb, range, or proposed tactic.
+            def matches(i):
+                names = (_weapon_words(i.label), _weapon_words(i.item_ref))
+                return any(n and (any(words[k:k+len(n)] == n for k in range(len(words)))
+                    or any(len(w) >= 3 and n[-1].endswith(w) for w in words))
+                    for n in names)
+            candidates = {i.item_ref for i in items if matches(i)}
+            if candidates != {u.weapon_ref}:
+                raise PlanError("UNGROUNDED_WEAPON_CHOICE", ident)
+            weapons[ident] = u.weapon_ref
+        if u.ordinary_attack:
+            if u.target_id is not None and (u.target_id not in engine._actors
+                    or engine._actors[u.target_id].side_id == engine._actors[ident].side_id):
+                raise PlanError("UNGROUNDED_PLAYER_TARGET", ident)
+            ordinary[ident] = u.target_id
+    return weapons, ordinary
+
+
+def _ordinary_order(engine, ident, target, weapons, required, history):
+    """Compile an independently interpreted ordinary attack, not a tactic."""
+    weapon = weapons.get(ident, engine._wielded_refs[ident])
+    actions = []
+    for action in ("ATTACK_MELEE", "ATTACK_MISSILE"):
+        try:
+            engine.preflight_attack(ident, action, weapon, provenance="EXPLICIT")
+        except (UnsupportedRule, ValueError):
+            continue
+        actions.append(action)
+    if len(actions) != 1:
+        return None  # A genuinely different attack mode may need interpretation.
+    action = actions[0]
+    row = (MovementOrder(ident, action, weapon, target, "EXPLICIT", None, None,
+                         approach=action == "ATTACK_MELEE")
+           if engine._movement_enabled else
+           Order(ident, action, weapon, target, "EXPLICIT", None, None))
+    try:
+        row = bind_movement_order(engine, row, human=True)
+        validate_order(engine, row, allowed=required, history=history,
+                       authorized_weapons=weapons)
+    except PlanError:
+        # Preserve the requested target for the specialist to explain or
+        # clarify. Do not substitute a legal target or execute an illegal one.
+        return None
+    return row
+
+
 @traced("order","human")
 def bind_movement_order(engine, order, *, human):
     """Bind semantic ordinary approach to full-precision host geometry.
@@ -620,7 +695,8 @@ def bind_movement_order(engine, order, *, human):
 
 
 @traced("order","allowed","human")
-def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()):
+def validate_order(engine, order, *, allowed, history=(), human=True, bundles=(),
+                   authorized_weapons=None):
     ident = order.actor_id
     move=getattr(order,"movement",None)
     if move is not None and (not engine._movement_enabled or not isinstance(move,MoveIntent) or move.actor_id!=ident):
@@ -646,6 +722,11 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
                 raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
         elif order.inherit_round is not None:
             raise PlanError("EXPLICIT_HAS_INHERITANCE", ident)
+        if order.action != "HOLD" and order.weapon_ref != engine._wielded_refs[ident]:
+            if order.weapon_ref not in {i.item_ref for i in engine._actors[ident].equipped_items}:
+                raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident)
+            if (authorized_weapons or {}).get(ident) != order.weapon_ref:
+                raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
     else:
         if order.provenance != "AGENT" or order.inherit_round is not None:
             raise PlanError("AGENT_PROVENANCE", ident)
@@ -692,7 +773,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 @traced("text","required","history","draft","human","clarification")
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
-             active_combat=False):
+             active_combat=False, authorized_weapons=None, ordinary_attacks=None):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
@@ -732,12 +813,32 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                             "revision":decision.revision,"policy":decision.selected_value,
                             "opposed_active_encounter":True}
 
-    if human and clarification is not None:
-        context["clarification"] = clarification
+    authorized_weapons = authorized_weapons or {}
+    ordinary_attacks = ordinary_attacks or {}
+    resolved = {}
+    if human:
+        # Only the currently wielded or independently authorised weapon is
+        # offered to the planner. Other inventory is not a tactical menu.
+        for actor in context["actors"]:
+            ident = actor["actor_id"]
+            selected = authorized_weapons.get(ident, engine._wielded_refs[ident])
+            actor["authorized_weapon_ref"] = selected
+            actor["options"] = [o for o in actor["options"]
+                                if o["weapon_ref"] in (None, selected)]
+        for ident, target in ordinary_attacks.items():
+            row = _ordinary_order(engine, ident, target, authorized_weapons, required, history)
+            if row is not None:
+                resolved[ident] = row
+        context["resolved_ordinary_attacks"] = [
+            order_dict(o,movement_enabled=engine._movement_enabled) for o in resolved.values()]
+        context["ordinary_target_preferences"] = ordinary_attacks
+        if clarification is not None:
+            context["clarification"] = clarification
     reason = None
     repair_choices = None
     repair_rows = None
-    existing = {o.actor_id: o for o in draft}
+    existing = {o.actor_id: o for o in draft if o.actor_id not in ordinary_attacks}
+    existing.update(resolved)
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
         budget.consume()
@@ -748,6 +849,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             if not isinstance(p, Proposal):
                 raise PlanError("UNTYPED_PROPOSAL")
             if p.status == "UNSUPPORTED":
+                if human and set(existing) == set(required) and resolved:
+                    raise PlanError("RESOLVED_INTENT_REJECTED")
                 domain_validation("PASSED", "ROUND_PLAN")
                 return p
             if p.clarify_actor is not None and p.clarify_actor not in required:
@@ -762,16 +865,52 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             for raw in p.orders:
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")
-                # CB-01 explicitly uses null for a fresh attack with no weapon choice.
-                # Only the current wielded weapon is bound; never choose an alternative.
-                if human and raw.provenance=="EXPLICIT" and raw.action!="HOLD" and raw.weapon_ref is None:
-                    raw=replace(raw,weapon_ref=engine._wielded_refs[raw.actor_id])
+                if human and raw.actor_id in resolved:
+                    # The DM independently interpreted a plain attack and the
+                    # host has preflighted it. CB-01 cannot overwrite the
+                    # target or equipment; no model-generated tactic is used.
+                    if raw != resolved[raw.actor_id]:
+                        LOG.warning("ordinary_attack retained_grounded_intent actor=%s", raw.actor_id)
+                    continue
+                if human and raw.actor_id in ordinary_attacks:
+                    if raw.action == "HOLD" or raw.target_id != ordinary_attacks[raw.actor_id]:
+                        raise PlanError("RESOLVED_TARGET_CHANGED",raw.actor_id)
+                if human and raw.provenance=="EXPLICIT" and raw.action!="HOLD":
+                    selected=authorized_weapons.get(raw.actor_id,engine._wielded_refs[raw.actor_id])
+                    if raw.weapon_ref is None:
+                        raw=replace(raw,weapon_ref=selected)
+                    elif raw.weapon_ref!=selected:
+                        if raw.weapon_ref not in {i.item_ref for i in engine._actors[raw.actor_id].equipped_items}:
+                            raise PlanError("ILLEGAL_WEAPON_OR_ACTION",raw.actor_id)
+                        # Retry against the host-approved weapon, never grant
+                        # the proposal its own authority.
+                        raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
                 o=bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
                         not human or o.provenance!="EXPLICIT" or repair_choices is not None):
                     raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
-                validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles)
+                validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
+                               authorized_weapons=authorized_weapons)
                 merged[o.actor_id] = o
+            if human and p.status == "CLARIFY" and p.clarify_actor in resolved:
+                if set(merged) == set(required):
+                    # No missing decision: a question about an independently
+                    # verified ordinary attack cannot delay the round.
+                    p = Proposal("PLAN", p.orders)
+                else:
+                    raise PlanError("CLARIFICATION_ALREADY_RESOLVED",p.clarify_actor)
+            if (human and p.status == "CLARIFY" and clarification
+                    and p.clarify_actor == clarification.get("actor_id")
+                    and clarification.get("question")):
+                same_question = (" ".join(p.message.casefold().split()) ==
+                                 " ".join(clarification["question"].casefold().split()))
+                # Do not permit rephrasing the same unresolved focus to
+                # create an unlimited loop. One different follow-up is
+                # allowed; additional questions require partial-plan progress.
+                no_progress = (merged == existing and
+                               len(clarification.get("earlier_player_text",())) >= 2)
+                if same_question or no_progress:
+                    raise PlanError("CLARIFICATION_NO_PROGRESS",p.clarify_actor)
             if p.status == "PLAN" and set(merged) != set(required):
                 raise PlanError("INCOMPLETE_PLAN")
             if p.status == "CLARIFY" and not human:

@@ -66,6 +66,10 @@ class ResponsesBraiderRuntime:
             trusted = json.loads(approved_context[ContextItem.TASK_CONTEXT])
             trusted["request"] = json.loads(input_text)
             schema=self._response_schema
+            if (self._response_schema_name=="dm_combat_conversation"
+                    and "intent_scope" in trusted.get("facts",{})):
+                from aidm.dm.combat_queries import ROUND_SCHEMA
+                schema=ROUND_SCHEMA
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA
                 schema=MOVEMENT_SCHEMA
@@ -228,3 +232,4 @@ class CombatRoundAgent(Braider):
             raise
         domain_validation("PASSED" if value else "REJECTED", "NARRATION")
         return value
+

@@ -8,6 +8,7 @@ from aidm.turn_trace import traced
 from aidm.prompt_registry import instructions_for
 
 from dataclasses import dataclass
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -28,6 +29,37 @@ SCHEMA = {
         "evidence": {"type": "array", "items": {"type": "string"}},
     },
 }
+# The additional contract is selected only for whole-party declaration
+# routing. Legacy actor decisions and read-only fact rendering are untouched.
+ROUND_SCHEMA = deepcopy(SCHEMA)
+ROUND_SCHEMA["required"].append("intent_updates")
+ROUND_SCHEMA["properties"]["intent_updates"] = {
+    "type": "array", "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["actor_id", "quote", "weapon_ref", "weapon_quote",
+                     "ordinary_attack", "target_id"],
+        "properties": {
+            "actor_id": {"type": "string"},
+            "quote": {"type": "string"},
+            "weapon_ref": {"type": ["string", "null"]},
+            "weapon_quote": {"type": ["string", "null"]},
+            "ordinary_attack": {"type": "boolean"},
+            "target_id": {"type": ["string", "null"]},
+        },
+    },
+}
+
+
+@dataclass(frozen=True, slots=True)
+class IntentUpdate:
+    actor_id: str
+    quote: str
+    weapon_ref: str | None
+    weapon_quote: str | None
+    ordinary_attack: bool
+    target_id: str | None
+
+
 ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"))
 INSTRUCTIONS = instructions_for("DM-01")
 
@@ -37,6 +69,7 @@ class ConversationDecision:
     route: str
     answer: str = ""
     evidence: tuple[str, ...] = ()
+    intent_updates: tuple[IntentUpdate, ...] = ()
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -142,7 +175,9 @@ def validate_decision(raw: str, facts: dict):
         obj = json.loads(raw, object_pairs_hook=_unique)
     except json.JSONDecodeError:
         raise DecisionError("INVALID_JSON") from None
-    if not isinstance(obj, dict) or set(obj) != {"route", "answer", "evidence"}:
+    if not isinstance(obj, dict) or set(obj) not in (
+            {"route", "answer", "evidence"},
+            {"route", "answer", "evidence", "intent_updates"}):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -153,10 +188,27 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
     answer = (answer or "").strip()
     if route == "ACTION":
-        # ACTION only selects the specialist. Neither ancillary field is
-        # authoritative, displayed, or forwarded. The specialist interprets
-        # the original utterance independently; the engine owns execution.
-        return ConversationDecision(route)
+        # Independent semantic observations for whole-party declarations.
+        # These are not mechanical orders or permission on their own: the
+        # Combat host grounds them in the actual utterance and actor catalogue.
+        updates = obj.get("intent_updates", [])
+        if not isinstance(updates, list) or len(updates) > 128:
+            raise DecisionError("INVALID_INTENT_UPDATES")
+        parsed = []
+        for row in updates:
+            if (not isinstance(row, dict) or set(row) != set(IntentUpdate.__dataclass_fields__)
+                    or not isinstance(row["actor_id"], str)
+                    or not isinstance(row["quote"], str) or not row["quote"].strip()
+                    or type(row["ordinary_attack"]) is not bool
+                    or any(row[k] is not None and not isinstance(row[k], str)
+                           for k in ("weapon_ref", "weapon_quote", "target_id"))
+                    or (row["weapon_ref"] is None) != (row["weapon_quote"] is None)
+                    or (not row["ordinary_attack"] and row["target_id"] is not None)):
+                raise DecisionError("INVALID_INTENT_UPDATE")
+            parsed.append(IntentUpdate(**row))
+        if len({u.actor_id for u in parsed}) != len(parsed):
+            raise DecisionError("DUPLICATE_INTENT_ACTOR")
+        return ConversationDecision(route, intent_updates=tuple(parsed))
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))
@@ -266,3 +318,4 @@ class CombatConversationAgent(Braider):
                 LOG.debug("dm_conversation trace=%s redacted_proposal=%s", trace,
                           _diagnostic_projection(result.text, facts))
         raise DecisionError(reason or "SEMANTIC_UNAVAILABLE")
+

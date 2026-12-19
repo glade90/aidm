@@ -43,6 +43,15 @@ def row(actor,target,*,weapon=None,action="ATTACK_MELEE",approach=True,prior=Non
         prior,None,approach=approach,target_only=only)
 
 
+def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, target=None):
+    return {"actor_id":actor,"quote":quote,"weapon_ref":weapon,"weapon_quote":weapon_quote,
+            "ordinary_attack":ordinary,"target_id":target}
+
+
+def dm_action(*updates):
+    return {**dm_reply("ACTION",None),"intent_updates":list(updates)}
+
+
 def proposal(*rows,status="PLAN",focus=None,message=None):
     return {"status":status,"orders":[order_dict(o,movement_enabled=True) for o in rows],
             "clarify_actor":focus,"message":message}
@@ -169,7 +178,9 @@ def test_confirm_actual_question_preserve_draft_and_information_read_only():
 
 def test_explicit_bow_is_honoured_and_unknown_weapon_never_substituted():
     t1="b1-s25-goblin-01"
-    dm=DMTransport([dm_reply("ACTION",None),dm_reply("ACTION",None)])
+    dm=DMTransport([dm_reply("ACTION",None),
+                    dm_action(update("alho","Alho shoots Goblin 1 with her shortbow",
+                                     weapon="shortbow",weapon_quote="shortbow"))])
     sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
     app,svc,f,t,dice,mods=reviewed([
         proposal(row("alho",t1,weapon="not-owned"),sho_hold),
@@ -257,7 +268,13 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
     t1="b1-s25-goblin-01"
     sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
     alho_hold=row("alho",None,action="HOLD",approach=False)
-    dm=DMTransport([dm_reply("ACTION",None) for _ in range(6)])
+    dm=DMTransport([
+        dm_action(update("alho","Alho uses her shortbow on Goblin 1",weapon="shortbow",weapon_quote="shortbow")),
+        dm_action(), dm_action(),
+        dm_action(update("alho","Alho switches back to her flail and attacks Goblin 1",
+                         weapon="flail",weapon_quote="flail")),
+        dm_action(), dm_action(),
+    ])
     app,svc,f,t,dice,mods=reviewed([
         proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),sho_hold),
         proposal(alho_hold,sho_hold),
@@ -293,3 +310,137 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
         assert [o[1][0].weapon_ref for o in a.round_history]==["shortbow",None,"shortbow","flail","flail"]
         assert len(t.calls)==6
         assert "Weapon persistence is mandatory" in instructions_for("CB-01")
+
+
+def test_trace_unauthorized_switch_rejected_without_independent_player_choice():
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    bad=proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),
+                 row("sho-rembo",t4,weapon="handaxe"))
+    good=proposal(row("alho",t1),row("sho-rembo",t4))
+    dm=DMTransport([dm_action(),dm_action()])
+    app,svc,f,t,dice,mods=reviewed([bad,bad,bad,good],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        before=e.snapshot(),e.journal(),dice.cursor
+        r=declare(client,v,"Alho attacks Goblin 1. Sho attacks Goblin 4.",ident="bad")
+        assert r["combat"]["current_round"]==1 and "UNAUTHORISED_WEAPON_PROPOSAL" in r["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before
+        assert e._wielded_refs["alho"]=="flail"
+        assert len(t.calls)==3 and t.calls[1]["request"]["repair_reason"]["code"]=="UNAUTHORISED_WEAPON_PROPOSAL"
+        assert {o["weapon_ref"] for o in t.calls[0]["actors"][0]["options"]}=={None,"flail"}
+        dice.values=[6,3]
+        r=declare(client,r["combat"],"Send Alho against the first goblin; Sho takes the fourth.",ident="legal")
+        assert r["combat"]["current_round"]==2
+        assert e._wielded_refs["alho"]=="flail"
+        assert len(events(e,"SIDE_INITIATIVE"))==1
+
+
+def test_trace_plain_attack_and_target_clarification_compiled_from_independent_semantics():
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    first="Alho attacks Goblin 1 or Goblin 3. Sho attacks Goblin 4."
+    answer="Goblin 1."
+    question="Which target does Alho choose?"
+    sho=update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4)
+    dm=DMTransport([dm_action(sho),dm_action(update("alho",answer,ordinary=True,target=t1))])
+    app,svc,f,t,dice,mods=reviewed([
+        proposal(status="CLARIFY",focus="alho",message=question),
+        # A verbatim repeat of the actual bad model behaviour must not reopen
+        # the independently resolved target or require a weapon choice.
+        proposal(status="CLARIFY",focus="alho",message=question),
+    ],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        r=declare(client,v,first,ident="first")
+        assert r["combat"]["next_decision"]["prompt"]==question
+        saved=a.round_draft
+        assert len(saved)==1 and saved[0].target_id==t4 and saved[0].weapon_ref=="handaxe"
+        assert dice.cursor==0
+        dice.values=[6,3]
+        r=declare(client,r["combat"],answer,ident="choice")
+        assert r["combat"]["current_round"]==2,r
+        accepted=a.round_history[0][1]
+        assert accepted[0].target_id==t1 and accepted[0].weapon_ref=="flail" and accepted[0].approach
+        assert accepted[1]==saved[0]
+        assert len(events(e,"SIDE_INITIATIVE"))==1
+        assert len(t.calls)==2 and len(dm.calls)==2
+        assert dm.calls[0]["text"]["format"]["schema"]["required"][-1]=="intent_updates"
+
+
+def test_trace_correction_and_spurious_confirmation_are_not_new_choices():
+    t2,t4="b1-s25-goblin-02","b1-s25-goblin-04"
+    text="Alho attacks Goblin 1. Sho attacks Goblin 4. Actually, Alho attacks Goblin 2 instead."
+    dm=DMTransport([dm_action(update("alho","Actually, Alho attacks Goblin 2 instead.",ordinary=True,target=t2),
+                              update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4))])
+    app,svc,f,t,dice,mods=reviewed([proposal(
+        row("alho",t2,weapon="shortbow",action="ATTACK_MISSILE",approach=False),
+        status="CLARIFY",focus="sho-rembo",message="Please confirm Goblin 4.")],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        dice.values=[6,3]
+        r=declare(client,v,text)
+        assert r["combat"]["current_round"]==2,r
+        assert [(o.target_id,o.weapon_ref) for o in a.round_history[0][1]]==[(t2,"flail"),(t4,"handaxe")]
+        assert len(events(e,"SIDE_INITIATIVE"))==1
+
+
+def test_explicit_switch_survives_target_clarification_but_not_new_round():
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    first="Alho switches to her shortbow and shoots Goblin 1 or Goblin 6. Sho holds."
+    second="Goblin 1."
+    third="Alho attacks Goblin 1. Sho holds."
+    hold=row("sho-rembo",None,action="HOLD",approach=False)
+    dm=DMTransport([
+        dm_action(update("alho","Alho switches to her shortbow and shoots Goblin 1 or Goblin 6.",
+                         weapon="shortbow",weapon_quote="shortbow")),
+        dm_action(update("alho",second,ordinary=True,target=t1)),
+        dm_action(update("alho","Alho attacks Goblin 1.",ordinary=True,target=t1)),
+    ])
+    app,svc,f,t,dice,mods=reviewed([
+        proposal(hold,status="CLARIFY",focus="alho",message="Which goblin?"),
+        proposal(status="CLARIFY",focus="alho",message="Which weapon?"),
+        proposal(row("alho",t1,weapon="flail"),hold),
+    ],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        r=declare(client,v,first,ident="switch")
+        assert a.round_weapon_choices=={"alho":"shortbow"} and e._wielded_refs["alho"]=="flail"
+        dice.values=[6,3]
+        r=declare(client,r["combat"],second,ident="target")
+        assert r["combat"]["current_round"]==2,r
+        assert e._wielded_refs["alho"]=="shortbow" and not a.round_weapon_choices
+        dice.values=[6,3]
+        r=declare(client,r["combat"],third,ident="ordinary")
+        assert r["combat"]["current_round"]==3,r
+        assert e._wielded_refs["alho"]=="shortbow"
+        assert e.ammunition_snapshot()[("alho","shortbow")]==2
+
+
+def test_repeated_question_is_bounded_and_reply_retained_without_initiative():
+    t4="b1-s25-goblin-04"
+    q="Which target does Alho choose?"
+    partial=proposal(row("sho-rembo",t4),status="CLARIFY",focus="alho",message=q)
+    dm=DMTransport([dm_action(),dm_action()])
+    app,svc,f,t,dice,mods=reviewed([partial]*4,dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        r=declare(client,v,"Alho attacks one of the goblins. Sho attacks Goblin 4.",ident="first")
+        before=e.snapshot(),e.journal(),dice.cursor
+        saved=a.round_draft
+        r=declare(client,r["combat"],"The first one.",ident="reply")
+        assert "answers are retained" in r["message"]
+        assert a.round_draft==saved and a.round_inputs[-1]=="The first one."
+        assert (e.snapshot(),e.journal(),dice.cursor)==before
+        assert len(t.calls)==4
+
+
+def test_weapon_evidence_not_from_model_or_historical_text():
+    t1="b1-s25-goblin-01"
+    dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1.",weapon="shortbow",
+                                     weapon_quote="shortbow",ordinary=True,target=t1))])
+    app,svc,f,t,dice,mods=reviewed([],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        before=e.snapshot(),e.journal(),dice.cursor
+        r=declare(client,v,"Alho attacks Goblin 1.")
+        assert "UNGROUNDED_WEAPON_CHOICE" in r["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before and not t.calls
