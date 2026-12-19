@@ -122,11 +122,11 @@ export function mountChat({
     if (gameClock.textContent !== text) gameClock.textContent = text;
   }
 
-  function showUncertainClock() {
+  function showUncertainClock(completing = false) {
     if (!gameClock) return;
     const last = formatGameClock(client.combatState?.clock);
     gameClock.textContent = last === CLOCK_UNAVAILABLE ? last
-      : last + " · Last verified — outcome uncertain";
+      : last + (completing ? " · Last verified — combat pending" : " · Last verified — outcome uncertain");
   }
 
   function showCombat(view, { fullLog = false } = {}) {
@@ -217,18 +217,19 @@ export function mountChat({
 
   function setPending(value) {
     pending = value;
-    button.disabled = value;
-    input.disabled = value;
-    if (startButton) startButton.disabled = value;
-    if (selectButton) selectButton.disabled = value;
-    if (fixtureSelect) fixtureSelect.disabled = value;
-    if (resetButton) resetButton.disabled = value || !(client.combatState);
+    const uncertain = Boolean(client.actionUncertain);
+    button.disabled = value || uncertain;
+    input.disabled = value || uncertain;
+    if (startButton) startButton.disabled = value || Boolean(client.uncertainAction);
+    if (selectButton) selectButton.disabled = value || Boolean(client.uncertainAction);
+    if (fixtureSelect) fixtureSelect.disabled = value || Boolean(client.uncertainAction);
+    if (resetButton) resetButton.disabled = value || uncertain || !(client.combatState);
     if (logButton) logButton.disabled = value || !(client.combatState);
   }
 
   async function submit(event) {
     event?.preventDefault();
-    if (pending) return; // Synchronous guard against double-click/Enter.
+    if (pending || client.actionUncertain) return; // No duplicate or uncertain action.
     const message = input.value;
     if (!message.trim()) {
       input.focus();
@@ -241,13 +242,28 @@ export function mountChat({
     input.value = "";
 
     try {
-      const result = await client.send(message);
+      let result = await client.send(message);
+      let recovered = false;
+      if (result.recoverableTimeout && typeof client.recoverCombatOutcome === "function") {
+        // The request's worker can outlive the HTTP deadline. Do not treat
+        // this as a failure or append a second player declaration; read only.
+        setStatus("Combat still processing — checking authoritative state…", "working");
+        showUncertainClock(true);
+        result = await client.recoverCombatOutcome();
+        recovered = result.reconciled === true;
+      }
       const failure = result.status === "ERROR";
       const note = result.simulated
         ? "Simulated · No dice, damage or HP changes"
         : result.status !== "COMPLETED" ? result.status.replaceAll("_", " ") : "";
-      addMessage("dm", combatReplyText(result), { kind: failure ? "error" : "normal", note });
-      showCombat(result.combat);
+      addMessage("dm", recovered
+        ? "Authoritative combat state recovered. Review the combat journal and current decision.\n\n" + combatReplyText(result)
+        : combatReplyText(result), { kind: failure ? "error" : "normal", note });
+      showCombat(result.combat, { fullLog: recovered });
+      if (recovered) {
+        setJournalExpanded(true);
+        if (journalDetails) journalDetails.scrollTop = journalDetails.scrollHeight;
+      }
       if (client.actionUncertain || (failure && !result.combat)) showUncertainClock();
       setStatus(client.actionUncertain ? "Outcome uncertain — read combat log before retrying"
         : failure ? "Unavailable — you may try again" : "Ready to send",
@@ -260,7 +276,7 @@ export function mountChat({
       setStatus("Unavailable — you may try again", "error");
     } finally {
       setPending(false);
-      input.focus();
+      if (!client.actionUncertain) input.focus();
     }
   }
 
@@ -269,6 +285,7 @@ export function mountChat({
     setPending(true);
     setStatus(label, "working");
     const previousEncounterId = client.combatState?.encounter_id;
+    const wasUncertain = Boolean(client.actionUncertain);
     try {
       const result = await action();
       const didReset = label === "Resetting combat…" && result.combat
@@ -295,7 +312,10 @@ export function mountChat({
       }
       if (client.actionUncertain || (result.status === "ERROR" && !result.combat)) showUncertainClock();
       // Do not make a VIEW_LOG response look like a new combat action.
-      if (label !== "Retrieving combat journal…") {
+      if (viewingLog && wasUncertain && result.reconciled) {
+        addMessage("dm", "Authoritative combat state recovered.\n\n" + combatReplyText(result),
+          { note: result.status.replaceAll("_", " ") });
+      } else if (label !== "Retrieving combat journal…") {
         addMessage("dm", combatReplyText(result), {
           kind: result.status === "ERROR" ? "error" : "normal",
           note: result.status,
@@ -335,7 +355,7 @@ export function mountChat({
   }
   if (selectButton && selectorPanel) {
     selectButton.addEventListener("click", () => {
-      if (pending) return;
+      if (pending || client.uncertainAction) return;
       selectorPanel.hidden = !selectorPanel.hidden;
       selectButton.setAttribute?.("aria-expanded", String(!selectorPanel.hidden));
       if (!selectorPanel.hidden) fixtureSelect?.focus();
@@ -343,6 +363,7 @@ export function mountChat({
   }
   if (startButton) {
     startButton.addEventListener("click", () => {
+      if (pending || client.uncertainAction) return;
       if (!selectedFixturePlayable()) {
         setStatus("Selected B1 fixture is not verified or playable", "error");
         return;
@@ -368,7 +389,7 @@ export function mountChat({
   }
   if (resetButton) {
     resetButton.addEventListener("click", () => {
-      if (!client.combatState || pending) return;
+      if (!client.combatState || pending || client.actionUncertain) return;
       if (!selectedFixturePlayable()) {
         setStatus("Selected B1 fixture is not verified or playable", "error");
         return;
@@ -402,3 +423,4 @@ if (typeof document !== "undefined") {
     endpoint: new URL("../status", import.meta.url).pathname,
   });
 }
+

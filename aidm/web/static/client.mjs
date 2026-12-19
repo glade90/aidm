@@ -10,6 +10,47 @@ const STATUSES = new Set([
 ]);
 const ERROR_MESSAGE = "The Dungeon Master is unavailable. Check the local service and try again.";
 const BAD_REPLY_MESSAGE = "The response could not be verified. You can try another turn.";
+const RECOVERY_STOPPED = "Automatic combat recovery stopped. Your last verified state is retained. View the full combat log before issuing another action.";
+const RECOVERY_DEFAULTS = Object.freeze({
+  pollMs: 2000, maxPolls: 60, maxMs: 120000, readTimeoutMs: 10000,
+});
+const READBACK_STATUSES = new Set(["COMPLETED", "NEEDS_PLAYER_INPUT", "NEEDS_RULING"]);
+
+// A same-encounter read must not regress the last verified public state.
+// An unchanged version is legitimate (e.g. a clarification or failed turn).
+function verifiedReadback(previous, view, recovering) {
+  if (!view || view.encounter_id !== previous.encounter_id
+      || !Number.isSafeInteger(view.current_round) || view.current_round < 1
+      || !Number.isSafeInteger(view.state_version) || view.state_version < 0
+      || !Number.isSafeInteger(view.log_next_cursor) || view.log_next_cursor < 0
+      || typeof view.awaiting_player !== "boolean" || typeof view.terminal !== "boolean"
+      || view.state_version < previous.state_version
+      || view.log_next_cursor < previous.log_next_cursor
+      || view.current_round < previous.current_round
+      || (previous.terminal && !view.terminal)
+      || (Array.isArray(previous.party_status) && !Array.isArray(view.party_status))
+      || (view.awaiting_player && (typeof view.next_decision?.decision_token !== "string"
+        || !view.next_decision.decision_token))) {
+    return false;
+  }
+  if (recovering && (view.new_log_entries.some((entry, i, rows) =>
+        !Number.isSafeInteger(entry?.seq) || entry.seq < 1 || entry.seq > view.log_next_cursor
+        || (i > 0 && entry.seq <= rows[i-1].seq))
+      || !Array.isArray(view.party_status)
+      || view.party_status.some(actor => !actor || typeof actor.name !== "string"
+        || !Number.isSafeInteger(actor.hp_current) || actor.hp_current < 0
+        || !Number.isSafeInteger(actor.hp_max) || actor.hp_max < actor.hp_current))) {
+    return false;
+  }
+  if (recovering && previous.clock) {
+    if (!view.clock || !["clock_version", "completed_combat_rounds", "elapsed_game_seconds"]
+      .every(k => Number.isSafeInteger(view.clock[k]) && view.clock[k] >= previous.clock[k])
+      || view.clock.encounter_initial_game_seconds !== previous.clock.encounter_initial_game_seconds) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function createId(prefix) {
   if (!globalThis.crypto || typeof globalThis.crypto.randomUUID !== "function") {
@@ -28,6 +69,7 @@ export class ChatApiClient {
     sessionId,
     endpoint = "/api/turn",
     traceObserver = null,
+    recovery = {}, // bounded read-only recovery; injectable timings for offline tests
   } = {}) {
     if (typeof fetcher !== "function" || typeof idFactory !== "function") {
       throw new TypeError("A fetch function and ID factory are required");
@@ -42,6 +84,8 @@ export class ChatApiClient {
     this.combatState = null;
     this.actionUncertain = false; // Must inspect trusted state before retry.
     this.uncertainAction = false; // Unlike RESET, cannot be reconciled by START.
+    this.recovering = false;
+    this.recovery = { ...RECOVERY_DEFAULTS, ...recovery };
   }
 
   async startCombat(fixtureId) {
@@ -57,7 +101,7 @@ export class ChatApiClient {
   }
 
   async resetCombat(fixtureId) {
-    if (this.uncertainAction) return this.recoveryRequired();
+    if (this.actionUncertain) return this.recoveryRequired();
     if (!this.combatState) {
       return {
         status: "NEEDS_PLAYER_INPUT", message: "Start a combat encounter first.",
@@ -82,21 +126,83 @@ export class ChatApiClient {
   }
 
   async viewCombatLog() {
-    if (!this.combatState) {
+    if (this.recovering) return this.recoveryRequired();
+    return this._readCombatLog();
+  }
+
+  async _readCombatLog({ automatic = false, readTimeoutMs = null } = {}) {
+    const previous = this.combatState;
+    if (!previous) {
       return {
         status: "NEEDS_PLAYER_INPUT", message: "Start a combat encounter first.",
         combat: null, simulated: false,
       };
     }
-    const result = await this._send("", {
-      kind: "VIEW_LOG", encounter_id: this.combatState.encounter_id,
-      log_since_sequence: 0,
-    });
-    if (result.combat && result.status !== "ERROR" && result.status !== "BLOCKED") {
-      this.actionUncertain = false;
-      this.uncertainAction = false;
+    const request = { kind: "VIEW_LOG", encounter_id: previous.encounter_id, log_since_sequence: 0 };
+    // Polling must not create diagnostic history comments or change gameplay.
+    // A timed-out read cannot adopt a late response after the recovery window.
+    let result;
+    if (readTimeoutMs !== null) {
+      const abort = new AbortController();
+      let timer;
+      try {
+        result = await Promise.race([
+          this._send("", request, { trace: false, adoptCombat: false, signal: abort.signal }),
+          new Promise(resolve => {
+            timer = setTimeout(() => {
+              abort.abort();
+              resolve({ status: "ERROR", message: RECOVERY_STOPPED,
+                combat: null, simulated: false, readTimedOut: true });
+            }, readTimeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      result = await this._send("", request, { trace: !automatic, adoptCombat: false });
     }
-    return result;
+    // Meta explicitly returns BLOCKED/TIMEOUT without a view while the original
+    // worker is still running. No status other than a verified read unlocks it.
+    if (!READBACK_STATUSES.has(result.status)) return { ...result, combat: null };
+    if (this.combatState !== previous || !verifiedReadback(previous, result.combat, this.actionUncertain)) {
+      return { ...this.badReply(result.correlationId), combat: null };
+    }
+    this.combatState = result.combat;
+    this.actionUncertain = false;
+    this.uncertainAction = false;
+    return { ...result, reconciled: true };
+  }
+
+  // Only call following a correlated Meta timeout/pending response. Never
+  // resend ACTION/DECLARE or generate a new action ID. Stop at a fixed wall
+  // time/attempt budget, retaining uncertainty on outage or invalid readback.
+  async recoverCombatOutcome() {
+    if (!this.uncertainAction || this.recovering) return this.recoveryRequired();
+    this.recovering = true;
+    const { pollMs, maxPolls, maxMs, readTimeoutMs } = this.recovery;
+    const deadline = performance.now() + maxMs;
+    try {
+      for (let i = 0; i < maxPolls; i++) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        const result = await this._readCombatLog({
+          automatic: true, readTimeoutMs: Math.min(readTimeoutMs, remaining),
+        });
+        if (result.reconciled) return result;
+        const pending = result.status === "BLOCKED" && result.errorCode === "TIMEOUT";
+        const timedOut = result.readTimedOut ||
+          (result.status === "ERROR" && result.errorCode === "TIMEOUT");
+        if (!pending && !timedOut) break;
+        if (i + 1 < maxPolls) {
+          const delay = Math.min(pollMs, Math.max(0, deadline - performance.now()));
+          if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+      return { status: "ERROR", message: RECOVERY_STOPPED, combat: null, simulated: false };
+    } finally {
+      this.recovering = false;
+    }
   }
 
   recoveryRequired() {
@@ -137,10 +243,14 @@ export class ChatApiClient {
       this.actionUncertain = true;
       this.uncertainAction = true;
     }
-    return result;
+    return { ...result, combat: result.status === "ERROR" ? null : result.combat,
+      recoverableTimeout: this.uncertainAction
+      && result.errorCode === "TIMEOUT"
+      && ((result.status === "ERROR" && result.httpStatus === 504)
+          || (result.status === "BLOCKED" && result.httpStatus === 200)) };
   }
 
-  async _send(message, combat) {
+  async _send(message, combat, { trace = true, adoptCombat = true, signal } = {}) {
     const correlationId = this.idFactory("turn");
     if ((combat === null || ["ACTION", "DECLARE"].includes(combat.kind))
         && (typeof message !== "string" || !message.trim())) {
@@ -151,11 +261,12 @@ export class ChatApiClient {
     }
 
     let diagnostic = null;
-    try { diagnostic = this.traceObserver?.(correlationId, message || combat?.kind); } catch { /* optional */ }
+    try { if (trace) diagnostic = this.traceObserver?.(correlationId, message || combat?.kind); } catch { /* optional */ }
     try {
       // The ONLY game network call made by this client.
       const response = await this.fetcher(this.endpoint, {
         method: "POST",
+        ...(signal ? { signal } : {}),
         headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key} : {}) },
         body: JSON.stringify({
           ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
@@ -211,12 +322,14 @@ export class ChatApiClient {
           && body.status === "COMPLETED") {
         return this.badReply(correlationId);
       }
-      if (combatView !== null) this.combatState = combatView;
+      if (adoptCombat && combatView !== null && body.status !== "ERROR") this.combatState = combatView;
 
       return {
         status: body.status, message: approvedText,
         correlationId, sessionId: this.sessionId,
         simulated: body.simulated === true, combat: combatView,
+        errorCode: typeof body.error?.code === "string" ? body.error.code : null,
+        httpStatus: response.status,
       };
     } catch {
       // Never render raw network errors or backend tracebacks.
@@ -236,3 +349,4 @@ export class ChatApiClient {
     };
   }
 }
+
