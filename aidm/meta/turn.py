@@ -12,6 +12,8 @@ strictly an allowlisted projection; an injected Combat Session owns state.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
 from time import perf_counter
 from aidm.logging import log
 import re
@@ -45,8 +47,10 @@ class CombatTurnIntent(BaseModel):
     expected_encounter_version: int | None = Field(default=None, ge=0)
     client_action_id: str | None = None
     log_since_sequence: int | None = Field(default=None, ge=0)
+    reconcile_correlation_id: str | None = None  # Read-only receipt for an earlier ACTION/DECLARE.
 
-    @field_validator("fixture_id", "encounter_id", "actor_id", "decision_token", "client_action_id")
+    @field_validator("fixture_id", "encounter_id", "actor_id", "decision_token", "client_action_id",
+                     "reconcile_correlation_id")
     @classmethod
     def safe_combat_identifier(cls, value: str | None) -> str | None:
         if value is not None and _IDENTIFIER.fullmatch(value) is None:
@@ -55,6 +59,12 @@ class CombatTurnIntent(BaseModel):
 
     @model_validator(mode="after")
     def require_action_fields(self):
+        if self.reconcile_correlation_id is not None and (
+            self.kind != "VIEW_LOG" or any(v is not None for v in (
+                self.actor_id, self.decision_token, self.expected_encounter_version,
+                self.client_action_id, self.fixture_id))
+        ):
+            raise ValueError("Reconciliation is read-only")
         if self.kind == "ACTION" and any(
             value is None for value in (
                 self.encounter_id, self.actor_id, self.decision_token,
@@ -98,6 +108,10 @@ class TurnRequest(BaseModel):
     def require_text_at_action_time(self):
         # Preserve strict legacy request validation. START/VIEW_LOG are the
         # only permitted typed control turns without player prose.
+        if self.combat is not None and self.combat.reconcile_correlation_id is not None and (
+            self.session_id is None or self.message
+        ):
+            raise ValueError("Reconciliation requires the original session and no player message")
         if (self.combat is None or self.combat.kind in ("ACTION", "DECLARE")) and not self.message:
             raise ValueError("Player message required")
         return self
@@ -191,6 +205,11 @@ class TurnError(BaseModel):
     message: str
 
 
+class TurnRecovery(BaseModel):
+    correlation_id: str
+    state: Literal["PENDING", "RESOLVED", "UNAVAILABLE"]
+
+
 class TurnResponse(BaseModel):
     status: ResultStatus
     message: str
@@ -201,6 +220,7 @@ class TurnResponse(BaseModel):
     tool_outcome: dict[str, bool] | None = None
     error: TurnError | None = None
     combat: PlayerCombatView | None = None
+    recovery: TurnRecovery | None = None
 
 
 _FALLBACK = {
@@ -256,7 +276,7 @@ def _json(request: InternalRequest, result: InternalResult, *, status_code: int 
     code = _http_status(result) if status_code is None else status_code
     if public.status is ResultStatus.ERROR and result.status is not ResultStatus.ERROR:
         code = 503  # A malformed proposed public combat view failed projection.
-    return JSONResponse(status_code=code, content=public.model_dump(mode="json"))
+    return JSONResponse(status_code=code, content=public.model_dump(mode="json", exclude={"recovery"}))
 
 
 async def turn_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -267,6 +287,60 @@ async def turn_validation_error(request: Request, exc: RequestValidationError) -
         safe_failure(boundary, ErrorCode.INVALID_INPUT, status=ResultStatus.NEEDS_PLAYER_INPUT),
         status_code=422,
     )
+
+
+# Retain only the latest ACTION/DECLARE receipt per session, bounded globally.
+# This is an ephemeral HTTP receipt, NOT combat state or a resumption API.
+# Pending worker protection is independent; eviction never enables a mutation.
+_RECEIPT_LIMIT = 256
+
+
+@dataclass(frozen=True)
+class _CombatReceipt:
+    boundary: InternalRequest
+    encounter_id: str
+    task: asyncio.Task
+
+
+def _recover_combat(boundary, intent, pending, receipts) -> JSONResponse:
+    original = intent.reconcile_correlation_id
+    receipt = receipts.get(boundary.session_id)
+
+    def reply(state, message, code):
+        result = make_result(boundary, ResultStatus.BLOCKED,
+                             error_code=code, safe_summary=message)
+        public = _response(boundary, result)
+        public.recovery = TurnRecovery(correlation_id=original, state=state)
+        return JSONResponse(status_code=200, content=public.model_dump(mode="json"),
+                            headers={"Cache-Control": "no-store"})
+
+    if (receipt is None or receipt.boundary.correlation_id != original
+            or receipt.encounter_id != intent.encounter_id):
+        return reply("UNAVAILABLE",
+                     "The original combat receipt is unavailable. Inspect the journal; do not repeat the declaration.",
+                     ErrorCode.STATE_VERSION_CONFLICT)
+    worker = pending.get(boundary.session_id)
+    if not receipt.task.done() or (worker is not None and not worker.done()):
+        return reply("PENDING", "The original combat request is still running.",
+                     ErrorCode.TIMEOUT)
+    try:
+        result = receipt.task.result()
+        public = _response(receipt.boundary, result)
+    except (Exception, asyncio.CancelledError):
+        public = None
+    if (public is None or public.status is ResultStatus.ERROR or public.combat is None
+            or public.combat.encounter_id != intent.encounter_id):
+        return reply("UNAVAILABLE",
+                     "The original worker ended without a verified combat view. Inspect the journal before further play.",
+                     ErrorCode.STATE_VERSION_CONFLICT)
+    # Project the exact original outcome, not another DM invocation. Identify
+    # this read by its own request/correlation ID and separately attest which
+    # earlier turn its snapshot and journal delta belong to.
+    public.request_id = boundary.request_id
+    public.correlation_id = boundary.correlation_id
+    public.recovery = TurnRecovery(correlation_id=original, state="RESOLVED")
+    return JSONResponse(status_code=200, content=public.model_dump(mode="json"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/turn", response_model=TurnResponse)
@@ -283,6 +357,18 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         correlation_id=payload.correlation_id,
         session_id=payload.session_id,
     )
+    pending = getattr(request.app.state, "combat_turn_workers", None)
+    if pending is None:
+        pending = request.app.state.combat_turn_workers = {}
+    receipts = getattr(request.app.state, "combat_turn_receipts", None)
+    if receipts is None:
+        receipts = request.app.state.combat_turn_receipts = OrderedDict()
+    if payload.combat is not None and payload.combat.reconcile_correlation_id is not None:
+        # No new trace tab, specialist call, or provider call for receipt polls.
+        if not runtime.ready:
+            return _json(boundary, safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+        return _recover_combat(boundary, payload.combat, pending, receipts)
+
     with runtime.correlation(boundary.correlation_id):
         # Only host startup configuration controls tracing; never browser input.
         archive=request.app.state.html_trace_archive
@@ -324,9 +410,6 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         # combat requests per session at the HTTP boundary so a journal read can
         # report a pending worker immediately rather than queue behind its lock.
         # Combat remains the sole owner of state, decision IDs and roll receipts.
-        pending = getattr(request.app.state, "combat_turn_workers", None)
-        if pending is None:
-            pending = request.app.state.combat_turn_workers = {}
         session_key = boundary.session_id if payload.combat is not None else None
         if session_key is not None:
             previous = pending.get(session_key)
@@ -371,6 +454,15 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             task = asyncio.create_task(asyncio.to_thread(worker))
             if session_key is not None:
                 pending[session_key] = task
+                kind = payload.combat.kind
+                if kind in ("START", "RESET", "ACTION", "DECLARE"):
+                    # Any subsequent mutation invalidates older snapshots.
+                    receipts.pop(session_key, None)
+                    if kind in ("ACTION", "DECLARE"):
+                        receipts[session_key] = _CombatReceipt(
+                            boundary, payload.combat.encounter_id, task)
+                        while len(receipts) > _RECEIPT_LIMIT:
+                            receipts.popitem(last=False)
 
                 def release(completed):
                     # Identity check prevents an old completion from removing a

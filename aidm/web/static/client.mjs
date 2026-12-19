@@ -42,6 +42,8 @@ export class ChatApiClient {
     this.combatState = null;
     this.actionUncertain = false; // Must inspect trusted state before retry.
     this.uncertainAction = false; // Unlike RESET, cannot be reconciled by START.
+    this.pendingRecovery = null; // Original turn identity, not a retry payload.
+    this.recoveryUnavailable = false;
   }
 
   async startCombat(fixtureId) {
@@ -81,7 +83,28 @@ export class ChatApiClient {
     return result;
   }
 
+  async reconcileCombat() {
+    const original = this.pendingRecovery;
+    if (!original) return this.recoveryRequired();
+    const result = await this._send("", {
+      kind: "VIEW_LOG", encounter_id: original.encounterId,
+      log_since_sequence: 0, reconcile_correlation_id: original.correlationId,
+    });
+    if (this.pendingRecovery === original && result.recovered) {
+      this.actionUncertain = false;
+      this.uncertainAction = false;
+      this.pendingRecovery = null;
+      this.recoveryUnavailable = false;
+    } else if (result.recoveryState === "UNAVAILABLE") {
+      this.recoveryUnavailable = true;
+    }
+    return result;
+  }
+
   async viewCombatLog() {
+    if (this.pendingRecovery && !this.recoveryUnavailable) {
+      return this.reconcileCombat();
+    }
     if (!this.combatState) {
       return {
         status: "NEEDS_PLAYER_INPUT", message: "Start a combat encounter first.",
@@ -93,8 +116,16 @@ export class ChatApiClient {
       log_since_sequence: 0,
     });
     if (result.combat && result.status !== "ERROR" && result.status !== "BLOCKED") {
-      this.actionUncertain = false;
-      this.uncertainAction = false;
+      // An uncorrelated read can display a journal, but cannot prove what
+      // happened to a declaration whose exact receipt is unavailable.
+      if (!this.pendingRecovery) {
+        this.actionUncertain = false;
+        this.uncertainAction = false;
+      } else {
+        // Next explicit journal request can check the original receipt again
+        // if it was temporarily unavailable (e.g. a disconnected network).
+        this.recoveryUnavailable = false;
+      }
     }
     return result;
   }
@@ -136,6 +167,11 @@ export class ChatApiClient {
     if (result.status === "ERROR" || (result.status === "BLOCKED" && !result.combat)) {
       this.actionUncertain = true;
       this.uncertainAction = true;
+      this.pendingRecovery = {
+        correlationId: result.correlationId,
+        encounterId: this.combatState.encounter_id,
+      };
+      this.recoveryUnavailable = false;
     }
     return result;
   }
@@ -151,7 +187,10 @@ export class ChatApiClient {
     }
 
     let diagnostic = null;
-    try { diagnostic = this.traceObserver?.(correlationId, message || combat?.kind); } catch { /* optional */ }
+    try {
+      // Receipt checks are not new gameplay turns or new diagnostic tabs.
+      if (!combat?.reconcile_correlation_id) diagnostic = this.traceObserver?.(correlationId, message || combat?.kind);
+    } catch { /* optional */ }
     try {
       // The ONLY game network call made by this client.
       const response = await this.fetcher(this.endpoint, {
@@ -211,12 +250,43 @@ export class ChatApiClient {
           && body.status === "COMPLETED") {
         return this.badReply(correlationId);
       }
-      if (combatView !== null) this.combatState = combatView;
+      const original = combat?.reconcile_correlation_id;
+      let recoveryState = null;
+      let recovered = false;
+      if (original) {
+        const recovery = body.recovery;
+        if (!recovery || recovery.correlation_id !== original
+            || !["PENDING", "RESOLVED", "UNAVAILABLE"].includes(recovery.state)) {
+          return this.badReply(correlationId);
+        }
+        recoveryState = recovery.state;
+        if (recoveryState === "RESOLVED") {
+          // The receipt must be for the same encounter and cannot roll back
+          // a newer version or cursor already verified by this browser.
+          if (!combatView || body.status === "ERROR"
+              || combatView.encounter_id !== combat.encounter_id
+              || combatView.state_version < this.combatState.state_version
+              || combatView.log_next_cursor < this.combatState.log_next_cursor) {
+            return this.badReply(correlationId);
+          }
+          recovered = true;
+        } else if (combatView !== null || body.status !== "BLOCKED") {
+          return this.badReply(correlationId);
+        }
+      }
+      if (combatView !== null && body.status !== "ERROR") {
+        if (combat && ["ACTION", "DECLARE", "VIEW_LOG"].includes(combat.kind)
+            && combatView.encounter_id !== combat.encounter_id) {
+          return this.badReply(correlationId);
+        }
+        this.combatState = combatView;
+      }
 
       return {
         status: body.status, message: approvedText,
         correlationId, sessionId: this.sessionId,
-        simulated: body.simulated === true, combat: combatView,
+        simulated: body.simulated === true, combat: body.status === "ERROR" ? null : combatView,
+        recoveryState, recovered,
       };
     } catch {
       // Never render raw network errors or backend tracebacks.

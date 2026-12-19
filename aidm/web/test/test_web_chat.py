@@ -435,3 +435,136 @@ def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(t
         assert last["complete"] is True
         assert any(s["elapsed_ms"] is not None for s in last["steps"])
         assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(last)
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_late_declaration_reconciles_exact_original_round_without_replay(tmp_path, trace_enabled):
+    """DES-014.1.1: a real engine round finishes after Meta's HTTP deadline."""
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.test.test_party_plan import make, plan, ALHO, SHO, start, state, events
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.config import load_config
+    from aidm.web.app import create_chat_app
+    from aidm.turn_trace import TraceArchive
+
+    _, service, model, dice, narration, _ = make(
+        [plan(ALHO, SHO)], faces=(6,2,1,1,1,18,2,1,1))
+    entered, release = Event(), Event()
+    dispatched = []
+
+    def delayed_session(request):
+        kind = request.payload["combat"]["kind"]
+        dispatched.append(kind)
+        if kind == "DECLARE":
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("Controlled worker was not released")
+        return service.handle(request)
+
+    app = create_chat_app(settings=load_config(environ={
+        "AIDM_MODE":"test", "AIDM_REQUEST_TIMEOUT_SECONDS":"0.5"}),
+        logger=FakeLogger(), combat_session_handler=delayed_session)
+    if trace_enabled:
+        app.state.html_trace_archive = TraceArchive(tmp_path / "private")
+    key = "a"*32
+    headers = {"X-AIDM-Trace-Key":key} if trace_enabled else {}
+    with TestClient(app) as client:
+        initial = start(client)
+        active = service._sessions["s1"]
+        engine = active.engine
+        before = state(active, dice)
+        declaration = {
+            "session_id":"s1", "correlation_id":"original-declaration",
+            "message":"Alho uses her flail against Orc 1 and Sho attacks Orc 2 with her handaxe.",
+            "combat":{"kind":"DECLARE","encounter_id":initial["encounter_id"],
+                "decision_token":initial["next_decision"]["decision_token"],
+                "expected_encounter_version":initial["state_version"],
+                "client_action_id":"original-action","log_since_sequence":initial["log_next_cursor"]},
+        }
+
+        def recover(correlation_id="recovery-1", original="original-declaration",
+                    session="s1", encounter=None):
+            return client.post("/api/turn",json={
+                "session_id":session,"correlation_id":correlation_id,
+                "combat":{"kind":"VIEW_LOG","encounter_id":encounter or initial["encounter_id"],
+                          "log_since_sequence":0,"reconcile_correlation_id":original}},
+                headers=headers)
+
+        try:
+            timeout = client.post("/api/turn",json=declaration,headers=headers)
+            assert timeout.status_code == 504
+            assert entered.is_set()
+            assert timeout.json()["error"]["code"] == "TIMEOUT"
+            pending = recover().json()
+            assert pending["recovery"] == {"correlation_id":"original-declaration","state":"PENDING"}
+            assert pending["status"] == "BLOCKED" and pending["combat"] is None
+            assert recover(original="different-turn").json()["recovery"]["state"] == "UNAVAILABLE"
+            assert recover(session="different-session").json()["recovery"]["state"] == "UNAVAILABLE"
+            assert recover(encounter="different-encounter").json()["recovery"]["state"] == "UNAVAILABLE"
+            replay = client.post("/api/turn",json=declaration).json()
+            assert replay["status"] == "BLOCKED"
+            reset = client.post("/api/turn",json={"session_id":"s1","combat":{
+                "kind":"RESET","encounter_id":initial["encounter_id"]}}).json()
+            assert reset["status"] == "BLOCKED"
+            assert state(active,dice) == before and dice.cursor == 0
+            assert dispatched == ["START","DECLARE"] and not model.calls
+        finally:
+            release.set()
+
+        deadline = monotonic()+10
+        while True:
+            result = recover("recovery-final").json()
+            if result["recovery"]["state"] != "PENDING":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result["recovery"] == {"correlation_id":"original-declaration","state":"RESOLVED"}, result
+        assert result["correlation_id"] == "recovery-final"
+        assert result["status"] == "NEEDS_PLAYER_INPUT", result
+        view = result["combat"]
+        assert view["current_round"] == 2
+        assert view["clock"]["completed_combat_rounds"] == 1
+        assert view["state_version"] > initial["state_version"]
+        assert view["next_decision"]["decision_token"] != initial["next_decision"]["decision_token"]
+        assert view["party_status"] != initial["party_status"]
+        assert view["new_log_entries"] and "The verified exchange concludes." in result["message"]
+        assert len(events(engine,"SIDE_INITIATIVE")) == 1
+        assert len(model.calls) == len(narration.calls) == 1
+        assert dispatched == ["START","DECLARE"] and dice.cursor == 9
+        after = state(active,dice)
+        again = recover("recovery-repeat").json()
+        assert again["combat"] == view and again["message"] == result["message"]
+        assert state(active,dice) == after and dispatched == ["START","DECLARE"]
+        if trace_enabled:
+            trace = client.get("/api/live-trace",headers=headers)
+            assert trace.status_code == 200 and trace.json()["complete"] is True
+        full = client.post("/api/turn",json={"session_id":"s1","combat":{
+            "kind":"VIEW_LOG","encounter_id":initial["encounter_id"],"log_since_sequence":0}}).json()
+        assert full["combat"]["party_status"] == view["party_status"]
+        assert full["combat"]["clock"] == view["clock"]
+        assert full["combat"]["state_version"] == view["state_version"]
+        assert full["combat"]["next_decision"] == view["next_decision"]
+        assert full["combat"]["log_next_cursor"] == view["log_next_cursor"]
+        assert [e for e in full["combat"]["new_log_entries"] if e["seq"] > initial["log_next_cursor"]] == view["new_log_entries"]
+        assert state(active,dice) == after
+        assert dispatched == ["START","DECLARE","VIEW_LOG"]
+        # Explicit restart/next mutation invalidates the old snapshot. A
+        # delayed browser cannot recover an obsolete turn and act on it.
+        assert client.post("/api/turn",json={"session_id":"s1","combat":{
+            "kind":"START"}}).status_code == 200
+        assert recover("old-recovery").json()["recovery"]["state"] == "UNAVAILABLE"
+        assert state(active,dice) == after
+
+
+def test_reconciliation_contract_is_read_only():
+    from aidm.meta.turn import TurnRequest
+    from pydantic import ValidationError
+    for body in (
+        {"kind":"RESET","encounter_id":"e","reconcile_correlation_id":"old"},
+        {"kind":"VIEW_LOG","encounter_id":"e","reconcile_correlation_id":"old","client_action_id":"x"},
+    ):
+        with pytest.raises(ValidationError):
+            TurnRequest.model_validate({"session_id":"s","combat":body})
+    with pytest.raises(ValidationError):
+        TurnRequest.model_validate({"combat":{"kind":"VIEW_LOG","encounter_id":"e","reconcile_correlation_id":"old"}})

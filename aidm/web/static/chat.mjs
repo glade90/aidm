@@ -40,6 +40,8 @@ export function formatGameClock(clock) {
 export function mountChat({
   documentRef = globalThis.document,
   client = new ChatApiClient(),
+  recoveryDelay = () => new Promise(resolve => setTimeout(resolve, 2000)),
+  maxRecoveryPolls = 30,
   confirmReset = (message) => (
     typeof globalThis.confirm === "function" ? globalThis.confirm(message) : true
   ),
@@ -217,18 +219,33 @@ export function mountChat({
 
   function setPending(value) {
     pending = value;
-    button.disabled = value;
-    input.disabled = value;
-    if (startButton) startButton.disabled = value;
-    if (selectButton) selectButton.disabled = value;
-    if (fixtureSelect) fixtureSelect.disabled = value;
-    if (resetButton) resetButton.disabled = value || !(client.combatState);
+    button.disabled = value || Boolean(client.actionUncertain);
+    input.disabled = value || Boolean(client.actionUncertain);
+    if (startButton) startButton.disabled = value || Boolean(client.uncertainAction);
+    if (selectButton) selectButton.disabled = value || Boolean(client.uncertainAction);
+    if (fixtureSelect) fixtureSelect.disabled = value || Boolean(client.uncertainAction);
+    if (resetButton) resetButton.disabled = value || Boolean(client.uncertainAction) || !(client.combatState);
     if (logButton) logButton.disabled = value || !(client.combatState);
+  }
+
+  async function recoverAfterDeadline(initial) {
+    if (!client.pendingRecovery || typeof client.reconcileCombat !== "function") return initial;
+    showUncertainClock();
+    setStatus("Combat still processing — checking original outcome…", "working");
+    // Each poll is a read-only receipt check. Never retry the declaration.
+    // Bound automatic polling; the journal button remains available afterward.
+    for (let i = 0; i < maxRecoveryPolls; i++) {
+      await recoveryDelay();
+      const result = await client.reconcileCombat();
+      if (result.recovered) return result;
+      if (result.recoveryState === "UNAVAILABLE") return result;
+    }
+    return initial;
   }
 
   async function submit(event) {
     event?.preventDefault();
-    if (pending) return; // Synchronous guard against double-click/Enter.
+    if (pending || client.actionUncertain) return; // No duplicate or uncertain action.
     const message = input.value;
     if (!message.trim()) {
       input.focus();
@@ -241,10 +258,11 @@ export function mountChat({
     input.value = "";
 
     try {
-      const result = await client.send(message);
-      const failure = result.status === "ERROR";
-      const note = result.simulated
-        ? "Simulated · No dice, damage or HP changes"
+      const initial = await client.send(message);
+      const result = await recoverAfterDeadline(initial);
+      const failure = result.status === "ERROR" || Boolean(client.actionUncertain);
+      const note = result.recovered ? "Recovered original turn"
+        : result.simulated ? "Simulated · No dice, damage or HP changes"
         : result.status !== "COMPLETED" ? result.status.replaceAll("_", " ") : "";
       addMessage("dm", combatReplyText(result), { kind: failure ? "error" : "normal", note });
       showCombat(result.combat);
@@ -286,7 +304,8 @@ export function mountChat({
       }
       const viewingLog = label === "Retrieving combat journal…";
       if (result.combat) {
-        const fullLog = viewingLog && result.status !== "ERROR" && result.status !== "BLOCKED";
+        const fullLog = viewingLog && !result.recovered
+          && result.status !== "ERROR" && result.status !== "BLOCKED";
         showCombat(result.combat, { fullLog });
         if (fullLog) {
           setJournalExpanded(true);
@@ -295,10 +314,10 @@ export function mountChat({
       }
       if (client.actionUncertain || (result.status === "ERROR" && !result.combat)) showUncertainClock();
       // Do not make a VIEW_LOG response look like a new combat action.
-      if (label !== "Retrieving combat journal…") {
+      if (!viewingLog || result.recovered) {
         addMessage("dm", combatReplyText(result), {
           kind: result.status === "ERROR" ? "error" : "normal",
-          note: result.status,
+          note: result.recovered ? "Recovered original turn" : result.status,
         });
       }
       const unresolved = result.status === "ERROR" || client.actionUncertain;
@@ -368,7 +387,7 @@ export function mountChat({
   }
   if (resetButton) {
     resetButton.addEventListener("click", () => {
-      if (!client.combatState || pending) return;
+      if (!client.combatState || pending || client.uncertainAction) return;
       if (!selectedFixturePlayable()) {
         setStatus("Selected B1 fixture is not verified or playable", "error");
         return;
