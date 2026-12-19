@@ -435,3 +435,118 @@ def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(t
         assert last["complete"] is True
         assert any(s["elapsed_ms"] is not None for s in last["steps"])
         assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(last)
+
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_delayed_real_round_reconciles_by_read_only_journal_without_replaying(tmp_path, trace_enabled):
+    """Real Meta/DM/session/clock/dice path; no provider or live database."""
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.test.test_party_plan import (
+        ALHO, SHO, NarrationPolicy, Transport, events, plan, start, state,
+    )
+    from aidm.turn_trace import TraceArchive
+
+    entered, release = Event(), Event()
+    calls = []
+    # Party misses; the first hostile lands a deterministic hit.
+    dice = FixedRollSource((6, 2, 1, 1, 1, 20, 2, 1, 1))
+    planning = Transport([plan(ALHO, SHO)])
+    narration = NarrationPolicy()
+    service = CombatSessionService(
+        whole_party=True, party_plan_agent=planning.agent(), intent_policy=narration,
+        roll_source_factory=lambda: dice,
+    )
+
+    def delay_handler(request):
+        kind = request.payload["combat"]["kind"]
+        calls.append(kind)
+        if kind == "DECLARE":
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("Test synchronization failed")
+        return service.handle(request)
+
+    settings = load_config(environ={"AIDM_MODE": "test", "AIDM_REQUEST_TIMEOUT_SECONDS": "0.5"})
+    instance = create_chat_app(settings=settings, logger=FakeLogger(),
+                               combat_session_handler=delay_handler)
+    archive = TraceArchive(tmp_path / "trace") if trace_enabled else None
+    instance.state.html_trace_archive = archive
+    headers = {"X-AIDM-Trace-Key": "a" * 32} if trace_enabled else {}
+    with TestClient(instance) as client:
+        initial = start(client)
+        active = service._sessions["s1"]
+        engine = active.engine
+        before = state(active, dice)
+        declaration = {
+            "kind": "DECLARE", "encounter_id": initial["encounter_id"],
+            "decision_token": initial["next_decision"]["decision_token"],
+            "expected_encounter_version": initial["state_version"],
+            "client_action_id": "late-round-1", "log_since_sequence": initial["log_next_cursor"],
+        }
+
+        def read():
+            return client.post("/api/turn", json={"session_id": "s1",
+                "combat": {"kind": "VIEW_LOG", "encounter_id": initial["encounter_id"],
+                           "log_since_sequence": 0}})
+
+        try:
+            timed_out = client.post("/api/turn", headers=headers, json={
+                "session_id": "s1", "correlation_id": "late-round-1",
+                "message": "Alho attacks Orc 1. Sho attacks Orc 2.",
+                "combat": declaration})
+            assert timed_out.status_code == 504
+            assert timed_out.json()["error"]["code"] == "TIMEOUT"
+            assert timed_out.json()["correlation_id"] == "late-round-1"
+            assert entered.is_set()
+            for _ in range(2):
+                pending = read()
+                assert pending.status_code == 200
+                assert pending.json()["status"] == "BLOCKED"
+                assert pending.json()["error"]["code"] == "TIMEOUT"
+                assert pending.json()["combat"] is None
+            assert calls == ["START", "DECLARE"]
+            assert state(active, dice) == before
+            if trace_enabled:
+                live = client.get("/api/live-trace", headers=headers).json()
+                assert live["complete"] is False
+                assert archive.next_sequence == 1
+        finally:
+            release.set()
+
+        deadline = monotonic() + 10
+        while True:
+            response = read()
+            body = response.json()
+            if body["status"] != "BLOCKED":
+                break
+            assert body["error"]["code"] == "TIMEOUT"
+            assert monotonic() < deadline
+            sleep(0.02)
+        assert response.status_code == 200, body
+        assert body["status"] == "NEEDS_PLAYER_INPUT", body
+        recovered = body["combat"]
+        assert recovered["encounter_id"] == initial["encounter_id"]
+        assert recovered["state_version"] > initial["state_version"]
+        assert recovered["current_round"] == 2
+        assert recovered["next_decision"]["decision_token"] != initial["next_decision"]["decision_token"]
+        assert recovered["clock"] == engine.clock_runtime.player_clock()
+        assert recovered["clock"]["completed_combat_rounds"] == 1
+        assert recovered["clock"]["elapsed_game_seconds"] == initial["clock"]["elapsed_game_seconds"] + 10
+        initial_hp = {a["actor_id"]: a["hp_current"] for a in initial["party_status"]}
+        assert any(a["hp_current"] < initial_hp[a["actor_id"]] for a in recovered["party_status"])
+        assert len(events(engine, "SIDE_INITIATIVE")) == 1
+        assert dice.cursor == 9 and len(planning.calls) == len(narration.calls) == 1
+        assert len({e["seq"] for e in recovered["new_log_entries"]}) == len(recovered["new_log_entries"])
+        committed = state(active, dice)
+        again = read().json()
+        assert again["combat"] == recovered
+        assert state(active, dice) == committed
+        assert calls == ["START", "DECLARE", "VIEW_LOG", "VIEW_LOG"]
+        assert service._sessions["s1"] is active
+        if trace_enabled:
+            assert client.get("/api/live-trace", headers=headers).json()["complete"] is True
+            assert archive.next_sequence == 1  # readback never adds trace tabs

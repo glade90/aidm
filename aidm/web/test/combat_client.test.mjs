@@ -331,7 +331,8 @@ test("RESET uses Meta turn and server-supplied new encounter, never local fake c
     fetcher: async (url, options) => {
       const data = JSON.parse(options.body);
       network.push({ url, data });
-      const encountered = data.combat.kind === "RESET" ? newerId : oldId;
+      const encountered = data.combat.kind === "RESET" ? newerId
+        : data.combat.kind === "VIEW_LOG" ? data.combat.encounter_id : oldId;
       return fakeReply(data, view(0, { encounterId: encountered, cursor: 9 }), "NEEDS_PLAYER_INPUT");
     },
   });
@@ -738,8 +739,10 @@ test("uncertain response retains explicitly stale clock until authoritative read
   let n=0;
   const client=new ChatApiClient({idFactory:ids(),fetcher:async (url,options)=>{
     const data=JSON.parse(options.body); n++;
-    return n===2 ? fakeReply(data,null,"ERROR")
-      : fakeReply(data,{...view(),clock:clock(4500,4500,0,0)},"NEEDS_PLAYER_INPUT");
+    // Unknown transport failure remains manual; only a correlated Meta
+    // HTTP timeout initiates automatic read-only reconciliation.
+    if (n === 2) throw Error("injected connection loss");
+    return fakeReply(data,{...view(),clock:clock(4500,4500,0,0)},"NEEDS_PLAYER_INPUT");
   }});
   mountChat({documentRef:dom,client});
   await dom.controls["combat-start"].listeners.click();
@@ -777,4 +780,215 @@ test("pending journal status retains uncertainty and forbids reset or replay", a
   assert.equal(client.actionUncertain, false);
   assert.equal(client.uncertainAction, false);
   assert.deepEqual(calls, ["START","ACTION","VIEW_LOG","VIEW_LOG"]);
+});
+
+
+function pendingReply(data) {
+  return {status: 200, ok: true, json: async () => ({
+    status: "BLOCKED", message: "A combat request is still running.",
+    session_id: data.session_id, correlation_id: data.correlation_id,
+    combat: null, simulated: false, error: {code: "TIMEOUT", message: "Pending"},
+  })};
+}
+
+for (const traceEnabled of [false, true]) {
+  test(`late DECLARE recovers journal, HP, clock, version and token without replay (trace ${traceEnabled})`, async () => {
+    const dom = makeDom();
+    const controls = dom.controls;
+    const calls = [], traceCalls = [], finished = [];
+    const event = (seq, text) => ({seq, round: 1, phase: "MELEE", kind: "MELEE_RESOLVED", text});
+    const initial = {...view(1, {cursor: 1, events: [event(1, "Round started")]}),
+      clock: clock(4500,4500,0,0)};
+    initial.next_decision = {...initial.next_decision, actor_id: null, input_kind: "PARTY_DECLARATION"};
+    const completed = {...view(2, {cursor: 3, events: [
+      event(1,"Round started"),event(2,"Alho attacks"),event(3,"Alho suffers 3 damage")]}),
+      current_round: 2, clock: clock(4510,4500,1,1)};
+    completed.next_decision = {...completed.next_decision, actor_id: null, input_kind: "PARTY_DECLARATION"};
+    completed.party_status[0].hp_current = 5;
+    let reads = 0, declarations = 0, releaseRead, enterRead;
+    const readEntered = new Promise(resolve => { enterRead = resolve; });
+    const blockedRead = new Promise(resolve => { releaseRead = resolve; });
+    const client = new ChatApiClient({
+      idFactory: ids(), recovery: {pollMs: 0, maxPolls: 3},
+      traceObserver: traceEnabled ? (id, text) => {
+        traceCalls.push([id,text]);
+        return {key: "a".repeat(32), finish() { finished.push(id); }};
+      } : null,
+      fetcher: async (url, options) => {
+        const data = JSON.parse(options.body);
+        calls.push({data, headers: options.headers, url});
+        if (data.combat.kind === "START") return fakeReply(data, initial, "NEEDS_PLAYER_INPUT");
+        if (data.combat.kind === "DECLARE") {
+          if (++declarations === 1) return fakeReply(data, null, "ERROR");
+          return fakeReply(data, completed, "NEEDS_PLAYER_INPUT");
+        }
+        assert.equal(data.combat.kind, "VIEW_LOG");
+        if (++reads === 1) return pendingReply(data);
+        enterRead();
+        await blockedRead;
+        return fakeReply(data, completed, "NEEDS_PLAYER_INPUT");
+      },
+    });
+    const mounted = mountChat({documentRef: dom, client});
+    await controls["combat-start"].listeners.click();
+    controls["player-message"].value = "Attack the orcs.";
+    const submission = controls["chat-form"].requestSubmit();
+    await readEntered;
+    assert.equal(mounted.isPending(), true);
+    assert.match(controls["service-status"].textContent, /still processing/);
+    assert.match(controls["game-clock"].textContent, /01:15:00.*combat pending/);
+    assert.match(controls["party-status"].textContent, /Alho: 8\/8 HP/);
+    assert.equal(controls["combat-events"].children.length, 1);
+    for (const key of ["send-button","player-message","combat-start","combat-reset","combat-log"])
+      assert.equal(controls[key].disabled, true);
+    controls["player-message"].value = "Do not send this while pending";
+    await controls["chat-form"].requestSubmit();
+    await controls["combat-reset"].listeners.click();
+    await controls["combat-start"].listeners.click();
+    assert.equal((await client.send("Duplicate")).status, "BLOCKED");
+    assert.equal((await client.resetCombat()).status, "BLOCKED");
+    assert.equal((await client.viewCombatLog()).status, "BLOCKED");
+    assert.deepEqual(calls.map(x=>x.data.combat.kind), ["START","DECLARE","VIEW_LOG","VIEW_LOG"]);
+    assert.equal(controls["transcript"].children.length, 2);
+    releaseRead();
+    await submission;
+    assert.equal(mounted.isPending(), false);
+    assert.equal(client.actionUncertain, false);
+    assert.equal(client.combatState, completed);
+    assert.match(controls["game-clock"].textContent, /01:15:10.*Rounds completed: 1/);
+    assert.doesNotMatch(controls["game-clock"].textContent, /pending|uncertain/);
+    assert.match(controls["party-status"].textContent, /Alho: 5\/8 HP/);
+    assert.equal(controls["combat-events"].children.length, 3);
+    assert.deepEqual(controls["combat-events"].children.map(x=>x.textContent), [
+      "R1 · MELEE: Round started","R1 · MELEE: Alho attacks","R1 · MELEE: Alho suffers 3 damage",
+    ]);
+    assert.equal(controls["journal-details"].hidden, false);
+    assert.equal(controls["send-button"].disabled, false);
+    assert.equal(controls["transcript"].children.length, 3);
+    assert.match(controls["transcript"].children.at(-1).children[1].textContent, /Authoritative combat state recovered/);
+    assert.ok(calls.filter(x=>x.data.combat.kind==="VIEW_LOG").every(x=>
+      x.data.combat.log_since_sequence===0 && !Object.hasOwn(x.data,"message")
+      && !Object.hasOwn(x.headers,"X-AIDM-Trace-Key")));
+    assert.equal(traceCalls.length, traceEnabled ? 2 : 0);
+    assert.equal(finished.length, traceCalls.length);
+    assert.ok(calls.every(x=>x.url==="/api/turn" && x.data.session_id==="session-1"));
+    assert.equal(new Set(calls.map(x=>x.data.correlation_id)).size, calls.length);
+    controls["player-message"].value = "New round declaration.";
+    await controls["chat-form"].requestSubmit();
+    assert.equal(declarations, 2);
+    assert.equal(calls.at(-1).data.combat.decision_token, completed.next_decision.decision_token);
+    assert.equal(calls.at(-1).data.combat.expected_encounter_version, completed.state_version);
+    assert.equal(calls.at(-1).data.combat.log_since_sequence, completed.log_next_cursor);
+    assert.notEqual(calls[1].data.combat.client_action_id, calls.at(-1).data.combat.client_action_id);
+  });
+}
+
+test("bounded pending polls retain last verified state and manual readback is the only unlock", async () => {
+  const dom = makeDom(), calls = [];
+  let ready = false;
+  const initial = {...view(4),clock:clock(4500,4500,0,0)};
+  const client = new ChatApiClient({idFactory:ids(), recovery:{pollMs:0,maxPolls:2},
+    fetcher: async (url,options) => {
+      const data=JSON.parse(options.body); calls.push(data.combat.kind);
+      if(data.combat.kind==="START") return fakeReply(data,initial,"NEEDS_PLAYER_INPUT");
+      if(data.combat.kind==="ACTION") return fakeReply(data,null,"ERROR");
+      return ready ? fakeReply(data,initial,"NEEDS_PLAYER_INPUT") : pendingReply(data);
+    },
+  });
+  mountChat({documentRef:dom,client});
+  await dom.controls["combat-start"].listeners.click();
+  dom.controls["player-message"].value="Attack";
+  await dom.controls["chat-form"].requestSubmit();
+  assert.deepEqual(calls,["START","ACTION","VIEW_LOG","VIEW_LOG"]);
+  assert.equal(client.combatState,initial);
+  assert.equal(client.actionUncertain,true);
+  assert.match(dom.controls["game-clock"].textContent,/Last verified — outcome uncertain/);
+  assert.match(dom.controls["transcript"].children.at(-1).children[1].textContent,/Automatic combat recovery stopped/);
+  for(const key of ["send-button","combat-reset","combat-start"]) assert.equal(dom.controls[key].disabled,true);
+  assert.equal(dom.controls["combat-log"].disabled,false);
+  await dom.controls["combat-reset"].listeners.click();
+  await dom.controls["combat-start"].listeners.click();
+  await dom.controls["chat-form"].requestSubmit();
+  assert.equal(calls.length,4);
+  ready=true;
+  await dom.controls["combat-log"].listeners.click();
+  assert.deepEqual(calls,["START","ACTION","VIEW_LOG","VIEW_LOG","VIEW_LOG"]);
+  assert.equal(client.actionUncertain,false);
+  assert.equal(dom.controls["send-button"].disabled,false);
+  assert.doesNotMatch(dom.controls["game-clock"].textContent,/uncertain/);
+  // Successful readback can truthfully be unchanged: no round is inferred.
+  assert.equal(client.combatState.clock.completed_combat_rounds,0);
+});
+
+for (const defect of ["wrong encounter","old version","old cursor","old clock","missing clock","wrong correlation","rejected read"]) {
+  test(`recovery fails closed on ${defect}`, async () => {
+    const initial = {...view(5,{cursor:10}),current_round:2,clock:clock(4510,4500,1,1)};
+    const candidate = {...view(6,{cursor:11}),current_round:3,clock:clock(4520,4500,2,2)};
+    if(defect==="wrong encounter") candidate.encounter_id="enc-other";
+    if(defect==="old version") candidate.state_version=4;
+    if(defect==="old cursor") candidate.log_next_cursor=9;
+    if(defect==="old clock") candidate.clock=clock(4500,4500,0,0);
+    if(defect==="missing clock") candidate.clock=null;
+    let reads=0;
+    const client=new ChatApiClient({idFactory:ids(),recovery:{pollMs:0,maxPolls:2},
+      fetcher: async (url,options)=>{
+        const data=JSON.parse(options.body);
+        if(data.combat.kind==="START")return fakeReply(data,initial,"NEEDS_PLAYER_INPUT");
+        if(data.combat.kind==="ACTION")return fakeReply(data,null,"ERROR");
+        reads++;
+        if(defect==="rejected read")return fakeReply(data,null,"BLOCKED");
+        if(defect==="wrong correlation")data.correlation_id="different-turn";
+        return fakeReply(data,candidate,"NEEDS_PLAYER_INPUT");
+      }});
+    await client.startCombat();
+    assert.equal((await client.send("Attack")).recoverableTimeout,true);
+    assert.equal((await client.recoverCombatOutcome()).status,"ERROR");
+    assert.equal(reads,1);
+    assert.equal(client.combatState,initial);
+    assert.equal(client.actionUncertain,true);
+    assert.equal((await client.send("Attack")).status,"BLOCKED");
+  });
+}
+
+test("a verified late rules pause is displayed without authorising another attack", async () => {
+  const initial={...view(),clock:clock(4500,4500,0,0)};
+  const paused={...view(1),awaiting_player:false,next_decision:null,phase_label:"PAUSED_FOR_INVESTIGATION",
+    clock:clock(4500,4500,0,0)};
+  const calls=[];
+  const client=new ChatApiClient({idFactory:ids(),recovery:{pollMs:0},
+    fetcher:async(url,options)=>{
+      const data=JSON.parse(options.body);calls.push(data.combat.kind);
+      if(data.combat.kind==="START")return fakeReply(data,initial,"NEEDS_PLAYER_INPUT");
+      if(data.combat.kind==="ACTION")return fakeReply(data,null,"ERROR");
+      return fakeReply(data,paused,"NEEDS_RULING");
+    }});
+  await client.startCombat();
+  await client.send("Attack");
+  const result=await client.recoverCombatOutcome();
+  assert.equal(result.reconciled,true);
+  assert.equal(result.status,"NEEDS_RULING");
+  assert.equal(client.combatState,paused);
+  assert.equal((await client.send("Retry")).status,"NEEDS_PLAYER_INPUT");
+  assert.deepEqual(calls,["START","ACTION","VIEW_LOG"]);
+});
+
+test("a hung automatic read is bounded and a late reply cannot overwrite retained state", async () => {
+  let release, readSignal;
+  const initial=view(1), late=view(2);
+  const client=new ChatApiClient({idFactory:ids(),recovery:{maxPolls:1,readTimeoutMs:5,maxMs:1000},
+    fetcher:async(url,options)=>{
+      const data=JSON.parse(options.body);
+      if(data.combat.kind==="START")return fakeReply(data,initial,"NEEDS_PLAYER_INPUT");
+      if(data.combat.kind==="ACTION")return fakeReply(data,null,"ERROR");
+      readSignal=options.signal;
+      return new Promise(resolve=>{release=()=>resolve(fakeReply(data,late,"NEEDS_PLAYER_INPUT"));});
+    }});
+  await client.startCombat();
+  await client.send("Attack");
+  assert.equal((await client.recoverCombatOutcome()).status,"ERROR");
+  assert.equal(readSignal.aborted,true);
+  release();
+  await new Promise(setImmediate);
+  assert.equal(client.combatState,initial);
+  assert.equal(client.actionUncertain,true);
 });
