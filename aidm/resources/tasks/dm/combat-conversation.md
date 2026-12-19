@@ -10,8 +10,10 @@ Each entry contains actor_id, quote (exact contiguous words from the latest
 utterance that support this update), weapon_ref, weapon_quote, ordinary_attack,
 target_id, target_alternatives (array of exact IDs; empty unless an explicit target alternative remains). Use only listed IDs; do not invent evidence.
 - weapon_ref and weapon_quote are null unless the player expressly chooses
-  a particular equipped weapon in the latest utterance. Then use its exact
-  ref and a SHORT verbatim quote containing the weapon name or unambiguous
+  a particular equipped weapon in the latest utterance. A plain attack
+  never fills these fields merely to report the wielded weapon. If the
+  utterance contains no weapon choice, BOTH fields are null. For an actual
+  explicit choice, use its exact ref and a SHORT verbatim quote containing the weapon name or unambiguous
   equipment abbreviation, inside quote. An express choice to change to a
   weapon class (such as back to melee) can identify the weapon only if it
   identifies exactly one equipped weapon of that class; quote that class.

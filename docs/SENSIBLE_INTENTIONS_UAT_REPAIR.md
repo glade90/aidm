@@ -73,3 +73,36 @@ workstation; the smoke uses deterministic dice and synthetic reviewed
 fixture mechanics, real DM-01 and CB-01 calls, and controlled autonomous
 and modifier responses to isolate this story. No production state is used.
 Do not claim live pass unless the real configured provider has run.
+
+
+## Live smoke regression — 19 December, candidate 0a253291
+
+BON ran the opt-in smoke on PEQUOD with gpt-4.1-mini. The first command
+("Alho attacks Goblin 1. Sho goes for Goblin 4.") received an accepted
+DM-01 ACTION route but the host rejected UNGROUNDED_WEAPON_CHOICE before
+CB-01 or initiative. The raw semantic update was not captured in the
+available receipt, so its precise weapon-ref/quote values are unknown.
+
+Root cause: the host treated any model-populated weapon field as a
+required explicit-change claim, even when the model merely restated a
+default weapon or attached an invalid optional quote to a plain attack.
+The previous injected tests had only correct null defaults or expected a
+hard rejection on fabricated evidence. This was a developer test gap.
+
+Resolution: distinguish current/pending weapon from a genuine switch.
+A redundant default assertion cannot change equipment; an unsupported
+optional alternate claim is discarded and the original player intent is
+independently interpreted by CB-01 with the current/pending weapon as
+the only authorised option. It cannot auto-compile or silently overwrite
+a possibly explicit unsupported selection. Actual conflicting equipment
+evidence still fails closed. Both proposal and final acceptance enforce
+weapon authorisation. No additional routine model invocation, phrase
+recognition, actor-specific logic or combat mechanics.
+
+Added actual-wire controlled regressions for the first smoke command,
+invented alternate weapon claims, conflicting explicit evidence, both
+weapon directions and an unsupported weapon choice. The live smoke
+reports the exact failing case and separates the melee-repeat and
+weapon-switch sequences so it never relies on shooting at melee contact.
+The smoke is still a live-provider gate; offline passes are not semantic
+acceptance.

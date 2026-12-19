@@ -58,36 +58,49 @@ def main():
 
     def accepted(active, expected):
         rows = active.round_history[-1][1]
-        assert [(o.actor_id,o.weapon_ref,o.target_id) for o in rows] == expected
+        actual=[(o.actor_id,o.weapon_ref,o.target_id) for o in rows]
+        assert actual == expected, {"accepted":actual,"expected":expected}
 
     t1,t2,t4 = ("b1-s25-goblin-01","b1-s25-goblin-02","b1-s25-goblin-04")
-    app,svc,f,dice=fixture()
-    with TestClient(app) as client:
-        view=start(client,f)
-        active=svc._sessions["s1"]
-        for idx,(utterance,expected) in enumerate([
-            ("Alho attacks Goblin 1. Sho goes for Goblin 4.",
-             [("alho","flail",t1),("sho-rembo","handaxe",t4)]),
-            ("Keep attacking the same opponents.",
-             [("alho","flail",t1),("sho-rembo","handaxe",t4)]),
-            ("Alho switches to her shortbow and shoots Goblin 1; Sho holds.",
-             [("alho","shortbow",t1),("sho-rembo",None,None)]),
-            ("Alho attacks the first goblin again; Sho stays put.",
-             [("alho","shortbow",t1),("sho-rembo",None,None)]),
-            ("Alho changes back to her flail and attacks Goblin 1; Sho holds.",
-             [("alho","flail",t1),("sho-rembo",None,None)]),
-        ]):
-            dice.values=[6,3]
-            reply=declare(client,view,utterance,ident=f"live-{idx}")
-            view=reply["combat"]
-            assert view["current_round"]==idx+2,reply["message"]
-            accepted(active,expected)
-            print("PASS sequence",idx+1)
-        before=active.engine.snapshot(),active.engine.journal(),dice.cursor
-        reply=declare(client,view,"What weapon is Alho holding?",ident="live-read")
-        assert "flail" in reply["message"].lower()
-        assert (active.engine.snapshot(),active.engine.journal(),dice.cursor)==before
-        print("PASS information read-only")
+    def sequence(cases, name):
+        app,svc,f,dice=fixture()
+        with TestClient(app) as client:
+            view=start(client,f)
+            active=svc._sessions["s1"]
+            for idx,(utterance,expected) in enumerate(cases):
+                print(f"CASE {name}-{idx+1}: {utterance}",flush=True)
+                dice.values=[6,3]
+                reply=declare(client,view,utterance,ident=f"{name}-{idx}")
+                view=reply["combat"]
+                assert view["current_round"]==idx+2, {
+                    "case":f"{name}-{idx+1}","status":reply["status"],
+                    "round":view["current_round"],"message":reply["message"]}
+                accepted(active,expected)
+                print("PASS sequence",name,idx+1,flush=True)
+            before=active.engine.snapshot(),active.engine.journal(),dice.cursor
+            reply=declare(client,view,"What weapon is Alho holding?",ident=f"{name}-read")
+            assert "flail" in reply["message"].lower()
+            assert (active.engine.snapshot(),active.engine.journal(),dice.cursor)==before
+            print("PASS information read-only",name,flush=True)
+
+    sequence([
+        ("Alho attacks Goblin 1. Sho goes for Goblin 4.",
+         [("alho","flail",t1),("sho-rembo","handaxe",t4)]),
+        ("Keep attacking the same opponents.",
+         [("alho","flail",t1),("sho-rembo","handaxe",t4)]),
+    ],"melee-repeat")
+
+    # Switch in a fresh encounter where the missile target is still at
+    # legal range. The previous sequence closes to melee contact, and
+    # missile legality is explicitly outside this story's smoke scope.
+    sequence([
+        ("Alho switches to her shortbow and shoots Goblin 1; Sho holds.",
+         [("alho","shortbow",t1),("sho-rembo",None,None)]),
+        ("Alho attacks the first goblin again; Sho stays put.",
+         [("alho","shortbow",t1),("sho-rembo",None,None)]),
+        ("Alho changes back to her flail and attacks Goblin 1; Sho holds.",
+         [("alho","flail",t1),("sho-rembo",None,None)]),
+    ],"weapon-persistence")
     app,svc,f,dice=fixture()
     with TestClient(app) as client:
         view=start(client,f)

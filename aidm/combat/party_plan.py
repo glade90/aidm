@@ -584,54 +584,78 @@ def _weapon_words(value):
     return re.findall(r"\w+", value.casefold())
 
 
-def ground_intent_updates(engine, required, text, updates, previous=()):
-    """Ground independent DM semantics in the actual latest player message.
+def _weapon_candidates(engine, ident, quote):
+    """Equipment-name evidence only; never interpret a command phrase."""
+    items = engine._actors[ident].equipped_items
+    words = _weapon_words(quote)
+    def matches(i):
+        names = (_weapon_words(i.label), _weapon_words(i.item_ref))
+        return any(n and (any(words[k:k+len(n)] == n for k in range(len(words)))
+            or any(len(w) >= 3 and n[-1].endswith(w) for w in words))
+            for n in names)
+    candidates = {i.item_ref for i in items if matches(i)}
+    if not candidates:
+        for action in ("ATTACK_MELEE","ATTACK_MISSILE"):
+            if action.rsplit("_",1)[-1].casefold() not in words:
+                continue
+            for i in items:
+                try:
+                    engine.preflight_attack(ident,action,i.item_ref,provenance="EXPLICIT")
+                except (UnsupportedRule,ValueError):
+                    continue
+                candidates.add(i.item_ref)
+    return candidates
 
-    A CB-01 EXPLICIT label never grants weapon authority. A weapon change
-    needs a separate per-actor semantic choice and literal equipment evidence
-    from the current player message (not from history, a question or model
-    output). A validated choice may survive a pending target clarification.
+
+def ground_intent_updates(engine, required, text, updates, previous=()):
+    """Ground DM observations without making optional model fields mandatory.
+
+    A weapon grant requires literal evidence in the latest player statement.
+    A redundant mention of the selected weapon is not a switch, and a
+    mistaken, ungrounded alternate claim must not itself block a routine
+    attack. For the latter, defer interpretation to CB-01 with ONLY the
+    selected weapon authorised; never automatically compile the attack.
+    A real but conflicting equipment reference still requires resolution.
     """
     weapons = dict(previous)
     ordinary = {}
     alternatives = {}
+    unverified = set()
     visible = {a["actor_id"] for a in engine.player_query_actors()}
     for u in updates:
         if u.actor_id not in required or not u.quote or u.quote not in text:
             raise PlanError("UNGROUNDED_PLAYER_INTENT", u.actor_id)
         ident = u.actor_id
         if u.weapon_ref is not None:
-            items = engine._actors[ident].equipped_items
-            item = next((i for i in items if i.item_ref == u.weapon_ref), None)
-            if (item is None or not u.weapon_quote or u.weapon_quote not in u.quote):
+            selected = weapons.get(ident, engine._wielded_refs[ident])
+            item = next((i for i in engine._actors[ident].equipped_items
+                         if i.item_ref == u.weapon_ref), None)
+            evidence = (_weapon_candidates(engine,ident,u.weapon_quote)
+                        if u.weapon_quote and u.weapon_quote in u.quote else set())
+            if item is not None and evidence == {u.weapon_ref}:
+                weapons[ident] = u.weapon_ref
+            elif _weapon_candidates(engine,ident,u.quote) - {selected}:
+                # Actual words identify another/ambiguous available weapon.
+                # Do not turn a potentially explicit switch into a default.
                 raise PlanError("UNGROUNDED_WEAPON_CHOICE", ident)
-            words = _weapon_words(u.weapon_quote)
-            # Full catalogue name or unambiguous name abbreviation, e.g.
-            # the suffix "bow" of the only recorded bow. Never infer a
-            # weapon from an action verb, range, or proposed tactic.
-            def matches(i):
-                names = (_weapon_words(i.label), _weapon_words(i.item_ref))
-                return any(n and (any(words[k:k+len(n)] == n for k in range(len(words)))
-                    or any(len(w) >= 3 and n[-1].endswith(w) for w in words))
-                    for n in names)
-            candidates = {i.item_ref for i in items if matches(i)}
-            if not candidates:
-                # An explicitly requested weapon class (e.g. switch back to
-                # melee) is sufficient only when it identifies one available
-                # equipped weapon. Mode words come from the typed action names;
-                # we are not interpreting command phrases here.
-                for action in ("ATTACK_MELEE","ATTACK_MISSILE"):
-                    if action.rsplit("_",1)[-1].casefold() not in words:
-                        continue
-                    for i in items:
-                        try:
-                            engine.preflight_attack(ident,action,i.item_ref,provenance="EXPLICIT")
-                        except (UnsupportedRule,ValueError):
-                            continue
-                        candidates.add(i.item_ref)
-            if candidates != {u.weapon_ref}:
-                raise PlanError("UNGROUNDED_WEAPON_CHOICE", ident)
-            weapons[ident] = u.weapon_ref
+            elif u.weapon_ref == selected:
+                # No state change is being authorised; the model merely
+                # restated a fact that the host already knows.
+                LOG.warning("weapon_claim actor=%s disposition=REDUNDANT_DEFAULT_IGNORED",ident)
+            else:
+                # No literal evidence for an alternate weapon. It is not an
+                # authorisation and is not, by itself, a player ambiguity.
+                # CB-01 interprets the original utterance independently,
+                # with current equipment only. Do not auto-compile this row:
+                # an explicit unsupported choice must not become an attack.
+                unverified.add(ident)
+                LOG.warning("weapon_claim actor=%s disposition=UNVERIFIED_SWITCH_DISCARDED",ident)
+        elif u.weapon_quote is not None:
+            # A quote without any equipment identity cannot authorise a
+            # change. Have CB-01 interpret the utterance instead of assuming
+            # that a possibly unsupported choice means a default attack.
+            unverified.add(ident)
+            LOG.warning("weapon_claim actor=%s disposition=UNIDENTIFIED_WEAPON_DISCARDED",ident)
         if u.ordinary_attack:
             if u.target_id is not None and (u.target_id not in engine._actors
                     or engine._actors[u.target_id].side_id == engine._actors[ident].side_id):
@@ -643,7 +667,7 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
                    for t in u.target_alternatives):
                 raise PlanError("UNGROUNDED_PLAYER_TARGET",ident)
             alternatives[ident] = u.target_alternatives
-    return weapons, ordinary, alternatives
+    return weapons, ordinary, alternatives, unverified
 
 
 def _ordinary_order(engine, ident, target, weapons, required, history):
@@ -796,7 +820,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
-             target_alternatives=None):
+             target_alternatives=None, unverified_weapon_claims=None):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
@@ -839,6 +863,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     authorized_weapons = authorized_weapons or {}
     ordinary_attacks = ordinary_attacks or {}
     target_alternatives = target_alternatives or {}
+    unverified_weapon_claims = unverified_weapon_claims or set()
     resolved = {}
     if human:
         # Only the currently wielded or independently authorised weapon is
@@ -850,12 +875,16 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             actor["options"] = [o for o in actor["options"]
                                 if o["weapon_ref"] in (None, selected)]
         for ident, target in ordinary_attacks.items():
+            if ident in unverified_weapon_claims:
+                continue
             row = _ordinary_order(engine, ident, target, authorized_weapons, required, history)
             if row is not None:
                 resolved[ident] = row
         context["resolved_ordinary_attacks"] = [
             order_dict(o,movement_enabled=engine._movement_enabled) for o in resolved.values()]
         context["ordinary_target_preferences"] = ordinary_attacks
+        if unverified_weapon_claims:
+            context["unverified_weapon_claim_actor_ids"] = [i for i in required if i in unverified_weapon_claims]
         context["unresolved_target_alternatives"] = target_alternatives
         if addressed_actors is not None:
             context["addressed_actor_ids"] = [i for i in required if i in addressed_actors]

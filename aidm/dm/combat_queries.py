@@ -205,7 +205,6 @@ def validate_decision(raw: str, facts: dict):
                     or type(row["ordinary_attack"]) is not bool
                     or any(row[k] is not None and not isinstance(row[k], str)
                            for k in ("weapon_ref", "weapon_quote", "target_id"))
-                    or (row["weapon_ref"] is None) != (row["weapon_quote"] is None)
                     or (not row["ordinary_attack"] and row["target_id"] is not None)):
                 raise DecisionError("INVALID_INTENT_UPDATE")
             alternatives = row.get("target_alternatives", [])

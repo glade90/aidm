@@ -395,12 +395,13 @@ def test_explicit_switch_survives_target_clarification_but_not_new_round():
         dm_action(update("alho","Alho switches to her shortbow and shoots Goblin 1 or Goblin 6.",
                          weapon="shortbow",weapon_quote="shortbow")),
         dm_action(update("alho",second,ordinary=True,target=t1)),
-        dm_action(update("alho","Alho attacks Goblin 1.",ordinary=True,target=t1)),
+        dm_action(update("alho","Alho attacks Goblin 1.",weapon="flail",weapon_quote="flail",
+                         ordinary=True,target=t1)),
     ])
     app,svc,f,t,dice,mods=reviewed([
         proposal(hold,status="CLARIFY",focus="alho",message="Which goblin?"),
         proposal(status="CLARIFY",focus="alho",message="Which weapon?"),
-        proposal(row("alho",t1,weapon="flail"),hold),
+        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),hold),
     ],dm)
     with TestClient(app) as client:
         v=start(client,f); a=svc._sessions["s1"]; e=a.engine
@@ -435,17 +436,95 @@ def test_repeated_question_is_bounded_and_reply_retained_without_initiative():
         assert len(t.calls)==4
 
 
+@pytest.mark.parametrize("quote",["flail","Alho attacks Goblin 1.",None])
+def test_live_first_declaration_redundant_default_weapon_is_not_a_switch(quote):
+    # BON's live smoke failed before CB01 with UNGROUNDED_WEAPON_CHOICE.
+    # These are alternative model output shapes which reproduce that code
+    # on the previous candidate; the actual raw DM response was not captured.
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    dm=DMTransport([dm_action(
+        update("alho","Alho attacks Goblin 1.",weapon="flail",weapon_quote=quote,
+               ordinary=True,target=t1),
+        update("sho-rembo","Sho goes for Goblin 4.",weapon="handaxe",weapon_quote="handaxe",
+               ordinary=True,target=t4))])
+    app,svc,f,t,dice,mods=reviewed([proposal()],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        dice.values=[6,3]
+        r=declare(client,v,"Alho attacks Goblin 1. Sho goes for Goblin 4.")
+        assert r["combat"]["current_round"]==2,r
+        assert [(o.actor_id,o.weapon_ref,o.target_id) for o in a.round_history[0][1]]==[
+            ("alho","flail",t1),("sho-rembo","handaxe",t4)]
+        assert e._wielded_refs["alho"]=="flail" and e.ammunition_snapshot()[("alho","shortbow")]==4
+        assert len(t.calls)==1 and len(dm.calls)==1
+        assert len(events(e,"SIDE_INITIATIVE"))==1
+
+
 def test_weapon_evidence_not_from_model_or_historical_text():
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    dm=DMTransport([dm_action(
+        update("alho","Alho attacks Goblin 1.",weapon="shortbow",weapon_quote="shortbow",
+               ordinary=True,target=t1),
+        update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4))])
+    app,svc,f,t,dice,mods=reviewed([proposal(row("alho",t1),row("sho-rembo",t4))],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        dice.values=[6,3]
+        r=declare(client,v,"Alho attacks Goblin 1. Sho attacks Goblin 4.")
+        assert r["combat"]["current_round"]==2,r
+        assert t.calls[0]["unverified_weapon_claim_actor_ids"]==["alho"]
+        assert "alho" not in [row["actor_id"] for row in t.calls[0]["resolved_ordinary_attacks"]]
+        assert t.calls[0]["actors"][0]["authorized_weapon_ref"]=="flail"
+        assert a.round_history[0][1][0].weapon_ref=="flail"
+        assert e.ammunition_snapshot()[("alho","shortbow")]==4
+
+
+def test_bad_weapon_claim_does_not_grant_switch_even_if_cb01_agrees():
+    t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
+    dm=DMTransport([dm_action(
+        update("alho","Alho attacks Goblin 1.",weapon="shortbow",weapon_quote="shortbow",
+               ordinary=True,target=t1),
+        update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4))])
+    wrong=proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False))
+    app,svc,f,t,dice,mods=reviewed([wrong,wrong,wrong],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        before=e.snapshot(),e.journal(),dice.cursor
+        r=declare(client,v,"Alho attacks Goblin 1. Sho attacks Goblin 4.")
+        assert r["combat"]["current_round"]==1
+        assert "UNAUTHORISED_WEAPON_PROPOSAL" in r["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before
+        assert e._wielded_refs["alho"]=="flail" and len(t.calls)==3
+
+
+def test_conflicting_actual_weapon_choice_is_not_silently_defaulted():
     t1="b1-s25-goblin-01"
-    dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1.",weapon="shortbow",
-                                     weapon_quote="shortbow",ordinary=True,target=t1))])
+    dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1 with shortbow.",
+                                     weapon="flail",weapon_quote="flail",ordinary=True,target=t1))])
     app,svc,f,t,dice,mods=reviewed([],dm)
     with TestClient(app) as client:
         v=start(client,f); a=svc._sessions["s1"]; e=a.engine
         before=e.snapshot(),e.journal(),dice.cursor
-        r=declare(client,v,"Alho attacks Goblin 1.")
+        r=declare(client,v,"Alho attacks Goblin 1 with shortbow.")
         assert "UNGROUNDED_WEAPON_CHOICE" in r["message"]
         assert (e.snapshot(),e.journal(),dice.cursor)==before and not t.calls
+
+
+@pytest.mark.parametrize("ref,quote",[("shortbow","shortbow"),("crossbow","crossbow"),(None,"crossbow")])
+def test_unverified_alternate_claim_does_not_override_explicit_unsupported_instruction(ref,quote):
+    t1="b1-s25-goblin-01"
+    text="Alho attacks Goblin 1 with a crossbow. Sho holds."
+    dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1 with a crossbow.",
+                                    weapon=ref,weapon_quote=quote,ordinary=True,target=t1))])
+    # CB01 is the independent interpreter of the actual original command.
+    app,svc,f,t,dice,mods=reviewed([proposal(status="UNSUPPORTED",message="Alho does not have a crossbow.")],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        before=e.snapshot(),e.journal(),dice.cursor
+        r=declare(client,v,text)
+        assert "crossbow" in r["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before and len(t.calls)==1
+
 
 def test_correction_cannot_overwrite_unaffected_draft_actor():
     t1,t3,t4="b1-s25-goblin-01","b1-s25-goblin-03","b1-s25-goblin-04"
