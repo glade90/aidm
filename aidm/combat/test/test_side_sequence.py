@@ -203,8 +203,15 @@ def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
                        and x.actor_id=="exp-1" for x in e.journal())
         assert svc._sessions["s1"].round_focus is None
         assert result["combat"]["clock"]["completed_combat_rounds"]==2
-        assert len([c for c in transport.contexts if c["request"]["operation"]=="HUMAN"
-                    and c["round"]==2])==3
+        calls=[c for c in transport.contexts if c["request"]["operation"]=="HUMAN" and c["round"]==2]
+        # The scripted model deliberately repeats the same question on the
+        # second reply. The new bounded repair attempts must reject that
+        # loop, retain the reply, and not roll until the explicit correction.
+        assert len(calls)==5
+        assert [c["request"]["repair_reason"]["code"] for c in calls[2:4]]==[
+            "CLARIFICATION_NO_PROGRESS","CLARIFICATION_NO_PROGRESS"]
+        assert "answers are retained" in b["message"]
+        assert calls[-1]["clarification"]["earlier_player_text"][-1]=="Raven should move to Creature 0 and attack with longsword"
 
 
 def test_winner_delayed_melee_remains_after_loser_ordinary_melee():

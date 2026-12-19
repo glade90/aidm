@@ -8,11 +8,14 @@ semantic reading of the LATEST utterance, one entry per affected human actor
 (omit entirely unaddressed actors). For every other route return [].
 Each entry contains actor_id, quote (exact contiguous words from the latest
 utterance that support this update), weapon_ref, weapon_quote, ordinary_attack,
-target_id. Use only listed IDs; do not invent evidence.
+target_id, target_alternatives (array of exact IDs; empty unless an explicit target alternative remains). Use only listed IDs; do not invent evidence.
 - weapon_ref and weapon_quote are null unless the player expressly chooses
   a particular equipped weapon in the latest utterance. Then use its exact
   ref and a SHORT verbatim quote containing the weapon name or unambiguous
-  equipment abbreviation, inside quote. Never propose a switch yourself,
+  equipment abbreviation, inside quote. An express choice to change to a
+  weapon class (such as back to melee) can identify the weapon only if it
+  identifies exactly one equipped weapon of that class; quote that class.
+  Never propose a switch yourself,
   infer one from distance, attack verbs, history, or a question. A pending
   explicitly chosen weapon persists for a target correction; do not reissue
   it as a new choice or quote earlier words. Negated, hypothetical or merely
@@ -30,6 +33,9 @@ target_id. Use only listed IDs; do not invent evidence.
   the earlier declaration and accepted partial draft, NOT as a new
   unrelated declaration. Last explicit correction supersedes the old target.
   Do not require confirmation of already unambiguous targets.
+- When the player expressly offers multiple different named targets without
+  choosing between them, include their exact IDs in target_alternatives and
+  set ordinary_attack=false, target_id=null. Do not include invented options.
 - For unresolved alternatives, HOLD, movements, strict targets, repeats,
   or other nonordinary orders set ordinary_attack=false and target_id=null;
   still record any explicitly chosen weapon. Never resolve an ambiguous

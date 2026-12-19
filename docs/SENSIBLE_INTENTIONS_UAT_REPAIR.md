@@ -43,7 +43,10 @@ credentials are included in the repository.
   (including a target selection, a concrete affirmative answer or a
   correction). The host compiles that typed meaning using the authorised
   current weapon and existing movement/preflight rules, retaining unaffected
-  draft rows. CB-01 cannot reopen a resolved choice: a redundant clarification
+  draft rows. Independently identified affected actors also constrain which
+  saved draft rows CB-01 is permitted to revise. CB-01 cannot reopen a resolved choice: genuine explicit target alternatives
+  are represented by exact IDs and the host renders a target-only question,
+  so a free-text question cannot add an invented weapon choice; a redundant clarification
   becomes PLAN if coverage is complete. Identical or repeatedly rephrased
   no-progress clarifications receive bounded repair; if exhausted the host
   retains the actual answers and pauses without initiative or another echo.

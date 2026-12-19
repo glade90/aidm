@@ -43,9 +43,9 @@ def row(actor,target,*,weapon=None,action="ATTACK_MELEE",approach=True,prior=Non
         prior,None,approach=approach,target_only=only)
 
 
-def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, target=None):
+def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, target=None, alternatives=()):
     return {"actor_id":actor,"quote":quote,"weapon_ref":weapon,"weapon_quote":weapon_quote,
-            "ordinary_attack":ordinary,"target_id":target}
+            "ordinary_attack":ordinary,"target_id":target,"target_alternatives":list(alternatives)}
 
 
 def dm_action(*updates):
@@ -271,8 +271,8 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
     dm=DMTransport([
         dm_action(update("alho","Alho uses her shortbow on Goblin 1",weapon="shortbow",weapon_quote="shortbow")),
         dm_action(), dm_action(),
-        dm_action(update("alho","Alho switches back to her flail and attacks Goblin 1",
-                         weapon="flail",weapon_quote="flail")),
+        dm_action(update("alho","Alho switches back to melee and attacks Goblin 1",
+                         weapon="flail",weapon_quote="melee")),
         dm_action(), dm_action(),
     ])
     app,svc,f,t,dice,mods=reviewed([
@@ -291,7 +291,7 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back():
             ("Alho uses her shortbow on Goblin 1. Sho holds.","shortbow",3,2),
             ("Both hold.","shortbow",3,3),
             ("Alho attacks Goblin 1. Sho holds.","shortbow",2,4),
-            ("Alho switches back to her flail and attacks Goblin 1. Sho holds.","flail",2,5),
+            ("Alho switches back to melee and attacks Goblin 1. Sho holds.","flail",2,5),
             ("Repeat round one.","flail",2,5),
             ("Alho attacks Goblin 1. Sho holds.","flail",2,6),
         )):
@@ -339,11 +339,13 @@ def test_trace_plain_attack_and_target_clarification_compiled_from_independent_s
     t1,t4="b1-s25-goblin-01","b1-s25-goblin-04"
     first="Alho attacks Goblin 1 or Goblin 3. Sho attacks Goblin 4."
     answer="Goblin 1."
-    question="Which target does Alho choose?"
+    question="Which target should Alho attack: Goblin 1 or Goblin 3?"
     sho=update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4)
-    dm=DMTransport([dm_action(sho),dm_action(update("alho",answer,ordinary=True,target=t1))])
+    dm=DMTransport([dm_action(sho, update("alho","Alho attacks Goblin 1 or Goblin 3.",
+                                         alternatives=(t1,"b1-s25-goblin-03"))),
+                    dm_action(update("alho",answer,ordinary=True,target=t1))])
     app,svc,f,t,dice,mods=reviewed([
-        proposal(status="CLARIFY",focus="alho",message=question),
+        proposal(status="CLARIFY",focus="alho",message="Which target and which weapon?"),
         # A verbatim repeat of the actual bad model behaviour must not reopen
         # the independently resolved target or require a weapon choice.
         proposal(status="CLARIFY",focus="alho",message=question),
@@ -444,3 +446,25 @@ def test_weapon_evidence_not_from_model_or_historical_text():
         r=declare(client,v,"Alho attacks Goblin 1.")
         assert "UNGROUNDED_WEAPON_CHOICE" in r["message"]
         assert (e.snapshot(),e.journal(),dice.cursor)==before and not t.calls
+
+def test_correction_cannot_overwrite_unaffected_draft_actor():
+    t1,t3,t4="b1-s25-goblin-01","b1-s25-goblin-03","b1-s25-goblin-04"
+    first="Alho attacks Goblin 1 or Goblin 3. Sho attacks Goblin 4."
+    answer="Goblin 1."
+    dm=DMTransport([
+        dm_action(update("sho-rembo","Sho attacks Goblin 4.",ordinary=True,target=t4)),
+        dm_action(update("alho",answer,ordinary=True,target=t1)),
+    ])
+    app,svc,f,t,dice,mods=reviewed([
+        proposal(status="CLARIFY",focus="alho",message="Which target?"),
+        proposal(row("alho",t1),row("sho-rembo",t3,weapon="handaxe")),
+    ],dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        r=declare(client,v,first,ident="first")
+        before=e.snapshot(),e.journal(),dice.cursor
+        saved=a.round_draft
+        r=declare(client,r["combat"],answer,ident="answer")
+        assert r["combat"]["current_round"]==2,r
+        assert a.round_history[0][1][1]==saved[0] and saved[0].target_id==t4
+        assert len(events(e,"SIDE_INITIATIVE"))==1

@@ -37,7 +37,7 @@ ROUND_SCHEMA["properties"]["intent_updates"] = {
     "type": "array", "items": {
         "type": "object", "additionalProperties": False,
         "required": ["actor_id", "quote", "weapon_ref", "weapon_quote",
-                     "ordinary_attack", "target_id"],
+                     "ordinary_attack", "target_id", "target_alternatives"],
         "properties": {
             "actor_id": {"type": "string"},
             "quote": {"type": "string"},
@@ -45,6 +45,7 @@ ROUND_SCHEMA["properties"]["intent_updates"] = {
             "weapon_quote": {"type": ["string", "null"]},
             "ordinary_attack": {"type": "boolean"},
             "target_id": {"type": ["string", "null"]},
+            "target_alternatives": {"type": "array", "items": {"type": "string"}},
         },
     },
 }
@@ -58,6 +59,7 @@ class IntentUpdate:
     weapon_quote: str | None
     ordinary_attack: bool
     target_id: str | None
+    target_alternatives: tuple[str, ...] = ()
 
 
 ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"))
@@ -69,7 +71,7 @@ class ConversationDecision:
     route: str
     answer: str = ""
     evidence: tuple[str, ...] = ()
-    intent_updates: tuple[IntentUpdate, ...] = ()
+    intent_updates: tuple[IntentUpdate, ...] | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -196,7 +198,8 @@ def validate_decision(raw: str, facts: dict):
             raise DecisionError("INVALID_INTENT_UPDATES")
         parsed = []
         for row in updates:
-            if (not isinstance(row, dict) or set(row) != set(IntentUpdate.__dataclass_fields__)
+            if (not isinstance(row, dict) or set(row) not in (
+                    set(IntentUpdate.__dataclass_fields__),set(IntentUpdate.__dataclass_fields__)-{"target_alternatives"})
                     or not isinstance(row["actor_id"], str)
                     or not isinstance(row["quote"], str) or not row["quote"].strip()
                     or type(row["ordinary_attack"]) is not bool
@@ -205,10 +208,16 @@ def validate_decision(raw: str, facts: dict):
                     or (row["weapon_ref"] is None) != (row["weapon_quote"] is None)
                     or (not row["ordinary_attack"] and row["target_id"] is not None)):
                 raise DecisionError("INVALID_INTENT_UPDATE")
-            parsed.append(IntentUpdate(**row))
+            alternatives = row.get("target_alternatives", [])
+            if (not isinstance(alternatives, list) or len(alternatives) > 32
+                    or any(not isinstance(t, str) for t in alternatives)
+                    or len(set(alternatives)) != len(alternatives)
+                    or (alternatives and (len(alternatives)<2 or row["ordinary_attack"]))):
+                raise DecisionError("INVALID_TARGET_ALTERNATIVES")
+            parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
         if len({u.actor_id for u in parsed}) != len(parsed):
             raise DecisionError("DUPLICATE_INTENT_ACTOR")
-        return ConversationDecision(route, intent_updates=tuple(parsed))
+        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))

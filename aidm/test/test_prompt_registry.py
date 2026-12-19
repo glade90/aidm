@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
-DM_CONVERSATION_HASH = "7c3f42c896f11ad0859b830433109fd23dcc426d5752c3a9222c6f123b336c79"
+DM_CONVERSATION_HASH = "eb2dbf695f4a369fe3efc1c21ca099b98d3afc26ff0c6d175f4a4d0a69e33d71"
 CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
-CB_HUMAN_PLAN_HASH = "39ded8cca985d89502e7404b041c64dd0510b79e7ce7dba8772f4d828dea8a73"
+CB_HUMAN_PLAN_HASH = "b52576768f56c852fca476ad86ac7eba3775305c02ed66d81aa4288863cf6a12"
 CB_MODIFIER_BATCH_HASH = "216b8929ccc12e5c4df551cb557e9dea604472080ce1c18f8ee7fde80428b669"
 
 
@@ -33,10 +33,10 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.7.0" and b.prompt.revision == "1.7.0"
+            assert b.revision == "1.8.0" and b.prompt.revision == "1.8.0"
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.13.0" and b.prompt.revision == "1.7.0"
+            assert b.revision == "1.14.0" and b.prompt.revision == "1.8.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")

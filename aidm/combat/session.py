@@ -586,6 +586,8 @@ class CombatSessionService:
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
+        alternatives = {}
+        addressed = None
         # Existing DM semantic read-only route, at the round boundary instead
         # of a fake actor turn. Do not invoke the Combat plan model on queries.
         if self._conversation_agent is not None:
@@ -644,8 +646,10 @@ class CombatSessionService:
             # player choices, never execution authority. Weapon choices are
             # scoped to the pending round, not to historical conversation.
             try:
-                weapons, ordinary = ground_intent_updates(engine, required, text,
-                    decision.intent_updates, previous=weapons)
+                weapons, ordinary, alternatives = ground_intent_updates(engine, required, text,
+                    decision.intent_updates or (), previous=weapons)
+                if decision.intent_updates is not None:
+                    addressed = frozenset(u.actor_id for u in decision.intent_updates)
             except PlanError as exc:
                 return self._result(request, active, body,
                     message=f"I couldn't verify the intended choice ({exc.code}). No action was taken.",
@@ -657,7 +661,8 @@ class CombatSessionService:
                 clarification={"actor_id": active.round_focus, "question": active.round_question,
                                "earlier_player_text": list(active.round_inputs)},
                 trace_id=request.correlation_id, budget=budget,
-                authorized_weapons=weapons, ordinary_attacks=ordinary)
+                authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
+                target_alternatives=alternatives)
         except PlanError as exc:
             if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
                             "RESOLVED_INTENT_REJECTED"):

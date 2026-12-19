@@ -594,6 +594,8 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
     """
     weapons = dict(previous)
     ordinary = {}
+    alternatives = {}
+    visible = {a["actor_id"] for a in engine.player_query_actors()}
     for u in updates:
         if u.actor_id not in required or not u.quote or u.quote not in text:
             raise PlanError("UNGROUNDED_PLAYER_INTENT", u.actor_id)
@@ -613,6 +615,20 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
                     or any(len(w) >= 3 and n[-1].endswith(w) for w in words))
                     for n in names)
             candidates = {i.item_ref for i in items if matches(i)}
+            if not candidates:
+                # An explicitly requested weapon class (e.g. switch back to
+                # melee) is sufficient only when it identifies one available
+                # equipped weapon. Mode words come from the typed action names;
+                # we are not interpreting command phrases here.
+                for action in ("ATTACK_MELEE","ATTACK_MISSILE"):
+                    if action.rsplit("_",1)[-1].casefold() not in words:
+                        continue
+                    for i in items:
+                        try:
+                            engine.preflight_attack(ident,action,i.item_ref,provenance="EXPLICIT")
+                        except (UnsupportedRule,ValueError):
+                            continue
+                        candidates.add(i.item_ref)
             if candidates != {u.weapon_ref}:
                 raise PlanError("UNGROUNDED_WEAPON_CHOICE", ident)
             weapons[ident] = u.weapon_ref
@@ -621,7 +637,13 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
                     or engine._actors[u.target_id].side_id == engine._actors[ident].side_id):
                 raise PlanError("UNGROUNDED_PLAYER_TARGET", ident)
             ordinary[ident] = u.target_id
-    return weapons, ordinary
+        if u.target_alternatives:
+            if any(t not in visible or t not in engine._actors or
+                   engine._actors[t].side_id == engine._actors[ident].side_id
+                   for t in u.target_alternatives):
+                raise PlanError("UNGROUNDED_PLAYER_TARGET",ident)
+            alternatives[ident] = u.target_alternatives
+    return weapons, ordinary, alternatives
 
 
 def _ordinary_order(engine, ident, target, weapons, required, history):
@@ -773,7 +795,8 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 @traced("text","required","history","draft","human","clarification")
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
-             active_combat=False, authorized_weapons=None, ordinary_attacks=None):
+             active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
+             target_alternatives=None):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
@@ -815,6 +838,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
 
     authorized_weapons = authorized_weapons or {}
     ordinary_attacks = ordinary_attacks or {}
+    target_alternatives = target_alternatives or {}
     resolved = {}
     if human:
         # Only the currently wielded or independently authorised weapon is
@@ -832,12 +856,16 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         context["resolved_ordinary_attacks"] = [
             order_dict(o,movement_enabled=engine._movement_enabled) for o in resolved.values()]
         context["ordinary_target_preferences"] = ordinary_attacks
+        context["unresolved_target_alternatives"] = target_alternatives
+        if addressed_actors is not None:
+            context["addressed_actor_ids"] = [i for i in required if i in addressed_actors]
         if clarification is not None:
             context["clarification"] = clarification
     reason = None
     repair_choices = None
     repair_rows = None
-    existing = {o.actor_id: o for o in draft if o.actor_id not in ordinary_attacks}
+    existing = {o.actor_id: o for o in draft
+                if o.actor_id not in ordinary_attacks and o.actor_id not in target_alternatives}
     existing.update(resolved)
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
@@ -865,6 +893,13 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             for raw in p.orders:
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")
+                if human and raw.actor_id in target_alternatives:
+                    # Genuine player alternatives are not permission to pick.
+                    continue
+                if human and addressed_actors is not None and raw.actor_id in existing and raw.actor_id not in addressed_actors:
+                    # Only the independently identified affected actor can
+                    # revise a stored intention. Preserve others exactly.
+                    continue
                 if human and raw.actor_id in resolved:
                     # The DM independently interpreted a plain attack and the
                     # host has preflighted it. CB-01 cannot overwrite the
@@ -887,12 +922,20 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
                 o=bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
-                        not human or o.provenance!="EXPLICIT" or repair_choices is not None):
+                        not human or o.provenance!="EXPLICIT" or repair_choices is not None
+                        or (addressed_actors is not None and o.actor_id not in addressed_actors)):
                     raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
                 validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
                                authorized_weapons=authorized_weapons)
                 merged[o.actor_id] = o
-            if human and p.status == "CLARIFY" and p.clarify_actor in resolved:
+            if human and target_alternatives:
+                focus = next(i for i in required if i in target_alternatives)
+                labels = [engine._actors[t].display_name for t in target_alternatives[focus]]
+                question = f"Which target should {engine._actors[focus].display_name} attack: " + " or ".join(labels) + "?"
+                p = Proposal("CLARIFY", p.orders, focus, question)
+            if human and p.status == "CLARIFY" and (p.clarify_actor in resolved or (
+                    addressed_actors is not None and p.clarify_actor in existing
+                    and p.clarify_actor not in addressed_actors)):
                 if set(merged) == set(required):
                     # No missing decision: a question about an independently
                     # verified ordinary attack cannot delay the round.
