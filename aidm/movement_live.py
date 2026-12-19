@@ -23,7 +23,12 @@ def prepare_movement_option(reader,config,source_fixtures):
     """Optional sixth test battle; exact persisted facts, explicit review only."""
     if "movement_review" not in config:
         return ()
-    review=config["movement_review"]
+    return (_prepare_movement(reader,config,source_fixtures,config["movement_review"],MOVEMENT_FIXTURE_ID),)
+
+
+def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
+    if not isinstance(review,dict):
+        raise NotPlayable("Explicit movement review object required")
     _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile"+
            (" profile_revision" if "profile_revision" in review else ""))
     scene_ref=_receipt(review["scene_review_ref"])
@@ -123,7 +128,7 @@ def prepare_movement_option(reader,config,source_fixtures):
     chars=[replace(a,commanding_pc_ref=source_map.get(a.commanding_pc_ref,a.commanding_pc_ref))
            for a in chars]
     party=replace(original.party,side=replace(original.party.side,members=tuple(chars)))
-    definition=replace(original,encounter_id=MOVEMENT_FIXTURE_ID,party=party,rules_profile_ref=profile.profile_id)
+    definition=replace(original,encounter_id=fixture_id,party=party,rules_profile_ref=profile.profile_id)
     ground=definition.battleground
     nodes=[]
     for actor in definition.members:
@@ -164,8 +169,58 @@ def prepare_movement_option(reader,config,source_fixtures):
                 raise NotPlayable("Monster missile modifiers not supported")
             rows.append((row["actor_id"],row["weapon_ref"],row["count"]))
         missile=MissileScene(tuple(rows),(),ref)
-    return (prepare_reviewed_movement_battle(reader,fixture_id=MOVEMENT_FIXTURE_ID,
+    return prepare_reviewed_movement_battle(reader,fixture_id=fixture_id,
         definition=definition,profile=profile,actors=tuple(inputs),scene_review_ref=scene_ref,
         party_review_ref=party_ref,record_date=versions["record_date"],
         class_level_record_date=class_date,chart_record_date=config["chart_version"],
-        initial_game_seconds=source.initial_game_seconds,melee_plan=plan,reviewed_missile_scene=missile),)
+        initial_game_seconds=source.initial_game_seconds,melee_plan=plan,reviewed_missile_scene=missile)
+
+
+def prepare_playable_fixtures(reader, config, source_fixtures):
+    """Compose the protected selector set atomically.
+
+    Legacy files retain their original five stationary selectors and optional
+    reference battle. A complete separately reviewed movement set replaces
+    the five selector definitions, never the stationary source fixtures.
+    """
+    if "movement_reviews" not in config:
+        return (*source_fixtures, *prepare_movement_option(reader,config,source_fixtures))
+    from aidm.b1_bootstrap import ReviewedB1Battle
+    from aidm.b1_fixtures import read_candidates
+    candidates=read_candidates()
+    expected={c.source_id:c.fixture_id for c in candidates}
+    reviews=config["movement_reviews"]
+    if (not isinstance(reviews,dict) or set(reviews)!=set(expected)
+            or "movement_review" not in config
+            or len(source_fixtures)!=len(expected)
+            or any(not isinstance(f,ReviewedB1Battle) or f.source_id not in expected
+                   or f.fixture_id!=expected[f.source_id] or f.status!="READY"
+                   or not f.profile.stationary_fixture or f.movement_snapshot is not None
+                   for f in source_fixtures)
+            or {f.source_id for f in source_fixtures}!=set(expected)):
+        raise NotPlayable("Complete reviewed five-source movement set and reference required")
+    # Check all input identities and receipts before expensive DB reads.
+    refs=[]
+    for ident,review in reviews.items():
+        if (not isinstance(review,dict) or review.get("source_id")!=ident
+                or review.get("profile_revision")!="v1.3"):
+            raise NotPlayable("Exact source and v1.3 movement profile required")
+        refs.append(_receipt(review.get("scene_review_ref")))
+        _receipt(review.get("party_review_ref"))
+    if len(set(refs))!=len(refs):
+        raise NotPlayable("Separate scene approval required for each movement fixture")
+    reference=prepare_movement_option(reader,config,source_fixtures)
+    result=[]
+    for source in source_fixtures:
+        ident=source.source_id
+        # The existing generic builder deliberately rejects B1 IDs. Use its
+        # fully validated output to replace only the trusted B1 snapshot,
+        # preserving source approval provenance, selector ID and label.
+        built=_prepare_movement(reader,config,source_fixtures,reviews[ident],
+                                "reviewed-movement-"+ident.lower())
+        result.append(replace(source,definition=replace(built.definition,encounter_id=source.fixture_id),
+            dice=built.dice,profile=built.profile,hit_chart=built.hit_chart,
+            melee_plan=built.melee_plan,rules_snapshot=built.rules_snapshot,
+            movement_snapshot=built.movement_snapshot,reviewed_missile_scene=built.reviewed_missile_scene,
+            scenario_name=source.scenario_name+" — movement"))
+    return (*result,*reference)
