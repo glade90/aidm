@@ -637,7 +637,7 @@ def test_autonomous_reposition_previews_are_legal_but_not_forced():
     lateral=next(o for o in row["reposition_options"] if abs(o["destination"][1])>1)
     chosen=MovementOrder("wild-0","HOLD",None,None,"AGENT",None,None,
         MoveIntent("wild-0",tuple(lateral["destination"])),
-        tactical_reason="Reposition to an unobstructed flank.")
+        tactical_reason="Reposition to an unobstructed flank.", tactical_maneuver="FLANK")
     assert validate_order(e,chosen,allowed=("wild-0",),human=False).action=="HOLD"
     # Legitimate stationary guarding remains an available LLM choice.
     hold=MovementOrder("wild-0","HOLD",None,None,"AGENT",None,None,
@@ -664,11 +664,11 @@ def test_multiple_autonomous_actors_reassess_and_execute_different_tactics_each_
                     assert previous["declared_target"]=="exp-0"
                     assert previous["actual_movement_ft"]>0
                     y=row["movement"]["position_ft"][1]
-                    lateral=next(o for o in row["movement"]["reposition_options"]
+                    lateral=next(o for o in row["movement"]["alternative_reposition_options"]
                                  if o["destination"][1]<y-1)
                     order=MovementOrder(ident,"HOLD",None,None,"AGENT",None,None,
                         MoveIntent(ident,tuple(lateral["destination"])),
-                        tactical_reason="Move laterally to change the approach bearing.")
+                        tactical_reason="Move laterally to change the approach bearing.", tactical_maneuver="FLANK")
                 else:
                     if ctx["round"]==3 and ident=="wild-0":
                         previous=row["own_previous_round"]

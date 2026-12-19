@@ -64,6 +64,21 @@ _movement_row["properties"]["movement"] = {
             "maneuver":{"type":"string","enum":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"]}}}],
     "description":"Explicit movement proposal or null. HOLD plus RETREAT is move only; DEFEND_POSITION accompanies normal melee allowance. The host validates the path, allowance and actual contact."
 }
+# CB-02 choices describe the *purpose* of an alternative, not another
+# geometry mechanic. They resolve to NORMAL under the existing referee.
+# CB-01 retains its exact coordinate contract.
+TACTICAL_REPOSITIONS = ("FLANK", "AMBUSH", "GUARD", "SPECIAL_MOVEMENT")
+INDEPENDENT_MOVEMENT_SCHEMA = deepcopy(MOVEMENT_SCHEMA)
+_independent_row = INDEPENDENT_MOVEMENT_SCHEMA["properties"]["orders"]["items"]["properties"]
+_independent_row["movement"]["anyOf"][1]["properties"]["maneuver"]["enum"] = [
+    *TACTICAL_REPOSITIONS, "FIGHTING_WITHDRAWAL", "RETREAT", "DEFEND_POSITION"]
+_independent_row["movement"]["description"] = (
+    "Null for ordinary melee attack (host binds legal approach to the target). "
+    "Coordinates are only for a deliberately different tactical maneuver, with tactical_reason. "
+    "FLANK, AMBUSH, GUARD and SPECIAL_MOVEMENT use normal legal movement.")
+_independent_row["approach"]["description"] = (
+    "True for ordinary melee advance to the selected target; movement must be null. "
+    "False for an attack already in range or a deliberately different tactical maneuver.")
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -101,6 +116,7 @@ class MovementOrder(Order):
     approach: bool = False
     tactical_reason: str | None = None
     target_only: bool = False
+    tactical_maneuver: str | None = None
 
 def order_dict(order, *, movement_enabled=False):
     row=asdict(order)
@@ -108,12 +124,13 @@ def order_dict(order, *, movement_enabled=False):
     approach=row.pop("approach",False)
     reason=row.pop("tactical_reason",None)
     target_only=row.pop("target_only",False)
+    tactical_maneuver=row.pop("tactical_maneuver",None)
     if movement_enabled:
         row["approach"]=approach
         row["tactical_reason"]=reason
         row["target_only"]=target_only
         row["movement"]=None if move is None or approach else {
-            "destination":move["destination"],"maneuver":move["maneuver"]}
+            "destination":move["destination"],"maneuver":tactical_maneuver or move["maneuver"]}
     return row
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +151,7 @@ def _unique(pairs):
 
 
 @traced("raw","movement_enabled")
-def parse_proposal(raw, *, movement_enabled=False):
+def parse_proposal(raw, *, movement_enabled=False, independent=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
     except (TypeError, json.JSONDecodeError):
@@ -175,14 +192,19 @@ def parse_proposal(raw, *, movement_enabled=False):
                          or len(row["tactical_reason"])>240))
                     or (row["approach"] and (movement is not None or row["action"]!="ATTACK_MELEE"))):
                 raise PlanError("ORDER_FIELDS",row["actor_id"])
+            tactical_maneuver=None
             if movement is not None:
                 try:
                     if type(movement) is not dict or set(movement)!={"destination","maneuver"} or type(movement["destination"]) is not list:
                         raise ValueError("Invalid movement shape")
-                    movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),movement["maneuver"])
+                    maneuver=movement["maneuver"]
+                    if independent and maneuver in TACTICAL_REPOSITIONS:
+                        tactical_maneuver=maneuver
+                        maneuver="NORMAL"
+                    movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),maneuver)
                 except (TypeError,ValueError):
                     raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
-            orders.append(MovementOrder(**row,movement=movement))
+            orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver))
         else:
             orders.append(Order(**row))
     if len({o.actor_id for o in orders}) != len(orders):
@@ -230,7 +252,14 @@ def tactical_projection(context):
             o["engagement_target_ids"] = option.get("targets", option.get("engagement_target_ids", []))
             options.append(o)
         row["options"] = options
-        approaches = row.get("movement", {}).get("approach_options", [])
+        # Ordinary approach previews inform target selection, never a
+        # model-authorized coordinate choice. Keep alternative candidates distinctly scoped.
+        movement = dict(row.get("movement", {}))
+        approaches = movement.get("approach_options", [])
+        reposition = movement.pop("reposition_options", None)
+        if reposition is not None:
+            movement["alternative_reposition_options"] = reposition
+        row["movement"] = movement
         row["engagement_summary"] = {
             "attack_in_range": list(dict.fromkeys(
                 t for o in options for t in o["attack_eligible_pre_move_ids"])),
@@ -305,7 +334,7 @@ class PartyPlanAgent(Braider):
             result.error_code is None, hashlib.sha256((result.text or "").encode()).hexdigest())
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
-        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"))
+        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT")
 
 
 def options_for(engine, actor_id):
@@ -729,6 +758,24 @@ def bind_movement_order(engine, order, *, human):
     """
     if not engine._movement_enabled or not isinstance(order,MovementOrder):
         return order
+    if not human and order.action == "ATTACK_MELEE":
+        move = order.movement
+        # An ordinary attack never grants the model authority to choose a
+        # generic destination. Historical NORMAL coordinate proposals (including
+        # the COMBAT-007 capture) retain action, weapon and opponent, not the
+        # contradictory coordinates. Explicit typed alternatives are different.
+        if not order.tactical_maneuver and (move is None or move.maneuver == "NORMAL"):
+            if move is not None or order.approach:
+                order = replace(order, approach=True, movement=None)
+            else:
+                try:
+                    intent = engine.preflight_attack(order.actor_id, order.action, order.weapon_ref,
+                        delay_source=order.delay_source, provenance=order.provenance)
+                    legal = engine.legal_intent_targets(intent)
+                except (UnsupportedRule, ValueError):
+                    raise PlanError("ILLEGAL_WEAPON_OR_ACTION", order.actor_id) from None
+                if (order.target_id is None and not legal) or (order.target_id is not None and order.target_id not in legal):
+                    order = replace(order, approach=True)
     if order.action!="ATTACK_MELEE" or not order.approach:
         return order
     try:
@@ -774,6 +821,17 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
         raise PlanError("INVALID_TARGET_POLICY",ident)
     if ident not in allowed:
         raise PlanError("ACTOR_NOT_AUTHORISED")
+    tactical_maneuver = getattr(order, "tactical_maneuver", None)
+    if tactical_maneuver is not None and (human or tactical_maneuver not in TACTICAL_REPOSITIONS
+            or move is None or move.maneuver != "NORMAL" or getattr(order,"approach",False)):
+        raise PlanError("INVALID_TACTICAL_MANEUVER", ident)
+    if not human and move is not None:
+        alternative = tactical_maneuver is not None or move.maneuver != "NORMAL"
+        if alternative and not getattr(order,"tactical_reason",None):
+            raise PlanError("UNJUSTIFIED_TACTICAL_MANEUVER", ident)
+        if (order.action == "ATTACK_MELEE" and not alternative
+                and not getattr(order,"approach",False)):
+            raise PlanError("UNBOUND_OFFENSIVE_MOVEMENT", ident)
     if human:
         if order.provenance not in ("EXPLICIT", "INHERITED") or order.delay_source is not None:
             raise PlanError("HUMAN_PROVENANCE", ident)
