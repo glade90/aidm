@@ -7,6 +7,7 @@ as additional context. The exact captured packet is the comparison baseline.
 """
 from __future__ import annotations
 import argparse
+from copy import deepcopy
 from hashlib import sha256
 from html import unescape
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from aidm.combat.party_plan import MOVEMENT_SCHEMA, order_dict, parse_proposal, tactical_projection
+from aidm.combat.party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, order_dict, parse_proposal, tactical_projection
 from aidm.prompt_registry import instructions_for
 
 
@@ -50,7 +51,7 @@ def read_packet(path, comment=1, step=156):
             or not all(a.get("selected_attack_doctrine",{}).get("rule_id")=="HR-010"
                        for a in context["actors"])
             or original.get("store") is not False
-            or original.get("text",{}).get("format",{}).get("schema")!=MOVEMENT_SCHEMA):
+            or original.get("text",{}).get("format",{}).get("schema") not in (MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA)):
         raise ValueError("Not the expected HR-010 movement packet")
     return original, context, decoded["decoded_proposal"]
 
@@ -60,8 +61,10 @@ def compare(path, comment=1, step=156):
     # Round agent appends the request last, using compact JSON. No new facts.
     trusted = tactical_projection({k:v for k,v in context.items() if k!="request"})
     trusted["request"] = context["request"]
-    body = {**original, "instructions": instructions_for("CB-02"),
-            "input": json.dumps(trusted, separators=(",",":"))}
+    body = deepcopy(original)
+    body.update(instructions=instructions_for("CB-02"),
+                input=json.dumps(trusted, separators=(",",":")))
+    body["text"]["format"]["schema"] = INDEPENDENT_MOVEMENT_SCHEMA
     return {"original_request":original,"original_response":old_reply,
             "corrected_request":body,"corrected_response":None,
             "evidence_type":"PACKET_COMPARISON_ONLY","committed_movement":False}
@@ -100,8 +103,8 @@ def main(argv=None):
         with audit_turn(ident,ident),provider_task("INDEPENDENT"):
             raw=policy._invoke(instructions=new["instructions"],input_text=new["input"],
                 max_output_tokens=new["max_output_tokens"],max_text_chars=12000,
-                response_schema=MOVEMENT_SCHEMA,response_schema_name="combat_round_plan")
-        proposal=parse_proposal(raw,movement_enabled=True)
+                response_schema=INDEPENDENT_MOVEMENT_SCHEMA,response_schema_name="combat_round_plan")
+        proposal=parse_proposal(raw,movement_enabled=True,independent=True)
         report["corrected_response"]=json.loads(raw)
         report["corrected_wire_sha256"]=sha256(captured[0]).hexdigest()
         report["evidence_type"]="LIVE_PROPOSAL_ONLY"

@@ -71,8 +71,9 @@ class ResponsesBraiderRuntime:
                 from aidm.dm.combat_queries import ROUND_SCHEMA
                 schema=ROUND_SCHEMA
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
-                from .party_plan import MOVEMENT_SCHEMA
-                schema=MOVEMENT_SCHEMA
+                from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA
+                schema=(INDEPENDENT_MOVEMENT_SCHEMA if trusted["request"].get("operation")=="INDEPENDENT"
+                        else MOVEMENT_SCHEMA)
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
                 max_output_tokens=self._max_output_tokens,max_text_chars=self._max_text_chars,

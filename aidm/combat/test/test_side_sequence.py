@@ -62,7 +62,8 @@ def test_winner_kills_losing_mover_before_their_checkpoint(faces):
                     move=(MoveIntent(ident,(-2,0,0) if ident=="exp-0" else (7,0,0),
                         "FIGHTING_WITHDRAWAL") if ident==loser else None)
                     orders.append(MovementOrder(ident,"ATTACK_MELEE",opt["weapon_ref"],
-                        loser if ident==winner else winner,provenance,None,None,movement=move))
+                        loser if ident==winner else winner,provenance,None,None,movement=move,
+                        tactical_reason="Disengage with a fighting withdrawal." if move and not human else None))
                 else:
                     orders.append(MovementOrder(ident,"HOLD",None,None,provenance,None,None,
                         tactical_reason="Guard the other combatant." if not human else None))
