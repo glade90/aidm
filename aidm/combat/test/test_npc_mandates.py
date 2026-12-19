@@ -172,9 +172,10 @@ def test_tactical_projection_separates_contact_and_engagement_without_mutation()
     assert tactical_projection({"actors": []}) == {"actors": []}
 
 
-def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path):
+@pytest.mark.parametrize("expanded",[False,True])
+def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path,expanded):
     from html import escape
-    from aidm.combat.party_plan import MOVEMENT_SCHEMA
+    from aidm.combat.party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA
     from aidm.replay_cb02_trace import compare
     # Minimal synthetic trace using the same actual HTML renderer markers.
     # The owner uses the original private failing file, not this fixture.
@@ -198,13 +199,15 @@ def test_exact_trace_packet_replay_comparison_is_read_only(tmp_path):
     html+='<summary><b>156. LLM CB-02 · attempt 1</b></summary>'
     html+="<details class='payload'><summary>Expand llm.debug.request (100 characters)</summary><pre>"
     html+=escape(json.dumps(request))+"</pre></details>"
-    html+="<h4>llm.debug.extracted</h4><pre>"+escape(json.dumps({"decoded_proposal":old_reply}))+"</pre></details></section>"
+    label="<summary>Expand llm.debug.extracted (100 characters)</summary>" if expanded else "<h4>llm.debug.extracted</h4>"
+    html+=label+"<pre>"+escape(json.dumps({"decoded_proposal":old_reply}))+"</pre></details></section>"
     path=tmp_path/"trace.html"
     path.write_text(html,encoding="utf-8")
     r=compare(path)
     assert r["original_request"]==original and r["original_response"]==old_reply
     assert r["corrected_response"] is None and r["committed_movement"] is False
-    assert r["corrected_request"]["text"]==original["text"]
+    assert r["corrected_request"]["text"]["format"]=={**original["text"]["format"],
+        "schema":INDEPENDENT_MOVEMENT_SCHEMA}
     corrected=json.loads(r["corrected_request"]["input"])
     assert list(corrected)[-1]=="request"
     assert corrected["actors"][0]["engagement_summary"]["advance_without_contact"]==["opponent"]
@@ -252,7 +255,8 @@ def test_offensive_projection_distinguishes_stationary_attack_from_partial_advan
     assert b["engagement_summary"]=={"attack_in_range":[],
         "contact_reachable":[],"advance_without_contact":["opponent-b"]}
     assert a["options"][0]["attack_eligible_pre_move_ids"]==["opponent-a"]
-    assert b["movement"]==partial["movement"]
+    assert b["movement"]=={k:v for k,v in partial["movement"].items() if k!="reposition_options"} | {
+        "alternative_reposition_options":partial["movement"]["reposition_options"]}
     shared=view["shared_actor_facts"]
     assert len(shared["monster_source"])==len(shared["source_guidance"])==len(shared["attack_doctrine"])==1
     assert a["monster_source_ref"]==b["monster_source_ref"]

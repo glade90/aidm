@@ -32,12 +32,12 @@ def read_packet(path, comment=1, step=156):
         raise ValueError("Exact CB02 step not found")
     content = section.group(1)[marker.end():].split('<details class="call ',1)[0]
     def captured(label):
-        m = re.search(r'<(?:summary|h4)>'+re.escape(label)+r'(?: \([^<]*\))?</(?:summary|h4)><pre>(.*?)</pre>',
+        m = re.search(r'<(?:summary|h4)>(?:Expand )?'+re.escape(label)+r'(?: \([^<]*\))?</(?:summary|h4)><pre>(.*?)</pre>',
                       content, re.S)
         if m is None:
             raise ValueError("Missing captured "+label)
         return json.loads(unescape(m.group(1)))
-    req = captured("Expand llm.debug.request")
+    req = captured("llm.debug.request")
     if req.get("capture_status")!="CAPTURED" or not req.get("wire_body_available"):
         raise ValueError("Exact original request not available")
     original = json.loads(req["request_body"])
