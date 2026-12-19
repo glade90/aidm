@@ -394,7 +394,9 @@ def test_intrinsic_creature_damage_survives_movement_reassessment_exactly_once(f
         "ATTACK_MELEE" if a.encounter_actor_id in (ident,target) else "HOLD",
         a.selected_weapon_ref if a.encounter_actor_id in (ident,target) else None,
         provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT") for a in engine.definition.members)
-    # The creature declares no fixed target, allowing prospective melee eligibility\n    # without pretending its opponent is already in reach before movement.\n    targets={a.encounter_actor_id:ident if a.encounter_actor_id==target else None for a in engine.definition.members}
+    # The creature declares no fixed target, allowing prospective melee eligibility
+    # without pretending its opponent is already in reach before movement.
+    targets={a.encounter_actor_id:ident if a.encounter_actor_id==target else None for a in engine.definition.members}
     ledger.prepare_round(intents,targets)
     assert dice.cursor==0
     engine.accept_managed_round(intents,targets,original_text="test",correlation_id="batch-creature-round",
