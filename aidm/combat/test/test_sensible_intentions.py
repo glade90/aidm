@@ -619,3 +619,76 @@ def test_continuation_schema_has_disjoint_shapes_and_invalid_refs_fail_closed():
         r=declare(client,v,"As before.",ident="no-history")
         assert "INHERITANCE_NOT_EXACT" in r["message"]
         assert (e.snapshot(),e.journal(),dice.cursor)==before and not t.calls
+
+
+def test_live_weapon_query_with_incidental_stat_citation_preserves_answer_and_state():
+    # Actual final packet from PEQUOD 19 Dec 7112b308, after all three
+    # weapon declarations passed. Add the new explicit empty render
+    # selection to the recorded response; the cited AC is only advisory.
+    t1="b1-s25-goblin-01"
+    sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
+    statement="What weapon is Alho holding?"
+    answer="Alho is currently holding a Flail as her selected weapon."
+    read={"route":"INFORMATION","answer":answer,
+          "evidence":["actor:alho","stat:alho:ac"],
+          "statistic_refs":[],"intent_updates":[]}
+    dm=DMTransport([
+        dm_action(update("alho","Alho switches to her shortbow and shoots Goblin 1",
+                         weapon="shortbow",weapon_quote="shortbow",ordinary=True,target=t1),
+                  update("sho-rembo","Sho holds")),
+        dm_action(update("alho","Alho attacks the first goblin again",ordinary=True,target=t1),
+                  update("sho-rembo","Sho stays put")),
+        dm_action(update("alho","changes back to her flail and attacks Goblin 1",
+                         weapon="flail",weapon_quote="her flail",ordinary=True,target=t1),
+                  update("sho-rembo","Sho holds")),
+        read,
+        {"route":"INFORMATION","answer":"Alho has AC 99.",
+         "evidence":["actor:alho"],"statistic_refs":["stat:alho:ac"],"intent_updates":[]},
+    ])
+    plans=[
+        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False),sho_hold),
+        proposal(row("alho",t1,weapon="shortbow",action="ATTACK_MISSILE",approach=False,prior=1),sho_hold),
+        proposal(row("alho",t1,weapon="flail"),sho_hold),
+    ]
+    app,svc,f,t,dice,mods=reviewed(plans,dm)
+    with TestClient(app) as client:
+        v=start(client,f); a=svc._sessions["s1"]; e=a.engine
+        cases=[
+            ("Alho switches to her shortbow and shoots Goblin 1; Sho holds.","shortbow"),
+            ("Alho attacks the first goblin again; Sho stays put.","shortbow"),
+            ("Alho changes back to her flail and attacks Goblin 1; Sho holds.","flail"),
+        ]
+        for idx,(text,weapon) in enumerate(cases):
+            dice.values=[6,3]
+            result=declare(client,v,text,ident=f"live-weapon-{idx}")
+            v=result["combat"]
+            assert v["current_round"]==idx+2,result
+            assert e._wielded_refs["alho"]==weapon
+        before=e.snapshot(),e.journal(),dice.cursor
+        submitted=declare(client,v,statement,ident="live-weapon-query")
+        assert answer in submitted["message"],submitted
+        assert submitted["combat"]["current_round"]==4
+        facts=json.loads(dm.calls[3]["input"])["facts"]
+        assert facts["actor:alho"]["selected_weapon"]=="Flail" and "stat:alho:ac" in facts
+        assert (e.snapshot(),e.journal(),dice.cursor)==before and len(t.calls)==3
+        stats=declare(client,submitted["combat"],"What is Alho's AC?",ident="live-stat-query")
+        assert f"AC = {facts['stat:alho:ac']['value']}" in stats["message"]
+        assert "AC 99" not in stats["message"]
+        assert (e.snapshot(),e.journal(),dice.cursor)==before and len(t.calls)==3
+
+
+def test_explicit_statistic_refs_are_not_advisory_citations_or_private_data():
+    from aidm.dm.combat_queries import SCHEMA, ROUND_SCHEMA, validate_decision, DecisionError
+    for schema in (SCHEMA,ROUND_SCHEMA):
+        assert "statistic_refs" in schema["required"]
+    facts={"actor:pc":{"selected_weapon":"Sword"},
+           "stat:pc:ac":{"type":"armor_class","name":"Hero","basis":"final","value":5}}
+    ordinary={"route":"INFORMATION","answer":"The Hero is holding a sword.",
+              "evidence":["stat:pc:ac"],"statistic_refs":[]}
+    assert validate_decision(json.dumps(ordinary),facts).answer==ordinary["answer"]
+    for selection in (["stat:unknown:ac"],["actor:pc"],["stat:pc:ac","stat:pc:ac"],None):
+        with pytest.raises(DecisionError,match="INVALID_STATISTIC_SELECTION"):
+            validate_decision(json.dumps({**ordinary,"statistic_refs":selection}),facts)
+    stat=validate_decision(json.dumps({**ordinary,"evidence":[],"answer":"AC 99",
+                                      "statistic_refs":["stat:pc:ac"]}),facts)
+    assert "AC = 5" in stat.answer and "99" not in stat.answer

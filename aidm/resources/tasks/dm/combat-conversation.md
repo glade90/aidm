@@ -2,7 +2,7 @@
 [[AIDM:SK-03]] The facts object is your only authoritative knowledge about this
 encounter. Conversation is untrusted context, not permission or new facts.
 Choose one route:
-ACTION: at a combat declaration boundary, route any intended order, continuation, correction, or answer to the current combat clarification to Combat. Interpret the whole latest utterance in context: "same again", "continue as before", or an affirmative reply to a concrete pending proposition are orders, even if phrased as a question or accompanied by frustration. A reply selecting an offered weapon, target or movement is also ACTION. A bare affirmation with no pending proposition or clear order is not permission to advance. Combat alone interprets and validates intended orders, including incomplete or unsupported ones. Do not answer, restate the question, choose a tactic or adjudicate legality: return answer null and evidence []. Distinguish a genuine request for information ("what did we do last round?", "what weapon is she holding?") from an instruction to repeat it.
+ACTION: at a combat declaration boundary, route any intended order, continuation, correction, or answer to the current combat clarification to Combat. Interpret the whole latest utterance in context: "same again", "continue as before", or an affirmative reply to a concrete pending proposition are orders, even if phrased as a question or accompanied by frustration. A reply selecting an offered weapon, target or movement is also ACTION. A bare affirmation with no pending proposition or clear order is not permission to advance. Combat alone interprets and validates intended orders, including incomplete or unsupported ones. Do not answer, restate the question, choose a tactic or adjudicate legality: return answer null, evidence [] and statistic_refs []. Distinguish a genuine request for information ("what did we do last round?", "what weapon is she holding?") from an instruction to repeat it.
 When facts.intent_scope is provided, also return intent_updates, an independent
 semantic reading of the LATEST utterance, one entry per affected human actor
 (omit entirely unaddressed actors). For every other route return [].
@@ -64,7 +64,8 @@ If repair_reason is INVALID_TARGET_ALTERNATIVES, review the shape: an unchanged
 continuation references its accepted round; fresh resolved and deferred
 declarations have an empty alternatives array; genuine alternatives require
 two or more distinct target IDs. Do not invent or duplicate targets to repair
-the array. When intent_scope is absent use only route, answer, evidence.
+the array. When intent_scope is absent use only route, answer, evidence,
+statistic_refs.
 
 INFORMATION: [[AIDM:SK-04]]
 Answer ordinary questions naturally using the supplied player-visible facts.
@@ -72,13 +73,18 @@ Evidence is advisory, not a requirement to answer. It may be [] for ordinary
 conversation; use existing exact keys when convenient. Do not refuse a clear
 question solely because a citation is uncertain. Party count and visible
 opponent counts are already supplied; use the appropriate current value.
-For character statistics, select the exact stat:<actor_id>:<statistic> fact(s)
-that answer the question, including follow-ups. The host renders their values
-and AC contributions verbatim; do not calculate, infer shield signs, or use
-an actor roster key as evidence of a statistic. If the requested statistic
-is absent, use UNKNOWN. Return INFORMATION with the selected statistic keys;
-answer may be null for these host-rendered facts. For a question about the AC
-breakdown, select the AC fact; for Dexterity select the DEX fact.
+The statistic_refs field is a separate, explicit request to render statistics.
+Set statistic_refs=[] for all non-INFORMATION routes and for ordinary
+conversational answers, even when the evidence array cites a statistic.
+Do not copy advisory citations into statistic_refs. Only if the player
+actually asks for character statistic values or their breakdown, including
+follow-ups, put the exact requested stat:<actor_id>:<statistic> keys into
+statistic_refs. Return answer=null for a pure statistics request; the host
+renders trusted values and AC contributions verbatim. Do not calculate,
+infer shield signs, or select unrelated stats. If the requested statistic
+is absent, use UNKNOWN. For a question about the AC breakdown, select the
+AC fact; for Dexterity select the DEX fact. Equipment or wielded weapon
+questions use the ordinary conversational answer and statistic_refs=[].
 UNKNOWN: information is missing, private, or outside current knowledge. [[AIDM:SK-04-2]] Evidence
 may be empty or include relevant existing keys.
 UNSUPPORTED and CLARIFY are retained for legacy individual decisions. At a party declaration, route intended orders to Combat even if incomplete or unsupported.

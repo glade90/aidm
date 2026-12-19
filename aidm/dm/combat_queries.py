@@ -22,15 +22,18 @@ from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
 LOG = logging.getLogger("aidm.dm.combat_conversation")
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["route", "answer", "evidence"],
+    "required": ["route", "answer", "evidence", "statistic_refs"],
     "properties": {
         "route": {"type": "string", "enum": ["ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"]},
         "answer": {"type": ["string", "null"]},
-        "evidence": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"type": "string"},
+                     "description": "Advisory citations, not a request to render or execute anything."},
+        "statistic_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 64,
+                           "description": "Only exact public stat: keys specifically requested by the player. Empty for ordinary conversational answers, even if evidence cites a statistic."},
     },
 }
-# The additional contract is selected only for whole-party declaration
-# routing. Legacy actor decisions and read-only fact rendering are untouched.
+# The same read-only contract applies to both legacy actor decisions and
+# whole-party declarations. Only the latter adds semantic intention updates.
 ROUND_SCHEMA = deepcopy(SCHEMA)
 ROUND_SCHEMA["required"].append("intent_updates")
 # An unchanged continuation is a reference, not a second declaration.
@@ -213,9 +216,9 @@ def validate_decision(raw: str, facts: dict):
         obj = json.loads(raw, object_pairs_hook=_unique)
     except json.JSONDecodeError:
         raise DecisionError("INVALID_JSON") from None
-    if not isinstance(obj, dict) or set(obj) not in (
-            {"route", "answer", "evidence"},
-            {"route", "answer", "evidence", "intent_updates"}):
+    base_keys = {"route", "answer", "evidence"}
+    if (not isinstance(obj, dict) or not base_keys <= set(obj)
+            or set(obj) - base_keys - {"intent_updates", "statistic_refs"}):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -224,6 +227,13 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_ANSWER")
     if not isinstance(refs, list) or len(refs) > 64 or any(not isinstance(x, str) for x in refs):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
+    # All configured structured responses must include statistic_refs.
+    # Historical/injected responses without it retain their replay contract.
+    selected = obj.get("statistic_refs")
+    if "statistic_refs" in obj and (not isinstance(selected, list)
+            or len(selected) > 64 or any(not isinstance(x, str) for x in selected)
+            or len(set(selected)) != len(selected)):
+        raise DecisionError("INVALID_STATISTIC_SELECTION")
     answer = (answer or "").strip()
     if route == "ACTION":
         # Independent semantic observations for whole-party declarations.
@@ -265,10 +275,21 @@ def validate_decision(raw: str, facts: dict):
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))
-    stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
+    if selected is None:
+        # Compatibility for old recorded/injected proposals. Real strict
+        # provider responses carry explicit selections, not implicit ones.
+        stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
+    else:
+        stat_refs = tuple(selected) if route == "INFORMATION" else ()
+        if any(not ref.startswith("stat:") or ref not in facts
+               or not isinstance(facts[ref], dict)
+               or facts[ref].get("type") not in ("ability", "armor_class")
+               for ref in stat_refs):
+            raise DecisionError("INVALID_STATISTIC_SELECTION")
     if route == "INFORMATION" and stat_refs:
-        # Selection is semantic; the host owns all numerical rendering.
-        # Deliberately discard even plausible model prose on this path.
+        # Only an explicit requested statistic selects host-rendered facts.
+        # Never trust model numeric prose on this path; unrelated citations
+        # must not overwrite a natural answer about weapons or other facts.
         answer = " ".join(_render_statistic(facts[ref]) for ref in stat_refs)
     elif not answer:
         raise DecisionError("ANSWER_REQUIRED")

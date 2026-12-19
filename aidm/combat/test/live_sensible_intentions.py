@@ -113,6 +113,11 @@ def main():
                     "case":f"{name}-{idx+1}","status":reply["status"],
                     "round":view["current_round"],"message":reply["message"]}
                 rows=accepted(active,expected)
+                for actor,weapon,_ in expected:
+                    if weapon is not None:
+                        assert active.engine._wielded_refs[actor]==weapon, {
+                            "actor":actor,"expected_wielded":weapon,
+                            "actual_wielded":active.engine._wielded_refs[actor]}
                 if name=="melee-repeat" and idx:
                     for prior,current in zip(previous,rows):
                         assert (current.actor_id,current.action,current.weapon_ref,current.target_id,
@@ -124,9 +129,12 @@ def main():
                 print("PASS sequence",name,idx+1,flush=True)
             before=active.engine.snapshot(),active.engine.journal(),dice.cursor
             reply=declare(client,view,"What weapon is Alho holding?",ident=f"{name}-read")
-            assert "flail" in reply["message"].lower()
-            assert (active.engine.snapshot(),active.engine.journal(),dice.cursor)==before
-            print("PASS information read-only",name,flush=True)
+            assert "flail" in reply["message"].lower(), {
+                "case":f"{name}-read","message":reply["message"],
+                "authoritative_wielded":active.engine._wielded_refs["alho"]}
+            assert (active.engine.snapshot(),active.engine.journal(),dice.cursor)==before, {
+                "case":f"{name}-read","message":"Read-only query mutated combat state"}
+            print("PASS information read-only",name,reply["message"],flush=True)
 
     run_group("melee-repeat",lambda:sequence([
         ("Alho attacks Goblin 1. Sho goes for Goblin 4.",

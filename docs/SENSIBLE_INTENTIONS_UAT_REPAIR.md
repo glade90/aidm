@@ -151,3 +151,41 @@ and response JSON for failed groups (never an authentication key). The
 smoke exits nonzero if any group fails. Dependent cases within a failed
 sequence stop, rather than executing against invalid state. The full
 configured-model gate remains required before the story returns to BON.
+
+## PEQUOD complete smoke — 19 December, candidate 7112b308
+
+The owner supplied the complete actual smoke console and all captured
+packets for the failed group, exact clean SHA 7112b308f3f36773be4eae48bc6fd67b09c58eb2
+using gpt-4.1-mini. Three groups passed (melee-repeat with both continuation
+paraphrases, one-answer clarification, individual correction). In the
+weapon-persistence group, all three declarations **passed**, confirmed by
+accepted rows and subsequent DM facts: flail -> shortbow, ordinary
+repeat retains shortbow, explicitly back to flail. Its failure was the
+following read-only question, not an equipment or round-plan failure.
+
+Actual request: "What weapon is Alho holding?"
+Actual returned structured response:
+```json
+{"route":"INFORMATION","answer":"Alho is currently holding a Flail as her selected weapon.","evidence":["actor:alho","stat:alho:ac"],"intent_updates":[]}
+```
+The authoritative facts also said selected_weapon=Flail, and the unrelated
+AC fact was 3. DM's validator treated every valid stat citation in
+evidence as a request for deterministic numeric rendering, discarding the
+correct natural answer and returning AC text instead. The assertion
+checking for "flail" then failed. No error in weapon authorization, CB-01
+or equipment persistence occurred.
+
+Resolution: separate advisory evidence from explicit statistic_refs in
+the strict DM response contract. Only a nonempty verified selection of
+requested public statistic keys triggers existing deterministic rendering,
+even if a model supplies inaccurate numeric prose. An empty selection lets
+the ordinary natural answer stand regardless of incidental citations.
+Historical/injected old-shape responses retain compatibility; the live
+structured contract requires the explicit selection. No natural-language
+phrase recognition, code changes to CB-01, weapon authorization, continuation,
+or combat execution. Record actual-packet regression with the new empty
+selection, all three observed weapon transitions, read-only state/dice
+invariance and a subsequent actual-statistics rendering test. Log the
+read-only answer and assert authoritative wielded state in smoke. Full
+live smoke must still be repeated on the new exact candidate, before
+manual UAT; prior run was 3/4 groups, not a full PASS.

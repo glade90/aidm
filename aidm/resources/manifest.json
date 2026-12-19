@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.27.0",
+  "revision": "1.28.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -214,9 +214,9 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.10.0",
+      "revision": "1.11.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "191b87ef3cf04a78a9036555d2b1a25358fd2c1835099b8c15acedf137d2f4f5",
+      "sha256": "a263c51c04cdeff912aeec0d22646770c2a315c9a692b79be5684f246371f4f2",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -230,9 +230,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.10.0",
+      "revision": "1.11.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "bb7220be53b638dd579f171697eef3aa52190dfeaa1dfb93714852029c119d0f",
+      "sha256": "97ad43e03d4aa7fe9af2a654320adb96e17a6abe879017e29fe7c928525e7766",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -241,7 +241,7 @@
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.10.0",
+        "TASK-DM-01@1.11.0",
         "PER-01@1.1.0",
         "SK-03@1.2.0",
         "SK-04@1.1.0",
