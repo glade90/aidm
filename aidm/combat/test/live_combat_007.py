@@ -46,9 +46,16 @@ def main():
     policy=OpenAIResponsesPolicy(api_key=settings.get_secret("OPENAI_API_KEY"),model=settings.llm_model)
     live=PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(policy))
     query,base,config=inputs()
+    # The existing offline loader has a neutral placeholder description.
+    # Make this controlled smoke explicitly exercise source-backed aggression;
+    # this is test-only source data, not an inference from species/alignment.
+    def hostile_source_query(sql, params):
+        rows=query(sql,params)
+        return [dict(row,GeneralDescription="Aggressive towards opponents in active hostile combat.")
+                if isinstance(row,dict) and "GeneralDescription" in row else row for row in rows]
     config=approved(config)
-    _,reviews=prepare_reviewed_battles(query,config)
-    fixtures=prepare_playable_fixtures(query,config,tuple(r.fixture for r in reviews))
+    _,reviews=prepare_reviewed_battles(hostile_source_query,config)
+    fixtures=prepare_playable_fixtures(hostile_source_query,config,tuple(r.fixture for r in reviews))
     base.closed=True
     passed,failed=[],[]
     for source in ("S16","S25","reference"):
@@ -63,6 +70,7 @@ def main():
             svc,dice=setup(f,offline,faces)
             test_agent=offline.agent()
             proposals=[]
+            contexts=[]
             class Split:
                 parallel_planning=False
                 def propose_plan(self,**kw):
@@ -70,6 +78,7 @@ def main():
                         a["actor_id"] for a in kw["context"]["actors"]}<=foes
                     p=(live if hostile else test_agent).propose_plan(**kw)
                     if hostile:
+                        contexts.append(kw["context"])
                         proposals.append(p)
                         print("LIVE CB-02 PROPOSAL",json.dumps({
                             "status":p.status,"orders":[order_dict(o,movement_enabled=True) for o in p.orders]}),
@@ -91,11 +100,19 @@ def main():
                     raw={o.actor_id:o for o in proposals[-1].orders}
                     events=[x for x in e.journal() if x.kind=="MOVEMENT_RESOLVED" and x.actor_id in foes]
                     assert raw.keys()==foes
+                    offered={r["actor_id"]:r for r in contexts[-1]["actors"]}
+                    ordinary=set()
                     for ident,o in raw.items():
                         if o.action!="ATTACK_MELEE" or o.tactical_maneuver or (o.movement and o.movement.maneuver!="NORMAL"):
                             print("REVIEW DELIBERATE ALTERNATIVE",ident,o.action,o.tactical_maneuver,o.tactical_reason)
                             continue
+                        ordinary.add(ident)
                         move=bound.get(ident)
+                        option=next(opt for opt in offered[ident]["options"]
+                                    if opt["action"]==o.action and opt["weapon_ref"]==o.weapon_ref)
+                        immediate=option.get("currently_legal_targets",[])
+                        if o.target_id not in immediate and (o.target_id is not None or not immediate):
+                            assert move, ("Distant ordinary attack has no geometry binding",ident)
                         if move:
                             assert move["approach_target"] is not None
                             target=move["approach_target"]
@@ -104,6 +121,10 @@ def main():
                             for event in events:
                                 if event.actor_id==ident:
                                     assert dist(event.details["destination"],before[target]) <= dist(event.details["origin"],before[target])+1e-7
+                    assert ordinary, "All hostile actors routed to alternatives; review the offensive mandate"
+                    assert (any(x.actor_id in ordinary and x.details["actual_feet"]>0 for x in events)
+                            or any(x.actor_id in ordinary and x.kind=="MELEE_RESOLVED" for x in e.journal())), (
+                        "No ordinary hostile attack or legal advance; review tactical choices")
                     print("ACCEPTED",json.dumps(accepted.details,default=str),flush=True)
                     print("COMMITTED",json.dumps([x.details for x in events],default=str),flush=True)
                     assert e.clock_runtime.player_clock()["completed_combat_rounds"]==1

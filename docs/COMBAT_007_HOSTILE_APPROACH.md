@@ -30,7 +30,7 @@ From a clean checkout of the exact candidate SHA reported in PR #102:
 python -B -m aidm.combat.test.live_combat_007 --approve-live
 ```
 
-The command makes nine configured live hostile CB-02 planning calls (with bounded repair attempts as needed), using reviewed offline formation snapshots, real host movement and clock, controlled human/ally holds and dice/modifiers. It prints the actual model proposals, accepted/committed movement, and a summary. Inspect any deliberate alternative for its actual battlefield justification. It does not replace full integrated live UAT. Re-run S16, S25 and reference using the real configured profile and live app; confirm engaged enemies attack, distant intended attacks advance, legitimate exceptions remain, morale overrides when relevant.
+The command makes nine configured live hostile CB-02 planning calls (with bounded repair attempts as needed), using reviewed offline formation snapshots, explicit test-only aggressive source description, real host movement and clock, controlled human/ally holds and dice/modifiers. The smoke fails if every hostile actor chooses an alternative or none makes ordinary offensive progress. It prints the actual model proposals, accepted/committed movement, and a summary. Inspect any deliberate alternative for its actual battlefield justification. It does not replace full integrated live UAT. Re-run S16, S25 and reference using the real configured profile and live app; confirm engaged enemies attack, distant intended attacks advance, legitimate exceptions remain, morale overrides when relevant.
 
 Optional targeted one-call replay of the original packet (not a committed combat round):
 
