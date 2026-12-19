@@ -5,9 +5,9 @@ from aidm.provider_audit import begin_attempt, domain_validation
 from dataclasses import dataclass, asdict
 import hashlib
 import json
-from braider import ContextItem
+from braider import BraiderErrorCode, ContextItem
 from .modifiers import (ModifierContext, ModifierContribution, ModifierDecision,
-    ModifierError, ModifierRetriesExhausted, _MODIFIER_LOG)
+    ModifierError, ModifierProviderUnavailable, ModifierRetriesExhausted, _MODIFIER_LOG)
 from .state import Origin
 
 MELEE_PROMPT = instructions_for("CB-06")
@@ -155,6 +155,8 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
         try:
             response=agent.invoke(json.dumps(request,separators=(",",":")),
                 approved_context=approved,trace_id=f"{ctx.event_id}.modifier-attempt-{attempt}")
+            if response.error_code is BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE:
+                raise ModifierProviderUnavailable()
             if response.error_code is not None or not isinstance(response.text,str):
                 code="MODEL_UNAVAILABLE"
                 failure="Model unavailable"
@@ -165,6 +167,9 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
                     return decision
                 code="MODEL_NEEDS_RULING"
                 failure="Source prerequisite needs a ruling"
+        except ModifierProviderUnavailable:
+            domain_validation("ERROR", "MODIFIER")
+            raise
         except ModifierError as exc:
             code="INVALID_MODIFIER_CONTRACT"
             failure=str(exc)[:180]
@@ -177,3 +182,4 @@ def interpret_melee(agent,ctx,max_attempts,on_failed_attempt=None):
         if on_failed_attempt is not None:
             on_failed_attempt(ctx,attempt,max_attempts,code)
     raise ModifierRetriesExhausted(event_id=ctx.event_id,attempts=max_attempts,last_failure_reason=failure)
+

@@ -37,6 +37,14 @@ class BraiderErrorCode(str, Enum):
     CONTEXT_NOT_APPROVED = "CONTEXT_NOT_APPROVED"
     MODEL_NOT_CONFIGURED = "MODEL_NOT_CONFIGURED"
     MODEL_ERROR = "MODEL_ERROR"
+    MODEL_TRANSPORT_UNAVAILABLE = "MODEL_TRANSPORT_UNAVAILABLE"
+
+
+class ModelTransportUnavailable(RuntimeError):
+    """Provider transport failed; no model proposal was obtained."""
+
+    def __init__(self):
+        super().__init__("Model provider unavailable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +197,8 @@ class Braider:
                 input_text=input_text,
                 approved_context=dict(approved_context),
             )
+        except ModelTransportUnavailable:
+            return failure(BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE)
         except Exception:  # Provider exception text may contain secrets.
             return failure(BraiderErrorCode.MODEL_ERROR)
         if not isinstance(result, str) or not result.strip():

@@ -13,12 +13,35 @@ from __future__ import annotations
 from aidm.prompt_registry import instructions_for, fragment_for
 
 import json
+import logging
+import socket
+from http.client import IncompleteRead
+from time import monotonic
+from urllib.error import HTTPError, URLError
+from braider import ModelTransportUnavailable
 from urllib.request import Request, urlopen
 from typing import Any, Callable
-from aidm.provider_audit import ProviderAudit, ProviderResponse, ProviderResponseError, provider_task, domain_validation
+from aidm.provider_audit import (ProviderAudit, ProviderResponse, ProviderResponseError,
+                                 provider_task, domain_validation, current_attempt)
 
 _RESPONSE_URL = "https://api.openai.com/v1/responses"
 _REAL_URLOPEN = urlopen
+_LOG = logging.getLogger(__name__)
+_RETRYABLE_HTTP = frozenset({408, 429, 500, 502, 503, 504})
+
+
+class ModelResponseInvalid(ValueError):
+    """A provider response arrived, but its envelope/output is unusable."""
+
+
+def _transient(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code in _RETRYABLE_HTTP
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    return (isinstance(exc, (TimeoutError, ConnectionError, IncompleteRead))
+            or isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN)
+
 
 
 def _post_json(body: bytes, api_key: str, timeout: float) -> dict[str, Any]:
@@ -48,7 +71,8 @@ class OpenAIResponsesPolicy:
     """Opt-in Responses API bridge; all outputs are untrusted text proposals.
 
     The provider configuration is injected, never read at module import time.
-    A failed request does not trigger automatic retry or a combat command.
+    One transient transport retry reuses the exact original inference payload.
+    Neither attempt can execute a combat command.
     """
 
     mode = "LIVE_LLM"
@@ -100,15 +124,47 @@ class OpenAIResponsesPolicy:
             body["text"] = {"format":{"type":"json_schema","name":response_schema_name,
                                        "strict":True,"schema":response_schema}}
         payload = json.dumps(body,separators=(",",":")).encode("utf-8")
-        # Optional isolated evaluation admission guard; never changes the
-        # configured transport or creates a receipt for a denied request.
-        if self._request_guard is not None:
-            self._request_guard(payload)
+        # Bound transport retries independently of semantic validation.
+        # Each physical call retains its audit receipt and the logical attempt
+        # number. The real transport obeys the remaining socket timeout.
+        deadline = monotonic() + min(2 * self.timeout_seconds, 30)
+        logical_attempt = current_attempt()
         def parse(response):
-            return self._parse_response(response, response_schema, max_text_chars)
-        return self._audit.call(model=self.model, body=body, wire_body=payload,
-            send=lambda: self._transport(payload, self._api_key, self.timeout_seconds),
-            parse=parse, live=self._transport is _post_json and urlopen is _REAL_URLOPEN)
+            try:
+                return self._parse_response(response, response_schema, max_text_chars)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ModelResponseInvalid("Invalid provider output envelope") from None
+        for transport_attempt in (1, 2):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ModelTransportUnavailable()
+            # A denied admission is not a network attempt. Never bypass a
+            # guard for the retry (e.g. a paid evaluation call budget).
+            if self._request_guard is not None:
+                self._request_guard(payload)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ModelTransportUnavailable()
+            try:
+                value = self._audit.call(model=self.model, body=body, wire_body=payload,
+                    send=lambda: self._transport(payload, self._api_key,
+                                                min(self.timeout_seconds, remaining)),
+                    parse=parse, live=self._transport is _post_json and urlopen is _REAL_URLOPEN,
+                    logical_attempt=logical_attempt, transport_attempt=transport_attempt)
+                if monotonic() > deadline:
+                    raise ModelTransportUnavailable()
+                return value
+            except (ProviderResponseError, ModelResponseInvalid):
+                # Wire/output validation is not a transient transport failure.
+                raise
+            except Exception as exc:
+                retry = transport_attempt == 1 and _transient(exc) and monotonic() < deadline
+                _LOG.warning("provider_transport_failed transport_attempt=%d retry=%s",
+                             transport_attempt, retry)
+                domain_validation("ERROR", "TRANSPORT")
+                if not retry:
+                    raise ModelTransportUnavailable() from None
+        raise ModelTransportUnavailable()
 
     @staticmethod
     def _parse_response(response, response_schema, max_text_chars):
@@ -173,3 +229,4 @@ class OpenAIResponsesPolicy:
                 input_text=json.dumps(task))[:500]
         domain_validation("PASSED", "NARRATION")
         return value
+

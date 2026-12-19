@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from aidm.combat import live_policy
 from aidm.combat.live_policy import OpenAIResponsesPolicy
+from braider import ModelTransportUnavailable
 from aidm.combat.round_agent import CombatRoundAgent
 from aidm.combat.test.test_combat_session import make_app, start, act, log as view_log
 from aidm.logging import configure_logging, close_logging, set_identity_provider, log
@@ -119,7 +120,7 @@ def test_actual_session_view_log_and_replay_no_call_or_receipt(logs,tmp_path):
 
 def test_failed_attempts_and_invalid_payload_preserve_single_invocation(logs,tmp_path):
     calls=[]
-    outcomes=[HTTPError("https://api.openai.com/v1/responses",429,"PRIVATE-ERROR",{"x-request-id":"req_rate1"},io.BytesIO(b"PRIVATE-BODY")),
+    outcomes=[HTTPError("https://api.openai.com/v1/responses",401,"PRIVATE-ERROR",{"x-request-id":"req_rate1"},io.BytesIO(b"PRIVATE-BODY")),
               ProviderResponse({"status":"incomplete","id":"resp_incomplete","usage":{"input_tokens":4,"output_tokens":2}},"req_incomplete",200),
               ProviderResponse(response('{"kind":"HOLD","target_id":null}'),"req_success",200)]
     def transport(body,key,timeout):
@@ -133,7 +134,7 @@ def test_failed_attempts_and_invalid_payload_preserve_single_invocation(logs,tmp
             begin_attempt(attempt)
             with provider_task("EVALUATE_MELEE_MODIFIERS"):
                 if attempt<3:
-                    with pytest.raises((HTTPError,ValueError)):
+                    with pytest.raises((ModelTransportUnavailable,ValueError)):
                         policy._invoke(instructions="PRIVATE-INSTRUCTIONS",input_text="PRIVATE-CONTEXT",response_schema={})
                     domain_validation("ERROR","MODIFIER")
                 else:
@@ -143,7 +144,7 @@ def test_failed_attempts_and_invalid_payload_preserve_single_invocation(logs,tmp
     assert len(calls)==len(data)==3
     assert [r["attempt"] for r in data]==[1,2,3]
     assert len({r["request_id"] for r in data})==3
-    assert [r["http_status"] for r in data]==[429,200,200]
+    assert [r["http_status"] for r in data]==[401,200,200]
     assert [r["provider_status"] for r in data]==["UNAVAILABLE","incomplete","completed"]
     assert data[0]["provider_request_id"]=="req_rate1"
     assert data[1]["input_tokens"]==4 and data[1]["validation"]=="ERROR"
@@ -549,3 +550,56 @@ def test_full_trace_captures_dm_to_cb01_same_turn_and_invalid_extraction(logs,tm
     assert last["validation_reason"]=="MODEL_UNAVAILABLE"
     assert last["request_id"]==failed["request_id"]
     assert utterance not in logs.read_text(encoding="utf-8")
+
+
+
+@pytest.mark.parametrize("failure", ["timeout", "rate_limit", "connection"])
+def test_transient_provider_retry_is_same_wire_and_separate_receipt(logs, failure):
+    calls = []
+    def transport(body, key, timeout):
+        calls.append((body, timeout))
+        if len(calls) == 1:
+            if failure == "timeout":
+                raise TimeoutError("PRIVATE-TIMEOUT")
+            if failure == "rate_limit":
+                raise HTTPError("https://api.openai.com/v1/responses", 429,
+                                "PRIVATE-ERROR", {"x-request-id":"req_rate"}, None)
+            raise ConnectionResetError("PRIVATE-CONNECTION")
+        return response('{"kind":"HOLD","target_id":null}')
+    policy = OpenAIResponsesPolicy(api_key="PRIVATE-KEY", model="fixture", transport=transport)
+    with audit_turn("technical-retry","request-retry"):
+        begin_attempt(3)
+        with provider_task("EVALUATE_BATCH_MODIFIERS"):
+            assert policy._invoke(instructions="PRIVATE-INSTRUCTIONS", input_text="PRIVATE-INPUT")
+    assert len(calls) == 2 and calls[0][0] == calls[1][0]
+    assert all(0 < timeout <= policy.timeout_seconds for _,timeout in calls)
+    data = [r["telemetry"] for r in rows(logs,"llm.call")]
+    assert len(data) == 2
+    assert [r["attempt"] for r in data] == [3,3]
+    assert [r["transport_attempt"] for r in data] == [1,2]
+    assert data[0]["request_id"] != data[1]["request_id"]
+    assert "PRIVATE-" not in logs.read_text(encoding="utf-8")
+
+
+def test_retry_respects_elapsed_deadline(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(live_policy, "monotonic", lambda: now[0])
+    timeouts = []
+    def transport(body, key, timeout):
+        timeouts.append(timeout)
+        now[0] += 15
+        raise TimeoutError("private")
+    policy = OpenAIResponsesPolicy(api_key="test",model="fixture",transport=transport)
+    with pytest.raises(ModelTransportUnavailable):
+        policy._invoke(instructions="instructions",input_text="original")
+    assert timeouts == [10,5]
+    now[0] = 100
+    timeouts.clear()
+    def late(body,key,timeout):
+        timeouts.append(timeout)
+        now[0] += 21
+        raise TimeoutError()
+    policy = OpenAIResponsesPolicy(api_key="test",model="fixture",transport=late)
+    with pytest.raises(ModelTransportUnavailable):
+        policy._invoke(instructions="instructions",input_text="original")
+    assert timeouts == [10]

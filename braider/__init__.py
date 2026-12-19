@@ -6,10 +6,10 @@ Change Log: 2026-11-20 COSTA — initial project-neutral public exports.
 
 from .core import (
     Braider, BraiderErrorCode, BraiderOutput, ContextItem,
-    FakeModelRuntime, ModelChoice, ModelRuntime, ModelTarget,
+    FakeModelRuntime, ModelChoice, ModelRuntime, ModelTarget, ModelTransportUnavailable,
 )
 
 __all__ = [
     "Braider", "BraiderErrorCode", "BraiderOutput", "ContextItem",
-    "FakeModelRuntime", "ModelChoice", "ModelRuntime", "ModelTarget",
+    "FakeModelRuntime", "ModelChoice", "ModelRuntime", "ModelTarget", "ModelTransportUnavailable",
 ]

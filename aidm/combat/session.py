@@ -38,7 +38,8 @@ from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
-from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError, ModifierProviderUnavailable
+from braider import ModelTransportUnavailable
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
     CombatCommand, CombatEngine, CombatError, CombatStatus,
@@ -202,6 +203,8 @@ class _ActiveEncounter:
     modifier_batch: object | None = None
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
+    modifier_initialization_technical: bool = False
+    provider_execution_blocked: bool = False
 
 
 class CombatSessionService:
@@ -371,7 +374,7 @@ class CombatSessionService:
                 audit_round(current.encounter_id, current.engine.round_index)
                 if current.modifier_initialization_blocked:
                     return self._initialization_blocked(request, current, body)
-                if current.modifier_reassessment_blocked:
+                if current.modifier_reassessment_blocked or current.provider_execution_blocked:
                     return self._result(request, current, body, read_only=True)
                 if kind == "VIEW_LOG":
                     return self._result(request, current, body, message="Combat journal retrieved.", read_only=True)
@@ -490,13 +493,17 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = current
             with current.lock, trace_positions(current.engine):
+                if current.provider_execution_blocked:
+                    return self._result(request, current, body, read_only=True)
                 if current.modifier_batch is not None:
                     try:
                         current.modifier_batch.initialize()
-                    except ModifierError:
+                    except ModifierError as exc:
+                        current.modifier_initialization_technical = isinstance(exc, ModifierProviderUnavailable)
                         current.modifier_initialization_blocked = True
                         return self._initialization_blocked(request, current, body)
                     current.modifier_initialization_blocked = False
+                    current.modifier_initialization_technical = False
                 self._advance(current)
                 return self._result(
                     request, current, body,
@@ -510,8 +517,11 @@ class CombatSessionService:
     def _initialization_blocked(self, request, active, body):
         return self._result(request, active, body, status=ResultStatus.BLOCKED,
             error_code=ErrorCode.DEPENDENCY_UNAVAILABLE, read_only=True, repeat_prompt=False,
-            message="Combat not started: standing modifier assessment failed. No round or attack was committed. "
-                    "Inspect the private diagnostic trace, then select START again after investigation.")
+            message=("Combat not started: technical model-provider failure. No round or attack was committed. "
+                     "Select START again after the provider recovers."
+                     if active.modifier_initialization_technical else
+                     "Combat not started: standing modifier assessment failed. No round or attack was committed. "
+                     "Inspect the private diagnostic trace, then select START again after investigation."))
 
     def _reset(self, request: InternalRequest) -> InternalResult:
         """Replace only the named active encounter; never reset another session.
@@ -544,9 +554,11 @@ class CombatSessionService:
                     if fresh.modifier_batch is not None:
                         try:
                             fresh.modifier_batch.initialize()
-                        except ModifierError:
+                        except ModifierError as exc:
                             return self._result(request,current,body,
-                                message="Combat reset blocked: standing modifier assessment failed. Original encounter retained; inspect the private diagnostic trace before retrying.",
+                                message=("Combat reset blocked: technical model-provider failure. Original encounter retained."
+                                         if isinstance(exc, ModifierProviderUnavailable) else
+                                         "Combat reset blocked: standing modifier assessment failed. Original encounter retained; inspect the private diagnostic trace before retrying."),
                                 error_code=ErrorCode.DEPENDENCY_UNAVAILABLE, status=ResultStatus.BLOCKED,
                                 read_only=True, repeat_prompt=False)
                     self._sessions[request.session_id] = fresh
@@ -650,6 +662,8 @@ class CombatSessionService:
                 if not isinstance(decision, ConversationDecision) or decision.route not in (
                     "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
                     raise ValueError("Invalid DM route")
+            except ModelTransportUnavailable:
+                return self._provider_before_commit(request, active, body)
             except Exception:
                 return self._result(request, active, body,
                     message="I couldn't interpret that reliably. No action was taken.",
@@ -682,6 +696,8 @@ class CombatSessionService:
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
                 continuation_rounds=continuation_rounds)
+        except ModelTransportUnavailable:
+            return self._provider_before_commit(request, active, body)
         except PlanError as exc:
             if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
                             "RESOLVED_INTENT_REJECTED"):
@@ -721,6 +737,8 @@ class CombatSessionService:
         try:
             self._accept_party_plan(active, proposal.orders, original, request.correlation_id, budget=budget,
                                     authorized_weapons=weapons)
+        except (ModifierProviderUnavailable, ModelTransportUnavailable):
+            return self._provider_before_commit(request, active, body)
         except ModifierError:
             return self._result(request, active, body,
                 message="Round not started: modifier assessment failed. No initiative was rolled. Inspect the private diagnostic trace before retrying.",
@@ -733,6 +751,15 @@ class CombatSessionService:
         active.seen_actions.add(action_id)
         self._advance(active)
         return self._result(request, active, body, message="Combat action accepted.")
+
+    def _provider_before_commit(self, request, active, body):
+        # No accepted command or initiative. Keep the current decision token,
+        # draft, and authoritative state; a fresh submission is safe.
+        return self._result(request, active, body,
+            message="Technical model-provider failure. No action was committed. "
+                    "You may resubmit the same instruction after the provider recovers.",
+            error_code=ErrorCode.DEPENDENCY_UNAVAILABLE, status=ResultStatus.BLOCKED,
+            read_only=True, repeat_prompt=False)
 
     @staticmethod
     def _remember_round_input(active, text):
@@ -843,6 +870,9 @@ class CombatSessionService:
                 autonomous_round_started = True
                 try:
                     self._accept_party_plan(active, (), "", "independent-" + uuid4().hex)
+                except (ModifierProviderUnavailable, ModelTransportUnavailable):
+                    active.provider_execution_blocked = True
+                    return
                 except (PlanError, UnsupportedRule, CombatError, ModifierError):
                     engine._blocked_reason = "Independent round intention unavailable"
                     return
@@ -877,6 +907,12 @@ class CombatSessionService:
                                           else active.modifier_resolver.for_attack(command, engine))
                     command = replace(command, modifier_decision=decision_modifiers)
                 engine.submit(command)
+            except ModifierProviderUnavailable:
+                # The round is already accepted. Freeze the session at this
+                # exact checkpoint, without adding a game-ruling journal event
+                # or replaying any earlier dice/movement/HP/clock effects.
+                active.provider_execution_blocked = True
+                return
             except ModifierError:
                 active.modifier_reassessment_blocked = True
                 if not engine._blocked_reason:
@@ -908,6 +944,8 @@ class CombatSessionService:
             if not isinstance(decision, ConversationDecision) or decision.route not in (
                     "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
                 raise ValueError("Invalid trusted semantic decision")
+        except ModelTransportUnavailable:
+            return self._provider_before_commit(request, current, body)
         except Exception:
             # A failed interpretation never falls through into combat.
             return self._result(request, current, body,
@@ -1007,6 +1045,8 @@ class CombatSessionService:
                         player_text=player_text, actor_id=pending.actor_id,
                         allowed_targets=pending.allowed_targets,
                     )
+            except ModelTransportUnavailable:
+                return self._provider_before_commit(request, current, body)
             except Exception:
                 return self._result(request, current, body, error_code=ErrorCode.DEPENDENCY_UNAVAILABLE,
                                     status=ResultStatus.ERROR, read_only=True)
@@ -1027,6 +1067,8 @@ class CombatSessionService:
             if command.kind == "ATTACK_MELEE" and current.modifier_resolver is not None:
                 command = replace(command, modifier_decision=current.modifier_resolver.for_attack(command, engine))
             engine.submit(command)
+        except ModifierProviderUnavailable:
+            return self._provider_before_commit(request, current, body)
         except (CombatError, ModifierError):
             return self._result(request, current, body, error_code=ErrorCode.UNSUPPORTED_RULE,
                                 status=ResultStatus.NEEDS_RULING, read_only=True)
@@ -1070,6 +1112,8 @@ class CombatSessionService:
         Never execute source-unverified mechanics. Engine exceptions leave
         its own blocker/pending in place for a truthful NEEDS_RULING view.
         """
+        if active.provider_execution_blocked:
+            return
         if self._whole_party:
             return self._advance_managed(active)
         engine = active.engine
@@ -1098,6 +1142,9 @@ class CombatSessionService:
                 if kind == "ATTACK_MELEE" and active.modifier_resolver is not None:
                     command = replace(command, modifier_decision=active.modifier_resolver.for_attack(command, engine))
                 engine.submit(command)
+            except ModifierProviderUnavailable:
+                active.provider_execution_blocked = True
+                return
             except (CombatError, ModifierError):
                 # Do not silently substitute a HOLD after a failed ATTACK;
                 # pending survives, and public status indicates required ruling.
@@ -1308,7 +1355,7 @@ class CombatSessionService:
         exhausted_attempts = snap["modifier_pause_attempts"]
         modifier_paused = (engine.status() is CombatStatus.NEEDS_RULING
                            and exhausted_attempts is not None)
-        phase = ("PAUSED_FOR_INVESTIGATION" if (modifier_paused or active.modifier_initialization_blocked or active.modifier_reassessment_blocked) else
+        phase = ("PAUSED_FOR_INVESTIGATION" if (modifier_paused or active.modifier_initialization_blocked or active.modifier_reassessment_blocked or active.provider_execution_blocked) else
                  engine._active_phase.value if pending else "TERMINAL" if engine.outcome else snap["status"])
         cursor = body.get("log_since_sequence", 0)
         if type(cursor) is not int or cursor < 0:
@@ -1327,10 +1374,10 @@ class CombatSessionService:
                 a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
-        next_prompt = self._round_prompt(active) if self._whole_party and not (active.modifier_initialization_blocked or active.modifier_reassessment_blocked) else None
+        next_prompt = self._round_prompt(active) if self._whole_party and not (active.modifier_initialization_blocked or active.modifier_reassessment_blocked or active.provider_execution_blocked) else None
         if next_prompt is not None:
             phase = "PRE_INITIATIVE"
-        if (not self._whole_party and pending is not None and pending.actor_id in humans and not engine.outcome
+        if (not active.provider_execution_blocked and not self._whole_party and pending is not None and pending.actor_id in humans and not engine.outcome
                 and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
             target_labels = [visible[t] for t in pending.allowed_targets if t in visible]
@@ -1376,7 +1423,13 @@ class CombatSessionService:
         }
         if error_code is None and status is ResultStatus.NEEDS_RULING:
             error_code = ErrorCode.UNSUPPORTED_RULE
-        if active.modifier_reassessment_blocked:
+        if active.provider_execution_blocked:
+            summary = ("Combat paused at the current checkpoint due to a technical model-provider failure. "
+                       "Committed actions remain in the journal; the unresolved action was not executed. "
+                       "Do not resubmit the accepted round. Inspect the private diagnostic trace.")
+            status = ResultStatus.BLOCKED
+            error_code = ErrorCode.DEPENDENCY_UNAVAILABLE
+        elif active.modifier_reassessment_blocked:
             summary = ("Combat paused: modifier reassessment failed before resolving the pending attack. "
                        "Committed actions remain in the journal. Inspect the private diagnostic trace; "
                        "do not resubmit the round.")
@@ -1530,3 +1583,4 @@ class CombatSessionService:
             request, status, safe_summary=summary, error_code=error_code,
             data={"combat_view": view},
         )
+

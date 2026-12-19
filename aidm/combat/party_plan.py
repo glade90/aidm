@@ -20,7 +20,7 @@ from aidm.provider_audit import begin_attempt, domain_validation, prepare_parall
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from time import perf_counter
-from braider import Braider, ContextItem, ModelChoice
+from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTransportUnavailable
 from .round_agent import CombatRoundAgent, ResponsesBraiderRuntime
 from .rules_reference import UnsupportedRule
 from .state import Controller, Origin
@@ -303,6 +303,9 @@ class PartyPlanAgent(Braider):
             self._model_targets[self.model_choice].model, operation,
             hashlib.sha256((trace_id or "").encode()).hexdigest()[:16],
             result.error_code is None, hashlib.sha256((result.text or "").encode()).hexdigest())
+        if result.error_code is BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE:
+            domain_validation("ERROR", "ROUND_PLAN")
+            raise ModelTransportUnavailable()
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
         return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"))
@@ -1120,3 +1123,4 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
         opt = candidates[0]
         result.append(Order(ident, opt["action"], opt["weapon_ref"], None, "AGENT", None, None))
     return tuple(result)
+
