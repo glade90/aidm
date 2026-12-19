@@ -38,7 +38,7 @@ from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
 from aidm.combat.rules_reference import PrototypeReferenceProvider, UnsupportedRule
 from aidm.combat.dice import DiceRoller, RollSource, SystemRandomSource
-from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError, ModifierProviderUnavailable
+from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError, ModifierProviderUnavailable, ModifierRulingRequired
 from braider import ModelTransportUnavailable
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
@@ -204,6 +204,7 @@ class _ActiveEncounter:
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
+    modifier_initialization_ruling: bool = False
     provider_execution_blocked: bool = False
 
 
@@ -500,10 +501,12 @@ class CombatSessionService:
                         current.modifier_batch.initialize()
                     except ModifierError as exc:
                         current.modifier_initialization_technical = isinstance(exc, ModifierProviderUnavailable)
+                        current.modifier_initialization_ruling = isinstance(exc, ModifierRulingRequired)
                         current.modifier_initialization_blocked = True
                         return self._initialization_blocked(request, current, body)
                     current.modifier_initialization_blocked = False
                     current.modifier_initialization_technical = False
+                    current.modifier_initialization_ruling = False
                 self._advance(current)
                 return self._result(
                     request, current, body,
@@ -516,10 +519,14 @@ class CombatSessionService:
 
     def _initialization_blocked(self, request, active, body):
         return self._result(request, active, body, status=ResultStatus.BLOCKED,
-            error_code=ErrorCode.DEPENDENCY_UNAVAILABLE, read_only=True, repeat_prompt=False,
+            error_code=(ErrorCode.UNSUPPORTED_RULE if active.modifier_initialization_ruling else ErrorCode.DEPENDENCY_UNAVAILABLE),
+            read_only=True, repeat_prompt=False,
             message=("Combat not started: technical model-provider failure. No round or attack was committed. "
                      "Select START again after the provider recovers."
                      if active.modifier_initialization_technical else
+                     "Combat not started: source prerequisite requires a rules ruling. No round or attack was committed. "
+                     "Inspect the rule evidence before selecting START again."
+                     if active.modifier_initialization_ruling else
                      "Combat not started: standing modifier assessment failed. No round or attack was committed. "
                      "Inspect the private diagnostic trace, then select START again after investigation."))
 
@@ -739,6 +746,11 @@ class CombatSessionService:
                                     authorized_weapons=weapons)
         except (ModifierProviderUnavailable, ModelTransportUnavailable):
             return self._provider_before_commit(request, active, body)
+        except ModifierRulingRequired:
+            return self._result(request, active, body,
+                message="Round not started: a source prerequisite requires a rules ruling. No initiative was rolled.",
+                error_code=ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED,
+                read_only=True, repeat_prompt=False)
         except ModifierError:
             return self._result(request, active, body,
                 message="Round not started: modifier assessment failed. No initiative was rolled. Inspect the private diagnostic trace before retrying.",

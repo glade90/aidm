@@ -258,8 +258,6 @@ def test_standing_plus_round_totals_are_applied_independently_by_engine():
     calls=[]
     def modifiers(body,key,timeout):
         req=json.loads(json.loads(body)["input"]); calls.append(req)
-        if fail_reassessment=="transport" and req["assessment_reason"]=="MID_ROUND_REASSESSMENT":
-            raise TimeoutError("PRIVATE-TRANSPORT")
         r=reply(req["evaluation_ids"])
         for i,s in enumerate(req["subjects"]):
             if s["actor_id"]!=ident: continue
@@ -393,6 +391,8 @@ def test_intrinsic_creature_damage_survives_movement_reassessment_exactly_once(f
     calls=[]
     def modifiers(body,key,timeout):
         req=json.loads(json.loads(body)["input"]); calls.append(req)
+        if fail_reassessment=="transport" and req["assessment_reason"]=="MID_ROUND_REASSESSMENT":
+            raise TimeoutError("PRIVATE-TRANSPORT")
         r=reply(req["evaluation_ids"])
         for i,s in enumerate(req["subjects"]):
             if s["actor_id"]!=ident: continue
@@ -469,7 +469,8 @@ def test_intrinsic_creature_damage_survives_movement_reassessment_exactly_once(f
     assert dice.cursor==5
 
 
-def test_exhausted_initialization_returns_blocked_and_explicit_start_recovers():
+@pytest.mark.parametrize("technical", [False, True])
+def test_exhausted_initialization_returns_blocked_and_explicit_start_recovers(technical):
     from aidm.test.test_movement_occupancy import offline_reviewed_battle, NarrationPolicy, Transport
     from aidm.combat.test.test_combat_session import FakeLogger
     from aidm.combat.session import CombatSessionService
@@ -480,8 +481,11 @@ def test_exhausted_initialization_returns_blocked_and_explicit_start_recovers():
     fixture=offline_reviewed_battle(protected=True)
     calls=[]
     failing=True
+    limit=2 if technical else 10
     def modifiers(body,key,timeout):
         req=json.loads(json.loads(body)["input"]); calls.append(req)
+        if failing and technical:
+            raise TimeoutError("PRIVATE-INIT")
         r=reply(req["evaluation_ids"])
         if failing:
             for row in r["rows"]:
@@ -509,30 +513,31 @@ def test_exhausted_initialization_returns_blocked_and_explicit_start_recovers():
         active=svc._sessions["s1"]
         engine=active.engine
         before=(engine.snapshot(),engine.journal(),dice.cursor)
-        assert len(calls)==10 and dice.cursor==0 and active.modifier_batch.standing=={}
-        assert calls[-1]["assessment_reason"]=="REPAIR"
+        assert len(calls)==limit and dice.cursor==0 and active.modifier_batch.standing=={}
+        assert calls[-1]["assessment_reason"]==("NORMAL" if technical else "REPAIR")
+        assert ("technical model-provider failure" in blocked["message"].lower()) is technical
         eid=view["encounter_id"]
         log=turn({"kind":"VIEW_LOG","encounter_id":eid})
         declaration=turn({"kind":"DECLARE","encounter_id":eid,"decision_token":"declare-invalid",
             "expected_encounter_version":view["state_version"],"client_action_id":"blocked-attempt"},"Attack")
         assert log["status"]==declaration["status"]=="BLOCKED"
         assert log["combat"]["next_decision"] is declaration["combat"]["next_decision"] is None
-        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==10
+        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==limit
         failing=False
         recovered=turn(start_body)
         assert recovered["status"]=="NEEDS_PLAYER_INPUT",recovered
         assert recovered["combat"]["encounter_id"]==eid
         assert svc._sessions["s1"] is active and dice.cursor==0
-        assert len(calls)==11 and not active.modifier_initialization_blocked
+        assert len(calls)==limit+1 and not active.modifier_initialization_blocked
         again=turn(start_body)
-        assert again["combat"]["encounter_id"]==eid and len(calls)==11
+        assert again["combat"]["encounter_id"]==eid and len(calls)==limit+1
         failing=True
         before=(engine.snapshot(),engine.journal(),dice.cursor)
         reset=turn({"kind":"RESET","encounter_id":eid,"fixture_id":fixture.fixture_id})
         assert reset["status"]=="BLOCKED",reset
         assert "Original encounter retained" in reset["message"]
         assert svc._sessions["s1"] is active
-        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==21
+        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==2*limit+1
 
 
 
@@ -551,7 +556,7 @@ def test_cb06_transport_failure_is_not_semantic_repair_or_ruling():
 
 
 def test_actual_missing_rule_remains_distinct_and_no_recursive_reason():
-    from aidm.combat.modifiers import ModifierProviderUnavailable
+    from aidm.combat.modifiers import ModifierProviderUnavailable, ModifierRulingRequired
     calls=[]
     def transport(body,key,timeout):
         req=json.loads(json.loads(body)["input"])
@@ -560,7 +565,7 @@ def test_actual_missing_rule_remains_distinct_and_no_recursive_reason():
         r["rows"][0].update(status="NEEDS_RULING",reason="Missing source rule: "+str(req["repair_failures"]))
         return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json.dumps(r)}]}]}
     batch=BatchModifierAgent(OpenAIResponsesPolicy(api_key="test",model="fixture",transport=transport),3)
-    with pytest.raises(ModifierError) as failure:
+    with pytest.raises(ModifierRulingRequired) as failure:
         batch.assess("ROUND",subjects(),profile="fixture",round_index=1)
     assert not isinstance(failure.value,ModifierProviderUnavailable)
     assert len(calls)==3 and calls[0]["N"]==3 and calls[1]["N"]==calls[2]["N"]==1

@@ -46,6 +46,10 @@ class ModifierProviderUnavailable(ModifierError):
         super().__init__("Modifier provider unavailable")
 
 
+class ModifierRulingRequired(ModifierError):
+    """A real model/source prerequisite requires adjudication, not provider recovery."""
+
+
 class ModifierReviewError(ModifierError):
     """The model inventory and executable effects do not reconcile."""
 

@@ -11,7 +11,7 @@ import hashlib
 from aidm.prompt_registry import instructions_for
 from aidm.provider_audit import provider_task, begin_attempt, domain_validation
 from aidm.turn_trace import traced
-from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, ModifierProviderUnavailable, validate_modifier_decision, duplicates_applied_baseline
+from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, ModifierProviderUnavailable, ModifierRulingRequired, validate_modifier_decision, duplicates_applied_baseline
 from .live_policy import ModelResponseInvalid, ProviderResponseError
 from .simple_melee import _actor, _pairs
 
@@ -256,7 +256,6 @@ class BatchModifierAgent:
                         input_text=json.dumps(request,separators=(",",":")),
                         response_schema=batch_schema(len(pending)),response_schema_name="batch_melee_modifiers",
                         max_output_tokens=4096,max_text_chars=32000)
-                    good,failures=parse_batch(raw,pending,scope)
                 except (ProviderResponseError, ModelResponseInvalid):
                     good={}
                     failures={s.evaluation_id:"Invalid provider response envelope" for s in pending}
@@ -265,6 +264,8 @@ class BatchModifierAgent:
                     # accepted zero, or model-supplied ruling from this error.
                     domain_validation("ERROR", "MODIFIER")
                     raise ModifierProviderUnavailable() from None
+                else:
+                    good,failures=parse_batch(raw,pending,scope)
                 domain_validation(("NEEDS_RULING" if all(
                     reason == "Source prerequisite requires a ruling" for reason in failures.values())
                     else "REJECTED") if failures else "PASSED", "MODIFIER")
@@ -272,6 +273,8 @@ class BatchModifierAgent:
             if not failures:
                 return tuple(accepted[s.evaluation_id] for s in subjects)
             pending=tuple(s for s in pending if s.evaluation_id in failures)
+        if failures and all(reason == "Source prerequisite requires a ruling" for reason in failures.values()):
+            raise ModifierRulingRequired("Source prerequisite requires a ruling")
         raise ModifierError("Batch modifier assessment unresolved")
 
 
