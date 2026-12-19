@@ -1,0 +1,16 @@
+# DES-001.7.4.5 — COMBAT-004 / COMBAT-005
+Source: S12 UAT trace `20261219-180244-c1e71388b9ab - 001.7.4.5 - UAT 1.html`, PR #94. Repair based on main `890b827692c9b2e5748a8f17840792d6b171739a`.
+
+## Actual root causes
+- **004:** both deterministic MELEE_TO_HIT and MELEE_DAMAGE entries are **zero**, with the creature rule source ID. Both rules providers intentionally return 0 for monster character-strength adjustment (MONSTER_NO_CHARACTER_STR). The source narrative separately gives the successful gnoll hit +1 damage. The batch validator treated any matching baseline provenance as an already applied contribution, even zero; all ten replies per START were rejected although the +1 was legitimate. The legacy single-melee path already makes the nonzero distinction. The repair loop retained the unaffected rows, but its input and unchanged validation predicate could never admit the correct rejected rows.
+- **005:** on exhausted standing assessment, START/RESET constructed BLOCKED without the mandatory SafeError, violating InternalResult's constructor contract; the failure was translated into INTERNAL_ERROR. START had reserved a session before initialization and could still offer declarations; RESET briefly installed a replacement before verifying initialization.
+
+## Resolution and safety boundary
+- Zero baseline provenance does not prohibit a legitimate source-backed adjustment. A nonzero same-source/same-operation deterministic baseline still rejects duplication, including at the engine checkpoint boundary. The existing standing/round overlap guard, exact source identity, verbatim evidence, conditional predicates, bounds and totals remain mandatory. The CB-06 packet/prompt explicitly identify whether baseline amounts are already applied. No monster exception or numerical monster rule was added to Python.
+- BLOCKED carries DEPENDENCY_UNAVAILABLE and an actionable message. Failed START preserves the reserved encounter with no decision token or initiative and refuses mutations until explicitly retried successfully. Failed RESET never replaces the original encounter. A round assessment failure before initiative is explicitly blocked; a failure at the attack checkpoint pauses rather than replaying the round and preserves prior commits.
+
+## Controlled reproduction / live handoff
+- Run the full developer regression and `python -B -m pytest aidm/combat/test/test_batch_modifiers.py -q`.
+- Verify live on DAVOS's integrated movement candidate (do not merge to main): select S12 test-only fixture using PEQUOD's configured live model and trace enabled, START, enter ordinary party attacks, play through several rounds and any targeted reassessment. Check the CB-06 baseline zero, standing damage +1, round totals do not re-add it, and successful gnoll damage is weapon die +1 (not +2 and no extra hit bonus). Record candidate SHA and trace IDs.
+- For exhausted model calls, controlled regression is the reproducible evidence; no paid provider calls are needed to intentionally simulate ten failures.
+- The supplied HTML contains two failed START initializations. Mid-round is covered separately by controlled movement/checkpoint reproduction; live mid-round verification remains a separate gate.

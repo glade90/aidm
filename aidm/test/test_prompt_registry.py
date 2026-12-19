@@ -23,7 +23,7 @@ DM_LEGACY_SCHEMA_HASH = "e962a88037167ae41c40664aea1bc6d5fcb3f1b43f12ae2272a2989
 DM_STATISTIC_SELECTION_SCHEMA_HASH = "80d1f485acf5b0be3651e32661e5151ceb24b50731289505bb2c65fbf5b754a1"
 CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
 CB_HUMAN_PLAN_HASH = "7d84e93df849f4388ff25fdd15b56e8d454380c6ccb3d8cc502d7c6191b7aea0"
-CB_MODIFIER_BATCH_HASH = "216b8929ccc12e5c4df551cb557e9dea604472080ce1c18f8ee7fde80428b669"
+CB_MODIFIER_BATCH_HASH = "4d23cfc01949508d2ac966c0a2a6f9a6c9d1c70e2654d9934838551d931b00cf"
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -44,7 +44,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-06":
-            assert b.revision == "1.4.0" and b.prompt.revision == "1.4.0"
+            assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
             assert b.revision == "1.11.0" and b.prompt.revision == "1.4.0"

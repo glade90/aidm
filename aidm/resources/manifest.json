@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.28.0",
+  "revision": "1.29.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -434,9 +434,9 @@
     {
       "id": "TASK-CB-06",
       "type": "task",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/combat/interpret-melee-modifiers.md",
-      "sha256": "bd31c7d7828c89ad02bc5e899f49be5c5f450d074be697b8ed109c92a54f7e53",
+      "sha256": "5c12c47e54b4a1251c649459807217790f5d42d897d9846874b29866783170da",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-001.7.4.5 ordered standing and round modifier batches with complete worked response examples",
@@ -450,9 +450,9 @@
     {
       "id": "BIND-CB-06",
       "type": "binding",
-      "revision": "1.4.0",
+      "revision": "1.5.0",
       "path": "tasks/combat/interpret-melee-modifiers.json",
-      "sha256": "d78d876d9a4d1cc5466da8f2069a3f231aa9c1514a022fafe10ac1d6b540fbab",
+      "sha256": "bf80502b84e42c76e043677c65e55acdcd92d625b7595a1463026ca1aa27dc8a",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-001.7.4.5 ordered standing and round modifier batches with complete worked response examples",
@@ -461,7 +461,7 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-06@1.4.0",
+        "TASK-CB-06@1.5.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "SK-02@1.1.0"

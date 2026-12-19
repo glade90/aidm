@@ -326,3 +326,170 @@ def test_worked_examples_in_actual_cb06_prompt_match_batch_contract():
         if name=="FAILED_ROW_REPAIR":
             assert context["assessment_reason"]=="REPAIR"
             assert list(context["repair_failures"])==context["evaluation_ids"]==["ROUND:demo-b"]
+
+
+@pytest.mark.parametrize("scope",["STANDING","ROUND"])
+@pytest.mark.parametrize("baseline_amount",[0,1,-1])
+def test_source_with_zero_baseline_is_not_a_duplicate(scope,baseline_amount):
+    # Same source and operation as the UAT trace, but no species-specific logic.
+    original=subjects()[0]
+    s=replace(original,evaluation_id=scope+":"+original.actor_id,
+              baseline=(("MELEE_DAMAGE",baseline_amount,original.bundles[0].source_id),))
+    r=reply([s.evaluation_id])
+    r["rows"][0]["effects"]=[effect(s,"MELEE_DAMAGE",1,requires=[])]
+    r["damage_modifiers"]=[1]
+    assert s.packet()["baseline"][0]["already_applied"] is (baseline_amount!=0)
+    good,bad=parse_batch(json.dumps(r),(s,),scope)
+    if baseline_amount:
+        assert not good and "Duplicate deterministic baseline source" in bad[s.evaluation_id]
+    else:
+        assert not bad and good[s.evaluation_id].totals(s.facts)==(0,1)
+
+
+@pytest.mark.parametrize("fail_reassessment",[False,True])
+def test_intrinsic_creature_damage_survives_movement_reassessment_exactly_once(fail_reassessment):
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle, NarrationPolicy, Transport
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.engine import CombatCommand
+    from aidm.combat.dice import FixedRollSource
+    from aidm.movement import MoveIntent
+    fixture=offline_reviewed_battle(protected=True)
+    creature=fixture.definition.opposing_forces[0].side.members[0]
+    ident=creature.encounter_actor_id
+    target=fixture.definition.party.members[0].encounter_actor_id
+    chosen=next(b for b in fixture.melee_plan.bundles if b.source_id==creature.source_ref)
+    quote="A successful Hit deals the weapon's configured damage PLUS exactly +1 DAMAGE, never +1 to Hit, initiative, AC, saves or morale."
+    chosen2=replace(chosen,combat_guidance=quote)
+    fixture=replace(fixture,melee_plan=replace(fixture.melee_plan,
+        bundles=tuple(chosen2 if b==chosen else b for b in fixture.melee_plan.bundles)))
+    calls=[]
+    def modifiers(body,key,timeout):
+        req=json.loads(json.loads(body)["input"]); calls.append(req)
+        r=reply(req["evaluation_ids"])
+        for i,s in enumerate(req["subjects"]):
+            if s["actor_id"]!=ident: continue
+            baseline=next(x for x in s["baseline"] if x["operation"]=="MELEE_DAMAGE")
+            assert baseline=={"operation":"MELEE_DAMAGE","amount":0,
+                              "source_id":creature.source_ref,"already_applied":False}
+            if req["assessment_scope"]=="STANDING":
+                r["rows"][i]["effects"]=[{"operation":"MELEE_DAMAGE","amount":1,
+                    "source_id":chosen2.source_id,"source_excerpt":quote,"requires":[]}]
+                r["damage_modifiers"][i]=1
+            else:
+                assert s["standing_totals"]==[0,1]
+                r["rows"][i]["reassess_on"]=["relation"]
+                if fail_reassessment and req["assessment_reason"] in ("MID_ROUND_REASSESSMENT","REPAIR"):
+                    r["rows"][i].update(status="NEEDS_RULING",reason="Controlled reassessment failure")
+        return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json.dumps(r)}]}]}
+    agent=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key="test",model="fixture",transport=modifiers),max_attempts=10)
+    dice=FixedRollSource((6,3,1,18,3))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,battle_fixtures=(fixture,),
+        require_authoritative_rules=True,fixture_modifier_policy=agent)
+    active=svc._fresh_encounter("batch-creature",fixture.fixture_id)
+    engine=active.engine
+    ledger=active.modifier_batch
+    ledger.initialize()
+    intents=tuple(engine.preflight_attack(a.encounter_actor_id,
+        "ATTACK_MELEE" if a.encounter_actor_id in (ident,target) else "HOLD",
+        a.selected_weapon_ref if a.encounter_actor_id in (ident,target) else None,
+        provenance="EXPLICIT" if a.controller.value=="HUMAN" else "AGENT") for a in engine.definition.members)
+    # The creature declares no fixed target, allowing prospective melee eligibility
+    # without pretending its opponent is already in reach before movement.
+    targets={a.encounter_actor_id:ident if a.encounter_actor_id==target else None for a in engine.definition.members}
+    ledger.prepare_round(intents,targets)
+    assert dice.cursor==0
+    engine.accept_managed_round(intents,targets,original_text="test",correlation_id="batch-creature-round",
+                                moves=(MoveIntent(target,(20,0,0)),))
+    pending=engine.next_decision()
+    assert pending.actor_id==target
+    command=CombatCommand("already-committed",engine.session_id,target,pending.version,pending.token,"ATTACK_MELEE",ident)
+    engine.submit(replace(command,modifier_decision=ledger.for_attack(command)))
+    assert dice.cursor==3
+    # The creature's prospective relation changed when the party advanced.
+    if fail_reassessment:
+        svc._advance(active)
+        assert active.modifier_reassessment_blocked and engine._blocked_reason
+        assert dice.cursor==3
+        assert len([e for e in engine.journal() if e.kind=="MELEE_RESOLVED"])==1
+        assert len(calls)==12 and calls[-1]["assessment_reason"]=="REPAIR"
+        before=(engine.snapshot(),engine.journal(),dice.cursor)
+        svc._advance(active)
+        assert (engine.snapshot(),engine.journal(),dice.cursor)==before
+        return
+    # Resolve HOLD checkpoints and the second side via the real orchestrator.
+    svc._advance(active)
+    details=[e.details for e in engine.journal() if e.kind=="MELEE_RESOLVED"][-1]
+    assert details["damage_modifier"]["amount"]==0
+    assert details["modified_hit"]==18+details["hit_modifier"]["amount"]
+    assert details["damage"]==4
+    assert details["modifier_interpretation"]["special_damage"]==1
+    assert details["modifier_interpretation"]["special_hit"]==0
+    assert [c["assessment_reason"] for c in calls]==["NORMAL","NORMAL","MID_ROUND_REASSESSMENT"]
+    assert dice.cursor==5
+
+
+def test_exhausted_initialization_returns_blocked_and_explicit_start_recovers():
+    from aidm.test.test_movement_occupancy import offline_reviewed_battle, NarrationPolicy, Transport
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.combat.session import CombatSessionService
+    from aidm.combat.dice import FixedRollSource
+    from aidm.config import load_config
+    from aidm.web.app import create_chat_app
+    from fastapi.testclient import TestClient
+    fixture=offline_reviewed_battle(protected=True)
+    calls=[]
+    failing=True
+    def modifiers(body,key,timeout):
+        req=json.loads(json.loads(body)["input"]); calls.append(req)
+        r=reply(req["evaluation_ids"])
+        if failing:
+            for row in r["rows"]:
+                row.update(status="NEEDS_RULING",reason="Controlled failure")
+        return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json.dumps(r)}]}]}
+    agent=ModelModifierAgent.from_live_policy(OpenAIResponsesPolicy(api_key="test",model="fixture",transport=modifiers),max_attempts=10)
+    dice=FixedRollSource((6,3,18,3))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),
+        intent_policy=NarrationPolicy(),roll_source_factory=lambda:dice,battle_fixtures=(fixture,),
+        require_authoritative_rules=True,fixture_modifier_policy=agent)
+    app=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),combat_session_handler=svc)
+    with TestClient(app) as client:
+        def turn(body,message=None):
+            value={"session_id":"s1","combat":body}
+            if message is not None: value["message"]=message
+            response=client.post("/api/turn",json=value)
+            assert response.status_code==200,response.text
+            return response.json()
+        start_body={"kind":"START","fixture_id":fixture.fixture_id}
+        blocked=turn(start_body)
+        assert blocked["status"]=="BLOCKED",blocked
+        assert "No round or attack was committed" in blocked["message"]
+        view=blocked["combat"]
+        assert view["phase_label"]=="PAUSED_FOR_INVESTIGATION" and view["next_decision"] is None
+        active=svc._sessions["s1"]
+        engine=active.engine
+        before=(engine.snapshot(),engine.journal(),dice.cursor)
+        assert len(calls)==10 and dice.cursor==0 and active.modifier_batch.standing=={}
+        assert calls[-1]["assessment_reason"]=="REPAIR"
+        eid=view["encounter_id"]
+        log=turn({"kind":"VIEW_LOG","encounter_id":eid})
+        declaration=turn({"kind":"DECLARE","encounter_id":eid,"decision_token":"declare-invalid",
+            "expected_encounter_version":view["state_version"],"client_action_id":"blocked-attempt"},"Attack")
+        assert log["status"]==declaration["status"]=="BLOCKED"
+        assert log["combat"]["next_decision"] is declaration["combat"]["next_decision"] is None
+        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==10
+        failing=False
+        recovered=turn(start_body)
+        assert recovered["status"]=="NEEDS_PLAYER_INPUT",recovered
+        assert recovered["combat"]["encounter_id"]==eid
+        assert svc._sessions["s1"] is active and dice.cursor==0
+        assert len(calls)==11 and not active.modifier_initialization_blocked
+        again=turn(start_body)
+        assert again["combat"]["encounter_id"]==eid and len(calls)==11
+        failing=True
+        before=(engine.snapshot(),engine.journal(),dice.cursor)
+        reset=turn({"kind":"RESET","encounter_id":eid,"fixture_id":fixture.fixture_id})
+        assert reset["status"]=="BLOCKED",reset
+        assert "Original encounter retained" in reset["message"]
+        assert svc._sessions["s1"] is active
+        assert (engine.snapshot(),engine.journal(),dice.cursor)==before and len(calls)==21
