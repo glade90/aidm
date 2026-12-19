@@ -38,6 +38,16 @@ export class TraceHistory {
     return e.after?{markup:e.after,phase:"After"}:e.before?{markup:e.before,phase:"Before"}:null;
   }
 }
+// Only internally generated WebP data URLs and same-graph symbol references.
+// Never admit external URLs, arbitrary SVG data, executable or style attrs.
+export function safeCounterAttribute(tag, name, value, symbols) {
+  if (name==="id") return tag==="symbol" && /^aidm-counter-[a-f0-9]{32}$/.test(value);
+  if (name==="href") {
+    if (tag==="image") return value.length<=87420 && /^data:image\/webp;base64,UklG[A-Za-z0-9+/]+={0,2}$/.test(value);
+    return tag==="use" && /^#aidm-counter-[a-f0-9]{32}$/.test(value) && symbols.has(value.slice(1));
+  }
+  return false;
+}
 export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.fetch(...args)) {
   const sidebar=doc.getElementById("trace-sidebar");
   if (!sidebar || sidebar.hidden) return null;
@@ -66,20 +76,21 @@ export function mountLiveTrace(doc, endpoint, fetcher = (...args) => globalThis.
     // The same server graph renderer as the standalone HTML archive.
     // Copy only known presentation elements and attributes, never executable markup.
     const parsed=new DOMParser().parseFromString(markup,"text/html");
-    const allowed=new Set(["div","p","svg","rect","ellipse","circle","text","title"]);
+    const allowed=new Set(["div","p","svg","rect","ellipse","circle","text","title","defs","symbol","image","use"]);
     const attrs=new Set(["class","viewBox","role","aria-label","x","y","width","height","fill","stroke","cx","cy","rx","ry","r","transform","fill-opacity","text-anchor","font-size"]);
-    function copy(src) {
+    function copy(src, symbols=new Set()) {
       if (src.nodeType===3) return doc.createTextNode(src.textContent);
       if (src.nodeType!==1 || !allowed.has(src.localName)) return null;
       const svg=src.namespaceURI==="http://www.w3.org/2000/svg";
+      if(src.localName==="svg") symbols=new Set(Array.from(src.querySelectorAll("defs > symbol[id]"), n=>n.id).filter(id=>/^aidm-counter-[a-f0-9]{32}$/.test(id)));
       const dest=svg?doc.createElementNS(src.namespaceURI,src.localName):doc.createElement(src.localName);
       for(const a of src.attributes) {
-        if (attrs.has(a.name) && !/url\s*\(/i.test(a.value)) dest.setAttribute(a.name,a.value);
+        if ((attrs.has(a.name) && !/url\s*\(/i.test(a.value)) || (svg && safeCounterAttribute(src.localName,a.name,a.value,symbols))) dest.setAttribute(a.name,a.value);
       }
-      for(const child of src.childNodes) { const safe=copy(child); if(safe) dest.appendChild(safe); }
+      for(const child of src.childNodes) { const safe=copy(child,symbols); if(safe) dest.appendChild(safe); }
       return dest;
     }
-    const nodes=Array.from(parsed.body.childNodes,copy).filter(Boolean);
+    const nodes=Array.from(parsed.body.childNodes,node=>copy(node)).filter(Boolean);
     graph.replaceChildren(...nodes);
   }
   function refreshGraph() {

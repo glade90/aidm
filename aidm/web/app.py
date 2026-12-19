@@ -46,7 +46,7 @@ from aidm.versioning import BuildIdentity, get_build_identity
 _STATIC = Path(__file__).resolve().parent / "static"
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; "
-    "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+    "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
     "form-action 'none'; frame-ancestors 'none'"
 )
 

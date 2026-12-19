@@ -8,6 +8,7 @@ from aidm.turn_trace import traced
 from aidm.prompt_registry import instructions_for
 
 from dataclasses import dataclass
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -21,13 +22,85 @@ from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
 LOG = logging.getLogger("aidm.dm.combat_conversation")
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["route", "answer", "evidence"],
+    "required": ["route", "answer", "evidence", "statistic_refs"],
     "properties": {
         "route": {"type": "string", "enum": ["ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"]},
         "answer": {"type": ["string", "null"]},
-        "evidence": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"type": "string"},
+                     "description": "Advisory citations, not a request to render or execute anything."},
+        "statistic_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 64,
+                           "description": "Only exact public stat: keys specifically requested by the player. Empty for ordinary conversational answers, even if evidence cites a statistic."},
     },
 }
+# The same read-only contract applies to both legacy actor decisions and
+# whole-party declarations. Only the latter adds semantic intention updates.
+ROUND_SCHEMA = deepcopy(SCHEMA)
+ROUND_SCHEMA["required"].append("intent_updates")
+# An unchanged continuation is a reference, not a second declaration.
+# Mutually exclusive structured variants stop a repeat being represented
+# as a list of competing targets. No natural-language phrase rules.
+_UPDATE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["actor_id", "quote", "weapon_ref", "weapon_quote",
+                 "ordinary_attack", "target_id", "target_alternatives"],
+    "properties": {
+        "actor_id": {"type": "string"},
+        "quote": {"type": "string"},
+        "weapon_ref": {"type": ["string", "null"]},
+        "weapon_quote": {"type": ["string", "null"]},
+        "ordinary_attack": {"type": "boolean"},
+        "target_id": {"type": ["string", "null"]},
+        "target_alternatives": {"type": "array", "items": {"type": "string"}},
+    },
+}
+_CONTINUATION_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["actor_id", "quote", "inherit_round"],
+    "properties": {
+        "actor_id": {"type": "string"},
+        "quote": {"type": "string"},
+        "inherit_round": {"type": "integer",
+                          "description": "Exact accepted round containing this actor's unchanged instruction"},
+    },
+}
+# Ordinary / deferred declarations have NO alternatives. Genuine competing
+# target choices have at least two IDs, a null target and no ordinary attack.
+# Keep the host checks as well: the model/schema is never execution authority.
+_EMPTY_CHOICES_SCHEMA = deepcopy(_UPDATE_SCHEMA)
+_EMPTY_CHOICES_SCHEMA["properties"]["target_alternatives"]["maxItems"] = 0
+_ORDINARY_SCHEMA = deepcopy(_EMPTY_CHOICES_SCHEMA)
+_ORDINARY_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [True]}
+_DEFERRED_SCHEMA = deepcopy(_EMPTY_CHOICES_SCHEMA)
+_DEFERRED_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [False]}
+_DEFERRED_SCHEMA["properties"]["target_id"] = {"type": "null"}
+_ALTERNATIVES_SCHEMA = deepcopy(_UPDATE_SCHEMA)
+_ALTERNATIVES_SCHEMA["properties"]["ordinary_attack"] = {"type": "boolean", "enum": [False]}
+_ALTERNATIVES_SCHEMA["properties"]["target_id"] = {"type": "null"}
+_ALTERNATIVES_SCHEMA["properties"]["target_alternatives"].update(minItems=2, maxItems=32)
+ROUND_SCHEMA["properties"]["intent_updates"] = {
+    "type": "array", "items": {"anyOf": [
+        _CONTINUATION_SCHEMA, _ORDINARY_SCHEMA, _DEFERRED_SCHEMA, _ALTERNATIVES_SCHEMA]},
+}
+
+
+@dataclass(frozen=True, slots=True)
+class IntentUpdate:
+    actor_id: str
+    quote: str
+    weapon_ref: str | None
+    weapon_quote: str | None
+    ordinary_attack: bool
+    target_id: str | None
+    target_alternatives: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuationUpdate:
+    actor_id: str
+    quote: str
+    inherit_round: int
+
+
 ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"))
 INSTRUCTIONS = instructions_for("DM-01")
 
@@ -37,6 +110,7 @@ class ConversationDecision:
     route: str
     answer: str = ""
     evidence: tuple[str, ...] = ()
+    intent_updates: tuple[IntentUpdate | ContinuationUpdate, ...] | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -142,7 +216,9 @@ def validate_decision(raw: str, facts: dict):
         obj = json.loads(raw, object_pairs_hook=_unique)
     except json.JSONDecodeError:
         raise DecisionError("INVALID_JSON") from None
-    if not isinstance(obj, dict) or set(obj) != {"route", "answer", "evidence"}:
+    base_keys = {"route", "answer", "evidence"}
+    if (not isinstance(obj, dict) or not base_keys <= set(obj)
+            or set(obj) - base_keys - {"intent_updates", "statistic_refs"}):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -151,19 +227,69 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_ANSWER")
     if not isinstance(refs, list) or len(refs) > 64 or any(not isinstance(x, str) for x in refs):
         raise DecisionError("INVALID_EVIDENCE_TYPE")
+    # All configured structured responses must include statistic_refs.
+    # Historical/injected responses without it retain their replay contract.
+    selected = obj.get("statistic_refs")
+    if "statistic_refs" in obj and (not isinstance(selected, list)
+            or len(selected) > 64 or any(not isinstance(x, str) for x in selected)
+            or len(set(selected)) != len(selected)):
+        raise DecisionError("INVALID_STATISTIC_SELECTION")
     answer = (answer or "").strip()
     if route == "ACTION":
-        # ACTION only selects the specialist. Neither ancillary field is
-        # authoritative, displayed, or forwarded. The specialist interprets
-        # the original utterance independently; the engine owns execution.
-        return ConversationDecision(route)
+        # Independent semantic observations for whole-party declarations.
+        # These are not mechanical orders or permission on their own: the
+        # Combat host grounds them in the actual utterance and actor catalogue.
+        updates = obj.get("intent_updates", [])
+        if not isinstance(updates, list) or len(updates) > 128:
+            raise DecisionError("INVALID_INTENT_UPDATES")
+        parsed = []
+        for row in updates:
+            if isinstance(row, dict) and set(row) == set(ContinuationUpdate.__dataclass_fields__):
+                if (not isinstance(row["actor_id"], str)
+                        or not isinstance(row["quote"], str) or not row["quote"].strip()
+                        or type(row["inherit_round"]) is not int or row["inherit_round"] < 1):
+                    raise DecisionError("INVALID_CONTINUATION")
+                # This is only a semantic reference. The host checks the
+                # actual actor, utterance and immutable accepted history.
+                parsed.append(ContinuationUpdate(**row))
+                continue
+            if (not isinstance(row, dict) or set(row) not in (
+                    set(IntentUpdate.__dataclass_fields__),set(IntentUpdate.__dataclass_fields__)-{"target_alternatives"})
+                    or not isinstance(row["actor_id"], str)
+                    or not isinstance(row["quote"], str) or not row["quote"].strip()
+                    or type(row["ordinary_attack"]) is not bool
+                    or any(row[k] is not None and not isinstance(row[k], str)
+                           for k in ("weapon_ref", "weapon_quote", "target_id"))
+                    or (not row["ordinary_attack"] and row["target_id"] is not None)):
+                raise DecisionError("INVALID_INTENT_UPDATE")
+            alternatives = row.get("target_alternatives", [])
+            if (not isinstance(alternatives, list) or len(alternatives) > 32
+                    or any(not isinstance(t, str) for t in alternatives)
+                    or len(set(alternatives)) != len(alternatives)
+                    or (alternatives and (len(alternatives)<2 or row["ordinary_attack"]))):
+                raise DecisionError("INVALID_TARGET_ALTERNATIVES")
+            parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
+        if len({u.actor_id for u in parsed}) != len(parsed):
+            raise DecisionError("DUPLICATE_INTENT_ACTOR")
+        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))
-    stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
+    if selected is None:
+        # Compatibility for old recorded/injected proposals. Real strict
+        # provider responses carry explicit selections, not implicit ones.
+        stat_refs = tuple(ref for ref in refs if ref.startswith("stat:"))
+    else:
+        stat_refs = tuple(selected) if route == "INFORMATION" else ()
+        if any(not ref.startswith("stat:") or ref not in facts
+               or not isinstance(facts[ref], dict)
+               or facts[ref].get("type") not in ("ability", "armor_class")
+               for ref in stat_refs):
+            raise DecisionError("INVALID_STATISTIC_SELECTION")
     if route == "INFORMATION" and stat_refs:
-        # Selection is semantic; the host owns all numerical rendering.
-        # Deliberately discard even plausible model prose on this path.
+        # Only an explicit requested statistic selects host-rendered facts.
+        # Never trust model numeric prose on this path; unrelated citations
+        # must not overwrite a natural answer about weapons or other facts.
         answer = " ".join(_render_statistic(facts[ref]) for ref in stat_refs)
     elif not answer:
         raise DecisionError("ANSWER_REQUIRED")
@@ -185,7 +311,14 @@ def _diagnostic_projection(raw, facts):
                 "unknown_evidence_count": sum(not isinstance(x, str) or x not in facts for x in refs[:64])
                     if isinstance(refs, list) else None,
                 "answer_chars": len(answer) if isinstance(answer, str) else None,
-                "answer_redacted": True}
+                "answer_redacted": True,
+                "intent_update_shapes": [
+                    {"kind": "continuation" if "inherit_round" in u else "declaration",
+                     "alternatives_count": len(u["target_alternatives"])
+                         if isinstance(u.get("target_alternatives"), list) else None,
+                     "ordinary_attack": u.get("ordinary_attack") is True}
+                    for u in obj.get("intent_updates", [])[:128] if isinstance(u, dict)]
+                    if isinstance(obj.get("intent_updates"), list) else []}
     except (ValueError, TypeError):
         return {"shape": "invalid_json"}
 
@@ -266,3 +399,4 @@ class CombatConversationAgent(Braider):
                 LOG.debug("dm_conversation trace=%s redacted_proposal=%s", trace,
                           _diagnostic_projection(result.text, facts))
         raise DecisionError(reason or "SEMANTIC_UNAVAILABLE")
+

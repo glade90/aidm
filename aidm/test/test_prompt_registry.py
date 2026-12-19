@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
-DM_CONVERSATION_HASH = "e12663d675f2a9558f81b11dffb4f227a70eb692ae329231003e404179f9c1c0"
+DM_CONVERSATION_HASH = "6fad56f6c5fe78793d7be5486954c4b1ea232020cfe54894db7834e89e1976c2"
+DM_LEGACY_SCHEMA_HASH = "e962a88037167ae41c40664aea1bc6d5fcb3f1b43f12ae2272a2989ac007cbc6"
+DM_STATISTIC_SELECTION_SCHEMA_HASH = "80d1f485acf5b0be3651e32661e5151ceb24b50731289505bb2c65fbf5b754a1"
 CB_INDEPENDENT_PLAN_HASH = "d21759dfb30de6eeb244995bb835a1479d9c7a54a707ba319ff40afbdadc67d1"
-CB_HUMAN_PLAN_HASH = "47e2e88424bebc1fec35043a77f984d9827f0ad82a136b810e1d89c79e9d89bf"
+CB_HUMAN_PLAN_HASH = "7d84e93df849f4388ff25fdd15b56e8d454380c6ccb3d8cc502d7c6191b7aea0"
 CB_MODIFIER_BATCH_HASH = "216b8929ccc12e5c4df551cb557e9dea604472080ce1c18f8ee7fde80428b669"
 
 
@@ -33,12 +35,13 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
+            assert b.revision == "1.11.0" and b.prompt.revision == "1.11.0"
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.8.0" and b.prompt.revision == "1.3.0"
+            assert b.revision == "1.16.0" and b.prompt.revision == "1.10.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
-            assert "plain attack is stationary" in fragment_for(task,"movement_contract")
+            assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
+            assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-06":
             assert b.revision == "1.4.0" and b.prompt.revision == "1.4.0"
@@ -269,6 +272,13 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
                                                 else CB_HUMAN_PLAN_HASH if name in cb_changed
                                                 else CB_MODIFIER_BATCH_HASH if name in modifier_changed else CB_INDEPENDENT_PLAN_HASH)
             excluded = {"wire_sha256", "instructions_sha256"}
+            if name in dm_changed:
+                # DES-004.3.12 deliberately separates advisory citations
+                # from explicit statistic rendering requests. Pin the exact
+                # new structured contract, not an unrestricted schema change.
+                assert a["schema_sha256"] == DM_LEGACY_SCHEMA_HASH
+                assert b["schema_sha256"] == DM_STATISTIC_SELECTION_SCHEMA_HASH
+                excluded.add("schema_sha256")
             if name in cb_changed:
                 # Legal target labels are an intentional human-plan context change.
                 excluded.add("input_sha256")
