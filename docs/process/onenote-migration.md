@@ -27,10 +27,18 @@ Twenty further requirement/design pages were imported without fidelity warnings:
 
 Each imported page carries a migration notice preserving its original Working/Proposed/Accepted status. Private OneNote URLs and page IDs were removed.
 
-## Remaining requirement migration — final bounded batch
+## Batch 3 — 20 December 2026
 
-The remaining identified AIDM pages are: ORC-T001 LLM Combat Regression Test; First Five encounter readiness matrix; DES-042.2 Runtime Prompt Inventory; DES-017 Bounded Bookkeeper; DES-006 Authoritative Combat State; DES-018 Shared Geometry Engine; DES-018.1 Distance/Reach/LOS/Cover; DES-018.6 Combat Movement; and DES-030.3 Local-First Release Strategy.
+Nine final identified pages imported as historical design baselines. Original approval language retained; existing implementation guides and later accepted decisions take precedence. This batch uses sanitized HTML inside Markdown to retain source tables and emphasis. No source images or attachments were present.
 
-The final batch must reconcile these pages against the extensive code-coupled documentation already present in `docs/`. Where GitHub already has the accepted implementation guide, prefer linking or merging the missing requirement context instead of creating a contradictory duplicate.
+- [AIDM-DES-001.7 — ORC-T001 LLM Combat Regression Test](../requirements/des-001-7-orc-regression.md)
+- [AIDM-DES-001.7.12.1 — BON Five B1 Encounter Readiness Matrix (29 Nov 2026)](../requirements/des-001-7-first-five.md)
+- [AIDM-DES-042.2 — Runtime prompt inventory and resource architecture v1.0](../requirements/des-042-2-runtime-prompts.md)
+- [AIDM-DES-017 — Bounded Bookkeeper and state handoff v1.0](../requirements/des-017-bookkeeper.md)
+- [AIDM-DES-006 — Authoritative combat state model v1.0](../requirements/des-006-combat-state.md)
+- [AIDM-DES-018 — Shared Geometry Engine architecture v1.0](../requirements/des-018-geometry.md)
+- [AIDM-DES-018.1 — Distance, reach, LOS and cover v1.0](../requirements/des-018-1-spatial-relations.md)
+- [AIDM-DES-018.6 — Combat movement and spatial updates v1.0](../requirements/des-018-6-movement.md)
+- [AIDM-DES-030.3 — Local-first release and deployment strategy v1.0](../requirements/des-030-3-release.md)
 
-No OneNote source pages were deleted or modified by this migration.
+All 49 identified in-scope pages have repository copies. Standards consolidation and cross-reference reconciliation remain follow-up work. No OneNote source pages were deleted or modified.
