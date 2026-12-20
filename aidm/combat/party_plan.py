@@ -94,8 +94,8 @@ _collective_move["anyOf"][1]["properties"]["waypoints"]={"type":"array","maxItem
 _collective_move["anyOf"][1]["properties"]["maneuver"]["enum"].insert(0,"NORMAL")
 _collective_move["anyOf"][1]["properties"]["contact_arc_degrees"]={"type":["number","null"],
     "description":"Signed sweep about the selected melee target, only for continuously engaged circular footprints. Null for ordinary paths."}
-_collective_move["anyOf"][1]["properties"]["calculated_distance_ft"]={"type":"number","minimum":0,
-    "description":"Your own calculation of the total path length in feet (arc length for a contact arc); the referee recomputes and validates it."}
+_collective_move["anyOf"][1]["properties"]["calculated_distance_ft"]={"type":"number",
+    "description":"Your own (non-negative) calculation of the total path length in feet (arc length for a contact arc); the referee recomputes and validates it."}
 _collective_move["description"]="Collectively planned path; absolute bends then destination, or a signed contact arc, or null if stationary."
 COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; choose explicit paths."
 INSTRUCTIONS = instructions_for("CB-01")

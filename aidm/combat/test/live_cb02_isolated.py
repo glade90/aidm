@@ -47,7 +47,8 @@ def build(transport):
     fixtures = prepare_playable_fixtures(hostile_source, config, tuple(r.fixture for r in reviews))
     base.closed = True
     fixture = next(f for f in fixtures if f.source_id == "S25" and f.fixture_id != MOVEMENT_FIXTURE_ID)
-    policy = OpenAIResponsesPolicy(api_key=transport[1], model=transport[2], transport=transport[0])
+    policy = OpenAIResponsesPolicy(api_key=transport[1], model=transport[2], transport=transport[0],
+                                   timeout_seconds=30)
     agent = PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(policy), collective_enabled=True)
     svc = CombatSessionService(whole_party=True, party_plan_agent=agent, intent_policy=NarrationPolicy(),
         roll_source_factory=lambda: FixedRollSource((6, 3, *([1] * 40))), battle_fixtures=(fixture,),
@@ -196,7 +197,18 @@ def main():
         def transport(body, key, timeout):
             captured["body"] = json.loads(body)
             started = perf_counter()
-            reply = _post_json(body, key, timeout)
+            try:
+                reply = _post_json(body, key, timeout)
+            except Exception as exc:  # record the provider's own error, then let the policy see it
+                captured["t"] = perf_counter() - started
+                detail = ""
+                if hasattr(exc, "read"):
+                    try:
+                        detail = exc.read(4000).decode("utf-8", "replace")
+                    except Exception:
+                        detail = ""
+                captured["provider_error"] = f"{type(exc).__name__}: {exc} {detail}".strip()
+                raise
             captured["t"] = perf_counter() - started
             captured["response"] = reply
             return reply
@@ -221,8 +233,11 @@ def main():
         (args.out / "raw_response.json").write_text(json.dumps(captured["response"], indent=2), encoding="utf-8")
     print("MODEL", model)
     if proposal is None:
-        (args.out / "report.json").write_text(json.dumps({"parse_error": error, "latency_s": captured.get("t")}, indent=2))
+        (args.out / "report.json").write_text(json.dumps({"parse_error": error, "latency_s": captured.get("t"),
+            "provider_error": captured.get("provider_error")}, indent=2))
         print("FIRST RESPONSE REJECTED BY PARSER:", error)
+        print("PROVIDER ERROR:", captured.get("provider_error"))
+        print("LATENCY_S", captured.get("t"))
         return 1
     report = analyse(engine, active, foes, context, proposal, body, captured.get("response"), captured.get("t"))
     (args.out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
