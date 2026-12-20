@@ -10,6 +10,8 @@ updated: "2026-11-18T11:44:18.946Z"
 
 # AIDM — Dungeon Master Agent
 
+> **Related:** the short six-area summary and Sprint 2 combat-first scope is in [AIDM - DM Agent Principles and Combat-First Integration](dm-agent-principles.md).
+
 **Section A — Identity, Personality and Referee Ethos**  
 ******Design basis:** AIDM-DES-015 (Define DM Agent Principles and Scope)  
 **Version:** 0.1 — initial Project Owner guidance, 18 November 2026  

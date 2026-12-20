@@ -8,6 +8,8 @@ updated: "2026-11-18T10:38:11Z"
 
 # AIDM — DM Agent Principles and Combat-First Integration
 
+> **Related:** the fuller Project Owner guidance for Area A (identity, personality, referee ethos) and Area B (conversational continuity) is in [AIDM - Dungeon Master Agent](dm-agent.md). This document remains the combat-first scope summary.
+
 **Document:** AIDM-PRIN-DM-001 · **Parent Design:** AIDM-DES-015 · **Owner:** BON · **Date:** 18 November 2026 · **Version:** 0.1 (initial draft for approval) · **Nature:** Vision/principles, NOT detailed DM technical implementation.
 
 ## 1. Purpose and sequencing
