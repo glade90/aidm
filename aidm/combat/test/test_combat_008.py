@@ -183,3 +183,51 @@ def test_smoke_reports_exhaustion_without_leaking_or_repairing(capsys):
     assert len(agent.calls) == 1 and agent.calls[0]["reason"] == "NORMAL"
     first, second = agent.calls[0]["wire"]
     assert first == second and not errors
+
+
+@pytest.mark.parametrize("batch,options,expected", [
+    (True, {}, [15, 14]),
+    (False, {}, [10, 9]),
+    (True, {"timeout_seconds": 10}, [10, 9]),
+    (True, {"timeout_seconds": 4}, [4, 3]),
+    (True, {"timeout_seconds": 20}, [20, 9]),
+])
+def test_batch_timeout_shares_deadline_and_respects_override(monkeypatch, batch, options, expected):
+    from aidm.combat import live_policy
+    from braider import ModelTransportUnavailable
+    now = [100.0]
+    monkeypatch.setattr(live_policy, "monotonic", lambda: now[0])
+    attempts = []
+
+    def send(body, key, timeout):
+        attempts.append((body, timeout))
+        now[0] += timeout + 1
+        raise TimeoutError()
+
+    agent = OpenAIResponsesPolicy(api_key="test", model="fixture", transport=send, **options)
+    schema = dict(response_schema_name="batch_melee_modifiers",
+                  response_schema={"type": "object"}) if batch else {}
+    with pytest.raises(ModelTransportUnavailable):
+        agent._invoke(instructions="instructions", input_text="original", **schema)
+    assert [timeout for _, timeout in attempts] == expected
+    assert attempts[0][0] == attempts[1][0]
+
+
+def test_batch_can_finish_after_ten_seconds_without_repair(monkeypatch):
+    from aidm.combat import live_policy
+    now = [100.0]
+    monkeypatch.setattr(live_policy, "monotonic", lambda: now[0])
+    calls = []
+
+    def send(body, key, timeout):
+        calls.append(timeout)
+        if timeout < 12:
+            raise TimeoutError()
+        now[0] += 12
+        return response(reply(json.loads(json.loads(body)["input"])["evaluation_ids"]))
+
+    with audit_turn("slow-batch", "round"):
+        rows = BatchModifierAgent(policy(send), 2).assess(
+            "ROUND", subjects(), profile="fixture", round_index=1)
+    assert len(rows) == len(subjects())
+    assert calls == [15]
