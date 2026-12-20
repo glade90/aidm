@@ -87,3 +87,22 @@ Second stepwise sample: 5 of 6 placed, G4 failed twice (and G6 once) after exhau
 coordinates no tool had returned. A legal route existed for G4 (full allowance along y=7). The final answer is now
 `chosen_result`: the number of the measured tool result whose route the model selects; the host copies that result's
 destination and waypoints. The model can no longer invent coordinates; it still decides which measured route to use.
+
+## Three-stage destination step (owner direction after stepwise samples)
+
+Owner direction: the group decides a target; each combatant then chooses a non-conflicting
+melee spot on the target (regardless of distance); then the combatant is moved toward that spot,
+avoiding collisions and stopping when the allowance is exhausted.
+
+- Stage 1 (team call): target and weapon per combatant. Unchanged.
+- Stage 2 (per combatant, sequential): the model calls the read-only `contact_slots` tool, which lists
+  the 12 clock positions on the target's contact ring with `free`/`conflict` and straight distance.
+  The model chooses; Python never picks. A slot overlapping an opponent, solid object, bounds, or an
+  earlier combatant's goal or final position is not free and is rejected as `GOAL_CONFLICT`.
+- Stage 3: the model supplies destination and waypoints and measures them with `stop_point(goal_slot,
+  destination, waypoints)`, which returns where the route actually stops (allowance, blockers, contact)
+  and whether it would be accepted. The final answer is a numbered tool result (`chosen_result`).
+- Validation (reasons returned to that combatant only, one revision, no Python correction):
+  `GOAL_CONFLICT`, `PATH_ILLEGAL`, `DESTINATION_NOT_REACHED`, `NOT_DIRECT_ENOUGH` (route ends farther from
+  the goal than the straight reference, so padding bends are refused), `SHORT_OF_CONTACT`.
+- Development test only; not UAT evidence. Not merged; owner review required.

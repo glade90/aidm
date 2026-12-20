@@ -308,7 +308,7 @@ def execute(args, parser, out):
               "tool_calls", "input_tokens", "output_tokens", "latency_s")}))
         for r in results:
             print(r["actor_id"], "->", r["target_id"], "accepted" if r["accepted"] else "FAILED",
-                  [a["validation"] for a in r["attempts"]], r.get("destination"))
+                  [a["validation"] for a in r["attempts"]], "slot", r.get("goal_slot"), r.get("destination"))
         print("FINAL BATCH", json.dumps(batch)[:500])
     (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     if "stepwise" in report:
