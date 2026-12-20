@@ -77,3 +77,8 @@ A failed validation is returned to that combatant, with the specific reason, for
 a second failure is reported, never corrected by Python. Unresolved allies are obstacles at their
 current positions. Not wired into the session or prompt registry. Run:
 `python -m aidm.combat.test.live_cb02_isolated --approve-live --stepwise --out DIR [--model NAME]`.
+
+First stepwise sample (gpt-4.1-mini): 5 of 6 combatants legal first time; G6 failed twice although three of the tool's
+own stop points for it would have been accepted. Tweak: each tool result now carries `answer_if_chosen`, `would_be_accepted`
+with the validation reason, and `tool_calls_remaining`; the cap is 8 calls; the prompt tells the model to return a tool
+result's answer unchanged and never a point no tool returned. Validation is unchanged and still decided by the model's choice.

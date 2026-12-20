@@ -20,7 +20,7 @@ from aidm.movement import MoveIntent
 
 TOLERANCE_FT = 1e-6
 FULL_ALLOWANCE_SLACK_FT = 0.05
-MAX_TOOL_CALLS = 6
+MAX_TOOL_CALLS = 8
 
 STEP_INSTRUCTIONS = (
     "You plan the movement of ONE hostile combatant for this round. The team plan already chose its target; "
@@ -32,9 +32,11 @@ STEP_INSTRUCTIONS = (
     "never choose a destination that overlaps them or needs to pass through them. "
     "Aggressive combatants advance directly toward their target, avoiding obstacles, using the full movement allowance "
     "unless melee contact is reached sooner. Do not calculate distances yourself; the tool measures. "
-    "Call stop_point as often as you need (at most 6 times), trying alternative routes or waypoints around blockers. "
-    "Then return the final destination and waypoints, which must be exactly the stop point the tool returned for the "
-    "route you choose (same waypoints). Give a concise tactical_reason. "
+    "Call stop_point as often as you need (at most 8 times), trying alternative routes or waypoints around blockers. "
+    "Every result includes answer_if_chosen (the exact destination and waypoints for that stop point) and would_be_accepted "
+    "with its validation. When a result has would_be_accepted true and you are satisfied with it, return its "
+    "answer_if_chosen unchanged. Never return a destination or waypoints that no tool result gave you. "
+    "Give a concise tactical_reason. "
     "If a validation_failure is shown, correct that specific problem."
 )
 
@@ -114,13 +116,26 @@ class Step:
         except SpatialError as exc:
             return {"error": str(exc)}
         proposed = sum(dist(a, b) for a, b in zip(clipped, clipped[1:]))
-        blockers = [k for k in receipt.contact_ids]
         if receipt.actual_feet < proposed - 1e-6:
             stopped_by = "BLOCKED"
-        return {"stop_point": [float(x) for x in receipt.destination], "travelled_ft": float(receipt.actual_feet),
-                "allowance_ft": self.allowance, "stopped_by": stopped_by, "blocker_ids": blockers,
+            bends = self._bends_before(clipped, receipt.actual_feet)
+        stop = [float(x) for x in receipt.destination]
+        reason, _ = self.validate(stop, bends)
+        return {"stop_point": stop, "travelled_ft": float(receipt.actual_feet),
+                "allowance_ft": self.allowance, "stopped_by": stopped_by, "blocker_ids": list(receipt.contact_ids),
                 "melee_contact_with_target": bool(fact and fact.melee_eligible and fact.has_line_of_sight),
-                "waypoints_used": [list(w) for w in bends] if stopped_by != "BLOCKED" else []}
+                "answer_if_chosen": {"destination": stop, "waypoints": [list(w) for w in bends]},
+                "would_be_accepted": reason is None, "validation": reason or "OK"}
+
+    @staticmethod
+    def _bends_before(points, feet):
+        """Bends of the polyline that lie strictly before the given distance along it."""
+        bends, walked = [], 0.0
+        for a, b in zip(points, points[1:]):
+            walked += dist(a, b)
+            if walked < feet - 1e-6 and b is not points[-1]:
+                bends.append(b)
+        return bends
 
     def validate(self, destination, waypoints):
         """Returns (None, intent) when legal, else (reason string, None)."""
@@ -204,6 +219,7 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                 result = step.stop_point(args["destination"], args["waypoints"])
             except (KeyError, ValueError, TypeError) as exc:
                 result = {"error": f"BAD_TOOL_ARGUMENTS: {exc}"}
+            result["tool_calls_remaining"] = MAX_TOOL_CALLS - len(log["tool_calls"]) - 1
             log["tool_calls"].append({"arguments": call.get("arguments"), "result": result})
             items.append({"type": "function_call_output", "call_id": call["call_id"],
                           "output": json.dumps(result)})

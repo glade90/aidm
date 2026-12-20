@@ -118,3 +118,30 @@ def test_second_failure_is_reported_not_fixed(world):
     results, earlier = ds.resolve_side(scripted(final([15, 0, 0]), final([16, 0, 0])), "k", "m",
                                        engine, context, rows, [G + "01"])
     assert not results[0]["accepted"] and earlier == ()
+
+
+def test_tool_result_carries_a_ready_answer_and_its_validation(world):
+    s = step(world, "01", "alho")
+    r = s.stop_point([4, 0, 0], [])                      # first contact
+    assert r["would_be_accepted"] and r["validation"] == "OK"
+    assert r["answer_if_chosen"] == {"destination": r["stop_point"], "waypoints": []}
+    assert s.validate(**{"destination": r["answer_if_chosen"]["destination"],
+                         "waypoints": r["answer_if_chosen"]["waypoints"]})[0] is None
+    short = s.stop_point([15, 0, 0], [])
+    assert not short["would_be_accepted"] and short["validation"].startswith("SHORT_OF_CONTACT")
+    far = step(world, "04", "alho").stop_point([4, 7, 0], [])        # allowance stop, closer to the target
+    assert far["stopped_by"] == "ALLOWANCE" and far["would_be_accepted"]
+
+
+def test_blocked_route_answer_keeps_only_the_bends_before_the_stop(world):
+    s = step(world, "01", "alho")
+    r = s.stop_point([4, 0, 0], [[20, 0, 0]])           # bend at 9 ft along the route, contact at 20 ft
+    assert r["stopped_by"] == "BLOCKED" and r["answer_if_chosen"]["waypoints"] == [[20.0, 0.0, 0.0]]
+    assert r["would_be_accepted"]
+
+
+def test_tool_call_budget_is_reported(world):
+    s = step(world, "01", "alho")
+    t = scripted(call({"destination": [4, 0, 0], "waypoints": []}), final([9, 0, 0]))
+    _, log = ds.run_step(t, "k", "m", s, {})
+    assert log["tool_calls"][0]["result"]["tool_calls_remaining"] == ds.MAX_TOOL_CALLS - 1
