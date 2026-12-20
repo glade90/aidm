@@ -287,6 +287,19 @@ def execute(args, parser, out):
             parser.error("--stepwise requires a live provider call")
         from aidm.combat.live_policy import _post_json
         results, final, waves = ds.resolve_side(_post_json, key, model, engine, context, rows, [f for f in foes if f in rows])
+        from dataclasses import replace as _replace
+        moves = {m.actor_id: m for m in final}
+        route_check = {}
+        for o in proposal.orders:
+            if o.actor_id in moves:
+                try:
+                    validate_order(engine, _replace(o, movement=moves[o.actor_id]), allowed=foes, human=False,
+                                   bundles=active.round_bundles)
+                    route_check[o.actor_id] = "OK"
+                except PlanError as exc:
+                    route_check[o.actor_id] = exc.code
+        report["validate_order_with_step_route"] = route_check
+        print("VALIDATE_ORDER WITH STEP ROUTE", json.dumps({k[-2:]: v for k, v in route_check.items()}))
         batch = {}
         try:
             receipts, facts = engine.spatial_provider.preview_batch(final, engine.current_movement_grants(),
