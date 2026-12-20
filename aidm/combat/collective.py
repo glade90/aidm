@@ -2,8 +2,8 @@
 
 No species policy, tactical ranking or mechanically assumed intelligence.
 """
-from dataclasses import asdict
-from math import dist
+from dataclasses import asdict, replace
+from math import copysign, degrees, dist, hypot, pi
 
 from aidm.geometry import SpatialError
 
@@ -63,7 +63,79 @@ def collective_context(engine, required, context, grants):
     }}
 
 
-def review_collective(engine, proposal, orders, context):
+def fit_route(engine, order):
+    """Fit a model-proposed explicit path inside the referee's legal envelope.
+
+    The model chooses intent (target, lane, purpose); Python owns the
+    arithmetic. A path longer than the actor's allowance, leaving the
+    footprint bounds, or off the actor's plane is stopped where it stops being
+    legal, as a creature walking the intended route would. Nothing is invented:
+    the result is a prefix of the proposed route and every change is returned
+    as a factual note for the single collective repair. Returns (order, notes).
+    """
+    from aidm.movement import _support
+    move=getattr(order,"movement",None)
+    if move is None or not move.coordinated or move.maneuver!="NORMAL":
+        return order,[]
+    grant=next((g for g in engine.current_movement_grants() if g.actor_id==order.actor_id),None)
+    graph=engine.spatial_provider
+    snap=graph.snapshot()
+    nodes={n.entity_id:n for n in snap.nodes}
+    if grant is None or order.actor_id not in nodes:
+        return order,[]
+    start=(nodes[order.actor_id].x_ft,nodes[order.actor_id].y_ft,nodes[order.actor_id].z_ft)
+    budget=grant.feet-1e-9
+    if move.contact_arc_degrees is not None:
+        anchor=nodes.get(move.approach_target)
+        radius=0.0 if anchor is None else hypot(start[0]-anchor.x_ft,start[1]-anchor.y_ft)
+        angle=move.contact_arc_degrees
+        if radius<=0 or radius*abs(angle)*pi/180<=budget:
+            return order,[]
+        limit=degrees(budget/radius)
+        return replace(order,movement=replace(move,contact_arc_degrees=copysign(limit,angle))),[
+            {"actor_id":order.actor_id,"code":"ARC_CLIPPED_TO_ALLOWANCE",
+             "proposed_arc_degrees":angle,"actual_contact_arc_degrees":copysign(limit,angle),
+             "allowance_ft":grant.feet}]
+    shape=next((a for a in graph._scene.actors if a.actor_id==order.actor_id),None)
+    if shape is None:
+        return order,[]
+    lower,upper=graph._scene.lower,graph._scene.upper
+    bounds=[(lower[j]+_support(shape,t),upper[j]-_support(shape,t)) for j,t in ((0,0),(1,pi/2))]
+    points=[(*q[:2],start[2]) for q in (*move.waypoints,move.destination)]
+    proposed=sum(hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip((start,*points),points))
+    here,spent,fitted,reasons=start,0.0,[],[]
+    for q in points:
+        length=hypot(q[0]-here[0],q[1]-here[1])
+        fraction=1.0
+        if length>budget-spent:
+            fraction=(budget-spent)/length
+            reasons.append("ALLOWANCE")
+        for j,(lo,hi) in enumerate(bounds):
+            if q[j]>hi and q[j]>here[j]:
+                limit=(hi-here[j])/(q[j]-here[j])
+            elif q[j]<lo and q[j]<here[j]:
+                limit=(lo-here[j])/(q[j]-here[j])
+            else:
+                continue
+            if limit<fraction:
+                fraction,reasons=max(0.0,limit),["BOUNDS"]
+        if fraction<1.0:
+            fitted.append(tuple(a+(b-a)*fraction for a,b in zip(here,q)))
+            break
+        fitted.append(q)
+        spent+=length
+        here=q
+    if tuple(fitted)==tuple(move.waypoints)+(move.destination,):
+        return order,[]
+    note={"actor_id":order.actor_id,"code":"PATH_CLIPPED_BY_REFEREE","reasons":reasons or ["PLANE"],
+          "proposed_feet":round(proposed,6),"allowance_ft":grant.feet,
+          "actual_destination":fitted[-1]}
+    if not reasons:
+        return replace(order,movement=replace(move,destination=fitted[-1],waypoints=tuple(fitted[:-1]))),[]
+    return replace(order,movement=replace(move,destination=fitted[-1],waypoints=tuple(fitted[:-1]))),[note]
+
+
+def review_collective(engine, proposal, orders, context, notes=()):
     """Return candidate assessment and observed batch discrepancies.
 
     Collision truncation is mechanically legal; model gets one opportunity to
@@ -106,4 +178,6 @@ def review_collective(engine, proposal, orders, context):
                              "unobserved_blocker":any(k not in observed for k in r.contact_ids),
                              "target_melee_eligible":reached,
                              "target_distance_ft":None if fact is None else fact.distance_ft})
-    return assessment,feedback
+    # Referee route adjustments are mechanically legal and cost no model call
+    # by themselves. They accompany obstruction feedback when a repair happens.
+    return assessment,(list(notes)+feedback if feedback else [])

@@ -95,7 +95,9 @@ _collective_move["anyOf"][1]["properties"]["maneuver"]["enum"].insert(0,"NORMAL"
 _collective_move["anyOf"][1]["properties"]["contact_arc_degrees"]={"type":["number","null"],
     "description":"Signed sweep about the selected melee target, only for continuously engaged circular footprints. Null for ordinary paths."}
 _collective_move["description"]="Collectively planned path; absolute bends then destination, or a signed contact arc, or null if stationary."
-COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; choose explicit paths."
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]=(
+    "True for an ordinary melee advance on the selected target: movement must be null and the referee computes the legal route. "
+    "False for a stationary action or when movement gives a deliberate explicit lane.")
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -221,8 +223,6 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
                          or len(row["tactical_reason"])>240))
                     or (row["approach"] and (movement is not None or row["action"]!="ATTACK_MELEE"))):
                 raise PlanError("ORDER_FIELDS",row["actor_id"])
-            if collective and row["approach"]:
-                raise PlanError("COLLECTIVE_PATH_REQUIRED",row["actor_id"])
             tactical_maneuver=None
             if movement is not None:
                 try:
@@ -951,6 +951,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     started=perf_counter()
     if not human:
         text,history,draft="",(),()
+    from aidm.combat.collective import fit_route
     collective=bool(not human and engine._movement_enabled and required
                     and getattr(agent,"collective_enabled",False)
                     and all(engine._actors[i].side_id!=engine._party for i in required))
@@ -1050,6 +1051,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             if p.clarify_actor is not None and p.clarify_actor not in required:
                 raise PlanError("INVALID_CLARIFICATION_ACTOR")
             merged = dict(existing)
+            route_notes = []
             if human and repair_choices is not None:
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
@@ -1086,13 +1088,34 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         # Retry against the host-approved weapon, never grant
                         # the proposal its own authority.
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
-                o=raw if collective else bind_movement_order(engine,raw,human=human)
+                if collective and not getattr(raw,"approach",False):
+                    # The model chose intent; the referee fits the arithmetic.
+                    o,fitted=fit_route(engine,raw)
+                    route_notes.extend(fitted)
+                else:
+                    o=bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
                         not human or o.provenance!="EXPLICIT" or repair_choices is not None
                         or (addressed_actors is not None and o.actor_id not in addressed_actors)):
                     raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
-                validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
-                               authorized_weapons=authorized_weapons)
+                try:
+                    validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
+                                   authorized_weapons=authorized_weapons)
+                except PlanError as exc:
+                    # A geometry-only rejection must not discard the whole
+                    # side's plan. Keep the model's actor, weapon and target
+                    # and let the referee compute the route instead.
+                    if not (collective and exc.code=="MOVEMENT_PATH_REJECTED"
+                            and not getattr(o,"approach",False) and o.action=="ATTACK_MELEE"
+                            and getattr(o,"movement",None) is not None
+                            and getattr(o.movement,"contact_arc_degrees",None) is None):
+                        raise
+                    o2=bind_movement_order(engine,replace(o,approach=True,movement=None),human=False)
+                    validate_order(engine, o2, allowed=required, history=history, human=human, bundles=bundles,
+                                   authorized_weapons=authorized_weapons)
+                    route_notes.append({"actor_id":o.actor_id,"code":"ROUTE_REPLACED_BY_REFEREE",
+                                        "rejected_proposal":exc.detail})
+                    o=o2
                 merged[o.actor_id] = o
             if human and target_alternatives:
                 focus = next(i for i in required if i in target_alternatives)
@@ -1130,7 +1153,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 merged.pop(p.clarify_actor)
             if collective:
                 from aidm.combat.collective import review_collective
-                assessment, feedback=review_collective(engine,p,tuple(merged.values()),context)
+                assessment, feedback=review_collective(engine,p,tuple(merged.values()),context,route_notes)
+                for note in route_notes:
+                    LOG.warning("collective_route_adjustment actor=%s code=%s",note["actor_id"],note["code"])
                 if feedback and attempt==1 and budget.remaining:
                     domain_validation("REJECTED","ROUND_PLAN",reason="COLLECTIVE_OBSTRUCTION")
                     reason={"code":"COLLECTIVE_OBSTRUCTION","affected":feedback,

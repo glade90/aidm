@@ -1,5 +1,7 @@
 """Controlled CB-02 transport; no live calls or SQL."""
 from dataclasses import replace
+from math import degrees
+from types import SimpleNamespace
 import json
 
 import pytest
@@ -9,6 +11,7 @@ from aidm.combat.test.test_party_plan import Transport, NarrationPolicy, start, 
 from aidm.combat.test.test_combat_session import FakeLogger
 from aidm.combat.session import CombatSessionService
 from aidm.combat.party_plan import ask_plan, COLLECTIVE_SCHEMA, PlanError, ASSESSMENT_FIELDS
+from aidm.combat.collective import fit_route
 from aidm.combat.dice import FixedRollSource
 from aidm.config import load_config
 from aidm.movement import MovementAllowance, MoveIntent
@@ -209,3 +212,119 @@ def test_continuous_arc_interception_and_budget():
     assert hypot(*r.destination[:2])==pytest.approx(5)
     assert r.actual_feet==pytest.approx(5*pi*r.contact_arc_degrees/180)
     assert g.get_facts("a","anchor").melee_eligible
+
+
+# --- DES-018.7.2 UAT07 regression (trace 20261220-183723-e3c2e84626b0) -------
+# The model chooses intent; the referee owns the arithmetic. Each case below
+# reproduced a whole-side planning failure at f5a0fd1.
+
+def _plan(responses, **kw):
+    svc,_,t,_=service(responses,**kw)
+    active=svc._fresh_encounter("uat07")
+    e=active.engine
+    proposal=ask_plan(svc._party_agent,e,text="",required=FOES,human=False,
+                      active_combat=True,bundles=active.round_bundles)
+    return proposal,t,e
+
+
+def _order(proposal, ident):
+    return next(o for o in proposal.orders if o.actor_id==ident)
+
+
+def test_semantic_approach_is_accepted_and_routed_by_referee():
+    # UAT07 attempt 2: Goblin 1 returned approach=true, movement=null and the
+    # host rejected COLLECTIVE_PATH_REQUIRED although it can compute the route.
+    p=response(("orc-01",(2,0,0),"alho"))
+    p["orders"][0]["approach"]=True
+    p["orders"][0]["movement"]=None
+    proposal,t,e=_plan([p]*3)
+    assert len(t.calls)==1
+    order=_order(proposal,"orc-01")
+    assert order.approach and order.movement.approach_target=="alho"
+    assert order.movement.destination!=(10,0,0)
+
+
+@pytest.mark.parametrize("initiative",[(6,3),(3,6),(4,4)])
+def test_round_with_semantic_approach_executes_under_every_initiative(initiative):
+    humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
+    ally=movement_plan(managed_order("evro",agent=True))
+    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    for row in enemies["orders"][:2]:
+        row["approach"]=True
+        row["movement"]=None
+    svc,app,t,source=service([humans,ally,enemies],(*initiative,1,1))
+    with TestClient(app) as client:
+        v=start(client)
+        e=svc._sessions["s1"].engine
+        result=declare(client,v,"Alho and Sho hold.")
+        assert result["combat"]["current_round"]==2,result
+        assert len(t.calls)==3
+        assert [x for x in e.journal() if x.kind=="MOVEMENT_COMMITTED"]
+
+
+def test_overlong_explicit_path_is_stopped_at_allowance_not_rejected():
+    # UAT07 attempt 1: Goblin 4's hand-summed waypoints exceeded its allowance
+    # (ALLOWANCE_EXCEEDED) and discarded the whole side's plan.
+    p=response(("orc-03",(-7,25,0),"alho"))
+    p["orders"][2]["movement"]["waypoints"]=[[20,25,0]]
+    proposal,t,e=_plan([p]*3)
+    assert len(t.calls)==1
+    move=_order(proposal,"orc-03").movement
+    assert move.waypoints==((20,25,0),)
+    assert move.destination[0]==pytest.approx(-5) and move.destination[1]==pytest.approx(25)
+    legal=e.spatial_provider.preview_move(move,e.current_movement_grants(),
+        expected_version=e.spatial_provider.snapshot().graph_snapshot_version,round_index=e.round_index)
+    assert legal.actual_feet<=40
+
+
+def test_path_leaving_bounds_is_stopped_at_the_wall_and_z_is_planar():
+    p=response(("orc-03",(35,10,7),"alho"))
+    proposal,t,e=_plan([p]*3)
+    assert len(t.calls)==1
+    shape=next(a for a in e.spatial_provider._scene.actors if a.actor_id=="orc-03")
+    wall=e.spatial_provider._scene.upper[0]-shape.d1_ft/2
+    x,y,z=_order(proposal,"orc-03").movement.destination
+    assert (x,y,z)==(pytest.approx(wall),pytest.approx(10),0)
+
+
+def test_geometry_rejection_falls_back_to_referee_route_keeping_intent():
+    # Orc 1 is engaged; an ordinary linear move out of contact is illegal.
+    # The model's actor, weapon and target survive; only the route is replaced.
+    p=response(("orc-01",(10,0,0),"alho"))
+    proposal,t,e=_plan([p]*3,engaged=True)
+    assert len(t.calls)==1
+    order=_order(proposal,"orc-01")
+    assert order.approach and order.target_id=="alho" and order.weapon_ref=="shortsword"
+
+
+def test_referee_adjustments_reach_the_model_only_with_a_repair():
+    # Clipped at the wall AND blocked by Orc 1: the one collective repair
+    # reports both facts. A clip alone costs no extra model call (see above).
+    first=response(("orc-02",(-20,0,0),"alho"))
+    second=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    proposal,t,e=_plan([first,second])
+    assert proposal.status=="PLAN" and len(t.calls)==2
+    affected=json.loads(t.calls[1]["input"])["request"]["repair_reason"]["affected"]
+    codes={(row["actor_id"],row.get("code")) for row in affected}
+    assert ("orc-02","PATH_CLIPPED_BY_REFEREE") in codes
+    assert any(row["actor_id"]=="orc-02" and row.get("contact_ids")==["orc-01"] for row in affected)
+
+
+def test_fit_route_clips_contact_arc_to_allowance():
+    g=scene((node("a",5),node("anchor",0)))
+    order=replace(managed_order("a",agent=True,weapon="shortsword",target="anchor"),
+        movement=MoveIntent("a",(5,0,0),approach_target="anchor",coordinated=True,contact_arc_degrees=90))
+    engine=SimpleNamespace(spatial_provider=g,current_movement_grants=lambda:(grant("a",7),))
+    fitted,notes=fit_route(engine,order)
+    assert fitted.movement.contact_arc_degrees==pytest.approx(degrees(7/5),abs=1e-6)
+    assert notes[0]["code"]=="ARC_CLIPPED_TO_ALLOWANCE"
+    g.preview_move(fitted.movement,(grant("a",7),),expected_version=1,round_index=1)
+
+
+def test_fit_route_leaves_a_legal_path_untouched():
+    g=scene((node("a",0),node("opponent",30)))
+    order=replace(managed_order("a",agent=True,weapon="shortsword",target="opponent"),
+        movement=MoveIntent("a",(10,0,0),approach_target="opponent",coordinated=True,waypoints=((5,0,0),)))
+    engine=SimpleNamespace(spatial_provider=g,current_movement_grants=lambda:(grant("a"),))
+    fitted,notes=fit_route(engine,order)
+    assert fitted==order and notes==[]
