@@ -170,6 +170,9 @@ def main():
     parser.add_argument("--approve-live", action="store_true")
     parser.add_argument("--raw-response", type=Path, help="offline: raw model text instead of a provider call")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--stepwise", action="store_true",
+                        help="after the team call, resolve each goblin's destination one at a time with the stop_point tool")
+    parser.add_argument("--model", help="override the configured model for this test only")
     args = parser.parse_args()
     if not args.approve_live and args.raw_response is None:
         parser.error("Explicit --approve-live required for a paid provider call (or use --raw-response).")
@@ -192,7 +195,7 @@ def main():
         settings = load_config(required_secrets=("OPENAI_API_KEY",))
         if settings.mode != "development" or not settings.live_llm or not settings.llm_model:
             parser.error("Use the configured development live provider.")
-        key, model = settings.get_secret("OPENAI_API_KEY"), settings.llm_model
+        key, model = settings.get_secret("OPENAI_API_KEY"), args.model or settings.llm_model
 
         def transport(body, key, timeout):
             captured["body"] = json.loads(body)
@@ -240,7 +243,55 @@ def main():
         print("LATENCY_S", captured.get("t"))
         return 1
     report = analyse(engine, active, foes, context, proposal, body, captured.get("response"), captured.get("t"))
+    if args.stepwise:
+        from aidm.combat import destination_step as ds
+        rows = {o.actor_id: {"target_id": o.target_id, "weapon_ref": o.weapon_ref,
+                             "team_destination": list(o.movement.destination) if o.movement else None,
+                             "tactical_reason": o.tactical_reason} for o in proposal.orders
+                if o.target_id is not None and o.action != "HOLD"}
+        stepper = transport if args.raw_response is None else None
+        if stepper is None:
+            parser.error("--stepwise requires a live provider call")
+        from aidm.combat.live_policy import _post_json
+        results, final = ds.resolve_side(_post_json, key, model, engine, context, rows, [f for f in foes if f in rows])
+        batch = {}
+        try:
+            receipts, facts = engine.spatial_provider.preview_batch(final, engine.current_movement_grants(),
+                expected_version=context["graph_version"], round_index=engine.round_index)
+            batch = {"legal": True, "receipts": [{"actor_id": r.actor_id, "destination": list(r.destination),
+                     "actual_feet": r.actual_feet, "contact_ids": list(r.contact_ids),
+                     "melee_with_target": bool((f := facts.get((r.actor_id, rows[r.actor_id]["target_id"]))) and f.melee_eligible)}
+                     for r in receipts]}
+        except SpatialError as exc:
+            batch = {"legal": False, "reason": str(exc)}
+        report["stepwise"] = {"model": model, "results": results, "final_batch": batch,
+            "legal_first_attempt": sum(1 for r in results if r["attempts"][0].get("validation") == "OK"),
+            "accepted": sum(1 for r in results if r["accepted"]), "combatants": len(results),
+            "tool_calls": sum(len(a["tool_calls"]) for r in results for a in r["attempts"]),
+            "input_tokens": sum(a["input_tokens"] for r in results for a in r["attempts"]),
+            "output_tokens": sum(a["output_tokens"] for r in results for a in r["attempts"]),
+            "latency_s": sum(a["latency_s"] for r in results for a in r["attempts"])}
+        sw = report["stepwise"]
+        print("STEPWISE", json.dumps({k: sw[k] for k in ("model", "accepted", "legal_first_attempt", "combatants",
+              "tool_calls", "input_tokens", "output_tokens", "latency_s")}))
+        for r in results:
+            print(r["actor_id"], "->", r["target_id"], "accepted" if r["accepted"] else "FAILED",
+                  [a["validation"] for a in r["attempts"]], r.get("destination"))
+        print("FINAL BATCH", json.dumps(batch)[:500])
     (args.out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    if "stepwise" in report:
+        starts = {a["actor_id"]: a for a in context["collective_tactics"]["actors"]}
+        drawn = []
+        for r in report["stepwise"]["results"]:
+            a = starts[r["actor_id"]]
+            row = {"actor_id": r["actor_id"], "target_id": r["target_id"], "footprint_ft": a["footprint_ft"],
+                   "start_ft": a["position_ft"]}
+            if r["accepted"]:
+                row["movement"] = {"destination": r["destination"]}
+                row["python_path_points"] = [a["position_ft"], *r["waypoints"], r["destination"]]
+                row["validate_order"] = "OK"
+            drawn.append(row)
+        svg(context, {"actors": drawn}, args.out / "movements_stepwise.svg")
     svg(context, report, args.out / "movements.svg")
     for r in report["actors"]:
         print(r["actor_id"], "->", r.get("target_id"), "llm", r.get("llm_distance_ft"), "python",

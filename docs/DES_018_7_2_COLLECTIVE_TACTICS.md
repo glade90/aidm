@@ -57,3 +57,23 @@ exactly one collective CB-02 call on the approved offline S25 six-goblin formati
 the complete prompt, raw response, per-actor start/destination/waypoints, LLM-claimed and
 Python-calculated distance, allowance, validation result, latency, tokens and an SVG. There is
 no retry, repair, fallback or automatic correction.
+
+## Per-combatant destination step with a stop-point tool (owner direction 20 Dec 2026, experimental)
+
+The isolated CB-02 test on `gpt-4.1-mini` (one sample) gave 4 of 6 legal routes first time. The two
+failures were different problems, now separated:
+
+1. **Wrong destination.** The team call fixes each combatant's target and rough intent. One combatant
+   at a time then resolves its precise destination (`aidm/combat/destination_step.py`). Python validates:
+   the swept path is legal against obstacles, non-moving creatures and the **already-fixed destinations
+   of earlier combatants** (treated as obstacles); the destination is exactly where the route stops;
+   melee contact with the target is achieved, or else the route is closer to the target and uses the
+   full allowance.
+2. **Wrong distance.** The model gets a read-only `stop_point(destination, waypoints)` tool that reports
+   the exact stop point along its path (allowance, first contact, blocker ids, bounds) and whether
+   melee contact is achieved. It measures only; it never chooses or changes a destination.
+
+A failed validation is returned to that combatant, with the specific reason, for exactly one revision;
+a second failure is reported, never corrected by Python. Unresolved allies are obstacles at their
+current positions. Not wired into the session or prompt registry. Run:
+`python -m aidm.combat.test.live_cb02_isolated --approve-live --stepwise --out DIR [--model NAME]`.
