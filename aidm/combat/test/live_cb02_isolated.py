@@ -173,10 +173,42 @@ def main():
     parser.add_argument("--stepwise", action="store_true",
                         help="after the team call, resolve each goblin's destination one at a time with the stop_point tool")
     parser.add_argument("--model", help="override the configured model for this test only")
+    parser.add_argument("--repeat", type=int, default=1, help="independent runs (each in its own run NN folder) with a summary")
     args = parser.parse_args()
     if not args.approve_live and args.raw_response is None:
         parser.error("Explicit --approve-live required for a paid provider call (or use --raw-response).")
+    if args.repeat <= 1:
+        return execute(args, parser, args.out)
+    summaries = []
+    for n in range(1, args.repeat + 1):
+        out = args.out / f"run{n:02d}"
+        print(f"=== RUN {n}/{args.repeat}", flush=True)
+        execute(args, parser, out)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        sw = report.get("stepwise")
+        summaries.append({"run": n, "parse_error": report.get("parse_error"),
+            "accepted": sw and sw["accepted"], "legal_first_attempt": sw and sw["legal_first_attempt"],
+            "combatants": sw and sw["combatants"], "final_batch_legal": sw and sw["final_batch"].get("legal"),
+            "tool_calls": sw and sw["tool_calls"], "input_tokens": sw and sw["input_tokens"],
+            "output_tokens": sw and sw["output_tokens"], "step_latency_s": sw and sw["latency_s"],
+            "team_latency_s": report.get("latency_s")})
     args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
+    print("SUMMARY")
+    for r in summaries:
+        print(json.dumps(r))
+    done = [r for r in summaries if r["combatants"]]
+    if done:
+        full = sum(1 for r in done if r["accepted"] == r["combatants"] and r["final_batch_legal"])
+        print(f"RUNS COMPLETE {len(done)}/{args.repeat}; ALL COMBATANTS PLACED AND BATCH LEGAL {full}/{len(done)}; "
+              f"first-attempt legal {sum(r['legal_first_attempt'] for r in done)}/{sum(r['combatants'] for r in done)}; "
+              f"mean latency {sum(r['step_latency_s'] + (r['team_latency_s'] or 0) for r in done)/len(done):.1f}s; "
+              f"mean input tokens {sum(r['input_tokens'] for r in done)/len(done):.0f}")
+    return 0
+
+
+def execute(args, parser, out):
+    out.mkdir(parents=True, exist_ok=True)
     captured = {}
 
     if args.raw_response is not None:
@@ -228,15 +260,15 @@ def main():
         error = f"{exc.code}: {getattr(exc, 'detail', None)}"
     body = captured.get("body")
     if body is not None:
-        (args.out / "request.json").write_text(json.dumps(body, indent=2), encoding="utf-8")
-        (args.out / "prompt.md").write_text(
+        (out / "request.json").write_text(json.dumps(body, indent=2), encoding="utf-8")
+        (out / "prompt.md").write_text(
             "# Instructions\n\n" + str(body.get("instructions")) + "\n\n# Input\n\n```json\n"
             + json.dumps(json.loads(body["input"]), indent=2) + "\n```\n", encoding="utf-8")
     if captured.get("response") is not None:
-        (args.out / "raw_response.json").write_text(json.dumps(captured["response"], indent=2), encoding="utf-8")
+        (out / "raw_response.json").write_text(json.dumps(captured["response"], indent=2), encoding="utf-8")
     print("MODEL", model)
     if proposal is None:
-        (args.out / "report.json").write_text(json.dumps({"parse_error": error, "latency_s": captured.get("t"),
+        (out / "report.json").write_text(json.dumps({"parse_error": error, "latency_s": captured.get("t"),
             "provider_error": captured.get("provider_error")}, indent=2))
         print("FIRST RESPONSE REJECTED BY PARSER:", error)
         print("PROVIDER ERROR:", captured.get("provider_error"))
@@ -278,7 +310,7 @@ def main():
             print(r["actor_id"], "->", r["target_id"], "accepted" if r["accepted"] else "FAILED",
                   [a["validation"] for a in r["attempts"]], r.get("destination"))
         print("FINAL BATCH", json.dumps(batch)[:500])
-    (args.out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     if "stepwise" in report:
         starts = {a["actor_id"]: a for a in context["collective_tactics"]["actors"]}
         drawn = []
@@ -291,8 +323,8 @@ def main():
                 row["python_path_points"] = [a["position_ft"], *r["waypoints"], r["destination"]]
                 row["validate_order"] = "OK"
             drawn.append(row)
-        svg(context, {"actors": drawn}, args.out / "movements_stepwise.svg")
-    svg(context, report, args.out / "movements.svg")
+        svg(context, {"actors": drawn}, out / "movements_stepwise.svg")
+    svg(context, report, out / "movements.svg")
     for r in report["actors"]:
         print(r["actor_id"], "->", r.get("target_id"), "llm", r.get("llm_distance_ft"), "python",
               None if r.get("python_distance_ft") is None else round(r["python_distance_ft"], 3),
