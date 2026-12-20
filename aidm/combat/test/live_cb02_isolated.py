@@ -1,0 +1,239 @@
+"""Isolated CB-02 capability test (DES-018.7.2): ONE hostile collective call, nothing else.
+
+Builds the approved offline S25 six-goblin formation at Round 1, sends exactly one
+CB-02 request through the configured provider and records the complete prompt, raw
+response, per-actor geometry and an SVG of the proposed movements. There is no
+retry, repair, fallback or Python correction: every deficiency is reported as is.
+
+  python -m aidm.combat.test.live_cb02_isolated --approve-live --out DIR
+  python -m aidm.combat.test.live_cb02_isolated --raw-response FILE --out DIR
+      (offline analysis of a previously captured raw model text; no provider call)
+"""
+from __future__ import annotations
+
+import argparse
+from html import escape
+import json
+from math import atan2, cos, dist, pi, radians, sin
+from pathlib import Path
+from time import perf_counter
+
+from aidm.b1_live import prepare_reviewed_battles
+from aidm.combat.dice import FixedRollSource
+from aidm.combat.live_policy import OpenAIResponsesPolicy
+from aidm.combat.party_plan import PartyPlanAgent, PlanError, plan_context, validate_order
+from aidm.combat.round_agent import CombatRoundAgent
+from aidm.combat.session import CombatSessionService
+from aidm.combat.test.test_combat_session import FakeLogger  # noqa: F401  (import parity)
+from aidm.combat.test.test_party_plan import NarrationPolicy
+from aidm.config import load_config
+from aidm.geometry import SpatialError
+from aidm.movement_live import MOVEMENT_FIXTURE_ID, prepare_playable_fixtures
+from aidm.test.test_all_b1_movement import OrdinaryModifierDouble, approved, inputs
+
+COLOURS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#17becf")
+
+
+def build(transport):
+    query, base, config = inputs()
+
+    def hostile_source(sql, params):
+        rows = query(sql, params)
+        return [dict(r, GeneralDescription="Aggressive towards opponents in active hostile combat.")
+                if isinstance(r, dict) and "GeneralDescription" in r else r for r in rows]
+
+    config = approved(config)
+    _, reviews = prepare_reviewed_battles(hostile_source, config)
+    fixtures = prepare_playable_fixtures(hostile_source, config, tuple(r.fixture for r in reviews))
+    base.closed = True
+    fixture = next(f for f in fixtures if f.source_id == "S25" and f.fixture_id != MOVEMENT_FIXTURE_ID)
+    policy = OpenAIResponsesPolicy(api_key=transport[1], model=transport[2], transport=transport[0])
+    agent = PartyPlanAgent.from_specialist(CombatRoundAgent.from_live_policy(policy), collective_enabled=True)
+    svc = CombatSessionService(whole_party=True, party_plan_agent=agent, intent_policy=NarrationPolicy(),
+        roll_source_factory=lambda: FixedRollSource((6, 3, *([1] * 40))), battle_fixtures=(fixture,),
+        require_authoritative_rules=True, fixture_modifier_policy=OrdinaryModifierDouble())
+    active = svc._fresh_encounter("cb02-isolated", fixture.fixture_id)
+    foes = tuple(a.encounter_actor_id for a in fixture.definition.opposing_forces[0].side.members)
+    return agent, active, foes
+
+
+def polyline(start, move):
+    pts = [tuple(start), *[tuple(w) for w in move["waypoints"]], tuple(move["destination"])]
+    return pts, sum(dist(a, b) for a, b in zip(pts, pts[1:]))
+
+
+def analyse(engine, active, foes, context, proposal, request_body, response_json, latency):
+    from aidm.combat.collective import review_collective
+    ctx = context["collective_tactics"]
+    actors = {a["actor_id"]: a for a in ctx["actors"]}
+    rows = []
+    orders = {o.actor_id: o for o in proposal.orders}
+    graph = engine.spatial_provider
+    version = context["graph_version"]
+    grants = engine.current_movement_grants()
+    for ident in foes:
+        o = orders.get(ident)
+        info = actors[ident]
+        row = {"actor_id": ident, "start_ft": info["position_ft"], "allowance_ft": info["allowance_ft"],
+               "footprint_ft": info["footprint_ft"]}
+        if o is None:
+            row["error"] = "NO_ORDER"
+            rows.append(row)
+            continue
+        row.update(action=o.action, target_id=o.target_id, weapon_ref=o.weapon_ref, approach_flag=o.approach,
+                   tactical_reason=o.tactical_reason)
+        m = o.movement
+        if m is None:
+            row["movement"] = None
+        else:
+            row["movement"] = {"destination": list(m.destination), "waypoints": [list(w) for w in m.waypoints],
+                               "maneuver": m.maneuver, "contact_arc_degrees": m.contact_arc_degrees}
+            row["llm_distance_ft"] = m.claimed_feet
+            if m.contact_arc_degrees is None:
+                pts, length = polyline(info["position_ft"], {"waypoints": m.waypoints, "destination": m.destination})
+                row["python_path_points"] = [list(p) for p in pts]
+                row["python_distance_ft"] = length
+                row["distance_claim_error_ft"] = None if m.claimed_feet is None else m.claimed_feet - length
+                row["within_allowance"] = length <= (info["allowance_ft"] or 0) + 1e-7
+        try:
+            validate_order(engine, o, allowed=foes, human=False, bundles=active.round_bundles)
+            row["validate_order"] = "OK"
+        except PlanError as exc:
+            row["validate_order"] = f"{exc.code}: {exc.detail}" if getattr(exc, "detail", None) else exc.code
+        if m is not None:
+            try:
+                receipts, _ = graph.preview_batch((m,), grants, expected_version=version, round_index=engine.round_index)
+                row["solo_preview"] = {"actual_feet": receipts[0].actual_feet,
+                                       "actual_destination": list(receipts[0].destination),
+                                       "contact_ids": list(receipts[0].contact_ids)}
+            except SpatialError as exc:
+                row["solo_preview"] = f"REJECTED: {exc}"
+        rows.append(row)
+    batch = {}
+    try:
+        _, feedback = review_collective(engine, proposal, tuple(orders.values()), context)
+        batch["obstruction_feedback"] = feedback
+    except PlanError as exc:
+        batch["rejected"] = f"{exc.code}: {getattr(exc, 'detail', None)}"
+    dests = {r["actor_id"]: r["movement"]["destination"] for r in rows if r.get("movement")}
+    batch["destination_separation_ft"] = {f"{a}|{b}": dist(dests[a], dests[b])
+        for i, a in enumerate(dests) for b in list(dests)[i + 1:]}
+    usage = (response_json or {}).get("usage")
+    return {"actors": rows, "batch": batch, "latency_s": latency, "usage": usage,
+            "assessment": proposal.assessment, "status": proposal.status}
+
+
+def svg(context, report, path):
+    ctx = context["collective_tactics"]
+    lo, hi = context["environment"]["bounds_ft"]
+    pad = 10
+    x0, y0 = lo[0] - pad, lo[1] - pad
+    w, h = hi[0] - lo[0] + 2 * pad, hi[1] - lo[1] + 2 * pad
+    k = min(1100 / w, 800 / h)
+    X = lambda v: (v - x0) * k
+    Y = lambda v: (hi[1] + pad - v) * k  # y up
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w*k:.0f}" height="{h*k+40:.0f}" font-family="sans-serif" font-size="11">',
+           f'<rect width="100%" height="100%" fill="#fff"/>',
+           f'<rect x="{X(lo[0]):.1f}" y="{Y(hi[1]):.1f}" width="{(hi[0]-lo[0])*k:.1f}" height="{(hi[1]-lo[1])*k:.1f}" fill="#fafafa" stroke="#999"/>']
+    for o in ctx["objects"]:
+        fp = o.get("footprint")
+        px, py, _ = o["position_ft"]
+        if fp:
+            out.append(f'<rect x="{X(px-fp["width_ft"]/2):.1f}" y="{Y(py+fp["depth_ft"]/2):.1f}" width="{fp["width_ft"]*k:.1f}" height="{fp["depth_ft"]*k:.1f}" fill="#bbb" stroke="#555"/>')
+        out.append(f'<text x="{X(px):.1f}" y="{Y(py):.1f}" text-anchor="middle" fill="#333">{escape(o["object_id"])}</text>')
+    for a in ctx["actors"]:
+        px, py, _ = a["position_ft"]
+        r = a["footprint_ft"][0] / 2 * k
+        own = a["relationship"] == "ALLY"
+        out.append(f'<circle cx="{X(px):.1f}" cy="{Y(py):.1f}" r="{r:.1f}" fill="{"#fde" if own else "#def"}" stroke="#333"/>')
+        out.append(f'<text x="{X(px):.1f}" y="{Y(py)+4:.1f}" text-anchor="middle">{escape(a["actor_id"])}</text>')
+    for i, row in enumerate(report["actors"]):
+        m = row.get("movement")
+        if not m:
+            continue
+        col = COLOURS[i % len(COLOURS)]
+        pts = row.get("python_path_points") or [row["start_ft"], m["destination"]]
+        d = " ".join(f'{X(p[0]):.1f},{Y(p[1]):.1f}' for p in pts)
+        ok = row.get("within_allowance", True) and row.get("validate_order") == "OK"
+        out.append(f'<polyline points="{d}" fill="none" stroke="{col}" stroke-width="2" {"" if ok else "stroke-dasharray=\"6 4\""}/>')
+        dx, dy = m["destination"][0], m["destination"][1]
+        out.append(f'<circle cx="{X(dx):.1f}" cy="{Y(dy):.1f}" r="{row["footprint_ft"][0]/2*k:.1f}" fill="none" stroke="{col}" stroke-dasharray="3 3"/>')
+        out.append(f'<text x="{X(dx):.1f}" y="{Y(dy)-6:.1f}" fill="{col}" text-anchor="middle">{escape(row["actor_id"])}→{escape(str(row.get("target_id")))}</text>')
+    out.append(f'<text x="8" y="{h*k+26:.0f}">solid = valid, dashed = over allowance or rejected; dotted circle = destination footprint</text></svg>')
+    Path(path).write_text("\n".join(out), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--approve-live", action="store_true")
+    parser.add_argument("--raw-response", type=Path, help="offline: raw model text instead of a provider call")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not args.approve_live and args.raw_response is None:
+        parser.error("Explicit --approve-live required for a paid provider call (or use --raw-response).")
+    args.out.mkdir(parents=True, exist_ok=True)
+    captured = {}
+
+    if args.raw_response is not None:
+        raw_text = args.raw_response.read_text(encoding="utf-8")
+
+        def transport(body, key, timeout):
+            captured["body"] = json.loads(body)
+            captured["t"] = 0.0
+            reply = {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": raw_text}]}]}
+            captured["response"] = reply
+            return reply
+        key, model = "offline", "offline-replay"
+    else:
+        from aidm.combat.live_policy import _post_json
+        settings = load_config(required_secrets=("OPENAI_API_KEY",))
+        if settings.mode != "development" or not settings.live_llm or not settings.llm_model:
+            parser.error("Use the configured development live provider.")
+        key, model = settings.get_secret("OPENAI_API_KEY"), settings.llm_model
+
+        def transport(body, key, timeout):
+            captured["body"] = json.loads(body)
+            started = perf_counter()
+            reply = _post_json(body, key, timeout)
+            captured["t"] = perf_counter() - started
+            captured["response"] = reply
+            return reply
+
+    agent, active, foes = build((transport, key, model))
+    engine = active.engine
+    context = plan_context(engine, foes, human=False, bundles=active.round_bundles, collective=True)
+    error = None
+    proposal = None
+    try:
+        proposal = agent.propose_plan(operation="INDEPENDENT", text="", context=context,
+                                      repair_reason=None, trace_id="cb02-isolated")
+    except PlanError as exc:
+        error = f"{exc.code}: {getattr(exc, 'detail', None)}"
+    body = captured.get("body")
+    if body is not None:
+        (args.out / "request.json").write_text(json.dumps(body, indent=2), encoding="utf-8")
+        (args.out / "prompt.md").write_text(
+            "# Instructions\n\n" + str(body.get("instructions")) + "\n\n# Input\n\n```json\n"
+            + json.dumps(json.loads(body["input"]), indent=2) + "\n```\n", encoding="utf-8")
+    if captured.get("response") is not None:
+        (args.out / "raw_response.json").write_text(json.dumps(captured["response"], indent=2), encoding="utf-8")
+    print("MODEL", model)
+    if proposal is None:
+        (args.out / "report.json").write_text(json.dumps({"parse_error": error, "latency_s": captured.get("t")}, indent=2))
+        print("FIRST RESPONSE REJECTED BY PARSER:", error)
+        return 1
+    report = analyse(engine, active, foes, context, proposal, body, captured.get("response"), captured.get("t"))
+    (args.out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    svg(context, report, args.out / "movements.svg")
+    for r in report["actors"]:
+        print(r["actor_id"], "->", r.get("target_id"), "llm", r.get("llm_distance_ft"), "python",
+              None if r.get("python_distance_ft") is None else round(r["python_distance_ft"], 3),
+              "allow", r["allowance_ft"], r.get("validate_order"))
+    print("BATCH", json.dumps(report["batch"], default=str)[:600])
+    print("LATENCY_S", report["latency_s"], "USAGE", report["usage"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

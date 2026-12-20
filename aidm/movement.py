@@ -53,8 +53,11 @@ class MoveIntent:
     waypoints: tuple = ()
     coordinated: bool = False
     contact_arc_degrees: float | None = None
+    claimed_feet: float | None = None  # model's own distance claim; never trusted
 
     def __post_init__(self):
+        _require(self.claimed_feet is None or (type(self.claimed_feet) in (int,float) and _finite(self.claimed_feet)
+                                                and self.claimed_feet>=0), "Invalid distance claim")
         _require(isinstance(self.waypoints, tuple)
                  and type(self.coordinated) is bool
                  and (not self.coordinated or self.maneuver=="NORMAL")

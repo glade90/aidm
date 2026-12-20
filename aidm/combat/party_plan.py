@@ -88,12 +88,14 @@ COLLECTIVE_SCHEMA["properties"]["assessment"]={"anyOf":[{"type":"null"},
     {"type":"object","additionalProperties":False,"required":list(ASSESSMENT_FIELDS),
      "properties":{k:{"type":"string"} for k in ASSESSMENT_FIELDS}}]}
 _collective_move=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]
-_collective_move["anyOf"][1]["required"].extend(("waypoints","contact_arc_degrees"))
+_collective_move["anyOf"][1]["required"].extend(("waypoints","contact_arc_degrees","calculated_distance_ft"))
 _collective_move["anyOf"][1]["properties"]["waypoints"]={"type":"array","maxItems":8,
     "items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}
 _collective_move["anyOf"][1]["properties"]["maneuver"]["enum"].insert(0,"NORMAL")
 _collective_move["anyOf"][1]["properties"]["contact_arc_degrees"]={"type":["number","null"],
     "description":"Signed sweep about the selected melee target, only for continuously engaged circular footprints. Null for ordinary paths."}
+_collective_move["anyOf"][1]["properties"]["calculated_distance_ft"]={"type":"number","minimum":0,
+    "description":"Your own calculation of the total path length in feet (arc length for a contact arc); the referee recomputes and validates it."}
 _collective_move["description"]="Collectively planned path; absolute bends then destination, or a signed contact arc, or null if stationary."
 COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; choose explicit paths."
 INSTRUCTIONS = instructions_for("CB-01")
@@ -148,7 +150,8 @@ def order_dict(order, *, movement_enabled=False):
         row["target_only"]=target_only
         row["movement"]=None if move is None or approach else {
             "destination":move["destination"],"maneuver":tactical_maneuver or move["maneuver"],
-            **({"waypoints":move["waypoints"],"contact_arc_degrees":move["contact_arc_degrees"]}
+            **({"waypoints":move["waypoints"],"contact_arc_degrees":move["contact_arc_degrees"],
+                "calculated_distance_ft":move.get("claimed_feet")}
                if move.get("coordinated") else {})}
     return row
 
@@ -226,7 +229,7 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
             tactical_maneuver=None
             if movement is not None:
                 try:
-                    fields={"destination","maneuver"} | ({"waypoints","contact_arc_degrees"} if collective else set())
+                    fields={"destination","maneuver"} | ({"waypoints","contact_arc_degrees","calculated_distance_ft"} if collective else set())
                     if type(movement) is not dict or set(movement)!=fields or type(movement["destination"]) is not list:
                         raise ValueError("Invalid movement shape")
                     maneuver=movement["maneuver"]
@@ -239,7 +242,8 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
                     movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),maneuver,
                         approach_target=(row["target_id"] if collective and maneuver=="NORMAL" else None),
                         waypoints=tuple(tuple(x) for x in bends),coordinated=collective and maneuver=="NORMAL",
-                        contact_arc_degrees=movement.get("contact_arc_degrees"))
+                        contact_arc_degrees=movement.get("contact_arc_degrees"),
+                        claimed_feet=movement.get("calculated_distance_ft"))
                 except (TypeError,ValueError):
                     raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
             orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver))

@@ -27,3 +27,33 @@ Keep PR105 isolated; preserve old controlled path/initiative tests, add collecti
 On PEQUOD, use the exact candidate checkout, selected approved movement profile and original S25 six-goblin formation. Verify the fixture selector, movement authority receipt (profile and scene review refs), starting positions and footprint pins against the approved database snapshot. Record comparable three-round runs for the original formation and an independently approved instinct-driven creature formation. Do not change formation to manufacture successful contact. Collect CB-02 assessment and side order rows, complete proposed paths, batch preview obstruction IDs, committed paths, and actual eligible/attempted attacks. Report every model send, elapsed time, input/output token usage and repair reason from provider audit; distinguish transport retry from semantic proposal repair. Verify the first side assessment is included in the first CB-02, no extra assessment call on later rounds, and one side call per round except a bounded repair. Party NPCs and CB-01 continue separately. Where a path fails after initiative owing to intervening opposing movement, compare the next round's plan with the committed receipt. Live data and timings unavailable in the offline development environment. No claim of live success.
 
 The contact-arc rule is implemented for circular footprints; live UAT07 remains outstanding. Controlled cases include an engaged fighter moving along the boundary and admitting another attacker.
+
+## Restored LLM tactical authority — UAT07 reset (20 Dec 2026)
+
+Principle: **the LLM is the tactician; Python is the mathematician, referee and executor.**
+
+The repair at b22afc3 let the model answer `approach=true, movement=null` and had Python choose
+the destinations. Live UAT07 (trace `20261220-202901-a425e6886cf6`) showed Python generating
+conflicting destinations for G1/G4 and G3/G6. That commit (ca25659) is reverted by a new commit; it
+remains in Git history.
+
+Baseline: f5a0fd1 (collective planning, strategic assessment, swept batch validation and the
+owner-approved contact arc). Retained unchanged: ESTER-accepted approach geometry (1823801,
+d6236fc, 0f74b09), `preview_batch` validation, and the single whole-side obstruction repair
+(feedback only; Python proposes nothing).
+
+Changes in this revision (TASK-CB-02 1.8.0, BIND-CB-02 1.15.0, resource set 1.33.0):
+- The collective prompt requires the model to choose target, destination and waypoints, to
+  calculate each route length itself and to return it as `movement.calculated_distance_ft`, and
+  to plan allies' routes and destinations jointly. It states that the referee will not choose
+  destinations or reroute.
+- `calculated_distance_ft` is parsed into `MoveIntent.claimed_feet`. It is a claim only and is
+  never used for validation or execution; Python independently validates actual distance,
+  allowance, footprint and obstacle intersections, bounds and attack eligibility.
+- `approach=true` remains rejected in collective mode (`COLLECTIVE_PATH_REQUIRED`).
+
+Isolated test: `python -m aidm.combat.test.live_cb02_isolated --approve-live --out DIR` makes
+exactly one collective CB-02 call on the approved offline S25 six-goblin formation and records
+the complete prompt, raw response, per-actor start/destination/waypoints, LLM-claimed and
+Python-calculated distance, allowance, validation result, latency, tokens and an SVG. There is
+no retry, repair, fallback or automatic correction.

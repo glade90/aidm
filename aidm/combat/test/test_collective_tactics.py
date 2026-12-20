@@ -39,6 +39,7 @@ def response(*moves, assessment=ASSESSMENT):
         if o["movement"] is not None:
             o["movement"]["waypoints"]=[]
             o["movement"]["contact_arc_degrees"]=None
+            o["movement"]["calculated_distance_ft"]=0.0
     return p
 
 
@@ -209,3 +210,25 @@ def test_continuous_arc_interception_and_budget():
     assert hypot(*r.destination[:2])==pytest.approx(5)
     assert r.actual_feet==pytest.approx(5*pi*r.contact_arc_degrees/180)
     assert g.get_facts("a","anchor").melee_eligible
+
+
+def test_model_distance_claim_is_recorded_but_required_and_never_trusted():
+    from aidm.combat.party_plan import parse_proposal
+    plan=response(("orc-01",(5,0,0),"alho"))
+    plan["orders"][0]["movement"]["calculated_distance_ft"]=1.5   # false claim
+    p=parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
+    assert p.orders[0].movement.claimed_feet==1.5
+    del plan["orders"][0]["movement"]["calculated_distance_ft"]
+    with pytest.raises(PlanError) as exc:
+        parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
+    assert exc.value.code=="ORDER_FIELDS"
+
+
+def test_collective_semantic_approach_is_rejected_not_routed_by_python():
+    from aidm.combat.party_plan import parse_proposal
+    plan=response(("orc-01",(5,0,0),"alho"))
+    row=plan["orders"][0]
+    row["approach"]=True; row["movement"]=None
+    with pytest.raises(PlanError) as exc:
+        parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
+    assert exc.value.code=="COLLECTIVE_PATH_REQUIRED"
