@@ -82,3 +82,8 @@ First stepwise sample (gpt-4.1-mini): 5 of 6 combatants legal first time; G6 fai
 own stop points for it would have been accepted. Tweak: each tool result now carries `answer_if_chosen`, `would_be_accepted`
 with the validation reason, and `tool_calls_remaining`; the cap is 8 calls; the prompt tells the model to return a tool
 result's answer unchanged and never a point no tool returned. Validation is unchanged and still decided by the model's choice.
+
+Second stepwise sample: 5 of 6 placed, G4 failed twice (and G6 once) after exhausting the tool calls and then returning
+coordinates no tool had returned. A legal route existed for G4 (full allowance along y=7). The final answer is now
+`chosen_result`: the number of the measured tool result whose route the model selects; the host copies that result's
+destination and waypoints. The model can no longer invent coordinates; it still decides which measured route to use.

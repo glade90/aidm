@@ -85,38 +85,47 @@ def call(args, cid="c1"):
                         "arguments": json.dumps(args)}], "usage": {"input_tokens": 10, "output_tokens": 2}}
 
 
-def final(dest, wps=()):
+def final(number):
     return {"output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(
-        {"destination": dest, "waypoints": list(wps), "tactical_reason": "advance"})}]}],
+        {"chosen_result": number, "tactical_reason": "advance"})}]}],
         "usage": {"input_tokens": 10, "output_tokens": 5}}
 
 
-def test_loop_executes_the_tool_and_returns_the_answer(world):
+def test_loop_executes_the_tool_and_returns_the_chosen_results_route(world):
     s = step(world, "01", "alho")
-    t = scripted(call({"destination": [4, 0, 0], "waypoints": []}), final([9, 0, 0]))
+    t = scripted(call({"destination": [4, 0, 0], "waypoints": []}), final(1))
     answer, log = ds.run_step(t, "k", "m", s, {"x": 1})
-    assert answer["destination"] == [9, 0, 0] and len(log["tool_calls"]) == 1
-    assert log["tool_calls"][0]["result"]["stopped_by"] == "BLOCKED"
+    assert answer["destination"] == log["tool_calls"][0]["result"]["stop_point"] and answer["waypoints"] == []
+    assert log["tool_calls"][0]["result"]["stopped_by"] == "BLOCKED" and "chosen_result" in answer
     assert t.calls[1]["input"][-1]["type"] == "function_call_output"      # result fed back
     assert log["input_tokens"] == 20 and "tools" in t.calls[0]
+
+
+def test_model_cannot_supply_coordinates_only_choose_a_measured_result(world):
+    s = step(world, "01", "alho")
+    assert ds.run_step(scripted(final(1)), "k", "m", s, {})[0] is None                        # no tool call yet
+    ans, log = ds.run_step(scripted(call({"destination": [4, 0, 0], "waypoints": []}), final(7)), "k", "m", s, {})
+    assert ans is None and log["error"] == "NO_USABLE_RESULT_CHOSEN"
 
 
 def test_one_revision_with_the_specific_reason_then_accepted(world):
     engine, context, _ = world
     rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "team_destination": [4, 0, 0], "tactical_reason": "x"}}
-    t = scripted(final([15, 0, 0]), final([9, 0, 0]))
+    t = scripted(call({"destination": [15, 0, 0], "waypoints": []}), final(1),
+                 call({"destination": [4, 0, 0], "waypoints": []}), final(1))
     results, earlier = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"])
     r = results[0]
     assert r["accepted"] and [a["validation"][:16] for a in r["attempts"]] == ["SHORT_OF_CONTACT", "OK"]
-    assert "SHORT_OF_CONTACT" in json.loads(t.calls[1]["input"][0]["content"])["validation_failure"]
+    assert "SHORT_OF_CONTACT" in json.loads(t.calls[2]["input"][0]["content"])["validation_failure"]
     assert len(earlier) == 1
 
 
 def test_second_failure_is_reported_not_fixed(world):
     engine, context, _ = world
     rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "team_destination": [4, 0, 0], "tactical_reason": "x"}}
-    results, earlier = ds.resolve_side(scripted(final([15, 0, 0]), final([16, 0, 0])), "k", "m",
-                                       engine, context, rows, [G + "01"])
+    t = scripted(call({"destination": [15, 0, 0], "waypoints": []}), final(1),
+                 call({"destination": [16, 0, 0], "waypoints": []}), final(1))
+    results, earlier = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"])
     assert not results[0]["accepted"] and earlier == ()
 
 
@@ -142,6 +151,6 @@ def test_blocked_route_answer_keeps_only_the_bends_before_the_stop(world):
 
 def test_tool_call_budget_is_reported(world):
     s = step(world, "01", "alho")
-    t = scripted(call({"destination": [4, 0, 0], "waypoints": []}), final([9, 0, 0]))
+    t = scripted(call({"destination": [4, 0, 0], "waypoints": []}), final(1))
     _, log = ds.run_step(t, "k", "m", s, {})
     assert log["tool_calls"][0]["result"]["tool_calls_remaining"] == ds.MAX_TOOL_CALLS - 1

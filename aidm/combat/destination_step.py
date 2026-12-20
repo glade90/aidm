@@ -33,10 +33,11 @@ STEP_INSTRUCTIONS = (
     "Aggressive combatants advance directly toward their target, avoiding obstacles, using the full movement allowance "
     "unless melee contact is reached sooner. Do not calculate distances yourself; the tool measures. "
     "Call stop_point as often as you need (at most 8 times), trying alternative routes or waypoints around blockers. "
-    "Every result includes answer_if_chosen (the exact destination and waypoints for that stop point) and would_be_accepted "
-    "with its validation. When a result has would_be_accepted true and you are satisfied with it, return its "
-    "answer_if_chosen unchanged. Never return a destination or waypoints that no tool result gave you. "
-    "Give a concise tactical_reason. "
+    "Every result has a result_number and includes answer_if_chosen (the exact destination and waypoints for that stop point) "
+    "and would_be_accepted with its validation. Your final answer is the result_number of the tool result whose route you "
+    "choose, plus a tactical_reason; you cannot supply coordinates yourself, so make sure you have a result you want. "
+    "Prefer a result with would_be_accepted true. If none reaches melee contact, a route that uses the full allowance toward the "
+    "target (stopped_by ALLOWANCE) is accepted; vary your destination rather than repeating similar routes. "
     "If a validation_failure is shown, correct that specific problem."
 )
 
@@ -53,12 +54,9 @@ TOOL = {
 }
 
 RESULT_SCHEMA = {"type": "object", "additionalProperties": False,
-    "required": ["destination", "waypoints", "tactical_reason"],
-    "properties": {
-        "destination": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
-        "waypoints": {"type": "array", "maxItems": 8,
-                      "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
-        "tactical_reason": {"type": "string"}}}
+    "required": ["chosen_result", "tactical_reason"],
+    "properties": {"chosen_result": {"type": "integer", "description": "result_number of the stop_point result you choose"},
+                   "tactical_reason": {"type": "string"}}}
 
 
 class Step:
@@ -208,10 +206,13 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         calls = [i for i in response.get("output", ()) if i.get("type") == "function_call"]
         if not calls:
             try:
-                answer = json.loads(_text(response))
-            except ValueError:
-                return None, {**log, "error": "NON_JSON_ANSWER"}
-            return answer, log
+                chosen = json.loads(_text(response))
+                picked = log["tool_calls"][chosen["chosen_result"] - 1]["result"]
+                ready = picked["answer_if_chosen"]
+            except (ValueError, KeyError, IndexError, TypeError):
+                return None, {**log, "error": "NO_USABLE_RESULT_CHOSEN"}
+            return {"destination": ready["destination"], "waypoints": ready["waypoints"],
+                    "tactical_reason": chosen.get("tactical_reason"), "chosen_result": chosen["chosen_result"]}, log
         items.extend(response.get("output", ()))
         for call in calls:
             try:
@@ -219,6 +220,7 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                 result = step.stop_point(args["destination"], args["waypoints"])
             except (KeyError, ValueError, TypeError) as exc:
                 result = {"error": f"BAD_TOOL_ARGUMENTS: {exc}"}
+            result["result_number"] = len(log["tool_calls"]) + 1
             result["tool_calls_remaining"] = MAX_TOOL_CALLS - len(log["tool_calls"]) - 1
             log["tool_calls"].append({"arguments": call.get("arguments"), "result": result})
             items.append({"type": "function_call_output", "call_id": call["call_id"],
