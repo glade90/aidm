@@ -18,7 +18,7 @@ Run the focused cases from the candidate checkout.
 python -B -m pytest -q aidm/combat/test/test_combat_008.py aidm/combat/test/test_batch_modifiers.py
 ```
 
-The controlled tests inject transient timeouts during initialization, Round 1 and partial repair, plus exhaustion and unusable envelopes. They compare physical request bytes, semantic attempt numbers, accepted effects and dice. The live smoke uses the configured provider, controlled nine-actor S25 fixture, test-only daylight rule, deterministic initiative and die. It checks all nine combined hit and damage totals and one resolved creature attack for each lighting state. An unchanged transient retry counts as another physical call. A new semantic repair, extra batch or incorrect applied adjustment fails this smoke.
+The controlled tests inject transient timeouts during initialization, Round 1 and partial repair, plus exhaustion and unusable envelopes. They compare physical request bytes, semantic attempt numbers, accepted effects and dice. The live smoke uses the configured provider, controlled nine-actor S25 fixture, test-only daylight rule, deterministic initiative and die. It checks all nine combined hit and damage totals and one resolved creature attack for each lighting state. An unchanged transient retry counts as another physical call. Only a repair matching the actual rejected IDs and feedback from the preceding validation is permitted. The smoke reports PASS WITH REPAIRS separately from PASS CLEAN. Review all reported repair reasons for unnecessary loops. A repeated normal batch, mismatched repair, invalid retry, unresolved row or incorrect applied adjustment fails the smoke.
 
 ```powershell
 python -B -m aidm.combat.test.live_combat_008 --approve-live

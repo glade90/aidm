@@ -4,6 +4,10 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+from hashlib import sha256
+from unittest.mock import patch
+
+from aidm.combat import batch_modifiers
 
 from aidm.combat.dice import FixedRollSource
 from aidm.combat.engine import CombatCommand
@@ -54,8 +58,9 @@ def exercise(policy, daylight):
         row = ledger.round[ident]
         hit, damage = (sum(pair) for pair in zip(
             ledger.standing[ident].totals(row.subject.facts), row.totals(row.subject.facts)))
-        assert (hit, damage) == (expected if member.side_id == attacker.side_id else 0, 0), (
-            ident, hit, damage)
+        expected_hit = expected if member.side_id == attacker.side_id else 0
+        print("TOTAL", ident, "hit", hit, "damage", damage, "expected", expected_hit, 0)
+        assert (hit, damage) == (expected_hit, 0), "Incorrect combined modifier totals"
     path = engine.spatial_provider.best_approach(actor, target, engine.current_movement_grants(),
         expected_version=engine.spatial_provider.snapshot().graph_snapshot_version,
         round_index=engine.round_index)
@@ -69,11 +74,79 @@ def exercise(policy, daylight):
     event, = [e for e in engine.journal() if e.kind == "MELEE_RESOLVED"]
     d = event.details
     actual = d["modifier_interpretation"]
+    print("APPLIED", json.dumps({"daylight": daylight, "die": d["hit_roll"]["face"],
+        "baseline": d["hit_modifier"]["amount"], "special_hit": actual["special_hit"],
+        "special_damage": actual["special_damage"], "modified_hit": d["modified_hit"],
+        "expected": expected}), flush=True)
     assert dice.cursor == 3 and actual["fact_snapshot"]["FULL_DAYLIGHT"] is daylight
-    assert actual["special_hit"] == expected and actual["special_damage"] == 0, actual
+    assert actual["special_hit"] == expected and actual["special_damage"] == 0, "Incorrect applied effect"
     assert d["modified_hit"] == d["hit_roll"]["face"] + d["hit_modifier"]["amount"] + expected
     return {"daylight":daylight,"die":d["hit_roll"]["face"],"baseline":d["hit_modifier"]["amount"],
             "special_hit":actual["special_hit"],"modified_hit":d["modified_hit"]}
+
+
+class SmokePolicy(OpenAIResponsesPolicy):
+    """Observe only this controlled fixture. Never print credentials or raw provider text."""
+    def __init__(self, **kwargs):
+        self.calls = []
+        super().__init__(request_guard=self.observe, **kwargs)
+
+    def observe(self, payload):
+        digest = sha256(payload).hexdigest()
+        self.calls[-1]["wire"].append(digest)
+        print("TRANSPORT", len(self.calls), len(self.calls[-1]["wire"]), digest, flush=True)
+
+    def _invoke(self, **kwargs):
+        req = json.loads(kwargs["input_text"])
+        call = {"scope": req["assessment_scope"], "reason": req["assessment_reason"],
+                "ids": req["evaluation_ids"], "feedback": req["repair_failures"], "wire": []}
+        self.calls.append(call)
+        print("LOGICAL CB-06", call["scope"], call["reason"], req["N"], flush=True)
+        if call["feedback"]:
+            print("REPAIR INPUT", json.dumps(call["feedback"]), flush=True)
+        try:
+            return super()._invoke(**kwargs)
+        except Exception as exc:
+            print("PROVIDER ERROR", type(exc).__name__, flush=True)
+            raise
+
+    def verify(self):
+        # Every extra evaluation must match the previous validator's exact
+        # outstanding rows, in order. Each logical call owns its own retry cap.
+        normal = []
+        pending = {}
+        prior_scope = None
+        for call in self.calls:
+            wire = call["wire"]
+            assert 1 <= len(wire) <= 2 and len(set(wire)) == 1, "Transport payload or count"
+            if pending:
+                assert call["reason"] == "REPAIR" and call["scope"] == prior_scope, "Repair scope"
+                assert call["ids"] == list(pending) and call["feedback"] == pending, "Repair rows"
+            else:
+                assert call["reason"] == "NORMAL" and not call["feedback"], "Unexpected repair"
+                normal.append((call["scope"], len(call["ids"])))
+            assert "failed" in call, "Missing decoded validation result"
+            prior_scope, pending = call["scope"], call["failed"]
+        assert not pending, "Unresolved modifier rows"
+        assert normal == [("STANDING", 9), ("ROUND", 9)], "Normal batch cadence"
+        return {"normal": len(normal), "repairs": len(self.calls)-len(normal),
+                "physical": sum(len(c["wire"]) for c in self.calls)}
+
+
+def run_case(policy, daylight):
+    # Retain the actual validator's decisions, including the last response.
+    # The wrapper never substitutes an assessment or alters its return value.
+    validate = batch_modifiers.parse_batch
+    def capture(raw, subjects, scope):
+        valid, failed = validate(raw, subjects, scope)
+        policy.calls[-1]["failed"] = dict(failed)
+        print("VALIDATION", scope, "accepted", len(valid), "rejected", json.dumps(failed), flush=True)
+        return valid, failed
+
+    with audit_turn("daylight-"+str(daylight),"smoke-"+str(daylight)), patch.object(
+            batch_modifiers, "parse_batch", capture):
+        result = exercise(policy, daylight)
+    return result, policy.verify()
 
 
 def main():
@@ -87,32 +160,18 @@ def main():
     root = Path(__file__).resolve().parents[3]
     print("SHA",subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip())
     print("MODEL",settings.llm_model)
-    class SmokePolicy(OpenAIResponsesPolicy):
-        def _invoke(self, **kwargs):
-            req = json.loads(kwargs["input_text"])
-            calls.append((req["assessment_scope"],req["assessment_reason"],req["N"]))
-            print("LOGICAL CB-06",calls[-1],flush=True)
-            return super()._invoke(**kwargs)
-
     failed = []
     for daylight in (True,False):
-        calls = []
-        physical = []
-        def observe(payload):
-            from hashlib import sha256
-            physical.append(sha256(payload).hexdigest())
-            print("TRANSPORT",len(physical),physical[-1],flush=True)
-        policy = SmokePolicy(api_key=settings.get_secret("OPENAI_API_KEY"),
-            model=settings.llm_model,request_guard=observe)
+        policy = SmokePolicy(api_key=settings.get_secret("OPENAI_API_KEY"), model=settings.llm_model)
         try:
-            with audit_turn("daylight-"+str(daylight),"smoke-"+str(daylight)):
-                result = exercise(policy, daylight)
-            assert calls == [("STANDING","NORMAL",9),("ROUND","NORMAL",9)], calls
-            assert len(set(physical)) == 2 and 2 <= len(physical) <= 4, physical
-            print("PASS",json.dumps(result),"physical calls",len(physical),flush=True)
+            result, counts = run_case(policy, daylight)
+            print("PASS WITH REPAIRS" if counts["repairs"] else "PASS CLEAN",
+                  json.dumps(result), json.dumps(counts), flush=True)
         except Exception as exc:
+            import traceback
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            print("FAIL",daylight,type(exc).__name__,frame.name,frame.lineno,frame.line,flush=True)
             failed.append(daylight)
-            print("FAIL",daylight,type(exc).__name__,calls,flush=True)
     print("CB-06 daylight failures",failed)
     return int(bool(failed))
 

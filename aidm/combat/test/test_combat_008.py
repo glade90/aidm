@@ -106,3 +106,58 @@ def test_actual_daylight_roll_and_batch_cadence(daylight,fault):
     if fault:
         first,retry=[b for s,b in calls if s==fault]
         assert first==retry
+
+
+def test_live_smoke_distinguishes_transport_and_two_six_row_repairs(capsys):
+    """Reproduce the observed call pattern with controlled validation faults."""
+    from aidm.combat.test.live_combat_008 import SmokePolicy, run_case
+    calls=[]
+    def send(body,key,timeout):
+        calls.append(body)
+        if len(calls)==1:
+            raise TimeoutError()
+        req=json.loads(json.loads(body)["input"])
+        data=reply(req["evaluation_ids"])
+        rule=next(b for b in req["authoritative_rules"] if DAYLIGHT_RULE in b["rules"])
+        for i,subject in enumerate(req["subjects"]):
+            if subject["actor_id"] not in rule["actor_ids"]:
+                continue
+            if len(calls)==2:
+                data["rows"][i]["effects"]=[{"operation":"MELEE_TO_HIT","amount":-1,
+                    "source_id":rule["source_id"],"source_excerpt":DAYLIGHT_RULE,
+                    "requires":[{"fact":"FULL_DAYLIGHT","value":True}]}]
+                data["hit_modifiers"][i]=-1
+            elif len(calls)==3:
+                data["hit_modifiers"][i]=-1  # unsupported total
+            elif len(calls)==4:
+                data["damage_modifiers"][i]=True  # invalid integer
+        return response(data)
+    agent=SmokePolicy(api_key="test",model="fixture",transport=send)
+    result,counts=run_case(agent,True)
+    assert counts=={"normal":2,"repairs":2,"physical":5}
+    assert calls[0]==calls[1] and calls[3]!=calls[4]
+    assert [len(c["ids"]) for c in agent.calls]==[9,9,6,6]
+    assert result["modified_hit"]==1 and result["special_hit"]==-1
+    log=capsys.readouterr().out
+    assert "Totals contradict" in log and "signed integer totals" in log and "APPLIED" in log
+    agent.calls[-1]["ids"].append("already-accepted")
+    with pytest.raises(AssertionError,match="Repair rows"):
+        agent.verify()
+    agent.calls[-1]["ids"].pop()
+    agent.calls[0]["wire"][1]="different"
+    with pytest.raises(AssertionError,match="Transport payload"):
+        agent.verify()
+
+
+def test_live_smoke_rejects_extra_normal_batches_and_unresolved_rows():
+    from aidm.combat.test.live_combat_008 import SmokePolicy
+    agent=SmokePolicy(api_key="test",model="fixture")
+    for scope in ("STANDING","ROUND","ROUND"):
+        agent.calls.append(dict(scope=scope,reason="NORMAL",ids=list(range(9)),
+                                feedback={},wire=["same"],failed={}))
+    with pytest.raises(AssertionError,match="cadence"):
+        agent.verify()
+    agent.calls.pop()
+    agent.calls[-1]["failed"]={"pending":"Invalid signed source evidence"}
+    with pytest.raises(AssertionError,match="Unresolved"):
+        agent.verify()
