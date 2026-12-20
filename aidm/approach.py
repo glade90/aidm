@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from aidm.computed_geometry import CONTACT_FT, _point
 from aidm.geometry import SpatialError
-from aidm.movement import MoveIntent, _contact, _support, footprint_gap, resolve_moves
+from aidm.movement import MoveIntent, _circle, _contact, _support, footprint_gap, resolve_moves
 
 
 def _corners(center, mover, obstacle):
@@ -40,13 +40,40 @@ def detour(snapshot, scene, actor, target, grants, round_index, best):
     def gap(p):
         return max(0., footprint_gap(p, mover, goal, shapes[target]))
 
+    # During search only, clip trial edges against the same enclosing
+    # polygons used for turns. Avoid the costly ellipse minimisation on
+    # rejected edges. Target contact and full candidate validation stay exact.
+    planes = {}
+    for k, shape in shapes.items():
+        if k not in (actor,target) and not (_circle(mover) and _circle(shape)):
+            planes[k] = tuple((cos(t), sin(t), _support(mover,t)+_support(shape,t))
+                              for t in (i*pi/8 for i in range(16)))
+
+    def polygon_entry(p, velocity, center, bounds):
+        lo, hi = 0., 1.
+        for x,y,extent in bounds:
+            room = extent - (p[0]-center[0])*x - (p[1]-center[1])*y
+            speed = velocity[0]*x + velocity[1]*y
+            if speed > 0:
+                hi = min(hi,room/speed)
+            elif speed < 0:
+                lo = max(lo,room/speed)
+            elif room < 0:
+                return None
+            if hi < lo:
+                return None
+        return lo
+
     def first_hit(p, q):
         velocity = (q[0]-p[0], q[1]-p[1])
         hits = []
         for k, center in centers.items():
             if k == actor:
                 continue
-            time = _contact(p, center, velocity, (0.,0.), mover, shapes[k], 1.)
+            if k in planes:
+                time = polygon_entry(p, velocity, center, planes[k])
+            else:
+                time = _contact(p, center, velocity, (0.,0.), mover, shapes[k], 1.)
             if time is not None:
                 hits.append((time,k))
         return min(hits, default=(1.,None))

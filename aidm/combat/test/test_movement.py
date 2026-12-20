@@ -665,3 +665,26 @@ def test_obstructed_approach_respects_each_footprint(sizes):
     result,=move(g,MoveIntent("a",r.destination,approach_target="b",waypoints=r.waypoints))
     assert result.contact_ids==("b",)
     assert g.get_facts("a","b").melee_eligible and g.get_facts("a","b").has_line_of_sight
+
+
+def test_solid_crate_detour_is_swept_before_commit():
+    crate=InanimateDungeonObject("box","crate","crate.v1",SOURCE,
+                                  footprint=ObjectFootprint(2,4,2),solid=True)
+    g=scene((node("a",0),node("box",10,kind="object"),node("b",20)),objects=(crate,))
+    grants=(grant("a"),)
+    direct=g.preview_approach("a","b",grants,expected_version=1,round_index=1)
+    assert direct.contact_ids==("box",)
+    r=g.best_approach("a","b",grants,expected_version=1,round_index=1)
+    assert r.waypoints
+    result,=move(g,MoveIntent("a",r.destination,approach_target="b",waypoints=r.waypoints))
+    assert result.contact_ids==("b",) and result.actual_feet>15
+    assert g.get_facts("a","b").melee_eligible and g.get_facts("a","b").has_line_of_sight
+
+
+def test_diagonal_shortfall_does_not_grant_contact():
+    g=scene((node("a",0),node("b",25,10)))
+    grants=(grant("a",20),)
+    r=g.best_approach("a","b",grants,expected_version=1,round_index=1)
+    result,=move(g,MoveIntent("a",r.destination,approach_target="b"),grants=grants)
+    assert abs(result.actual_feet-20)<CONTACT_FT and not result.contact_ids
+    assert not g.get_facts("a","b").melee_eligible
