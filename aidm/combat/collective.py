@@ -53,8 +53,10 @@ def collective_context(engine, required, context, grants):
                                      if x in names or any(o["object_id"]==x for o in objects)]})
     return {"collective_tactics":{
         "assessment_required":previous is None,"previous_assessment":previous,
-        "engaged_normal_reposition_allowed":False,
+        "engaged_normal_reposition_allowed":True,
+        "engaged_rule":"Owner 20 Dec 2026: continuous contact; fixed circular actor footprints only; no withdrawal or extra attack.",
         "side":side,"frame":snap.nodes[0].frame_id,"actors":actors,"objects":objects,
+        "scene_review_ref":scene.reviewed_scene_ref,"profile_ref":scene.profile_ref,
         "previous_actual_paths":past,
         "contact_pairs":[[i,t] for i in required for t in names if i!=t and
                          graph.get_facts(i,t).melee_eligible is True],
@@ -94,9 +96,12 @@ def review_collective(engine, proposal, orders, context):
         fact=facts.get((m.actor_id,target))
         melee=by_actor[m.actor_id].action=="ATTACK_MELEE"
         reached=bool(fact and fact.melee_eligible and fact.has_line_of_sight)
-        if dist(m.destination,r.destination)>CONTACT_FT and not (melee and reached):
+        truncated=(abs(m.contact_arc_degrees-r.contact_arc_degrees)>1e-7
+                   if m.contact_arc_degrees is not None else dist(m.destination,r.destination)>CONTACT_FT)
+        if truncated and (m.contact_arc_degrees is not None or not (melee and reached)):
             feedback.append({"actor_id":m.actor_id,"target_id":target,
                              "actual_destination":r.destination,"actual_feet":r.actual_feet,
+                             "actual_contact_arc_degrees":r.contact_arc_degrees,
                              "contact_ids":[k for k in r.contact_ids if k in observed],
                              "unobserved_blocker":any(k not in observed for k in r.contact_ids),
                              "target_melee_eligible":reached,

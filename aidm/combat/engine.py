@@ -864,8 +864,12 @@ class CombatEngine:
         if move.coordinated and (self._actors[move.actor_id].controller is not Controller.AGENT
                 or self._actors[move.actor_id].side_id==self._party):
             raise CombatError("Collective movement requires hostile autonomous authority")
+        if move.contact_arc_degrees is not None and (intent.action!="ATTACK_MELEE"
+                or move.approach_target not in self.legal_intent_targets(intent)
+                or not self._engaged(move.actor_id)):
+            raise CombatError("Contact arc requires a current legal melee opponent")
         receipt=self.spatial_provider.preview_move(move,grants,expected_version=version,round_index=self._round)
-        if (move.maneuver=="NORMAL" and (receipt.actual_feet>0 or move.coordinated and (move.waypoints or move.destination!=receipt.origin)) and self._engaged(move.actor_id)):
+        if (move.maneuver=="NORMAL" and move.contact_arc_degrees is None and (receipt.actual_feet>0 or move.coordinated and (move.waypoints or move.destination!=receipt.origin)) and self._engaged(move.actor_id)):
             raise CombatError("Normal movement cannot disengage from melee")
         return receipt
 
@@ -1188,6 +1192,15 @@ class CombatEngine:
             resolved=[]
             for move in batch:
                 actor_id=move.actor_id
+                if move.contact_arc_degrees is not None:
+                    # Recheck the anchor against the current checkpoint.
+                    try:
+                        self.preflight_move(move,self._declared[actor_id],grants)
+                    except ValueError:
+                        node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
+                        move=replace(move,destination=(node.x_ft,node.y_ft,node.z_ft),contact_arc_degrees=None)
+                    resolved.append(move)
+                    continue
                 if move.maneuver=="NORMAL" and self._engaged(actor_id):
                     # Contact established earlier in this phase prevents an
                     # undeclared disengagement. No second move or extra attack.
@@ -1216,6 +1229,15 @@ class CombatEngine:
                     waypoints=preview.waypoints
                 resolved.append(replace(move,destination=destination,approach_target=target,
                                         waypoints=waypoints))
+            # In a tie, an opposing movement can invalidate a fixed anchor.
+            # Preserve the declared attack and consumed phase, cancel only the
+            # unsupported arc before the joint sweep.
+            nodes={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in self.spatial_provider.snapshot().nodes}
+            moving_ids={m.actor_id for m in resolved if m.contact_arc_degrees is not None
+                        or m.waypoints or m.destination!=nodes[m.actor_id]}
+            resolved=[replace(m,destination=nodes[m.actor_id],contact_arc_degrees=None)
+                      if m.contact_arc_degrees is not None and m.approach_target in moving_ids
+                      else m for m in resolved]
             receipts=self.spatial_provider.move_batch(tuple(resolved),grants,expected_version=version,
                                                       round_index=self._round)
             before=self._version

@@ -38,20 +38,31 @@ def response(*moves, assessment=ASSESSMENT):
     for o in p["orders"]:
         if o["movement"] is not None:
             o["movement"]["waypoints"]=[]
+            o["movement"]["contact_arc_degrees"]=None
     return p
 
 
-def service(responses, faces=(3,6,1,1)):
+def service(responses, faces=(3,6,1,1), description=None, engaged=False):
     initial,_=movement_engine(())
     profile=initial.profile
     bg=initial.definition.battleground
     # Two creatures are in a column and one can advance into a space
     # vacated by the lead creature. These are synthetic test coordinates.
     coords={"orc-01":(10,0),"orc-02":(15,0),"orc-03":(20,10)}
+    if engaged:
+        coords.update({"orc-01":(2,0),"orc-02":(8,0)})
     snap=replace(bg.spatial_snapshot,nodes=tuple(
         replace(n,x_ft=coords[n.entity_id][0],y_ft=coords[n.entity_id][1])
         if n.entity_id in coords else n for n in bg.spatial_snapshot.nodes))
     definition=replace(initial.definition,battleground=replace(bg,spatial_snapshot=snap))
+    party=definition.party
+    definition=replace(definition,party=replace(party,side=replace(party.side,members=tuple(
+        replace(a,armor_class_source=3) for a in party.members))))
+    if description is not None:
+        force=definition.opposing_forces[0]
+        members=tuple(replace(a,tactical_source_ref=a.source_ref,
+                              tactical_description=description) for a in force.side.members)
+        definition=replace(definition,opposing_forces=(replace(force,side=replace(force.side,members=members)),))
     transport=Transport(responses)
     agent=transport.agent()
     agent.collective_enabled=True
@@ -108,3 +119,93 @@ def test_collective_obstruction_is_one_batched_retry():
     assert repair["code"]=="COLLECTIVE_OBSTRUCTION"
     assert repair["affected"][0]["contact_ids"]==["orc-01"]
     assert e.spatial_provider.snapshot() is graph and source.cursor==0
+
+
+def test_assessment_and_previous_receipts_are_retained_in_second_round():
+    humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
+    ally=movement_plan(managed_order("evro",agent=True))
+    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    later=response(assessment=None)
+    svc,app,t,source=service([humans,ally,enemies,humans,ally,later],(6,3,1,6,3))
+    with TestClient(app) as client:
+        v=start(client)
+        first=declare(client,v,"Alho and Sho hold.")
+        assert first["combat"]["current_round"]==2
+        second=declare(client,first["combat"],"Alho and Sho hold.",ident="second")
+        assert second["combat"]["current_round"]==3
+    packet=json.loads(t.calls[-1]["input"])
+    context=packet["collective_tactics"]
+    assert context["previous_assessment"]==ASSESSMENT
+    assert not context["assessment_required"]
+    assert {r["actor_id"] for r in context["previous_actual_paths"]}=={"orc-01","orc-02"}
+    assert source.cursor==5
+
+
+def test_collective_preview_accounts_for_vacating_ally_and_bends():
+    g=scene((node("front",10),node("rear",0),node("opponent",30)))
+    grants=(grant("front"),grant("rear"))
+    # A front actor advances and frees the destination in the same phase.
+    first=MoveIntent("front",(20,0,0),approach_target="opponent",coordinated=True)
+    second=MoveIntent("rear",(10,0,0),approach_target="opponent",coordinated=True,
+                      waypoints=((5,0,0),))
+    single=g.preview_move(second,grants,expected_version=1,round_index=1)
+    assert single.destination==(5,0,0) and single.contact_ids==("front",)
+    snapshot=g.snapshot()
+    receipts,facts=g.preview_batch((first,second),grants,expected_version=1,round_index=1)
+    assert receipts[1].destination==(10,0,0)
+    assert g.snapshot() is snapshot
+    assert receipts==g.move_batch((first,second),grants,expected_version=1,round_index=1)
+
+
+@pytest.mark.parametrize("description,cooperation",[
+    ("Driven by instinct; attacks directly with no awareness of its allies.","No deliberate cooperation"),
+    ("Understands allied positions and deliberately cooperates with nearby fighters.","Coordinated advance"),
+])
+def test_strategy_uses_verified_descriptions_without_host_species_classifier(description,cooperation):
+    assessment={**ASSESSMENT,"cooperation":cooperation,"source_basis":description}
+    svc,_,t,_=service([response(assessment=assessment)],description=description)
+    active=svc._fresh_encounter("collective-source")
+    e=active.engine
+    p=ask_plan(svc._party_agent,e,text="",required=FOES,human=False,
+               active_combat=True,bundles=active.round_bundles)
+    packet=json.loads(t.calls[0]["input"])
+    assert {r["description"] for r in packet["shared_actor_facts"]["monster_source"].values()}=={description}
+    assert e._pending_collective_assessments[e._actors[FOES[0]].side_id]==assessment
+    assert len(t.calls)==1
+
+
+@pytest.mark.parametrize("initiative",[(6,3),(3,6),(4,4)])
+def test_engaged_contact_arc_admits_second_attacker(initiative):
+    humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
+    ally=movement_plan(managed_order("evro",agent=True))
+    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(2,0,0),"alho"))
+    enemies["orders"][0]["movement"]["contact_arc_degrees"]=-90
+    svc,app,t,source=service([humans,ally,enemies],(*initiative,1,1),engaged=True)
+    with TestClient(app) as client:
+        v=start(client)
+        e=svc._sessions["s1"].engine
+        result=declare(client,v,"Alho and Sho hold.")
+        assert result["combat"]["current_round"]==2,result
+        receipts=next(x.details["receipts"] for x in e.journal() if x.kind=="MOVEMENT_COMMITTED")
+        assert receipts[0]["contact_arc_degrees"]==pytest.approx(-90)
+        assert receipts[0]["actual_feet"]==pytest.approx(3.141592653589793)
+        assert e.spatial_provider.get_facts("orc-01","alho").melee_eligible
+        assert e.spatial_provider.get_facts("orc-02","alho").melee_eligible
+        assert {x.actor_id for x in e.journal() if x.kind=="MELEE_RESOLVED"}=={"orc-01","orc-02"}
+        assert source.cursor==4 and len(t.calls)==3
+
+
+def test_continuous_arc_interception_and_budget():
+    from math import hypot,pi
+    from aidm.geometry import SpatialError
+    g=scene((node("a",5),node("anchor",0),node("block",0,8)))
+    i=MoveIntent("a",(5,0,0),approach_target="anchor",coordinated=True,contact_arc_degrees=90)
+    before=g.snapshot()
+    with pytest.raises(SpatialError,match="Movement allowance exceeded"):
+        g.preview_move(i,(grant("a",7),),expected_version=1,round_index=1)
+    assert g.snapshot() is before
+    r,=g.move_batch((i,),(grant("a"),),expected_version=1,round_index=1)
+    assert r.contact_ids==("block",) and 0<r.contact_arc_degrees<90
+    assert hypot(*r.destination[:2])==pytest.approx(5)
+    assert r.actual_feet==pytest.approx(5*pi*r.contact_arc_degrees/180)
+    assert g.get_facts("a","anchor").melee_eligible

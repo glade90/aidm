@@ -7,7 +7,7 @@ all involved moving actors; recompute subsequent contacts after each stop.
 Convex occupied footprints use deterministic continuous contact.
 """
 from dataclasses import dataclass, replace
-from math import hypot, sqrt, radians, cos, sin, pi, isfinite, ulp
+from math import hypot, sqrt, radians, degrees, atan2, cos, sin, pi, isfinite, ulp
 from types import SimpleNamespace
 from aidm.geometry import _require, _finite, _label
 from aidm.computed_geometry import CONTACT_FT, _point
@@ -52,11 +52,15 @@ class MoveIntent:
     approach_target: str | None = None
     waypoints: tuple = ()
     coordinated: bool = False
+    contact_arc_degrees: float | None = None
 
     def __post_init__(self):
         _require(isinstance(self.waypoints, tuple)
                  and type(self.coordinated) is bool
                  and (not self.coordinated or self.maneuver=="NORMAL")
+                 and (self.contact_arc_degrees is None or
+                      (self.coordinated and self.approach_target is not None and not self.waypoints
+                       and _finite(self.contact_arc_degrees) and 0<abs(self.contact_arc_degrees)<=360))
                  and (not self.waypoints or self.approach_target is not None or self.coordinated)
                  and all(isinstance(p, tuple) and len(p)==3 and all(_finite(x) for x in p)
                          for p in self.waypoints), "Invalid approach path")
@@ -78,6 +82,7 @@ class MoveReceipt:
     waypoints: tuple = ()
     contact_ids: tuple = ()
     approach_target: str | None = None
+    contact_arc_degrees: float | None = None
 
 def _support(s,t):
     u=t-radians(s.orientation_degrees)
@@ -184,6 +189,32 @@ def _contact(p,q,v,w,sa,sb,remaining):
         else: hi=mid
     return hi
 
+def _arc_position(p,center,angle):
+    x,y=p[0]-center[0],p[1]-center[1]
+    return (center[0]+x*cos(angle)-y*sin(angle),
+            center[1]+x*sin(angle)+y*cos(angle),p[2])
+
+
+def _curved_contact(position_a,position_b,sa,sb,speed,remaining):
+    """Conservative continuous swept intersection via a Lipschitz gap bound.
+
+    Signed footprint separation changes by at most the sum of centre travel.
+    Certify clear intervals at their midpoint; otherwise bisect, left first.
+    At unresolved numerical precision stop on the verified safe side. This
+    also handles boxes and ellipses as obstacles to circular contact arcs.
+    """
+    def search(lo,hi,depth):
+        mid=(lo+hi)/2
+        gap=footprint_gap(position_a(mid),sa,position_b(mid),sb)
+        if gap > speed*(hi-lo)/2+CONTACT_FT:
+            return None
+        if depth>=42 or speed*(hi-lo)<=CONTACT_FT/4:
+            return lo
+        result=search(lo,mid,depth+1)
+        return result if result is not None else search(mid,hi,depth+1)
+    return search(0.,remaining,0)
+
+
 def resolve_moves(snapshot,scene,intents,allowances,round_index):
     _require(scene.complete and type(round_index) is int and round_index>=1,
              "Complete pinned movement scene required")
@@ -232,12 +263,41 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     # Split the common phase at every bend. Each actor travels at its
     # own constant speed until first contact, including across tied turns.
     paths = {}
+    arcs = {}
+    # An arc's anchor must stay fixed during the phase. A moving anchor in
+    # tied initiative invalidates this particular declared path.
+    moving_anchors={i.actor_id for i in intents if i.contact_arc_degrees is not None
+                    or i.waypoints or i.destination!=starts.get(i.actor_id)}
     times = {1.0}
     for i in intents:
         k=i.actor_id; grant=grants.get(k)
         _require(k in nodes and grant is not None and grant.round_index==round_index
                  and grant.profile_ref==scene.profile_ref,"Missing current movement authority")
         p=positions[k]
+        if i.contact_arc_degrees is not None:
+            anchor=i.approach_target
+            _require(anchor in nodes and anchor not in moving_anchors
+                     and _circle(shapes[k]) and _circle(shapes[anchor]),
+                     "Contact arc requires stationary circular actor footprints")
+            center=positions[anchor]
+            radius=hypot(p[0]-center[0],p[1]-center[1])
+            _require(abs(radius-(shapes[k].d1_ft+shapes[anchor].d1_ft)/2)<=CONTACT_FT,
+                     "Contact arc requires current footprint contact")
+            angle=radians(i.contact_arc_degrees)
+            _require(radius*abs(angle)<=grant.feet,"Movement allowance exceeded")
+            # Exact extrema of the circular arc and endpoint are sufficient
+            # for planar rectangular bounds.
+            start_angle=atan2(p[1]-center[1],p[0]-center[0])
+            extrema=[angle]
+            for axis_angle in (0,pi/2,pi,3*pi/2):
+                delta=(axis_angle-start_angle)%(2*pi) if angle>0 else -((start_angle-axis_angle)%(2*pi))
+                if abs(delta)<=abs(angle):
+                    extrema.append(delta)
+            _require(all(inside(k,_arc_position(p,center,d)) for d in extrema),
+                     "Destination outside planar footprint bounds")
+            arcs[k]=(anchor,angle,radius)
+            paths[k]=[]
+            continue
         legs=[]
         total=0.0
         for q in (*i.waypoints, i.destination):
@@ -258,6 +318,7 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
     hits={k:set() for k in paths}
     bends={k:[] for k in paths}
     travelled={k:0.0 for k in paths}
+    swept={k:0.0 for k in arcs}
     previous=0.0
     for end in sorted(times):
         remaining=end-previous
@@ -268,23 +329,50 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
             arrival,q=path[0]
             velocities[k]=tuple((q[j]-positions[k][j])/(arrival-previous) for j in (0,1))
         while remaining>0:
+            def advancing(k):
+                return velocities[k]!=(0.0,0.0) or (k in arcs and k not in stopped)
+
+            def point_at(k,t):
+                p=positions[k]
+                if k in arcs and k not in stopped:
+                    anchor,angle,_=arcs[k]
+                    return _arc_position(p,positions[anchor],angle*t)
+                v=velocities[k]
+                return (p[0]+v[0]*t,p[1]+v[1]*t,p[2])
+
+            def speed(k):
+                if k in arcs and k not in stopped:
+                    return abs(arcs[k][1])*arcs[k][2]
+                return hypot(*velocities[k])
+
             contacts=[]
             for a,b in pairs:
-                if velocities[a]==velocities[b]==(0.0,0.0): continue
-                t=_contact(positions[a],positions[b],velocities[a],velocities[b],
-                           shapes[a],shapes[b],remaining)
+                if not advancing(a) and not advancing(b): continue
+                curved_a=a in arcs and a not in stopped
+                curved_b=b in arcs and b not in stopped
+                if curved_a or curved_b:
+                    # The explicitly validated stationary anchor remains in
+                    # exact contact throughout that arc by construction.
+                    if (curved_a and arcs[a][0]==b) or (curved_b and arcs[b][0]==a):
+                        continue
+                    t=_curved_contact(lambda t:point_at(a,t),lambda t:point_at(b,t),
+                                      shapes[a],shapes[b],speed(a)+speed(b),remaining)
+                else:
+                    t=_contact(positions[a],positions[b],velocities[a],velocities[b],
+                               shapes[a],shapes[b],remaining)
                 if t is not None: contacts.append((t,a,b))
             first=min((t for t,_,_ in contacts),default=remaining)
-            for k,v in velocities.items():
-                if v!=(0.0,0.0):
-                    x,y,z=positions[k]
-                    positions[k]=(x+v[0]*first,y+v[1]*first,z)
+            updates={k:point_at(k,first) for k in positions if advancing(k)}
+            for k in arcs:
+                if k not in stopped:
+                    swept[k]+=arcs[k][1]*first
+            positions.update(updates)
             remaining=max(0.0,remaining-first)
             affected=set()
             for t,a,b in contacts:
                 if abs(t-first)>1e-12: continue
                 for k,other in ((a,b),(b,a)):
-                    if velocities[k]!=(0.0,0.0):
+                    if advancing(k):
                         affected.add(k)
                         hits[k].add(other)
             for k in affected: velocities[k]=(0.0,0.0)
@@ -293,12 +381,16 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
             if k not in stopped and path and path[0][0]==end:
                 _,positions[k]=path.pop(0)
                 if path: bends[k].append(positions[k])
-            travelled[k]+=hypot(positions[k][0]-origins[k][0],positions[k][1]-origins[k][1])
+            if k in arcs:
+                travelled[k]=abs(swept[k])*arcs[k][2]
+            else:
+                travelled[k]+=hypot(positions[k][0]-origins[k][0],positions[k][1]-origins[k][1])
         previous=end
     for a,b in pairs:
         _require(nonoverlapping(a,b),"Unresolved final occupied overlap")
     receipts=tuple(MoveReceipt(k,starts[k],positions[k],travelled[k],i.maneuver,
-                   k in stopped,tuple(bends[k]),tuple(sorted(hits[k])),i.approach_target)
+                   k in stopped,tuple(bends[k]),tuple(sorted(hits[k])),i.approach_target,
+                   None if k not in arcs else degrees(swept[k]))
                    for i in intents for k in (i.actor_id,))
     if positions==starts: return snapshot,receipts
     updated=tuple(replace(n,x_ft=positions[n.entity_id][0],y_ft=positions[n.entity_id][1])

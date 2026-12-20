@@ -292,7 +292,7 @@
       "type": "task",
       "revision": "1.6.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "b21a1a32712b1838b50116195761be01ec2e548033534eaf2cb3f8875620e2ae",
+      "sha256": "3f3203bf5302479d7094c3b2a47a1ffb751d63dc43b7975a45106d0c8653d2d2",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
