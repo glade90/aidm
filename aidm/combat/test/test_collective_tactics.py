@@ -271,3 +271,8 @@ def test_collective_semantic_approach_is_rejected_not_routed_by_python():
     with pytest.raises(PlanError) as exc:
         parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
     assert exc.value.code=="COLLECTIVE_PATH_REQUIRED"
+
+
+def test_schema_forces_approach_false_in_the_team_call():
+    props=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]
+    assert props["approach"]["enum"]==[False] and props["movement"]["type"]=="null"

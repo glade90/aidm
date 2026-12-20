@@ -90,7 +90,8 @@ COLLECTIVE_SCHEMA["properties"]["assessment"]={"anyOf":[{"type":"null"},
 COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]={"type":"null",
     "description":"Always null. The team call chooses target and weapon only; each combatant's goal spot and route "
                   "are planned in a separate per-combatant step, never in this call."}
-COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; routes are planned per combatant after this call."
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]={"type":"boolean","enum":[False],
+    "description":"Always false in collective mode. Do not request an approach: each attacker's goal spot and route are planned per combatant after this call."}
 INSTRUCTIONS = instructions_for("CB-01")
 
 
