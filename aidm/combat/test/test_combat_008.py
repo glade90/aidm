@@ -161,3 +161,25 @@ def test_live_smoke_rejects_extra_normal_batches_and_unresolved_rows():
     agent.calls[-1]["failed"]={"pending":"Invalid signed source evidence"}
     with pytest.raises(AssertionError,match="Unresolved"):
         agent.verify()
+
+
+def test_smoke_reports_exhaustion_without_leaking_or_repairing(capsys):
+    from urllib.error import HTTPError, URLError
+    from aidm.combat.test.live_combat_008 import SmokePolicy, run_case
+
+    errors = [URLError(TimeoutError("private detail")),
+              HTTPError("private url", 503, "private detail", {}, None)]
+
+    def send(body, key, timeout):
+        raise errors.pop(0)
+
+    agent = SmokePolicy(api_key="test", model="fixture", transport=send)
+    with pytest.raises(ModifierProviderUnavailable):
+        run_case(agent, True)
+    output = capsys.readouterr().out
+    assert "WIRE URLError TimeoutError elapsed_ms" in output
+    assert "WIRE HTTPError HTTP 503 elapsed_ms" in output
+    assert "private" not in output and "VALIDATION" not in output
+    assert len(agent.calls) == 1 and agent.calls[0]["reason"] == "NORMAL"
+    first, second = agent.calls[0]["wire"]
+    assert first == second and not errors

@@ -25,3 +25,5 @@ python -B -m aidm.combat.test.live_combat_008 --approve-live
 ```
 
 BON should repeat only UAT06 and UAT08 on the integrated candidate. Retain UAT01–05 evidence. UAT07 remains deferred to DES-001.7.11 in iteration 4.10. Owner acceptance is pending.
+
+For diagnosis after a single lighting case fails, append `--daylight on` or `--daylight off`. The default still exercises both. Each WIRE line measures the original provider send, including response reading and wire decoding. Errors include the exception class and HTTP status or underlying URL error class where available. Transport exhaustion fails the case without a semantic repair. A single-case run only verifies the selected lighting state.

@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 from hashlib import sha256
 from unittest.mock import patch
+from time import monotonic
+from urllib.error import HTTPError, URLError
 
 from aidm.combat import batch_modifiers
 
@@ -133,6 +135,23 @@ class SmokePolicy(OpenAIResponsesPolicy):
                 "physical": sum(len(c["wire"]) for c in self.calls)}
 
 
+def observed_send(send):
+    """Time the original send without logging request data or exception messages."""
+    started = monotonic()
+    outcome = "received"
+    try:
+        return send()
+    except Exception as exc:
+        outcome = type(exc).__name__
+        if isinstance(exc, HTTPError) and type(exc.code) is int:
+            outcome += f" HTTP {exc.code}"
+        elif isinstance(exc, URLError):
+            outcome += " " + type(exc.reason).__name__
+        raise
+    finally:
+        print("WIRE", outcome, "elapsed_ms", round((monotonic() - started) * 1000), flush=True)
+
+
 def run_case(policy, daylight):
     # Retain the actual validator's decisions, including the last response.
     # The wrapper never substitutes an assessment or alters its return value.
@@ -143,7 +162,13 @@ def run_case(policy, daylight):
         print("VALIDATION", scope, "accepted", len(valid), "rejected", json.dumps(failed), flush=True)
         return valid, failed
 
+    audit_call = policy._audit.call
+
+    def timed_call(*, send, **kwargs):
+        return audit_call(send=lambda: observed_send(send), **kwargs)
+
     with audit_turn("daylight-"+str(daylight),"smoke-"+str(daylight)), patch.object(
+            policy._audit, "call", timed_call), patch.object(
             batch_modifiers, "parse_batch", capture):
         result = exercise(policy, daylight)
     return result, policy.verify()
@@ -152,7 +177,9 @@ def run_case(policy, daylight):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approve-live",action="store_true")
-    if not parser.parse_args().approve_live:
+    parser.add_argument("--daylight", choices=("on", "off", "both"), default="both")
+    args = parser.parse_args()
+    if not args.approve_live:
         parser.error("Explicit --approve-live required for paid calls")
     settings = load_config(required_secrets=("OPENAI_API_KEY",))
     if settings.mode != "development" or not settings.live_llm:
@@ -161,7 +188,8 @@ def main():
     print("SHA",subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip())
     print("MODEL",settings.llm_model)
     failed = []
-    for daylight in (True,False):
+    print("DAYLIGHT SELECTION", args.daylight)
+    for daylight in {"on": (True,), "off": (False,), "both": (True, False)}[args.daylight]:
         policy = SmokePolicy(api_key=settings.get_secret("OPENAI_API_KEY"), model=settings.llm_model)
         try:
             result, counts = run_case(policy, daylight)
