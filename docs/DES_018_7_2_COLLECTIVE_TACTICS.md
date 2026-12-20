@@ -126,3 +126,18 @@ avoiding collisions and stopping when the allowance is exhausted.
   not offered by the team call; engaged actors stay put or attack). Needs an owner decision before UAT if arcs matter.
 - Not yet measured: live wall time with waves. The step calls use the provider transport directly, so they do not pass
   through the provider audit or request guard.
+
+## Wave ordering, deferral and slots in context (after the second 10-run batch)
+
+Ten-run batch on the waves build: 59/60 placed, 56/60 first-attempt legal, mean 27.7 s wall per side, 4/10 runs over the 30 s
+turn deadline (worst 36.2 s). The one unplaced goblin (run 2) planned concurrently with a wave-mate whose final spot then blocked
+its line, and its single revision failed.
+
+- Waves are ordered by distance: the closest attacker of each target is in wave 1, the second closest in wave 2, and so on, and
+  members of a wave are settled closest first.
+- A route that is legal against the earlier waves but conflicts with a wave-mate already settled (blocked by it, or competing for
+  the same spot) is not corrected and does not spend the revision. The combatant moves to the next wave and plans again with the
+  wave-mate fixed. If that wave already holds an attacker of the same target, that attacker is bumped to the following wave, and
+  so on; a new wave is created when needed. Every wave settles at least its first member, so this terminates.
+- The `contact_slots` list is given in each combatant's starting context (computed at the start of its wave, and again for a
+  revision or re-plan) instead of being a tool call. `stop_point` is the only tool. This removes one model round-trip per combatant.

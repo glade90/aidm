@@ -99,18 +99,20 @@ def final(number):
 STOP = lambda dest: call("stop_point", {"goal_slot": 3, "destination": dest, "waypoints": []})
 
 
-def test_loop_runs_both_tools_and_returns_the_chosen_result(world):
-    t = scripted(call("contact_slots", {}), STOP([9, 0, 0]), final(2))
+def test_loop_runs_stop_point_and_returns_the_chosen_result(world):
+    t = scripted(STOP([9, 0, 0]), final(1))
     answer, log = ds.run_step(t, "k", "m", step(world, "01"), {"x": 1})
-    assert [c["tool"] for c in log["tool_calls"]] == ["contact_slots", "stop_point"]
+    assert [c["tool"] for c in log["tool_calls"]] == ["stop_point"]
+    assert [x["name"] for x in t.calls[0]["tools"]] == ["stop_point"]
     assert answer["goal_slot"] == 3 and answer["destination"] == pytest.approx([9, 0, 0]) and answer["waypoints"] == []
-    assert t.calls[2]["input"][-1]["type"] == "function_call_output" and "tools" in t.calls[0]
+    assert t.calls[1]["input"][-1]["type"] == "function_call_output"
 
 
 def test_model_cannot_supply_coordinates_only_choose_a_measured_result(world):
     s = step(world, "01")
     assert ds.run_step(scripted(final(1)), "k", "m", s, {})[0] is None
-    ans, log = ds.run_step(scripted(call("contact_slots", {}), final(1)), "k", "m", s, {})   # result 1 is not a route
+    ans, log = ds.run_step(scripted(call("stop_point", {"goal_slot": 3}),
+                                    final(1)), "k", "m", s, {})                          # result 1 is an error, not a route
     assert ans is None and log["error"] == "NO_USABLE_RESULT_CHOSEN"
 
 
@@ -174,7 +176,8 @@ def test_wave_members_plan_concurrently_then_settle_in_order(world):
             return call("stop_point", {"goal_slot": 3, "destination": answers[who], "waypoints": []})
         return final(1)
     results, earlier, waves = ds.resolve_side(transport, "k", "m", engine, context, rows, list(rows))
-    assert [r["accepted"] for r in results] == [True, True, True] and len(waves) == 1 and waves[0]["actors"] == list(rows)
+    assert [r["accepted"] for r in results] == [True, True, True] and len(waves) == 1
+    assert sorted(waves[0]["actors"]) == sorted(rows) and waves[0]["actors"][0] == G + "01"        # closest first
     assert len(earlier) == 3 and {r["wave"] for r in results} == {1}
 
 
@@ -185,3 +188,60 @@ def test_same_target_attackers_go_in_separate_waves_and_see_the_earlier_goal(wor
     results, _, waves = ds.resolve_side(t, "k", "m", engine, context, rows, list(rows), parallel=False)
     assert [w["actors"] for w in waves] == [[G + "01"], [G + "04"]]
     assert results[0]["accepted"] and results[1]["attempts"][0]["validation"].startswith("GOAL_CONFLICT")
+
+
+def test_slots_are_in_the_starting_context_not_a_tool_call(world):
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}}
+    t = scripted(STOP([9, 0, 0]), final(1))
+    ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"], parallel=False)
+    first = json.loads(t.calls[0]["input"][0]["content"])["context"]
+    assert len(first["contact_slots"]) == 12 and first["contact_slots"][2]["position"] == [9.0, 0.0, 0]
+    assert "contact_slots" not in json.dumps(t.calls[0]["tools"])
+
+
+def test_waves_put_the_closest_attacker_of_each_target_first():
+    row = lambda t: {"target_id": t}
+    rows = {"far-x": row("x"), "near-x": row("x"), "mid-y": row("y"), "far-y": row("y"), "near-y": row("y")}
+    d = {"far-x": 40, "near-x": 10, "mid-y": 25, "far-y": 50, "near-y": 5}
+    assert ds.plan_waves(list(rows), rows, d) == [["near-y", "near-x"], ["mid-y", "far-x"], ["far-y"]]
+
+
+def test_defer_moves_to_next_wave_and_bumps_same_target_down_the_line():
+    row = lambda t: {"target_id": t}
+    rows = {"a": row("x"), "b": row("y"), "c": row("x"), "d": row("x"), "e": row("z")}
+    d = {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}
+    waves = [["a", "b", "e"], ["c"], ["d"]]
+    ds.defer(waves, 0, "a", rows, d)                # a (target x) joins wave 2, bumping c to wave 3, which bumps d to wave 4
+    assert waves == [["a", "b", "e"], ["a"], ["c"], ["d"]] or waves[1:] == [["a"], ["c"], ["d"]]
+    waves = [["b"], ["e"]]
+    ds.defer(waves, 0, "b", rows, d)                # no clash: joins the next wave
+    assert waves == [["b"], ["e", "b"]] or sorted(waves[1]) == ["b", "e"]
+    waves = [["b"]]
+    ds.defer(waves, 0, "b", rows, d)                # creates a new wave
+    assert waves == [["b"], ["b"]]
+
+
+def test_route_that_touches_a_wave_mate_is_deferred_not_corrected(world, monkeypatch):
+    """G1 (alho) and G2 (evro) share a wave. G2's route is fine alone but not once G1 is fixed: it moves to wave 2."""
+    engine, context, _ = world
+    real = ds.Step.validate
+    def validate(self, slot, destination, waypoints):
+        if self.actor_id == G + "02" and self.earlier:           # conflicts only once a wave-mate is fixed
+            return "PATH_ILLEGAL: touches b1-s25-goblin-01"
+        return real(self, slot, destination, waypoints)
+    monkeypatch.setattr(ds.Step, "validate", validate)
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"},
+            G + "02": {"target_id": "evro", "weapon_ref": None, "tactical_reason": "y"}}
+    def transport(body, key, timeout):
+        b = json.loads(body)
+        who = json.loads(b["input"][0]["content"])["context"]["combatant"]["actor_id"]
+        if sum(1 for i in b["input"] if i.get("type") == "function_call_output") == 0:
+            return call("stop_point", {"goal_slot": 3, "destination": [9, 0, 0] if who.endswith("1") else [3, 14, 0],
+                                       "waypoints": []})
+        return final(1)
+    results, earlier, waves = ds.resolve_side(transport, "k", "m", engine, context, rows, list(rows), parallel=False)
+    assert [w["actors"] for w in waves][0] == [G + "01", G + "02"] and waves[0]["deferred"] == [G + "02"]
+    assert waves[1]["actors"] == [G + "02"]
+    two = next(r for r in results if r["actor_id"] == G + "02")
+    assert two["deferrals"][0]["from_wave"] == 1 and "touches" in two["deferrals"][0]["because"]

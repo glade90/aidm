@@ -29,9 +29,9 @@ MAX_TOOL_CALLS = 8
 
 STEP_INSTRUCTIONS = (
     "You plan ONE hostile combatant's movement for this round. The team plan already chose its target. "
-    "Do two things in order. (1) Choose a GOAL: a free melee spot on the target's contact ring, wherever it is, "
-    "even if it cannot be reached this round. Call contact_slots to see the spots as clock positions (12 is the "
-    "target's north, 3 its east) with free/conflict and reachability facts. Spots held by earlier combatants' goals "
+    "Do two things in order. (1) Choose a GOAL from contact_slots in the context: a free melee spot on the target's "
+    "contact ring, wherever it is, even if it cannot be reached this round (12 is the target's north, 3 its east; each "
+    "spot lists free/conflict, straight_distance_ft and reachable_this_round). Spots held by earlier combatants' goals "
     "or final positions are not free; pick the nearest free spot that suits your approach. "
     "(2) Plan the ROUTE toward that goal with stop_point(goal_slot, destination, waypoints). It reports exactly where "
     "the route stops (full allowance, a blocker, or the destination), the remaining distance to the goal and whether "
@@ -41,16 +41,11 @@ STEP_INSTRUCTIONS = (
     "the blocker. Never calculate distances yourself. "
     "Each stop_point result has a result_number, would_be_accepted and its validation. Your final answer is the "
     "result_number of the stop_point result you choose and a short tactical_reason; you cannot supply coordinates. "
-    "You may call tools at most 8 times in total. "
+    "You may call stop_point at most 8 times in total. "
     "If a validation_failure is shown, correct that specific problem."
 )
 
 TOOLS = [
-    {"type": "function", "name": "contact_slots", "strict": True,
-     "description": ("Read-only. Lists the melee contact spots around your target as clock positions 1-12, with "
-                     "coordinates, whether each is free, any conflict, the straight-line distance from you and whether "
-                     "it is reachable this round."),
-     "parameters": {"type": "object", "additionalProperties": False, "required": [], "properties": {}}},
     {"type": "function", "name": "stop_point", "strict": True,
      "description": ("Read-only measurement. For a route toward goal_slot (1-12), given the destination and optional "
                      "waypoints (absolute feet, same z), returns the exact point where you would stop, what stopped you, "
@@ -252,7 +247,7 @@ class Step:
         return out
 
 
-def step_context(engine, context, actor_id, intent_row, earlier):
+def step_context(engine, context, actor_id, intent_row, earlier, slots=None):
     ct = context["collective_tactics"]
     actors = {a["actor_id"]: a for a in ct["actors"]}
     return {
@@ -264,6 +259,7 @@ def step_context(engine, context, actor_id, intent_row, earlier):
         "other_creatures_current_positions": [a for k, a in actors.items()
                                               if k not in {m.actor_id for m in earlier} | {actor_id, intent_row["target_id"]}],
         "objects": ct["objects"],
+        **({"contact_slots": slots["slots"]} if slots is not None else {}),
     }
 
 
@@ -307,10 +303,7 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         for call in calls:
             try:
                 args = json.loads(call["arguments"])
-                if call["name"] == "contact_slots":
-                    result = step.slots()
-                else:
-                    result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
+                result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
             except (KeyError, ValueError, TypeError) as exc:
                 result = {"error": f"BAD_TOOL_ARGUMENTS: {exc}"}
             result["result_number"] = len(log["tool_calls"]) + 1
@@ -320,13 +313,17 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
     return None, {**log, "error": "TOO_MANY_TOOL_ROUNDS"}
 
 
-def plan_waves(order, team_rows):
+def plan_waves(order, team_rows, distance=None):
     """Batches of combatants: as many as possible per wave, never two on one target.
 
-    Order is preserved inside a wave and among a target's attackers, so the first
-    attacker of each target goes in wave 1, the second in wave 2, and so on.
+    With `distance` (actor -> feet to its target) the closest attacker of each target goes in wave 1,
+    the second closest in wave 2, and so on; members of a wave are ordered closest first. Without it,
+    the given order is used.
     """
-    waves, remaining = [], [i for i in order if i in team_rows]
+    ranked = [i for i in order if i in team_rows]
+    if distance:
+        ranked.sort(key=lambda i: distance.get(i, float("inf")))
+    waves, remaining = [], ranked
     while remaining:
         taken, wave, rest = set(), [], []
         for ident in remaining:
@@ -341,10 +338,31 @@ def plan_waves(order, team_rows):
     return waves
 
 
+def defer(waves, number, ident, team_rows, distance=None):
+    """Move `ident` from wave `number` (0-based) to the next wave.
+
+    If that wave already holds an attacker of the same target, that attacker is bumped to the wave after,
+    and so on; a new wave is created when needed. Order inside a wave stays closest first.
+    """
+    k = number + 1
+    while True:
+        while len(waves) <= k:
+            waves.append([])
+        clash = next((m for m in waves[k] if team_rows[m]["target_id"] == team_rows[ident]["target_id"]), None)
+        if clash is not None:
+            waves[k].remove(clash)
+        waves[k].append(ident)
+        if distance:
+            waves[k].sort(key=lambda i: distance.get(i, float("inf")))
+        if clash is None:
+            return
+        ident, k = clash, k + 1
+
+
 def _settle(transport, key, model, engine, context, ident, row, earlier, goals, first=None):
     """Validate one combatant's answer against what is already fixed; one revision."""
     step = Step(engine, context, ident, row["target_id"], earlier, goals)
-    ctx = step_context(engine, context, ident, row, earlier)
+    ctx = step_context(engine, context, ident, row, earlier, step.slots())
     outcome = {"actor_id": ident, "target_id": row["target_id"], "attempts": []}
     failure, accepted, goal_slot = None, None, None
     for attempt in (1, 2):
@@ -374,22 +392,34 @@ def _settle(transport, key, model, engine, context, ident, row, earlier, goals, 
 
 
 def resolve_side(transport, key, model, engine, context, team_rows, order, parallel=True):
-    """Wave resolution. team_rows: actor_id -> {target_id, ...}.
+    """Wave resolution. team_rows: actor_id -> {target_id, weapon_ref, tactical_reason}.
 
-    Each wave holds at most one combatant per target, so no two members can want
-    the same contact ring. Members of a wave plan concurrently against the same
-    fixed earlier waves, then are settled in order: each is re-validated against
-    the earlier waves and the wave-mates already accepted. A clash gets that one
-    combatant its single revision with the specific reason; nothing is corrected.
+    Waves hold at most one combatant per target; the closest attacker of each target goes first. Members of a
+    wave plan concurrently against the same fixed earlier waves, then are settled closest first. A route that is
+    legal against the earlier waves but touches a wave-mate already settled (blocked by it, or competing for the same
+    spot) is not corrected: the combatant moves to the next wave and plans again with the wave-mate's result fixed,
+    bumping any same-target combatant already there. Any other failure gets that combatant one revision with the
+    specific reason. Nothing is corrected by Python.
     """
     from concurrent.futures import ThreadPoolExecutor
+    ranked = [i for i in order if i in team_rows]
+    distance = {}
+    for ident in ranked:
+        probe = Step(engine, context, ident, team_rows[ident]["target_id"], (), ())
+        distance[ident] = dist(probe.start[:2], probe.target_pos[:2])
+    waves = plan_waves(ranked, team_rows, distance)
     earlier, goals, results, wave_log = [], [], [], []
-    for number, wave in enumerate(plan_waves(order, team_rows), 1):
+    deferrals = {}
+    n = 0
+    while n < len(waves):
+        wave = list(waves[n])
         base_earlier, base_goals = tuple(earlier), tuple(goals)
+
         def first_answer(ident):
             row = team_rows[ident]
             step = Step(engine, context, ident, row["target_id"], base_earlier, base_goals)
-            return run_step(transport, key, model, step, step_context(engine, context, ident, row, base_earlier))
+            return run_step(transport, key, model, step,
+                            step_context(engine, context, ident, row, base_earlier, step.slots()))
         started = perf_counter()
         if parallel and len(wave) > 1:
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
@@ -397,14 +427,31 @@ def resolve_side(transport, key, model, engine, context, team_rows, order, paral
         else:
             firsts = [first_answer(i) for i in wave]
         planned_s = perf_counter() - started
+        deferred = []
         for ident, first in zip(wave, firsts):
+            answer = first[0]
+            if answer is not None and len(wave) > 1:
+                alone = Step(engine, context, ident, team_rows[ident]["target_id"], base_earlier, base_goals)
+                now = Step(engine, context, ident, team_rows[ident]["target_id"], earlier, goals)
+                args = (answer["goal_slot"], answer["destination"], answer["waypoints"])
+                if alone.validate(*args) is None and (reason := now.validate(*args)) is not None:
+                    deferrals.setdefault(ident, []).append({"from_wave": n + 1, "because": reason})
+                    deferred.append(ident)
+                    continue
             outcome, accepted, goal = _settle(transport, key, model, engine, context, ident,
                                               team_rows[ident], earlier, goals, first)
-            outcome["wave"] = number
+            outcome["wave"] = n + 1
             if accepted is not None:
                 earlier.append(accepted)
                 goals.append((ident, goal))
             results.append(outcome)
-        wave_log.append({"wave": number, "actors": list(wave), "wall_s": perf_counter() - started,
-                         "concurrent_plan_s": planned_s})
+        for ident in deferred:
+            defer(waves, n, ident, team_rows, distance)
+        waves[n] = [i for i in wave if i not in deferred]
+        wave_log.append({"wave": n + 1, "actors": list(wave), "deferred": list(deferred),
+                         "wall_s": perf_counter() - started, "concurrent_plan_s": planned_s})
+        n += 1
+    for outcome in results:
+        outcome["deferrals"] = deferrals.get(outcome["actor_id"], [])
+    results.sort(key=lambda r: ranked.index(r["actor_id"]))
     return results, tuple(earlier), wave_log

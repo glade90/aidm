@@ -192,6 +192,7 @@ def main():
             "tool_calls": sw and sw["tool_calls"], "input_tokens": sw and sw["input_tokens"],
             "output_tokens": sw and sw["output_tokens"], "step_latency_s": sw and sw["latency_s"], "step_wall_s": sw and sw["wall_latency_s"],
             "waves": sw and [len(w["actors"]) for w in sw["waves"]],
+            "deferrals": sw and sum(len(r.get("deferrals", [])) for r in sw["results"]),
             "team_latency_s": report.get("latency_s")})
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
@@ -321,7 +322,7 @@ def execute(args, parser, out):
         sw = report["stepwise"]
         print("STEPWISE", json.dumps({k: sw[k] for k in ("model", "accepted", "legal_first_attempt", "combatants",
               "tool_calls", "input_tokens", "output_tokens", "latency_s", "wall_latency_s")}))
-        print("WAVES", json.dumps([{"wave": w["wave"], "actors": [a[-2:] for a in w["actors"]], "wall_s": round(w["wall_s"], 1)} for w in waves]))
+        print("WAVES", json.dumps([{"wave": w["wave"], "actors": [a[-2:] for a in w["actors"]], "deferred": [a[-2:] for a in w.get("deferred", [])], "wall_s": round(w["wall_s"], 1)} for w in waves]))
         for r in results:
             print(r["actor_id"], "->", r["target_id"], "accepted" if r["accepted"] else "FAILED",
                   [a["validation"] for a in r["attempts"]], "slot", r.get("goal_slot"), r.get("destination"))
