@@ -59,6 +59,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Verify documentation and database indices
+        shell: pwsh
+        run: |
+          python scripts/update_doc_indices.py --check
+          if ($LASTEXITCODE -ne 0) { throw "Documentation indices are stale" }
+
       - name: Install Python development requirements
         shell: pwsh
         run: |
