@@ -155,7 +155,8 @@ def svg(context, report, path):
         pts = row.get("python_path_points") or [row["start_ft"], m["destination"]]
         d = " ".join(f'{X(p[0]):.1f},{Y(p[1]):.1f}' for p in pts)
         ok = row.get("within_allowance", True) and row.get("validate_order") == "OK"
-        out.append(f'<polyline points="{d}" fill="none" stroke="{col}" stroke-width="2" {"" if ok else "stroke-dasharray=\"6 4\""}/>')
+        dash = "" if ok else 'stroke-dasharray="6 4"'
+        out.append(f'<polyline points="{d}" fill="none" stroke="{col}" stroke-width="2" {dash}/>')
         dx, dy = m["destination"][0], m["destination"][1]
         out.append(f'<circle cx="{X(dx):.1f}" cy="{Y(dy):.1f}" r="{row["footprint_ft"][0]/2*k:.1f}" fill="none" stroke="{col}" stroke-dasharray="3 3"/>')
         out.append(f'<text x="{X(dx):.1f}" y="{Y(dy)-6:.1f}" fill="{col}" text-anchor="middle">{escape(row["actor_id"])}→{escape(str(row.get("target_id")))}</text>')
