@@ -149,3 +149,8 @@ to wave 3 correctly, and then tried only straight lines to seven different goal 
 revision feedback said "SHORT_OF_CONTACT", which hid the cause. Change: a route stopped by a creature now says
 `BLOCKED: ... stopped by <ids> ... add a waypoint that goes around the blocker`, `stop_point` lists the blockers with their start
 and (if fixed) final positions, and the step instruction says a different goal spot rarely fixes a blocked line.
+
+Owner rulings after the third batch: (1) no tactical nudge in the team call; (2) a goblin whose step fails twice stays stationary: its
+order becomes HOLD (no weapon, no target) with `tactical_reason` "Movement step failed twice (<last reason>); remains stationary.",
+a `collective_step_failed` warning naming the actor, target and both validation reasons, and the same reasons in the route trace
+(`stationary`). The rest of the side is unaffected. A missing step resolver still fails the plan (`STEP_RESOLVER_UNAVAILABLE`).

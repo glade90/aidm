@@ -6,6 +6,8 @@ from dataclasses import asdict
 from math import dist
 
 from aidm.geometry import SpatialError
+import logging
+LOG=logging.getLogger(__name__)
 
 
 def collective_context(engine, required, context, grants):
@@ -114,8 +116,9 @@ def resolve_routes(agent, engine, context, proposal):
 
     The team call chose targets and weapons only. Each attacker that is not yet in
     contact is planned by `agent.step_resolver` (model plans, Python validates).
-    No route is ever invented or corrected here; a combatant whose step fails
-    twice fails the plan with the specific reason.
+    No route is ever invented or corrected here. A combatant whose step fails
+    twice (owner ruling) stays stationary: its order becomes HOLD, with the reasons logged and traced.
+    A missing resolver is a configuration error and fails the plan.
     """
     from dataclasses import replace
     from aidm.combat.party_plan import PlanError
@@ -130,11 +133,22 @@ def resolve_routes(agent, engine, context, proposal):
         raise PlanError("STEP_RESOLVER_UNAVAILABLE")
     order=[o.actor_id for o in proposal.orders if o.actor_id in rows]
     results,intents,waves=resolver(engine,context,rows,order)
-    failed=[r for r in results if not r["accepted"]]
-    if failed:
-        last=failed[0]["attempts"][-1].get("validation")
-        raise PlanError("MOVEMENT_STEP_FAILED",failed[0]["actor_id"],last)
     moves={m.actor_id:m for m in intents}
-    orders=tuple(replace(o,movement=moves.get(o.actor_id)) for o in proposal.orders)
-    trace={"results":results,"waves":waves}
-    return replace(proposal,orders=orders),trace
+    failed={r["actor_id"]:r for r in results if not r["accepted"]}
+    orders=[]
+    for o in proposal.orders:
+        if o.actor_id in failed:
+            # Two failed attempts: the combatant stays where it is and does not attack (it is not in contact).
+            # Python plans no route and picks no substitute; the reason is logged and traced.
+            attempts=failed[o.actor_id]["attempts"]
+            reasons=[a.get("validation") for a in attempts]
+            LOG.warning("collective_step_failed actor=%s target=%s attempts=%s -> stays stationary, no attack",
+                        o.actor_id,o.target_id,reasons)
+            note=f"Movement step failed twice ({reasons[-1]}); remains stationary."
+            orders.append(replace(o,action="HOLD",weapon_ref=None,target_id=None,movement=None,approach=False,
+                                  target_only=False,tactical_reason=note[:240]))
+        else:
+            orders.append(replace(o,movement=moves.get(o.actor_id)))
+    trace={"results":results,"waves":waves,"stationary":{k:[a.get("validation") for a in v["attempts"]]
+                                                          for k,v in failed.items()}}
+    return replace(proposal,orders=tuple(orders)),trace

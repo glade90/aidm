@@ -217,20 +217,30 @@ def test_engaged_attacker_needs_no_route_step():
     assert out.orders[0].movement is None and trace is None
 
 
-def test_unresolved_step_fails_the_plan_with_its_reason_and_is_not_routed():
+def test_goblin_that_fails_twice_stays_stationary_with_logged_reason(caplog):
     from aidm.combat.collective import resolve_routes
     from aidm.combat.party_plan import plan_context, parse_proposal
-    svc,_,_,_=service([response(("orc-01",(2,0,0),"alho"))])
+    svc,_,_,_=service([response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))])
     active=svc._fresh_encounter("failing")
     e=active.engine
     ctx=plan_context(e,FOES,human=False,bundles=active.round_bundles,collective=True)
-    p=parse_proposal(json.dumps(response(("orc-01",(2,0,0),"alho"))),movement_enabled=True,independent=True,collective=True)
+    p=parse_proposal(json.dumps(response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))),
+                     movement_enabled=True,independent=True,collective=True)
     class Agent:
-        step_resolver=staticmethod(lambda eng,c,rows,order:(
-            [{"actor_id":"orc-01","accepted":False,"attempts":[{"validation":"SHORT_OF_CONTACT: x"}]}],(),[]))
-    with pytest.raises(PlanError) as exc:
-        resolve_routes(Agent,e,ctx,p)
-    assert exc.value.code=="MOVEMENT_STEP_FAILED" and exc.value.actor_id=="orc-01"
+        @staticmethod
+        def step_resolver(eng,c,rows,order):
+            ok=MoveIntent("orc-02",(10,0,0),"NORMAL",approach_target="alho",coordinated=True)
+            return ([{"actor_id":"orc-01","accepted":False,"attempts":[{"validation":"BLOCKED: x"},{"validation":"BLOCKED: y"}]},
+                     {"actor_id":"orc-02","accepted":True,"attempts":[{"validation":"OK"}]}],(ok,),[])
+    with caplog.at_level("WARNING"):
+        out,trace=resolve_routes(Agent,e,ctx,p)
+    one=next(o for o in out.orders if o.actor_id=="orc-01")
+    two=next(o for o in out.orders if o.actor_id=="orc-02")
+    assert one.action=="HOLD" and one.movement is None and one.target_id is None and one.weapon_ref is None
+    assert "BLOCKED: y" in one.tactical_reason and "stationary" in one.tactical_reason
+    assert two.action=="ATTACK_MELEE" and two.movement is not None        # the others are unaffected
+    assert trace["stationary"]=={"orc-01":["BLOCKED: x","BLOCKED: y"]}
+    assert "collective_step_failed actor=orc-01" in caplog.text and "BLOCKED: y" in caplog.text
     class Missing: step_resolver=None
     with pytest.raises(PlanError) as exc:
         resolve_routes(Missing,e,ctx,p)
