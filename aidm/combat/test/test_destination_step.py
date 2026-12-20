@@ -245,3 +245,24 @@ def test_route_that_touches_a_wave_mate_is_deferred_not_corrected(world, monkeyp
     assert waves[1]["actors"] == [G + "02"]
     two = next(r for r in results if r["actor_id"] == G + "02")
     assert two["deferrals"][0]["from_wave"] == 1 and "touches" in two["deferrals"][0]["because"]
+
+
+def test_blocked_route_is_reported_as_blocked_with_blocker_positions(world):
+    s = step(world, "04", earlier=[g1_intent(world)], goals=[(G + "01", (9.0, 0.0, 0.0))])
+    goal = next(x for x in s.slots()["slots"] if x["slot"] == 1)["position"]
+    r = s.stop_point(1, goal, [])                                   # goblin 1 stands on the straight line
+    assert r["stopped_by"] == "BLOCKED" and r["validation"].startswith("BLOCKED:") and "waypoint" in r["validation"]
+    b = r["blockers"][0]
+    assert b["actor_id"] == G + "01" and b["final_position_ft"] == [9.0, 0.0, 0.0] and b["starts_at_ft"] == [29, 0, 0]
+
+
+def test_revision_feedback_names_the_blocker_not_a_generic_short_of_contact(world):
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"},
+            G + "04": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "y"}}
+    slot1 = lambda: call("stop_point", {"goal_slot": 1, "destination": [6.5, 4.330127, 0], "waypoints": []})
+    t = scripted(STOP([9, 0, 0]), final(1), slot1(), final(1), slot1(), final(1))
+    results, _, _ = ds.resolve_side(t, "k", "m", engine, context, rows, list(rows), parallel=False)
+    first = results[1]["attempts"][0]["validation"]
+    assert first.startswith("BLOCKED:") and G + "01" in first and "waypoint" in first
+    assert "BLOCKED" in json.dumps(t.calls[4]["input"][0]["content"])          # the revision is told why

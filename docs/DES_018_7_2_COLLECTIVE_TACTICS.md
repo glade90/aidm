@@ -141,3 +141,11 @@ its line, and its single revision failed.
   so on; a new wave is created when needed. Every wave settles at least its first member, so this terminates.
 - The `contact_slots` list is given in each combatant's starting context (computed at the start of its wave, and again for a
   revision or re-plan) instead of being a tool call. `stop_point` is the only tool. This removes one model round-trip per combatant.
+
+Third batch (waves, distance order, slots in context): 59/60 placed, 58/60 first-attempt legal, mean wall 24.9 s per side
+(2/10 runs over 30 s, worst 37.7 s), tool calls 9-19, mean input 45k tokens. One goblin unplaced (run 7): the team call sent the
+farthest goblin (G6) at the farthest opponent (alho), its straight line crossed a wave-mate's swept route, it was deferred
+to wave 3 correctly, and then tried only straight lines to seven different goal spots, never a waypoint, in both attempts. Its
+revision feedback said "SHORT_OF_CONTACT", which hid the cause. Change: a route stopped by a creature now says
+`BLOCKED: ... stopped by <ids> ... add a waypoint that goes around the blocker`, `stop_point` lists the blockers with their start
+and (if fixed) final positions, and the step instruction says a different goal spot rarely fixes a blocked line.

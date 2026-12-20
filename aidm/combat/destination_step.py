@@ -37,8 +37,8 @@ STEP_INSTRUCTIONS = (
     "the route stops (full allowance, a blocker, or the destination), the remaining distance to the goal and whether "
     "melee contact is achieved. Aim the route at the goal. Move directly toward it, avoiding obstacles and creatures, "
     "and use the whole allowance unless melee contact is reached sooner. A route with needless bends is rejected: add a "
-    "waypoint only to get around something, never to use up distance. If the straight line is blocked, route around "
-    "the blocker. Never calculate distances yourself. "
+    "waypoint only to get around something, never to use up distance. If the straight line is blocked (stopped_by BLOCKED), "
+    "changing the goal spot rarely helps: route around the blocker with a waypoint beside it (the result lists the blockers). Never calculate distances yourself. "
     "Each stop_point result has a result_number, would_be_accepted and its validation. Your final answer is the "
     "result_number of the stop_point result you choose and a short tactical_reason; you cannot supply coordinates. "
     "You may call stop_point at most 8 times in total. "
@@ -74,6 +74,12 @@ def _rect_circle_overlap(centre, radius, obj):
     nx = min(max(centre[0], px - hx), px + hx)
     ny = min(max(centre[1], py - hy), py + hy)
     return dist((centre[0], centre[1]), (nx, ny)) < radius - TOLERANCE_FT
+
+
+def blocked_reason(feet, allowance, blockers):
+    return (f"BLOCKED: the route is stopped after {feet:.2f} of {allowance} ft by {', '.join(blockers)} and melee contact "
+            f"is not achieved; a different goal spot on the same line is blocked the same way, so add a waypoint that goes "
+            f"around the blocker (see blockers in the stop_point result) and use the whole allowance")
 
 
 class Step:
@@ -235,12 +241,21 @@ class Step:
             return {"error": str(exc)}
         stop = [float(x) for x in m["stop"]]
         reason = self.validate(goal_slot, stop, [list(b) for b in m["bends"]]) if problem is None else problem
+        if reason and reason.startswith("SHORT_OF_CONTACT") and m["stopped_by"] == "BLOCKED" and m["blockers"]:
+            reason = blocked_reason(m["feet"], self.allowance, m["blockers"])
         out = {"goal_slot": goal_slot, "stop_point": stop, "travelled_ft": m["feet"], "allowance_ft": self.allowance,
                "stopped_by": m["stopped_by"], "blocker_ids": m["blockers"],
                "melee_contact_with_target": m["contact"],
                "answer_if_chosen": {"goal_slot": goal_slot, "destination": stop,
                                     "waypoints": [[float(v) for v in b] for b in m["bends"]]},
+               "blocked_by_ids": list(m["blockers"]) if m["stopped_by"] == "BLOCKED" else [],
                "would_be_accepted": reason is None, "validation": reason or "OK"}
+        if m["blockers"]:
+            fixed = {i.actor_id: list(i.destination) for i in self.earlier}
+            out["blockers"] = [{"actor_id": b, "starts_at_ft": self.rows[b]["position_ft"] if b in self.rows else None,
+                                "final_position_ft": fixed.get(b),
+                                "footprint_ft": self.rows[b]["footprint_ft"] if b in self.rows else None}
+                               for b in m["blockers"]]
         if goal is not None:
             out["remaining_to_goal_ft"] = dist(m["stop"][:2], goal[:2])
             out["straight_route_remaining_ft"] = self._direct_remaining(goal_slot, goal)
@@ -297,7 +312,8 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                 ready = picked["answer_if_chosen"]
             except (ValueError, KeyError, IndexError, TypeError):
                 return None, {**log, "error": "NO_USABLE_RESULT_CHOSEN"}
-            return {**ready, "tactical_reason": chosen.get("tactical_reason"),
+            return {**ready, "blocked_by_ids": picked.get("blocked_by_ids", []), "travelled_ft": picked.get("travelled_ft"),
+                    "tactical_reason": chosen.get("tactical_reason"),
                     "chosen_result": chosen["chosen_result"]}, log
         items.extend(response.get("output", ()))
         for call in calls:
@@ -377,6 +393,8 @@ def _settle(transport, key, model, engine, context, ident, row, earlier, goals, 
             record["validation"] = failure
             continue
         reason = step.validate(answer["goal_slot"], answer["destination"], answer["waypoints"])
+        if reason and reason.startswith("SHORT_OF_CONTACT") and answer.get("blocked_by_ids"):
+            reason = blocked_reason(answer["travelled_ft"], step.allowance, answer["blocked_by_ids"])
         record["validation"] = reason or "OK"
         if reason is None:
             accepted, goal_slot = step._intent(answer["destination"], answer["waypoints"]), answer["goal_slot"]
