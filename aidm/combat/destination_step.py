@@ -26,6 +26,7 @@ TOLERANCE_FT = 1e-6
 FULL_ALLOWANCE_SLACK_FT = 0.05
 PROGRESS_SLACK_FT = 0.05
 MAX_TOOL_CALLS = 8
+EXTRA_BODY: dict = {}   # test-harness only: extra request fields (e.g. reasoning effort) for model comparisons
 
 STEP_INSTRUCTIONS = (
     "You plan ONE hostile combatant's movement for this round. The team plan already chose its target. "
@@ -297,9 +298,23 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                                     "schema": RESULT_SCHEMA}}}
         if len(log["tool_calls"]) < MAX_TOOL_CALLS:
             body["tools"] = TOOLS
+        body.update(EXTRA_BODY)
         started = perf_counter()
-        response = transport(json.dumps(body, separators=(",", ":")).encode(), key, timeout)
+        try:
+            response = transport(json.dumps(body, separators=(",", ":")).encode(), key, timeout)
+        except Exception as exc:   # report the provider's own reason; no retry here
+            log["latency_s"] += perf_counter() - started
+            detail = ""
+            if hasattr(exc, "read"):
+                try:
+                    detail = exc.read(2000).decode("utf-8", "replace")
+                except Exception:
+                    detail = ""
+            return None, {**log, "error": f"PROVIDER_ERROR: {type(exc).__name__}: {exc} {detail}".strip()}
         log["latency_s"] += perf_counter() - started
+        if response.get("status") not in (None, "completed"):
+            return None, {**log, "error": f"INCOMPLETE_RESPONSE: {response.get('status')} "
+                                          f"{json.dumps(response.get('incomplete_details'))}"}
         usage = response.get("usage") or {}
         log["input_tokens"] += usage.get("input_tokens", 0)
         log["output_tokens"] += usage.get("output_tokens", 0)

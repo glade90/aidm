@@ -266,3 +266,25 @@ def test_revision_feedback_names_the_blocker_not_a_generic_short_of_contact(worl
     first = results[1]["attempts"][0]["validation"]
     assert first.startswith("BLOCKED:") and G + "01" in first and "waypoint" in first
     assert "BLOCKED" in json.dumps(t.calls[4]["input"][0]["content"])          # the revision is told why
+
+
+def test_provider_error_and_incomplete_response_are_reported_not_raised(world):
+    s = step(world, "01")
+    def boom(body, key, timeout):
+        raise RuntimeError("model does not accept this parameter")
+    ans, log = ds.run_step(boom, "k", "m", s, {})
+    assert ans is None and log["error"].startswith("PROVIDER_ERROR: RuntimeError") and "parameter" in log["error"]
+    ans, log = ds.run_step(lambda b, k, t: {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                                           "output": []}, "k", "m", s, {})
+    assert ans is None and log["error"].startswith("INCOMPLETE_RESPONSE: incomplete") and "max_output_tokens" in log["error"]
+
+
+def test_extra_body_reaches_the_request_only_when_set(world, monkeypatch):
+    s = step(world, "01")
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {})
+    assert "reasoning" not in t.calls[0]
+    monkeypatch.setitem(ds.EXTRA_BODY, "reasoning", {"effort": "low"})
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {})
+    assert t.calls[0]["reasoning"] == {"effort": "low"}

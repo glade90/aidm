@@ -154,3 +154,10 @@ Owner rulings after the third batch: (1) no tactical nudge in the team call; (2)
 order becomes HOLD (no weapon, no target) with `tactical_reason` "Movement step failed twice (<last reason>); remains stationary.",
 a `collective_step_failed` warning naming the actor, target and both validation reasons, and the same reasons in the route trace
 (`stationary`). The rest of the side is unaffected. A missing step resolver still fails the plan (`STEP_RESOLVER_UNAVAILABLE`).
+
+Fourth batch on gpt-4.1-mini (build 5639426, BLOCKED feedback): 8/10 runs placed everyone, 56/60 first-attempt legal, mean wall 29.9 s,
+4/10 runs over 30 s (worst 59.5 s). The two unplaced goblins (runs 3, 4) failed both attempts with the explicit BLOCKED message
+and still never proposed a waypoint: the model's limit with this task, not feedback wording. Six deferrals fired and all recovered.
+gpt-4.1-mini is deprecated, so the harness gained `--reasoning-effort` (optional `reasoning.effort` for both the team call and the
+steps; test-harness only), provider errors and incomplete responses in a step are now reported with the provider's own text instead of
+raising, and the next batch uses `--model gpt-6-luna`.
