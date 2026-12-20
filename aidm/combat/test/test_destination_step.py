@@ -118,7 +118,7 @@ def test_one_revision_with_the_specific_reason_then_accepted(world):
     engine, context, _ = world
     rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}}
     t = scripted(STOP([15, 0, 0]), final(1), STOP([9, 0, 0]), final(1))
-    results, earlier = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"])
+    results, earlier, _ = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"], parallel=False)
     r = results[0]
     assert r["accepted"] and [a["validation"][:16] for a in r["attempts"]] == ["NOT_DIRECT_ENOUG", "OK"]
     assert "NOT_DIRECT_ENOUGH" in json.loads(t.calls[2]["input"][0]["content"])["validation_failure"]
@@ -129,7 +129,7 @@ def test_second_failure_is_reported_not_fixed(world):
     engine, context, _ = world
     rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}}
     t = scripted(STOP([15, 0, 0]), final(1), STOP([16, 0, 0]), final(1))
-    results, earlier = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"])
+    results, earlier, _ = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"], parallel=False)
     assert not results[0]["accepted"] and earlier == ()
 
 
@@ -139,6 +139,49 @@ def test_later_combatant_cannot_take_an_earlier_combatants_spot(world):
             G + "04": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "y"}}
     t = scripted(STOP([9, 0, 0]), final(1),                                  # goblin 1 takes the 3 o'clock spot
                  STOP([9, 0, 0]), final(1), STOP([9, 0, 0]), final(1))       # goblin 4 tries the same spot twice
-    results, _ = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01", G + "04"])
+    results, _, _ = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01", G + "04"], parallel=False)
     assert results[0]["accepted"] and not results[1]["accepted"]
     assert results[1]["attempts"][0]["validation"].startswith("GOAL_CONFLICT")
+
+
+def test_waves_hold_at_most_one_per_target_and_as_many_as_possible():
+    row = lambda t: {"target_id": t}
+    order = ["a", "b", "c", "d", "e", "f"]
+    two_each = {"a": row("x"), "b": row("y"), "c": row("z"), "d": row("x"), "e": row("y"), "f": row("z")}
+    assert ds.plan_waves(order, two_each) == [["a", "b", "c"], ["d", "e", "f"]]
+    all_one = {i: row("evro") for i in order}
+    assert ds.plan_waves(order, all_one) == [[i] for i in order]
+    mixed = {"a": row("x"), "b": row("x"), "c": row("y"), "d": row("z"), "e": row("x"), "f": row("y")}
+    assert ds.plan_waves(order, mixed) == [["a", "c", "d"], ["b", "f"], ["e"]]
+    assert ds.plan_waves(["a", "zz"], {"a": row("x")}) == [["a"]]
+    assert ds.plan_waves([], {}) == []
+
+
+def test_wave_members_plan_concurrently_then_settle_in_order(world):
+    """G1/G2/G3 target different opponents: one wave, planned together, all accepted."""
+    import threading
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}, G + "02": {"target_id": "evro", "weapon_ref": None, "tactical_reason": "x"}, G + "03": {"target_id": "sho-rembo", "weapon_ref": None, "tactical_reason": "x"}}
+    lock, seen = threading.Lock(), []
+    answers = {"alho": ([9, 0, 0]), "evro": ([3, 14, 0]), "sho-rembo": ([9, 28, 0])}
+    state = {}
+    def transport(body, key, timeout):
+        b = json.loads(body)
+        who = json.loads(b["input"][0]["content"])["context"]["target"]["actor_id"]
+        with lock:
+            n = state.get(who, 0); state[who] = n + 1; seen.append(who)
+        if n == 0:
+            return call("stop_point", {"goal_slot": 3, "destination": answers[who], "waypoints": []})
+        return final(1)
+    results, earlier, waves = ds.resolve_side(transport, "k", "m", engine, context, rows, list(rows))
+    assert [r["accepted"] for r in results] == [True, True, True] and len(waves) == 1 and waves[0]["actors"] == list(rows)
+    assert len(earlier) == 3 and {r["wave"] for r in results} == {1}
+
+
+def test_same_target_attackers_go_in_separate_waves_and_see_the_earlier_goal(world):
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}, G + "04": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}}
+    t = scripted(STOP([9, 0, 0]), final(1), STOP([9, 0, 0]), final(1), STOP([9, 0, 0]), final(1))
+    results, _, waves = ds.resolve_side(t, "k", "m", engine, context, rows, list(rows), parallel=False)
+    assert [w["actors"] for w in waves] == [[G + "01"], [G + "04"]]
+    assert results[0]["accepted"] and results[1]["attempts"][0]["validation"].startswith("GOAL_CONFLICT")

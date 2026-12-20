@@ -106,3 +106,23 @@ avoiding collisions and stopping when the allowance is exhausted.
   `GOAL_CONFLICT`, `PATH_ILLEGAL`, `DESTINATION_NOT_REACHED`, `NOT_DIRECT_ENOUGH` (route ends farther from
   the goal than the straight reference, so padding bends are refused), `SHORT_OF_CONTACT`.
 - Development test only; not UAT evidence. Not merged; owner review required.
+
+
+## Draft routes removed; wave batching (owner direction after the 10-run batch)
+
+- The CB-02 team call (TASK-CB-02 1.9.0, BIND-CB-02 1.16.0, resource set 1.34.0) now chooses target, weapon and
+  reason only. `movement` is null, `approach` is false, and a route or distance claim in that call is rejected
+  (`COLLECTIVE_ROUTE_NOT_ACCEPTED`). The ten-run baseline showed 5/10 team-call batches rejected, with distance
+  claims off by up to 24 ft; the stepwise stage ignored those routes in all ten runs.
+- After the team call, every ATTACK_MELEE actor not already in contact with its target is planned by the
+  per-combatant step (`contact_slots` then `stop_point`). Engaged actors get no step and no movement.
+- Waves: as many combatants per wave as possible, never two on one target (`plan_waves`). Two attackers per
+  target give two waves; six attackers on one target give six. Members of a wave plan concurrently against the same fixed
+  earlier waves, then are settled in order: each is re-validated against earlier waves and accepted wave-mates, and a
+  clash gets that one combatant its single revision with the specific reason. Nothing is corrected by Python.
+- A combatant that still fails fails the plan (`MOVEMENT_STEP_FAILED` with the reason). No resolver configured fails the
+  plan (`STEP_RESOLVER_UNAVAILABLE`). There is no fallback.
+- Removed with this change: model-supplied contact arcs in collective mode (the engaged-reposition capability is
+  not offered by the team call; engaged actors stay put or attack). Needs an owner decision before UAT if arcs matter.
+- Not yet measured: live wall time with waves. The step calls use the provider transport directly, so they do not pass
+  through the provider audit or request guard.

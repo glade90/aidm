@@ -190,7 +190,8 @@ def main():
             "accepted": sw and sw["accepted"], "legal_first_attempt": sw and sw["legal_first_attempt"],
             "combatants": sw and sw["combatants"], "final_batch_legal": sw and sw["final_batch"].get("legal"),
             "tool_calls": sw and sw["tool_calls"], "input_tokens": sw and sw["input_tokens"],
-            "output_tokens": sw and sw["output_tokens"], "step_latency_s": sw and sw["latency_s"],
+            "output_tokens": sw and sw["output_tokens"], "step_latency_s": sw and sw["latency_s"], "step_wall_s": sw and sw["wall_latency_s"],
+            "waves": sw and [len(w["actors"]) for w in sw["waves"]],
             "team_latency_s": report.get("latency_s")})
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
@@ -202,7 +203,7 @@ def main():
         full = sum(1 for r in done if r["accepted"] == r["combatants"] and r["final_batch_legal"])
         print(f"RUNS COMPLETE {len(done)}/{args.repeat}; ALL COMBATANTS PLACED AND BATCH LEGAL {full}/{len(done)}; "
               f"first-attempt legal {sum(r['legal_first_attempt'] for r in done)}/{sum(r['combatants'] for r in done)}; "
-              f"mean latency {sum(r['step_latency_s'] + (r['team_latency_s'] or 0) for r in done)/len(done):.1f}s; "
+              f"mean latency {sum(r['step_wall_s'] + (r['team_latency_s'] or 0) for r in done)/len(done):.1f}s wall; "
               f"mean input tokens {sum(r['input_tokens'] for r in done)/len(done):.0f}")
     return 0
 
@@ -285,7 +286,7 @@ def execute(args, parser, out):
         if stepper is None:
             parser.error("--stepwise requires a live provider call")
         from aidm.combat.live_policy import _post_json
-        results, final = ds.resolve_side(_post_json, key, model, engine, context, rows, [f for f in foes if f in rows])
+        results, final, waves = ds.resolve_side(_post_json, key, model, engine, context, rows, [f for f in foes if f in rows])
         batch = {}
         try:
             receipts, facts = engine.spatial_provider.preview_batch(final, engine.current_movement_grants(),
@@ -296,16 +297,18 @@ def execute(args, parser, out):
                      for r in receipts]}
         except SpatialError as exc:
             batch = {"legal": False, "reason": str(exc)}
-        report["stepwise"] = {"model": model, "results": results, "final_batch": batch,
+        report["stepwise"] = {"model": model, "results": results, "final_batch": batch, "waves": waves,
+            "wall_latency_s": sum(w["wall_s"] for w in waves),
             "legal_first_attempt": sum(1 for r in results if r["attempts"][0].get("validation") == "OK"),
             "accepted": sum(1 for r in results if r["accepted"]), "combatants": len(results),
             "tool_calls": sum(len(a["tool_calls"]) for r in results for a in r["attempts"]),
             "input_tokens": sum(a["input_tokens"] for r in results for a in r["attempts"]),
             "output_tokens": sum(a["output_tokens"] for r in results for a in r["attempts"]),
-            "latency_s": sum(a["latency_s"] for r in results for a in r["attempts"])}
+            "latency_s": sum(a["latency_s"] for r in results for a in r["attempts"])}  # summed model time, not wall time
         sw = report["stepwise"]
         print("STEPWISE", json.dumps({k: sw[k] for k in ("model", "accepted", "legal_first_attempt", "combatants",
-              "tool_calls", "input_tokens", "output_tokens", "latency_s")}))
+              "tool_calls", "input_tokens", "output_tokens", "latency_s", "wall_latency_s")}))
+        print("WAVES", json.dumps([{"wave": w["wave"], "actors": [a[-2:] for a in w["actors"]], "wall_s": round(w["wall_s"], 1)} for w in waves]))
         for r in results:
             print(r["actor_id"], "->", r["target_id"], "accepted" if r["accepted"] else "FAILED",
                   [a["validation"] for a in r["attempts"]], "slot", r.get("goal_slot"), r.get("destination"))

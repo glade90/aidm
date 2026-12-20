@@ -107,3 +107,34 @@ def review_collective(engine, proposal, orders, context):
                              "target_melee_eligible":reached,
                              "target_distance_ft":None if fact is None else fact.distance_ft})
     return assessment,feedback
+
+
+def resolve_routes(agent, engine, context, proposal):
+    """Per-combatant goal and route planning after the team call.
+
+    The team call chose targets and weapons only. Each attacker that is not yet in
+    contact is planned by `agent.step_resolver` (model plans, Python validates).
+    No route is ever invented or corrected here; a combatant whose step fails
+    twice fails the plan with the specific reason.
+    """
+    from dataclasses import replace
+    from aidm.combat.party_plan import PlanError
+    in_contact={tuple(pair) for pair in context["collective_tactics"]["contact_pairs"]}
+    rows={o.actor_id:{"target_id":o.target_id,"weapon_ref":o.weapon_ref,"tactical_reason":o.tactical_reason}
+          for o in proposal.orders if o.action=="ATTACK_MELEE" and o.target_id is not None
+          and (o.actor_id,o.target_id) not in in_contact}
+    if not rows:
+        return proposal,None
+    resolver=getattr(agent,"step_resolver",None)
+    if resolver is None:
+        raise PlanError("STEP_RESOLVER_UNAVAILABLE")
+    order=[o.actor_id for o in proposal.orders if o.actor_id in rows]
+    results,intents,waves=resolver(engine,context,rows,order)
+    failed=[r for r in results if not r["accepted"]]
+    if failed:
+        last=failed[0]["attempts"][-1].get("validation")
+        raise PlanError("MOVEMENT_STEP_FAILED",failed[0]["actor_id"],last)
+    moves={m.actor_id:m for m in intents}
+    orders=tuple(replace(o,movement=moves.get(o.actor_id)) for o in proposal.orders)
+    trace={"results":results,"waves":waves}
+    return replace(proposal,orders=orders),trace

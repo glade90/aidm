@@ -320,35 +320,91 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
     return None, {**log, "error": "TOO_MANY_TOOL_ROUNDS"}
 
 
-def resolve_side(transport, key, model, engine, context, team_rows, order):
-    """Sequential resolution. team_rows: actor_id -> {target_id, ...}. One revision per combatant."""
-    earlier, goals, results = [], [], []
-    for ident in order:
-        row = team_rows[ident]
-        step = Step(engine, context, ident, row["target_id"], earlier, goals)
-        ctx = step_context(engine, context, ident, row, earlier)
-        outcome = {"actor_id": ident, "target_id": row["target_id"], "attempts": []}
-        failure, accepted, goal_slot = None, None, None
-        for attempt in (1, 2):
+def plan_waves(order, team_rows):
+    """Batches of combatants: as many as possible per wave, never two on one target.
+
+    Order is preserved inside a wave and among a target's attackers, so the first
+    attacker of each target goes in wave 1, the second in wave 2, and so on.
+    """
+    waves, remaining = [], [i for i in order if i in team_rows]
+    while remaining:
+        taken, wave, rest = set(), [], []
+        for ident in remaining:
+            target = team_rows[ident]["target_id"]
+            if target in taken:
+                rest.append(ident)
+            else:
+                taken.add(target)
+                wave.append(ident)
+        waves.append(wave)
+        remaining = rest
+    return waves
+
+
+def _settle(transport, key, model, engine, context, ident, row, earlier, goals, first=None):
+    """Validate one combatant's answer against what is already fixed; one revision."""
+    step = Step(engine, context, ident, row["target_id"], earlier, goals)
+    ctx = step_context(engine, context, ident, row, earlier)
+    outcome = {"actor_id": ident, "target_id": row["target_id"], "attempts": []}
+    failure, accepted, goal_slot = None, None, None
+    for attempt in (1, 2):
+        if attempt == 1 and first is not None:
+            answer, log = first
+        else:
             answer, log = run_step(transport, key, model, step, ctx, failure)
-            record = {"attempt": attempt, "answer": answer, **log}
-            outcome["attempts"].append(record)
-            if answer is None:
-                failure = f"UNPARSEABLE: {log.get('error')}"
-                record["validation"] = failure
-                continue
-            reason = step.validate(answer["goal_slot"], answer["destination"], answer["waypoints"])
-            record["validation"] = reason or "OK"
-            if reason is None:
-                accepted, goal_slot = step._intent(answer["destination"], answer["waypoints"]), answer["goal_slot"]
-                break
-            failure = reason
-        outcome["accepted"] = accepted is not None
-        if accepted is not None:
-            goal, _ = step.goal(goal_slot)
-            earlier.append(accepted)
-            goals.append((ident, goal))
-            outcome.update(destination=list(accepted.destination), goal_slot=goal_slot, goal=list(goal),
-                           waypoints=[list(w) for w in accepted.waypoints])
-        results.append(outcome)
-    return results, tuple(earlier)
+        record = {"attempt": attempt, "answer": answer, **log}
+        outcome["attempts"].append(record)
+        if answer is None:
+            failure = f"UNPARSEABLE: {log.get('error')}"
+            record["validation"] = failure
+            continue
+        reason = step.validate(answer["goal_slot"], answer["destination"], answer["waypoints"])
+        record["validation"] = reason or "OK"
+        if reason is None:
+            accepted, goal_slot = step._intent(answer["destination"], answer["waypoints"]), answer["goal_slot"]
+            break
+        failure = reason
+    outcome["accepted"] = accepted is not None
+    goal = None
+    if accepted is not None:
+        goal, _ = step.goal(goal_slot)
+        outcome.update(destination=list(accepted.destination), goal_slot=goal_slot, goal=list(goal),
+                       waypoints=[list(w) for w in accepted.waypoints])
+    return outcome, accepted, goal
+
+
+def resolve_side(transport, key, model, engine, context, team_rows, order, parallel=True):
+    """Wave resolution. team_rows: actor_id -> {target_id, ...}.
+
+    Each wave holds at most one combatant per target, so no two members can want
+    the same contact ring. Members of a wave plan concurrently against the same
+    fixed earlier waves, then are settled in order: each is re-validated against
+    the earlier waves and the wave-mates already accepted. A clash gets that one
+    combatant its single revision with the specific reason; nothing is corrected.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    earlier, goals, results, wave_log = [], [], [], []
+    for number, wave in enumerate(plan_waves(order, team_rows), 1):
+        base_earlier, base_goals = tuple(earlier), tuple(goals)
+        def first_answer(ident):
+            row = team_rows[ident]
+            step = Step(engine, context, ident, row["target_id"], base_earlier, base_goals)
+            return run_step(transport, key, model, step, step_context(engine, context, ident, row, base_earlier))
+        started = perf_counter()
+        if parallel and len(wave) > 1:
+            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
+                firsts = list(pool.map(first_answer, wave))
+        else:
+            firsts = [first_answer(i) for i in wave]
+        planned_s = perf_counter() - started
+        for ident, first in zip(wave, firsts):
+            outcome, accepted, goal = _settle(transport, key, model, engine, context, ident,
+                                              team_rows[ident], earlier, goals, first)
+            outcome["wave"] = number
+            if accepted is not None:
+                earlier.append(accepted)
+                goals.append((ident, goal))
+            results.append(outcome)
+        wave_log.append({"wave": number, "actors": list(wave), "wall_s": perf_counter() - started,
+                         "concurrent_plan_s": planned_s})
+    return results, tuple(earlier), wave_log

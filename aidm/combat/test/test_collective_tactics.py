@@ -22,13 +22,13 @@ FOES=("orc-01","orc-02","orc-03")
 
 
 def response(*moves, assessment=ASSESSMENT):
+    """Team call: targets and weapons only. Routes never travel in this call."""
     orders=[]
     by_actor={i:(dest,target) for i,dest,target in moves}
     for ident in FOES:
         if ident in by_actor:
             dest,target=by_actor[ident]
-            row=managed_order(ident,agent=True,weapon="shortsword",target=target,
-                              destination=dest)
+            row=managed_order(ident,agent=True,weapon="shortsword",target=target,destination=dest)
             row=replace(row,tactical_reason="Open a lane for the following ally")
         else:
             row=managed_order(ident,agent=True)
@@ -36,14 +36,33 @@ def response(*moves, assessment=ASSESSMENT):
     p=movement_plan(*orders)
     p["assessment"]=assessment
     for o in p["orders"]:
-        if o["movement"] is not None:
-            o["movement"]["waypoints"]=[]
-            o["movement"]["contact_arc_degrees"]=None
-            o["movement"]["calculated_distance_ft"]=0.0
+        o["movement"]=None
+        o["approach"]=False
     return p
 
 
-def service(responses, faces=(3,6,1,1), description=None, engaged=False):
+def routes(*moves, arc=None):
+    """What the per-combatant step would return (stub; the live loop is tested in test_destination_step)."""
+    return {i:(dest,target) for i,dest,target in moves}
+
+
+def stub_resolver(planned):
+    """planned: list of {actor: (destination, target)}, one entry consumed per resolver call."""
+    queue=list(planned)
+    def resolve(engine, context, rows, order):
+        chosen=queue.pop(0)
+        results,intents=[],[]
+        for ident in order:
+            dest,target=chosen[ident]
+            assert rows[ident]["target_id"]==target
+            results.append({"actor_id":ident,"accepted":True,"attempts":[{"validation":"OK"}]})
+            intents.append(MoveIntent(ident,tuple(dest),"NORMAL",approach_target=target,coordinated=True))
+        return results,tuple(intents),[{"wave":1,"actors":list(order)}]
+    resolve.calls_left=lambda:len(queue)
+    return resolve
+
+
+def service(responses, faces=(3,6,1,1), description=None, engaged=False, planned=()):
     initial,_=movement_engine(())
     profile=initial.profile
     bg=initial.definition.battleground
@@ -67,6 +86,7 @@ def service(responses, faces=(3,6,1,1), description=None, engaged=False):
     transport=Transport(responses)
     agent=transport.agent()
     agent.collective_enabled=True
+    agent.step_resolver=stub_resolver(planned) if planned else None
     source=FixedRollSource(faces)
     svc=CombatSessionService(whole_party=True,party_plan_agent=agent,
         prototype_encounter=definition,rule_profile_factory=lambda:profile,
@@ -83,8 +103,9 @@ def service(responses, faces=(3,6,1,1), description=None, engaged=False):
 def test_collective_paths_share_one_commit(initiative):
     humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
     ally=movement_plan(managed_order("evro",agent=True))
-    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
-    svc,app,t,source=service([humans,ally,enemies],(*initiative,1))
+    moves=(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    enemies=response(*moves)
+    svc,app,t,source=service([humans,ally,enemies],(*initiative,1),planned=[routes(*moves)])
     with TestClient(app) as client:
         v=start(client)
         e=svc._sessions["s1"].engine
@@ -107,9 +128,10 @@ def test_collective_paths_share_one_commit(initiative):
 def test_collective_obstruction_is_one_batched_retry():
     # Second actor's stationary ally obstructs advance; give the same side a
     # new plan with a moving lead actor.
-    first=response(("orc-02",(0,0,0),"alho"))
-    second=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
-    svc,_,t,source=service([first,second])
+    one=(("orc-02",(0,0,0),"alho"),)
+    two=(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    first,second=response(*one),response(*two)
+    svc,_,t,source=service([first,second],planned=[routes(*one),routes(*two)])
     active=svc._fresh_encounter("collective")
     e=active.engine
     graph=e.spatial_provider.snapshot()
@@ -125,9 +147,10 @@ def test_collective_obstruction_is_one_batched_retry():
 def test_assessment_and_previous_receipts_are_retained_in_second_round():
     humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
     ally=movement_plan(managed_order("evro",agent=True))
-    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    moves=(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))
+    enemies=response(*moves)
     later=response(assessment=None)
-    svc,app,t,source=service([humans,ally,enemies,humans,ally,later],(6,3,1,6,3))
+    svc,app,t,source=service([humans,ally,enemies,humans,ally,later],(6,3,1,6,3),planned=[routes(*moves)])
     with TestClient(app) as client:
         v=start(client)
         first=declare(client,v,"Alho and Sho hold.")
@@ -175,25 +198,43 @@ def test_strategy_uses_verified_descriptions_without_host_species_classifier(des
     assert len(t.calls)==1
 
 
-@pytest.mark.parametrize("initiative",[(6,3),(3,6),(4,4)])
-def test_engaged_contact_arc_admits_second_attacker(initiative):
-    humans=movement_plan(managed_order("alho"),managed_order("sho-rembo"))
-    ally=movement_plan(managed_order("evro",agent=True))
-    enemies=response(("orc-01",(2,0,0),"alho"),("orc-02",(2,0,0),"alho"))
-    enemies["orders"][0]["movement"]["contact_arc_degrees"]=-90
-    svc,app,t,source=service([humans,ally,enemies],(*initiative,1,1),engaged=True)
-    with TestClient(app) as client:
-        v=start(client)
-        e=svc._sessions["s1"].engine
-        result=declare(client,v,"Alho and Sho hold.")
-        assert result["combat"]["current_round"]==2,result
-        receipts=next(x.details["receipts"] for x in e.journal() if x.kind=="MOVEMENT_COMMITTED")
-        assert receipts[0]["contact_arc_degrees"]==pytest.approx(-90)
-        assert receipts[0]["actual_feet"]==pytest.approx(3.141592653589793)
-        assert e.spatial_provider.get_facts("orc-01","alho").melee_eligible
-        assert e.spatial_provider.get_facts("orc-02","alho").melee_eligible
-        assert {x.actor_id for x in e.journal() if x.kind=="MELEE_RESOLVED"}=={"orc-01","orc-02"}
-        assert source.cursor==4 and len(t.calls)==3
+def test_engaged_attacker_needs_no_route_step():
+    """Already in contact with its target: no goal or route is planned and none is invented."""
+    from aidm.combat.collective import resolve_routes
+    svc,_,t,_=service([response(("orc-01",(2,0,0),"alho"))],engaged=True)
+    active=svc._fresh_encounter("engaged")
+    e=active.engine
+    class Boom:
+        step_resolver=staticmethod(lambda *a: (_ for _ in ()).throw(AssertionError("must not be called")))
+    from aidm.combat.party_plan import plan_context
+    ctx=plan_context(e,FOES,human=False,bundles=active.round_bundles,collective=True)
+    pairs={tuple(x) for x in ctx["collective_tactics"]["contact_pairs"]}
+    assert ("orc-01","alho") in pairs
+    from aidm.combat.party_plan import parse_proposal
+    p=parse_proposal(json.dumps(response(("orc-01",(2,0,0),"alho"))),movement_enabled=True,independent=True,collective=True)
+    only=replace(p,orders=tuple(o for o in p.orders if o.actor_id=="orc-01"))
+    out,trace=resolve_routes(Boom,e,ctx,only)
+    assert out.orders[0].movement is None and trace is None
+
+
+def test_unresolved_step_fails_the_plan_with_its_reason_and_is_not_routed():
+    from aidm.combat.collective import resolve_routes
+    from aidm.combat.party_plan import plan_context, parse_proposal
+    svc,_,_,_=service([response(("orc-01",(2,0,0),"alho"))])
+    active=svc._fresh_encounter("failing")
+    e=active.engine
+    ctx=plan_context(e,FOES,human=False,bundles=active.round_bundles,collective=True)
+    p=parse_proposal(json.dumps(response(("orc-01",(2,0,0),"alho"))),movement_enabled=True,independent=True,collective=True)
+    class Agent:
+        step_resolver=staticmethod(lambda eng,c,rows,order:(
+            [{"actor_id":"orc-01","accepted":False,"attempts":[{"validation":"SHORT_OF_CONTACT: x"}]}],(),[]))
+    with pytest.raises(PlanError) as exc:
+        resolve_routes(Agent,e,ctx,p)
+    assert exc.value.code=="MOVEMENT_STEP_FAILED" and exc.value.actor_id=="orc-01"
+    class Missing: step_resolver=None
+    with pytest.raises(PlanError) as exc:
+        resolve_routes(Missing,e,ctx,p)
+    assert exc.value.code=="STEP_RESOLVER_UNAVAILABLE"
 
 
 def test_continuous_arc_interception_and_budget():
@@ -212,16 +253,14 @@ def test_continuous_arc_interception_and_budget():
     assert g.get_facts("a","anchor").melee_eligible
 
 
-def test_model_distance_claim_is_recorded_but_required_and_never_trusted():
+def test_team_call_may_not_carry_a_route():
     from aidm.combat.party_plan import parse_proposal
     plan=response(("orc-01",(5,0,0),"alho"))
-    plan["orders"][0]["movement"]["calculated_distance_ft"]=1.5   # false claim
-    p=parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
-    assert p.orders[0].movement.claimed_feet==1.5
-    del plan["orders"][0]["movement"]["calculated_distance_ft"]
+    plan["orders"][0]["movement"]={"destination":[5,0,0],"maneuver":"NORMAL"}
     with pytest.raises(PlanError) as exc:
         parse_proposal(json.dumps(plan),movement_enabled=True,independent=True,collective=True)
-    assert exc.value.code=="ORDER_FIELDS"
+    assert exc.value.code=="COLLECTIVE_ROUTE_NOT_ACCEPTED"
+    assert COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]["type"]=="null"
 
 
 def test_collective_semantic_approach_is_rejected_not_routed_by_python():

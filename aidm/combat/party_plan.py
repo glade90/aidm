@@ -87,17 +87,10 @@ COLLECTIVE_SCHEMA["required"].insert(0,"assessment")
 COLLECTIVE_SCHEMA["properties"]["assessment"]={"anyOf":[{"type":"null"},
     {"type":"object","additionalProperties":False,"required":list(ASSESSMENT_FIELDS),
      "properties":{k:{"type":"string"} for k in ASSESSMENT_FIELDS}}]}
-_collective_move=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]
-_collective_move["anyOf"][1]["required"].extend(("waypoints","contact_arc_degrees","calculated_distance_ft"))
-_collective_move["anyOf"][1]["properties"]["waypoints"]={"type":"array","maxItems":8,
-    "items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}
-_collective_move["anyOf"][1]["properties"]["maneuver"]["enum"].insert(0,"NORMAL")
-_collective_move["anyOf"][1]["properties"]["contact_arc_degrees"]={"type":["number","null"],
-    "description":"Signed sweep about the selected melee target, only for continuously engaged circular footprints. Null for ordinary paths."}
-_collective_move["anyOf"][1]["properties"]["calculated_distance_ft"]={"type":"number",
-    "description":"Your own (non-negative) calculation of the total path length in feet (arc length for a contact arc); the referee recomputes and validates it."}
-_collective_move["description"]="Collectively planned path; absolute bends then destination, or a signed contact arc, or null if stationary."
-COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; choose explicit paths."
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]={"type":"null",
+    "description":"Always null. The team call chooses target and weapon only; each combatant's goal spot and route "
+                  "are planned in a separate per-combatant step, never in this call."}
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; routes are planned per combatant after this call."
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -227,9 +220,11 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
             if collective and row["approach"]:
                 raise PlanError("COLLECTIVE_PATH_REQUIRED",row["actor_id"])
             tactical_maneuver=None
+            if collective and movement is not None:
+                raise PlanError("COLLECTIVE_ROUTE_NOT_ACCEPTED",row["actor_id"])
             if movement is not None:
                 try:
-                    fields={"destination","maneuver"} | ({"waypoints","contact_arc_degrees","calculated_distance_ft"} if collective else set())
+                    fields={"destination","maneuver"}
                     if type(movement) is not dict or set(movement)!=fields or type(movement["destination"]) is not list:
                         raise ValueError("Invalid movement shape")
                     maneuver=movement["maneuver"]
@@ -240,10 +235,7 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
                     if not isinstance(bends,list) or len(bends)>8 or any(not isinstance(x,list) for x in bends):
                         raise ValueError("Invalid waypoints")
                     movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),maneuver,
-                        approach_target=(row["target_id"] if collective and maneuver=="NORMAL" else None),
-                        waypoints=tuple(tuple(x) for x in bends),coordinated=collective and maneuver=="NORMAL",
-                        contact_arc_degrees=movement.get("contact_arc_degrees"),
-                        claimed_feet=movement.get("calculated_distance_ft"))
+                        waypoints=tuple(tuple(x) for x in bends))
                 except (TypeError,ValueError):
                     raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
             orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver))
@@ -341,10 +333,24 @@ def tactical_projection(context):
                 if k in result}, **result}
 
 
+def live_step_resolver(runtime):
+    """Resolver bound to the live provider's transport, credential, model and timeout."""
+    policy=getattr(runtime,"_policy",None)
+    if not isinstance(runtime,ResponsesBraiderRuntime) or policy is None or not hasattr(policy,"_transport"):
+        return None
+    from aidm.combat import destination_step
+    def resolve(engine, context, rows, order):
+        results,intents,waves=destination_step.resolve_side(policy._transport,policy._api_key,policy.model,
+            engine,context,rows,order,parallel=policy.allows_parallel_planning)
+        return results,intents,waves
+    return resolve
+
+
 class PartyPlanAgent(Braider):
     """One bounded structured invocation per proposal attempt, same transport."""
-    def __init__(self, *, runtime, model_target, collective_enabled=False):
+    def __init__(self, *, runtime, model_target, collective_enabled=False, step_resolver=None):
         self.collective_enabled=collective_enabled
+        self.step_resolver=step_resolver
         super().__init__(runtime=runtime, model_targets={ModelChoice.BALANCED: model_target},
             model_choice=ModelChoice.BALANCED, instructions=INSTRUCTIONS,
             allowed_context=frozenset({ContextItem.TASK_CONTEXT}))
@@ -358,7 +364,9 @@ class PartyPlanAgent(Braider):
             runtime = ResponsesBraiderRuntime(runtime._policy, max_output_tokens=1200,
                 max_text_chars=12000, response_schema=SCHEMA,
                 response_schema_name="combat_round_plan")
-        return cls(runtime=runtime, model_target=specialist._model_targets[specialist.model_choice],collective_enabled=collective_enabled)
+        return cls(runtime=runtime, model_target=specialist._model_targets[specialist.model_choice],
+                   collective_enabled=collective_enabled,
+                   step_resolver=live_step_resolver(runtime) if collective_enabled else None)
 
     @property
     def parallel_planning(self):
@@ -1060,6 +1068,9 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
                             getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))!=prior:
                         raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
+            if collective and p.status == "PLAN":
+                from aidm.combat.collective import resolve_routes
+                p, engine._last_route_trace = resolve_routes(agent, engine, context, p)
             for raw in p.orders:
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")

@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.33.0",
+  "revision": "1.34.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -290,9 +290,9 @@
     {
       "id": "TASK-CB-02",
       "type": "task",
-      "revision": "1.8.0",
+      "revision": "1.9.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "2b7d63daddad61339e29c0129cfbfb957c26463413d2a7e89c2104a6ba4af50c",
+      "sha256": "02ac295568d8969c9f9bee266d81fd0eacf5e76bb0937f9df0f8b4e1805028aa",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -306,9 +306,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.15.0",
+      "revision": "1.16.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "67b334a4b688d93cdb344a2178ae3f2465bd000ac2abe30a0e34d7a0eeef814d",
+      "sha256": "9374947b051b2c9e74a9288ef2da0a1b07057c8468f982acb3db4d02a6a08dd2",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
@@ -317,7 +317,7 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-02@1.8.0",
+        "TASK-CB-02@1.9.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0"
       ],
