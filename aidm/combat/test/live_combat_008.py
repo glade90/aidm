@@ -39,14 +39,23 @@ def exercise(policy, daylight):
     engine, ledger = active.engine, active.modifier_batch
     ledger.initialize()
     intents = tuple(engine.preflight_attack(a.encounter_actor_id,
-        "ATTACK_MELEE" if a.encounter_actor_id == actor else "HOLD",
-        a.selected_weapon_ref if a.encounter_actor_id == actor else None,
+        "ATTACK_MELEE", a.selected_weapon_ref,
         provenance="EXPLICIT" if a.controller.value == "HUMAN" else "AGENT")
         for a in engine.definition.members)
     targets = {a.encounter_actor_id:target if a.encounter_actor_id == actor else None
                for a in engine.definition.members}
     ledger.prepare_round(intents, targets)
     assert dice.cursor == 0 and len(ledger.standing) == len(ledger.round) == 9
+    # Match the captured Round 1 batch. Check the combined standing and
+    # round effects for every subject before exercising a real attack.
+    expected = -1 if daylight else 0
+    for member in engine.definition.members:
+        ident = member.encounter_actor_id
+        row = ledger.round[ident]
+        hit, damage = (sum(pair) for pair in zip(
+            ledger.standing[ident].totals(row.subject.facts), row.totals(row.subject.facts)))
+        assert (hit, damage) == (expected if member.side_id == attacker.side_id else 0, 0), (
+            ident, hit, damage)
     path = engine.spatial_provider.best_approach(actor, target, engine.current_movement_grants(),
         expected_version=engine.spatial_provider.snapshot().graph_snapshot_version,
         round_index=engine.round_index)
@@ -60,7 +69,6 @@ def exercise(policy, daylight):
     event, = [e for e in engine.journal() if e.kind == "MELEE_RESOLVED"]
     d = event.details
     actual = d["modifier_interpretation"]
-    expected = -1 if daylight else 0
     assert dice.cursor == 3 and actual["fact_snapshot"]["FULL_DAYLIGHT"] is daylight
     assert actual["special_hit"] == expected and actual["special_damage"] == 0, actual
     assert d["modified_hit"] == d["hit_roll"]["face"] + d["hit_modifier"]["amount"] + expected
@@ -79,20 +87,29 @@ def main():
     root = Path(__file__).resolve().parents[3]
     print("SHA",subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip())
     print("MODEL",settings.llm_model)
+    class SmokePolicy(OpenAIResponsesPolicy):
+        def _invoke(self, **kwargs):
+            req = json.loads(kwargs["input_text"])
+            calls.append((req["assessment_scope"],req["assessment_reason"],req["N"]))
+            print("LOGICAL CB-06",calls[-1],flush=True)
+            return super()._invoke(**kwargs)
+
     failed = []
     for daylight in (True,False):
         calls = []
+        physical = []
         def observe(payload):
-            req = json.loads(json.loads(payload)["input"])
-            calls.append((req["assessment_scope"],req["assessment_reason"],req["N"]))
-            print("CB-06",calls[-1],flush=True)
-        policy = OpenAIResponsesPolicy(api_key=settings.get_secret("OPENAI_API_KEY"),
+            from hashlib import sha256
+            physical.append(sha256(payload).hexdigest())
+            print("TRANSPORT",len(physical),physical[-1],flush=True)
+        policy = SmokePolicy(api_key=settings.get_secret("OPENAI_API_KEY"),
             model=settings.llm_model,request_guard=observe)
         try:
             with audit_turn("daylight-"+str(daylight),"smoke-"+str(daylight)):
                 result = exercise(policy, daylight)
             assert calls == [("STANDING","NORMAL",9),("ROUND","NORMAL",9)], calls
-            print("PASS",json.dumps(result),flush=True)
+            assert len(set(physical)) == 2 and 2 <= len(physical) <= 4, physical
+            print("PASS",json.dumps(result),"physical calls",len(physical),flush=True)
         except Exception as exc:
             failed.append(daylight)
             print("FAIL",daylight,type(exc).__name__,calls,flush=True)

@@ -9,7 +9,8 @@ from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.modifiers import ModifierError, ModifierProviderUnavailable, ModifierRulingRequired
 from aidm.combat.test.live_combat_008 import exercise, DAYLIGHT_RULE
 from aidm.combat.test.test_batch_modifiers import subjects, reply, effect
-from aidm.provider_audit import audit_turn, current_attempt
+from aidm.provider_audit import audit_turn
+from unittest.mock import patch
 
 
 def response(data):
@@ -28,7 +29,7 @@ def test_partial_repair_keeps_good_rows_and_precise_failures(scope,fault):
     rows=tuple(replace(s,evaluation_id=scope+":"+s.actor_id) for s in subjects())
     rows=(replace(rows[0],facts={"FULL_DAYLIGHT":True}),*rows[1:])
     def send(body,key,timeout):
-        calls.append((body,current_attempt()))
+        calls.append(body)
         req=json.loads(json.loads(body)["input"])
         data=reply(req["evaluation_ids"])
         if len(calls)==1:
@@ -42,7 +43,8 @@ def test_partial_repair_keeps_good_rows_and_precise_failures(scope,fault):
             raise TimeoutError("private connection detail")
         return response(data)
     agent=BatchModifierAgent(policy(send),3 if fault=="incomplete" else 2)
-    with audit_turn("mixed","repair"):
+    with audit_turn("mixed","repair"), patch.object(
+            agent.policy._audit,"call",wraps=agent.policy._audit.call) as audited:
         if fault=="exhaust":
             with pytest.raises(ModifierProviderUnavailable):
                 agent.assess(scope,rows,profile="fixture",round_index=1)
@@ -50,9 +52,11 @@ def test_partial_repair_keeps_good_rows_and_precise_failures(scope,fault):
             accepted=agent.assess(scope,rows,profile="fixture",round_index=1)
             assert tuple(r.subject for r in accepted)==rows
             assert [r.totals(r.subject.facts) for r in accepted]==[(-1,0),(0,0),(0,0)]
-    assert [a for _,a in calls]==[1,2,3 if fault=="incomplete" else 2]
-    assert calls[1][0]==calls[2][0]
-    req=json.loads(json.loads(calls[1][0])["input"])
+    attempts = [(c.kwargs["logical_attempt"],c.kwargs["transport_attempt"])
+                for c in audited.call_args_list]
+    assert attempts == [(1,1),(2,1),(3,1) if fault=="incomplete" else (2,2)]
+    assert calls[1]==calls[2]
+    req=json.loads(json.loads(calls[1])["input"])
     assert req["assessment_reason"]=="REPAIR" and req["N"]==2
     assert req["evaluation_ids"]==[s.evaluation_id for s in rows[1:]]
     assert req["repair_failures"]=={
