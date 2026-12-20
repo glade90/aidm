@@ -471,7 +471,7 @@ def test_alternate_approach_improves_on_obstructed_direct_path_and_is_cached():
     assert hypot(best.destination[0]-25,best.destination[1]) < hypot(direct.destination[0]-25,direct.destination[1])
     assert g.snapshot() is before
     assert g.best_approach("a","b",grants,expected_version=1,round_index=1) is best
-    committed,=g.move_batch((MoveIntent("a",best.destination),),grants,expected_version=1,round_index=1)
+    committed,=g.move_batch((MoveIntent("a",best.destination,approach_target="b",waypoints=best.waypoints),),grants,expected_version=1,round_index=1)
     assert committed.destination==pytest.approx(best.destination)
     assert not g._approach_cache
     assert g.snapshot().graph_snapshot_version==2
@@ -587,3 +587,41 @@ def test_static_axis_separation_never_rejects_touch_or_overlap():
     assert not _axis_separated((0,0),(3+CONTACT_FT/2,0),a,b)
     # A fast sweep crosses the separation interval, so exact solver must run.
     assert not _axis_separated((0,0),(30,0),a,b,(40,0),1)
+
+
+@pytest.mark.parametrize("start",[(0,20),(-0.4335815634334855,14.116685178696954)])
+def test_s25_recorded_approach_rounds_six_and_seven(start):
+    # Independent checkpoint replays from 20261217-183624-258906ad323c.
+    g=scene((node("sho",*start),node("evro",4.3308859455107,12.60015975648499),
+             node("alho",6.045997542761989,3.2335302241354418),
+             node("g4",6.690285758731819,8.191845733939392)))
+    grants=(grant("sho",20),)
+    direct=g.preview_approach("sho","g4",grants,expected_version=1,round_index=1)
+    assert direct.contact_ids==("evro",)
+    route=g.best_approach("sho","g4",grants,expected_version=1,round_index=1)
+    assert route.waypoints and route.actual_feet<=20
+    intent=MoveIntent("sho",route.destination,approach_target="g4",waypoints=route.waypoints)
+    receipt,=move(g,intent,grants=grants)
+    assert receipt==route
+    assert g.snapshot().graph_snapshot_version==2
+    facts=g.get_facts("sho","g4")
+    assert facts.melee_eligible and facts.has_line_of_sight
+
+
+def test_tied_collision_during_detour_cancels_remaining_legs():
+    g=scene((node("a",0),node("b",20),node("other",10,10)))
+    a,other=move(g,MoveIntent("a",(15,0,0),approach_target="b",waypoints=((0,10,0),(15,10,0))),
+                 MoveIntent("other",(0,10,0)))
+    assert a.contact_ids==("other",) and other.contact_ids==("a",)
+    assert a.approach_target=="b" and not g.get_facts("a","b").melee_eligible
+    assert a.actual_feet<25 and a.waypoints==((0,10,0),)
+    assert g.snapshot().graph_snapshot_version==2
+
+
+def test_no_budget_reset_at_bends():
+    g=scene((node("a",0),node("b",20)))
+    before=g.snapshot()
+    with pytest.raises(SpatialError,match="Movement allowance exceeded"):
+        move(g,MoveIntent("a",(15,0,0),approach_target="b",waypoints=((0,10,0),)),
+             grants=(grant("a",20),))
+    assert g.snapshot() is before

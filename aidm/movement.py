@@ -50,8 +50,13 @@ class MoveIntent:
     destination: tuple[float,float,float]
     maneuver: str = "NORMAL"
     approach_target: str | None = None
+    waypoints: tuple = ()
 
     def __post_init__(self):
+        _require(isinstance(self.waypoints, tuple)
+                 and (not self.waypoints or self.approach_target is not None)
+                 and all(isinstance(p, tuple) and len(p)==3 and all(_finite(x) for x in p)
+                         for p in self.waypoints), "Invalid approach path")
         _require(_label(self.actor_id) and isinstance(self.destination,tuple)
                  and len(self.destination)==3 and all(_finite(x) for x in self.destination)
                  and self.maneuver in ("NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION")
@@ -67,6 +72,9 @@ class MoveReceipt:
     actual_feet: float
     maneuver: str
     stopped_at_contact: bool
+    waypoints: tuple = ()
+    contact_ids: tuple = ()
+    approach_target: str | None = None
 
 def _support(s,t):
     u=t-radians(s.orientation_degrees)
@@ -214,47 +222,77 @@ def resolve_moves(snapshot,scene,intents,allowances,round_index):
         _require(nonoverlapping(a,b),"Initial occupied overlap")
     for k in nodes:
         _require(inside(k,positions[k]),"Initial footprint outside bounds")
+    # Split the common phase at every bend. Each actor travels at its
+    # own constant speed until first contact, including across tied turns.
+    paths = {}
+    times = {1.0}
     for i in intents:
         k=i.actor_id; grant=grants.get(k)
         _require(k in nodes and grant is not None and grant.round_index==round_index
                  and grant.profile_ref==scene.profile_ref,"Missing current movement authority")
-        p=positions[k]; q=i.destination
-        _require(q[2]==p[2] and inside(k,q),
-                 "Destination outside planar footprint bounds")
-        _require(i.maneuver!="DEFEND_POSITION" or q==p,"Defend position cannot move")
-        dx,dy=q[0]-p[0],q[1]-p[1]
+        p=positions[k]
+        legs=[]
+        total=0.0
+        for q in (*i.waypoints, i.destination):
+            _require(q[2]==p[2] and inside(k,q),
+                     "Destination outside planar footprint bounds")
+            length=hypot(q[0]-p[0],q[1]-p[1])
+            if length:
+                total+=length
+                legs.append((total,q))
+            p=q
+        _require(i.maneuver!="DEFEND_POSITION" or not total,"Defend position cannot move")
         budget=grant.feet/2 if i.maneuver=="FIGHTING_WITHDRAWAL" else grant.feet
-        _require(hypot(dx,dy)<=budget,"Movement allowance exceeded")
-        velocities[k]=(dx,dy)
-    remaining=1.0
+        _require(total<=budget,"Movement allowance exceeded")
+        paths[k]=[(cost/total,q) for cost,q in legs]
+        times.update(t for t,_ in paths[k])
+
     stopped=set()
-    def advance(t):
-        for k,p in tuple(positions.items()):
-            v=velocities[k]
-            positions[k]=(p[0]+v[0]*t,p[1]+v[1]*t,p[2])
-    while remaining>0:
-        contacts=[]
-        for a,b in pairs:
-            if velocities[a]==velocities[b]==(0.0,0.0): continue
-            t=_contact(positions[a],positions[b],velocities[a],velocities[b],
-                       shapes[a],shapes[b],remaining)
-            if t is not None: contacts.append((t,a,b))
-        if not contacts:
-            advance(remaining)
-            break
-        first=min(t for t,_,_ in contacts)
-        advance(first); remaining=max(0.0,remaining-first)
-        affected={k for t,a,b in contacts if abs(t-first)<=1e-12 for k in (a,b)
-                  if velocities[k]!=(0.0,0.0)}
-        _require(bool(affected),"Unresolved simultaneous contact")
-        for k in affected: velocities[k]=(0.0,0.0)
-        stopped.update(affected)
+    hits={k:set() for k in paths}
+    bends={k:[] for k in paths}
+    travelled={k:0.0 for k in paths}
+    previous=0.0
+    for end in sorted(times):
+        remaining=end-previous
+        origins=dict(positions)
+        for k,path in paths.items():
+            if not path or k in stopped:
+                continue
+            arrival,q=path[0]
+            velocities[k]=tuple((q[j]-positions[k][j])/(arrival-previous) for j in (0,1))
+        while remaining>0:
+            contacts=[]
+            for a,b in pairs:
+                if velocities[a]==velocities[b]==(0.0,0.0): continue
+                t=_contact(positions[a],positions[b],velocities[a],velocities[b],
+                           shapes[a],shapes[b],remaining)
+                if t is not None: contacts.append((t,a,b))
+            first=min((t for t,_,_ in contacts),default=remaining)
+            for k,v in velocities.items():
+                if v!=(0.0,0.0):
+                    x,y,z=positions[k]
+                    positions[k]=(x+v[0]*first,y+v[1]*first,z)
+            remaining=max(0.0,remaining-first)
+            affected=set()
+            for t,a,b in contacts:
+                if abs(t-first)>1e-12: continue
+                for k,other in ((a,b),(b,a)):
+                    if velocities[k]!=(0.0,0.0):
+                        affected.add(k)
+                        hits[k].add(other)
+            for k in affected: velocities[k]=(0.0,0.0)
+            stopped.update(affected)
+        for k,path in paths.items():
+            if k not in stopped and path and path[0][0]==end:
+                _,positions[k]=path.pop(0)
+                if path: bends[k].append(positions[k])
+            travelled[k]+=hypot(positions[k][0]-origins[k][0],positions[k][1]-origins[k][1])
+        previous=end
     for a,b in pairs:
         _require(nonoverlapping(a,b),"Unresolved final occupied overlap")
-    receipts=tuple(MoveReceipt(i.actor_id,starts[i.actor_id],positions[i.actor_id],
-                   hypot(positions[i.actor_id][0]-starts[i.actor_id][0],
-                         positions[i.actor_id][1]-starts[i.actor_id][1]),
-                   i.maneuver,i.actor_id in stopped) for i in intents)
+    receipts=tuple(MoveReceipt(k,starts[k],positions[k],travelled[k],i.maneuver,
+                   k in stopped,tuple(bends[k]),tuple(sorted(hits[k])),i.approach_target)
+                   for i in intents for k in (i.actor_id,))
     if positions==starts: return snapshot,receipts
     updated=tuple(replace(n,x_ft=positions[n.entity_id][0],y_ft=positions[n.entity_id][1])
                   if n.entity_id in positions else n for n in snapshot.nodes)

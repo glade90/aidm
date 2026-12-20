@@ -1190,6 +1190,7 @@ class CombatEngine:
                 prospective=self.legal_intent_targets(intent,prospective=True)
                 if self._strict_melee_target(actor_id,()) is None and not legal:
                     target=self.nearest_target(actor_id,prospective,require_los=False)
+                waypoints=()
                 if target not in prospective:
                     node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
                     destination=(node.x_ft,node.y_ft,node.z_ft)
@@ -1197,7 +1198,9 @@ class CombatEngine:
                     preview=self.spatial_provider.best_approach(actor_id,target,grants,
                         expected_version=version,round_index=self._round)
                     destination=preview.destination
-                resolved.append(replace(move,destination=destination,approach_target=target))
+                    waypoints=preview.waypoints
+                resolved.append(replace(move,destination=destination,approach_target=target,
+                                        waypoints=waypoints))
             receipts=self.spatial_provider.move_batch(tuple(resolved),grants,expected_version=version,
                                                       round_index=self._round)
             before=self._version

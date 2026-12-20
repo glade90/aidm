@@ -494,9 +494,9 @@ class ComputedSpatialProvider(MockSpatialProvider):
             return self._approach_cache[key]
 
     def _search_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
-        """Bounded open-space search for a useful straight segment.
+        """Bounded approach search with swept, budgeted turns.
 
-        This is not general pathfinding. Test the direct path first, then
+        Test the direct path first, then
         sampled bearings around obstacles using the same continuous swept
         footprint solver. Rank by remaining target gap, then travel cost;
         never offer movement away from an already adjacent target.
@@ -563,6 +563,10 @@ class ComputedSpatialProvider(MockSpatialProvider):
                     best,best_score=candidate,score
                 if best_score[0]<=CONTACT_FT:
                     break
+            if best_score[0] > CONTACT_FT and direct.stopped_at_contact:
+                from aidm.approach import detour
+                best = detour(self._snapshot, self._scene, actor_id, target_id,
+                              allowances, round_index, best)
             return best
 
     @traced("intent","allowances","expected_version","round_index")
