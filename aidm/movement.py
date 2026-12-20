@@ -51,10 +51,13 @@ class MoveIntent:
     maneuver: str = "NORMAL"
     approach_target: str | None = None
     waypoints: tuple = ()
+    coordinated: bool = False
 
     def __post_init__(self):
         _require(isinstance(self.waypoints, tuple)
-                 and (not self.waypoints or self.approach_target is not None)
+                 and type(self.coordinated) is bool
+                 and (not self.coordinated or self.maneuver=="NORMAL")
+                 and (not self.waypoints or self.approach_target is not None or self.coordinated)
                  and all(isinstance(p, tuple) and len(p)==3 and all(_finite(x) for x in p)
                          for p in self.waypoints), "Invalid approach path")
         _require(_label(self.actor_id) and isinstance(self.destination,tuple)

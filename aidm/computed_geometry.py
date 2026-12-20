@@ -580,6 +580,18 @@ class ComputedSpatialProvider(MockSpatialProvider):
             return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
 
     @traced("intents","allowances","expected_version","round_index")
+    def preview_batch(self, intents, allowances, *, expected_version, round_index):
+        """Validate simultaneous paths without publishing the graph."""
+        from aidm.movement import resolve_moves
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
+            snapshot, receipts = resolve_moves(self._snapshot,self._scene,intents,allowances,round_index)
+            scene = replace(self._scene,cover=(),reach=())
+            return receipts, self._build(snapshot,scene)
+
+    @traced("intents","allowances","expected_version","round_index")
     def move_batch(self, intents, allowances, *, expected_version, round_index):
         """Trusted fixture-only movement transaction under existing graph lock."""
         from aidm.movement import resolve_moves

@@ -79,6 +79,21 @@ _independent_row["movement"]["description"] = (
 _independent_row["approach"]["description"] = (
     "True for ordinary melee advance to the selected target; movement must be null. "
     "False for an attack already in range or a deliberately different tactical maneuver.")
+# CB-02 collective contract, scoped to hostile movement-enabled encounters.
+# Keep legacy/CB-01 contracts intact for historical replay.
+ASSESSMENT_FIELDS=("intelligence","cooperation","awareness","objectives","sophistication","source_basis")
+COLLECTIVE_SCHEMA=deepcopy(INDEPENDENT_MOVEMENT_SCHEMA)
+COLLECTIVE_SCHEMA["required"].insert(0,"assessment")
+COLLECTIVE_SCHEMA["properties"]["assessment"]={"anyOf":[{"type":"null"},
+    {"type":"object","additionalProperties":False,"required":list(ASSESSMENT_FIELDS),
+     "properties":{k:{"type":"string"} for k in ASSESSMENT_FIELDS}}]}
+_collective_move=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]
+_collective_move["anyOf"][1]["required"].append("waypoints")
+_collective_move["anyOf"][1]["properties"]["waypoints"]={"type":"array","maxItems":8,
+    "items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}
+_collective_move["anyOf"][1]["properties"]["maneuver"]["enum"].insert(0,"NORMAL")
+_collective_move["description"]="Collectively planned path; absolute bends then destination, or null if stationary."
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]["description"]="Always false in collective mode; choose explicit paths."
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -130,7 +145,8 @@ def order_dict(order, *, movement_enabled=False):
         row["tactical_reason"]=reason
         row["target_only"]=target_only
         row["movement"]=None if move is None or approach else {
-            "destination":move["destination"],"maneuver":tactical_maneuver or move["maneuver"]}
+            "destination":move["destination"],"maneuver":tactical_maneuver or move["maneuver"],
+            **({"waypoints":move["waypoints"]} if move.get("coordinated") else {})}
     return row
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +155,7 @@ class Proposal:
     orders: tuple[Order, ...]
     clarify_actor: str | None = None
     message: str | None = None
+    assessment: dict | None = None
 
 
 def _unique(pairs):
@@ -151,13 +168,22 @@ def _unique(pairs):
 
 
 @traced("raw","movement_enabled")
-def parse_proposal(raw, *, movement_enabled=False, independent=False):
+def parse_proposal(raw, *, movement_enabled=False, independent=False, collective=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
     except (TypeError, json.JSONDecodeError):
         raise PlanError("INVALID_JSON") from None
-    if not isinstance(obj, dict) or set(obj) != {"status", "orders", "clarify_actor", "message"}:
+    expected_fields={"status", "orders", "clarify_actor", "message"}
+    if collective:
+        expected_fields.add("assessment")
+    if not isinstance(obj, dict) or set(obj) != expected_fields:
         raise PlanError("PROPOSAL_SHAPE")
+    assessment=obj.get("assessment")
+    if collective and assessment is not None and (not isinstance(assessment,dict)
+             or set(assessment)!=set(ASSESSMENT_FIELDS)
+             or any(not isinstance(v,str) or not 0<len(v.strip())<=300
+                    for v in assessment.values())):
+        raise PlanError("INVALID_STRATEGIC_ASSESSMENT")
     status, rows, actor, message = (obj[k] for k in ("status", "orders", "clarify_actor", "message"))
     if (status not in ("PLAN", "CLARIFY", "UNSUPPORTED") or not isinstance(rows, list)
             or len(rows) > 128 or (actor is not None and not isinstance(actor, str))
@@ -192,16 +218,24 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False):
                          or len(row["tactical_reason"])>240))
                     or (row["approach"] and (movement is not None or row["action"]!="ATTACK_MELEE"))):
                 raise PlanError("ORDER_FIELDS",row["actor_id"])
+            if collective and row["approach"]:
+                raise PlanError("COLLECTIVE_PATH_REQUIRED",row["actor_id"])
             tactical_maneuver=None
             if movement is not None:
                 try:
-                    if type(movement) is not dict or set(movement)!={"destination","maneuver"} or type(movement["destination"]) is not list:
+                    fields={"destination","maneuver"} | ({"waypoints"} if collective else set())
+                    if type(movement) is not dict or set(movement)!=fields or type(movement["destination"]) is not list:
                         raise ValueError("Invalid movement shape")
                     maneuver=movement["maneuver"]
                     if independent and maneuver in TACTICAL_REPOSITIONS:
                         tactical_maneuver=maneuver
                         maneuver="NORMAL"
-                    movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),maneuver)
+                    bends=movement.get("waypoints",[])
+                    if not isinstance(bends,list) or len(bends)>8 or any(not isinstance(x,list) for x in bends):
+                        raise ValueError("Invalid waypoints")
+                    movement=MoveIntent(row["actor_id"],tuple(movement["destination"]),maneuver,
+                        approach_target=(row["target_id"] if collective and maneuver=="NORMAL" else None),
+                        waypoints=tuple(tuple(x) for x in bends),coordinated=collective and maneuver=="NORMAL")
                 except (TypeError,ValueError):
                     raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
             orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver))
@@ -209,7 +243,7 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False):
             orders.append(Order(**row))
     if len({o.actor_id for o in orders}) != len(orders):
         raise PlanError("DUPLICATE_ACTOR")
-    return Proposal(status, tuple(orders), actor, message)
+    return Proposal(status, tuple(orders), actor, message, assessment)
 
 
 
@@ -223,6 +257,8 @@ def tactical_projection(context):
         return context
     result = {k: v for k, v in context.items()
               if k not in ("actors", "movement_contract", "autonomous_mandates", "graph_version")}
+    if context.get("collective_tactics"):
+        result["graph_version"]=context["graph_version"]
     result["actors"] = []
     # Repeated identical source data is transmitted once, never merged across
     # conflicting records. Each actor retains its own source references.
@@ -299,13 +335,14 @@ def tactical_projection(context):
 
 class PartyPlanAgent(Braider):
     """One bounded structured invocation per proposal attempt, same transport."""
-    def __init__(self, *, runtime, model_target):
+    def __init__(self, *, runtime, model_target, collective_enabled=False):
+        self.collective_enabled=collective_enabled
         super().__init__(runtime=runtime, model_targets={ModelChoice.BALANCED: model_target},
             model_choice=ModelChoice.BALANCED, instructions=INSTRUCTIONS,
             allowed_context=frozenset({ContextItem.TASK_CONTEXT}))
 
     @classmethod
-    def from_specialist(cls, specialist):
+    def from_specialist(cls, specialist, *, collective_enabled=False):
         if not isinstance(specialist, CombatRoundAgent):
             return None
         runtime = specialist._runtime
@@ -313,7 +350,7 @@ class PartyPlanAgent(Braider):
             runtime = ResponsesBraiderRuntime(runtime._policy, max_output_tokens=1200,
                 max_text_chars=12000, response_schema=SCHEMA,
                 response_schema_name="combat_round_plan")
-        return cls(runtime=runtime, model_target=specialist._model_targets[specialist.model_choice])
+        return cls(runtime=runtime, model_target=specialist._model_targets[specialist.model_choice],collective_enabled=collective_enabled)
 
     @property
     def parallel_planning(self):
@@ -334,7 +371,7 @@ class PartyPlanAgent(Braider):
             result.error_code is None, hashlib.sha256((result.text or "").encode()).hexdigest())
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
-        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT")
+        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT",collective=bool(context.get("collective_tactics")))
 
 
 def options_for(engine, actor_id):
@@ -442,7 +479,7 @@ def _reposition_options(engine, ident, grant, grants, snapshot, here):
 
 
 @traced("required","history","draft","human")
-def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True):
+def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True, collective=False):
     movement=engine._movement_enabled
     if not human and movement:
         # Own-side view, not a player-view projection. No character sheet,
@@ -546,7 +583,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             currently_engaged=engine._engaged(ident)
             from aidm.movement import footprint_gap
             from aidm.computed_geometry import CONTACT_FT
-            if grant is not None and grant.feet>0 and not currently_engaged:
+            if not collective and grant is not None and grant.feet>0 and not currently_engaged:
                 for target in targets:
                     if graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).melee_eligible is True:
                         continue
@@ -566,7 +603,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                             option["reaches_footprint_contact"]=gap is not None and gap<=CONTACT_FT
                         approaches.append(option)
             reposition=[]
-            if (not human and grant is not None and grant.feet>0 and not currently_engaged
+            if (not collective and not human and grant is not None and grant.feet>0 and not currently_engaged
                     and not any(o["reaches_footprint_contact"] for o in approaches)):
                 reposition=_reposition_options(engine,ident,grant,grant_tuple,snapshot,here)
             row["movement"]={"position_ft":[here.x_ft,here.y_ft,here.z_ft],
@@ -604,6 +641,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(t for option in row["options"] for t in option["targets"])
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
+    if collective:
+        from aidm.combat.collective import collective_context
+        result.update(collective_context(engine,required,result,grants))
     return result
 
 
@@ -760,6 +800,8 @@ def bind_movement_order(engine, order, *, human):
         return order
     if not human and order.action == "ATTACK_MELEE":
         move = order.movement
+        if move is not None and move.coordinated:
+            return order
         # An ordinary attack never grants the model authority to choose a
         # generic destination. Historical NORMAL coordinate proposals (including
         # the COMBAT-007 capture) retain action, weapon and opponent, not the
@@ -827,9 +869,9 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
         raise PlanError("INVALID_TACTICAL_MANEUVER", ident)
     if not human and move is not None:
         alternative = tactical_maneuver is not None or move.maneuver != "NORMAL"
-        if alternative and not getattr(order,"tactical_reason",None):
+        if (alternative or move.coordinated) and not getattr(order,"tactical_reason",None):
             raise PlanError("UNJUSTIFIED_TACTICAL_MANEUVER", ident)
-        if (order.action == "ATTACK_MELEE" and not alternative
+        if (order.action == "ATTACK_MELEE" and not alternative and not move.coordinated
                 and not getattr(order,"approach",False)):
             raise PlanError("UNBOUND_OFFENSIVE_MOVEMENT", ident)
     if human:
@@ -905,7 +947,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     started=perf_counter()
     if not human:
         text,history,draft="",(),()
-    context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human)
+    collective=bool(not human and engine._movement_enabled and required
+                    and getattr(agent,"collective_enabled",False)
+                    and all(engine._actors[i].side_id!=engine._party for i in required))
+    context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human, collective=collective)
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human and not engine._movement_enabled:
         # DES-004.3.2: the host has entered an active opposed battle. Supply
@@ -1037,7 +1082,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         # Retry against the host-approved weapon, never grant
                         # the proposal its own authority.
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
-                o=bind_movement_order(engine,raw,human=human)
+                o=raw if collective else bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
                         not human or o.provenance!="EXPLICIT" or repair_choices is not None
                         or (addressed_actors is not None and o.actor_id not in addressed_actors)):
@@ -1079,6 +1124,18 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 # A new ambiguity about an actor invalidates that provisional
                 # row; it cannot silently execute the earlier order.
                 merged.pop(p.clarify_actor)
+            if collective:
+                from aidm.combat.collective import review_collective
+                assessment, feedback=review_collective(engine,p,tuple(merged.values()),context)
+                if feedback and attempt==1 and budget.remaining:
+                    domain_validation("REJECTED","ROUND_PLAN",reason="COLLECTIVE_OBSTRUCTION")
+                    reason={"code":"COLLECTIVE_OBSTRUCTION","affected":feedback,
+                            "prior_orders":[order_dict(o,movement_enabled=True) for o in merged.values()],
+                            "prior_assessment":assessment}
+                    continue
+                # Only the final accepted strategy survives the proposal step.
+                # A declaration retry can reuse it; no game state or dice changed.
+                engine._pending_collective_assessments[engine._actors[required[0]].side_id]=assessment
             LOG.warning("round_plan accepted_status=%s operation=%s resolved=%d required=%d",
                         p.status, "HUMAN" if human else "INDEPENDENT",
                         len(merged), len(required))
@@ -1128,6 +1185,8 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
     # Existing deterministic controller policy remains independent of human
     # orders. Source guidance requiring interpretation goes through the
     # Combat specialist, with only that actor's approved source packet.
+    if hasattr(engine,"_pending_collective_assessments"):
+        engine._pending_collective_assessments.clear()
     guided = tuple(i for i in required if engine._movement_enabled or any(source_guidance(engine, bundles, i).values()))
     result = []
     if guided:

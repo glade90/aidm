@@ -319,7 +319,7 @@ class CombatSessionService:
             raise ValueError("Reviewed movement requires the existing whole-party specialist")
         self._whole_party = whole_party
         self._party_agent = party_plan_agent if party_plan_agent is not None else (
-            PartyPlanAgent.from_specialist(self._policy) if whole_party else None)
+            PartyPlanAgent.from_specialist(self._policy,collective_enabled=True) if whole_party else None)
         if whole_party and not callable(getattr(self._party_agent, "propose_plan", None)):
             raise ValueError("Whole-party mode requires the configured Combat specialist")
         declared_mode = getattr(self._policy, "mode", "INJECTED_POLICY")
