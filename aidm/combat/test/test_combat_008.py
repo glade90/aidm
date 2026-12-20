@@ -1,0 +1,104 @@
+"""COMBAT-008. Real provider adapter with controlled responses and transport faults."""
+import json
+from dataclasses import replace
+
+import pytest
+
+from aidm.combat.batch_modifiers import BatchModifierAgent
+from aidm.combat.live_policy import OpenAIResponsesPolicy
+from aidm.combat.modifiers import ModifierError, ModifierProviderUnavailable, ModifierRulingRequired
+from aidm.combat.test.live_combat_008 import exercise, DAYLIGHT_RULE
+from aidm.combat.test.test_batch_modifiers import subjects, reply, effect
+from aidm.provider_audit import audit_turn, current_attempt
+
+
+def response(data):
+    return {"status":"completed","output":[{"type":"message","content":[
+        {"type":"output_text","text":json.dumps(data)}]}]}
+
+
+def policy(transport):
+    return OpenAIResponsesPolicy(api_key="test",model="fixture",transport=transport)
+
+
+@pytest.mark.parametrize("scope",["STANDING","ROUND"])
+@pytest.mark.parametrize("fault",["timeout","incomplete","exhaust"])
+def test_partial_repair_keeps_good_rows_and_precise_failures(scope,fault):
+    calls=[]
+    rows=tuple(replace(s,evaluation_id=scope+":"+s.actor_id) for s in subjects())
+    rows=(replace(rows[0],facts={"FULL_DAYLIGHT":True}),*rows[1:])
+    def send(body,key,timeout):
+        calls.append((body,current_attempt()))
+        req=json.loads(json.loads(body)["input"])
+        data=reply(req["evaluation_ids"])
+        if len(calls)==1:
+            data["hit_modifiers"][0]=-1
+            data["rows"][0]["effects"]=[effect(rows[0])]
+            data["damage_modifiers"][1]=True
+            data["rows"][2].update(status="NEEDS_RULING",reason="private source question")
+        elif fault=="incomplete" and len(calls)==2:
+            return {"status":"incomplete"}
+        elif fault=="exhaust" or (fault=="timeout" and len(calls)==2):
+            raise TimeoutError("private connection detail")
+        return response(data)
+    agent=BatchModifierAgent(policy(send),3 if fault=="incomplete" else 2)
+    with audit_turn("mixed","repair"):
+        if fault=="exhaust":
+            with pytest.raises(ModifierProviderUnavailable):
+                agent.assess(scope,rows,profile="fixture",round_index=1)
+        else:
+            accepted=agent.assess(scope,rows,profile="fixture",round_index=1)
+            assert tuple(r.subject for r in accepted)==rows
+            assert [r.totals(r.subject.facts) for r in accepted]==[(-1,0),(0,0),(0,0)]
+    assert [a for _,a in calls]==[1,2,3 if fault=="incomplete" else 2]
+    assert calls[1][0]==calls[2][0]
+    req=json.loads(json.loads(calls[1][0])["input"])
+    assert req["assessment_reason"]=="REPAIR" and req["N"]==2
+    assert req["evaluation_ids"]==[s.evaluation_id for s in rows[1:]]
+    assert req["repair_failures"]=={
+        rows[1].evaluation_id:"Invalid evaluation row, ID or signed integer totals",
+        rows[2].evaluation_id:"Source prerequisite requires a ruling"}
+
+
+def test_unusable_output_never_becomes_a_source_ruling():
+    calls=[]
+    def send(body,key,timeout):
+        calls.append(body)
+        return {"status":"incomplete"}
+    with pytest.raises(ModifierError,match="Invalid provider response envelope") as failure:
+        BatchModifierAgent(policy(send),2).assess("ROUND",subjects(),profile="fixture",
+            round_index=1,assessment_reason="MID_ROUND_REASSESSMENT")
+    assert not isinstance(failure.value,(ModifierRulingRequired,ModifierProviderUnavailable))
+    assert len(calls)==2 and calls[0]==calls[1]
+    req=json.loads(json.loads(calls[1])["input"])
+    assert req["assessment_reason"]=="MID_ROUND_REASSESSMENT" and not req["repair_failures"]
+
+
+@pytest.mark.parametrize("daylight",[True,False])
+@pytest.mark.parametrize("fault",[None,"STANDING","ROUND"])
+def test_actual_daylight_roll_and_batch_cadence(daylight,fault):
+    calls=[]
+    def send(body,key,timeout):
+        req=json.loads(json.loads(body)["input"])
+        scope=req["assessment_scope"]
+        calls.append((scope,body))
+        if fault==scope and sum(s==scope for s,_ in calls)==1:
+            raise TimeoutError("private connection detail")
+        assert req["N"]==9 and not req["repair_failures"] and req["assessment_reason"]=="NORMAL"
+        assert req["shared_facts"]["FULL_DAYLIGHT"] is daylight
+        data=reply(req["evaluation_ids"])
+        if scope=="STANDING":
+            rule=next(b for b in req["authoritative_rules"] if DAYLIGHT_RULE in b["rules"])
+            for i,subject in enumerate(req["subjects"]):
+                if subject["actor_id"] in rule["actor_ids"]:
+                    data["rows"][i]["effects"]=[{"operation":"MELEE_TO_HIT","amount":-1,
+                        "source_id":rule["source_id"],"source_excerpt":DAYLIGHT_RULE,
+                        "requires":[{"fact":"FULL_DAYLIGHT","value":True}]}]
+                    data["hit_modifiers"][i]=-int(daylight)
+        return response(data)
+    result=exercise(policy(send),daylight)
+    assert result["special_hit"]==-int(daylight)
+    assert [s for s,_ in calls]==["STANDING"]*(1+(fault=="STANDING"))+["ROUND"]*(1+(fault=="ROUND"))
+    if fault:
+        first,retry=[b for s,b in calls if s==fault]
+        assert first==retry
