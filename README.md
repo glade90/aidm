@@ -2,6 +2,8 @@
 
 ![Adventuring party confronting stirges in a purple-lit cavern](assets/images/expedition_13_B1_partyFacesStirgesInThePurpleCorridor.png)
 
+Engineering agents and contributors should begin with [AIDM documentation — read this first](docs/READ_FIRST.md) and the [single documentation index](docs/INDEX.md).
+
 AIDM is an agentic AI engineering project within **The Golden Braid**, Eric Kasper's personal journey through Agentic Engineering. It combines a browser-based conversational Dungeon Master, a model-agnostic Python agent framework, LLM-assisted orchestration, and deterministic rules-verified game engines. Initial prototypes adapt **1983 Mentzer Basic D&D** and explicit approved house rules. The application is developed through an AI-assisted, multi-role engineering workflow using GitHub-based DevOps, automated regression testing, structured observability, and independent human acceptance testing.
 
 ## Mission
@@ -35,7 +37,7 @@ This repository is an evolving **engineering foundation**, not yet a complete pl
 | **Testing** | pytest, pytest-cov, deterministic fixtures, JUnit XML, coverage gates, and independent UAT |
 | **Observability** | Structured logging, correlation IDs, runtime diagnostics, and build identity |
 | **Engineering workflow** | Git, GitHub, persistent developer branches and human-less testing and deployment, pull requests, Scrum-style iterations, and the Maestro AI-inspired roles ALEK (programme management), BON (architecture and UAT), and COSTA, DAVOS and ESTER (implementation and technical work) |
-| **Governance** | Airtable work tracking, OneNote Engineering Standards, documented architecture decisions, and agent-evaluation criteria |
+| **Governance** | Airtable work tracking; GitHub-hosted standards, requirements and prompts; documented architecture decisions; generated documentation/database indices; and agent-evaluation criteria |
 | **Future capabilities** | CrewAI integration, RAG-based retrieval, durable event-sourced game state, and more autonomous multi-agent orchestration are roadmap areas, not claims about the current implementation |
 
 ## Branch workflow
@@ -158,8 +160,8 @@ The framework-neutral in-process contracts in `aidm.internal_messages` define `I
 ## Programme references
 
 - [Airtable](https://airtable.com/appG1E9VVbXBS7ZB0/pagkLWL3XMiwNHuEl/edit?utm_source=chatgpt.com) is authoritative for Stories, ownership, scope, Test Results and Release Notes.
-- OneNote: *Courses → Golden Braid → Engineering Standards*, particularly §4 (GitHub Repository and Commit Strategy).
-- Architecture: *Courses → Golden Braid → AIDM - Architecture & Execution*, version 0.3 (12 November 2026), a planning rebaseline, not approved technical design.
+- [Engineering Standards](docs/standards/engineering.md), particularly §4 (GitHub Repository and Commit Strategy).
+- [Architecture & Execution](docs/requirements/architecture-execution.md), version 0.3 (12 November 2026), a planning rebaseline, not approved technical design.
 - Sprint 1 transition: *Sprint Plan - 1.1 Transition*, baseline v1.2 (17 November 2026).
 
 **Bootstrap story:** `AIDM-DES-026.1` (Technical Build). The approved `VERSION` target is implemented under `AIDM-DES-030.1`; release publication, CI and the application runtime remain separately scoped.
