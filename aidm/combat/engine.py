@@ -1177,7 +1177,7 @@ class CombatEngine:
                     # Contact established earlier in this phase prevents an
                     # undeclared disengagement. No second move or extra attack.
                     node=next(n for n in self.spatial_provider.snapshot().nodes if n.entity_id==actor_id)
-                    resolved.append(replace(move,destination=(node.x_ft,node.y_ft,node.z_ft)))
+                    resolved.append(replace(move,destination=(node.x_ft,node.y_ft,node.z_ft),waypoints=()))
                     continue
                 if move.approach_target is None:
                     resolved.append(move)

@@ -106,18 +106,23 @@ from aidm.combat.fixtures import canonical_computed_scene
 from aidm.combat.initiative import melee_intent
 from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile, PrototypeReferenceProvider
 
-def movement_engine(faces, *, retreat=False, invalid=False, tied=False):
+def movement_engine(faces, *, retreat=False, invalid=False, tied=False, detour=False):
     base=canonical_computed_scene().encounter
     profile=RuleProfile(house_rule_overlays=(FLAIL_RULE,),fixture_loadout_confirmed=True,stationary_fixture=False)
     bg=base.battleground
     snap=replace(bg.spatial_snapshot,nodes=tuple(
         replace(n,x_ft=20) if n.entity_id.startswith("orc-") else n
         for n in bg.spatial_snapshot.nodes))
+    if detour:
+        snap=replace(snap,nodes=tuple(replace(n,x_ft=10,y_ft=0) if n.entity_id=="evro"
+                                      else n for n in snap.nodes))
     spec=replace(bg.computed_scene,reach=(),contact_melee=True)
     d=replace(base,battleground=replace(bg,spatial_snapshot=snap,computed_scene=spec))
     provider=PrototypeReferenceProvider()
     intents=tuple(melee_intent(provider,a,profile,"ATTACK_MELEE" if a.encounter_actor_id=="alho" else "HOLD") for a in d.members)
     moves=(MoveIntent("alho",(15,0,0) if retreat else (40 if invalid else 18,0,0),"RETREAT" if retreat else "NORMAL"),)
+    if detour:
+        moves=(MoveIntent("alho",(18,0,0),approach_target="orc-01"),)
     if tied:
         moves+=(MoveIntent("orc-01",(0,0,0)),)
     grants=tuple(MovementAllowance(i.actor_id,1,40,SOURCE,profile.profile_id) for i in moves)
@@ -625,3 +630,38 @@ def test_no_budget_reset_at_bends():
         move(g,MoveIntent("a",(15,0,0),approach_target="b",waypoints=((0,10,0),)),
              grants=(grant("a",20),))
     assert g.snapshot() is before
+
+
+@pytest.mark.parametrize("initiative",[(6,3),(3,6),(4,4)])
+def test_approach_around_ally_executes_one_melee_attack(initiative):
+    e,source=movement_engine((*initiative,20,1),detour=True)
+    decision=e.next_decision()
+    for _ in range(5):
+        assert decision is not None
+        if decision.actor_id=="alho":
+            break
+        e.submit(CombatCommand("hold-"+decision.actor_id,e.session_id,decision.actor_id,
+                               decision.version,decision.token,"HOLD",None))
+        decision=e.next_decision()
+    assert decision.actor_id=="alho" and "orc-01" in decision.allowed_targets
+    assert source.cursor==2
+    e.submit(CombatCommand("attack",e.session_id,"alho",decision.version,decision.token,
+                           "ATTACK_MELEE","orc-01"))
+    assert source.cursor==4
+    committed=[x for x in e.journal() if x.kind=="MOVEMENT_COMMITTED"]
+    assert len(committed)==1
+    receipt=committed[0].details["receipts"][0]
+    assert receipt["waypoints"] and receipt["approach_target"]=="orc-01"
+    assert 18 < receipt["actual_feet"] <= 40
+
+
+@pytest.mark.parametrize("sizes",[(2,4,6),(6,2,4),(5,5,5)])
+def test_obstructed_approach_respects_each_footprint(sizes):
+    g=scene((node("a",0),node("o",10),node("b",20)),
+            shapes=tuple(actor(k,d1=w,d2=w) for k,w in zip("aob",sizes)))
+    grants=(grant("a"),)
+    r=g.best_approach("a","b",grants,expected_version=1,round_index=1)
+    assert r.waypoints
+    result,=move(g,MoveIntent("a",r.destination,approach_target="b",waypoints=r.waypoints))
+    assert result.contact_ids==("b",)
+    assert g.get_facts("a","b").melee_eligible and g.get_facts("a","b").has_line_of_sight

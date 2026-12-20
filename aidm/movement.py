@@ -145,6 +145,10 @@ def _circle_contact(p,q,v,w,r,remaining):
     disc=dot*dot-speed*c
     if disc<0: return None
     t=c/(-dot+sqrt(disc))
+    # Replaying a preview endpoint can put the computed root a few ulps
+    # beyond the leg. Use the same contact tolerance as the refreshed graph.
+    if t > remaining and hypot(dx+vx*remaining,dy+vy*remaining)-r <= CONTACT_FT:
+        return remaining
     return t if 0<=t<=remaining else None
 
 def _contact(p,q,v,w,sa,sb,remaining):
