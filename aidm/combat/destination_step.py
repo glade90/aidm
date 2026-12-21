@@ -45,7 +45,7 @@ STEP_INSTRUCTIONS = (
     "and use the whole allowance unless melee contact is reached sooner. A route with needless bends is rejected: add a "
     "waypoint only to get around something, never to use up distance. If the straight line is blocked (stopped_by BLOCKED), "
     "changing the goal spot rarely helps: route around the blocker with a waypoint beside it (the result lists each blocker with "
-    "its whole track_ft and footprint_ft, and lost_to_obstruction_ft says how much the obstruction costs you). When blocked, "
+    "its whole track_ft and footprint_ft). When blocked, "
     "test several different routes in the SAME turn by calling stop_point several times at once (for example one passing each side "
     "of the blocker) instead of one route per turn. Never calculate distances yourself. "
     "Each stop_point result has a result_number, would_be_accepted and its validation. Your final answer is the "
@@ -271,11 +271,6 @@ class Step:
         if goal is not None:
             out["remaining_to_goal_ft"] = dist(m["stop"][:2], goal[:2])
             out["straight_route_remaining_ft"] = self._direct_remaining(goal_slot, goal)
-            if self.allowance is not None:
-                # Nothing in the way: the best any route could do. The gap is what obstruction costs.
-                floor = max(0.0, dist(self.start[:2], goal[:2]) - self.allowance)
-                out["best_possible_remaining_ft"] = floor
-                out["lost_to_obstruction_ft"] = max(0.0, out["remaining_to_goal_ft"] - floor)
         return out
 
 

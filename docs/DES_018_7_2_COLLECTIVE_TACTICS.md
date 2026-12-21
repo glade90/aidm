@@ -191,10 +191,13 @@ The slow case is trial and error: one blocked line per model turn. Three changes
 
 - A BLOCKED `stop_point` result lists each blocker's whole fixed `track_ft` (start, waypoints, end) with its footprint,
   not just its start and final positions.
-- Every result gives `best_possible_remaining_ft` (the best any route could do if nothing were in the way) and
-  `lost_to_obstruction_ft` (what the obstruction costs this route).
+- (Removed again, see below.) Every result briefly gave `best_possible_remaining_ft` and `lost_to_obstruction_ft`.
 - The step instructions ask the model to test several routes in the same turn (parallel `stop_point` calls, for example
   one on each side of the blocker). The cap still counts calls; calls beyond it in one turn are answered with
   `TOOL_CALL_LIMIT`.
 
 Python still validates only. Untested live at this commit.
+
+First probe batch, run 3: 29 tool calls and 51.7 s of step time. Luna does issue parallel calls, but it chased
+`lost_to_obstruction_ft` towards zero after it already held a legal route (G5 had an accepted route at call 4 and spent
+three more calls to gain 0.4 ft). Both fields were removed; blocker tracks and the parallel-probe instruction stay.

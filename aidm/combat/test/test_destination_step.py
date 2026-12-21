@@ -324,18 +324,14 @@ def test_max_output_tokens_is_a_module_setting(world, monkeypatch):
     assert t.calls[0]["max_output_tokens"] == 4000
 
 
-def test_blocked_result_shows_the_blockers_whole_track_and_what_obstruction_costs(world):
+def test_blocked_result_shows_the_blockers_whole_track(world):
     g1 = g1_intent(world)
     s = step(world, "04", earlier=(g1,))
     out = s.stop_point(1, [6.5, 4.330127, 0], [])
     assert out["stopped_by"] == "BLOCKED" and out["blocker_ids"] == [G + "01"]
     b = out["blockers"][0]
     assert b["actor_id"] == G + "01" and b["track_ft"][0] == b["starts_at_ft"] and b["track_ft"][-1] == [9.0, 0.0, 0.0]
-    assert 0.0 <= out["best_possible_remaining_ft"] <= out["remaining_to_goal_ft"]
-    assert out["lost_to_obstruction_ft"] == pytest.approx(out["remaining_to_goal_ft"] - out["best_possible_remaining_ft"])
-    free = step(world, "01").stop_point(3, [9, 0, 0], [])
-    assert free["lost_to_obstruction_ft"] == pytest.approx(0.0)
-
+    assert "best_possible_remaining_ft" not in out and "lost_to_obstruction_ft" not in out   # no number to chase to zero
 
 def test_several_calls_in_one_turn_are_all_answered_and_bounded_by_the_cap(world, monkeypatch):
     s = step(world, "01")
