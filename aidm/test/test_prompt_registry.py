@@ -260,6 +260,17 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     modifier_changed = {"EV-MOD-01","EV-MOD-01-repair"}
     changed = dm_changed | cb_changed | independent_changed | modifier_changed
     for name in before:
+        if name == "EV-MORALE-01-retry":
+            # DES-014.1.2 explicitly replaces the historical CB-08 retry
+            # packet after a missing transport response with exact clean
+            # CB-07 wire replay. Preserve the original request and outcome.
+            old, new = before[name], after[name]
+            assert old["outcome"] == new["outcome"]
+            assert len(old["calls"]) == len(new["calls"]) == 2
+            assert old["calls"][0] == new["calls"][0]
+            assert old["calls"][0] != old["calls"][1]
+            assert new["calls"][0] == new["calls"][1]
+            continue
         if name not in changed:
             assert before[name] == after[name]
             continue
@@ -368,3 +379,4 @@ def test_multi_task_adapters_select_bound_resources(monkeypatch):
                                          model_target=target,max_attempts=2)
     assert m.interpret(_morale_context()).status=="APPLY"
     assert selected==["CB-03","CB-04","CB-05","CB-01","CB-02","CB-07","CB-08"]
+

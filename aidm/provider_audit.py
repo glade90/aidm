@@ -123,6 +123,11 @@ def audit_round(encounter_id, round_index):
         turn.round_index = round_index if type(round_index) is int else UNAVAILABLE
 
 
+def current_attempt():
+    turn = _TURN.get()
+    return turn.attempt if turn is not None else 1
+
+
 def begin_attempt(attempt):
     turn = _TURN.get()
     if turn is not None:
@@ -162,7 +167,7 @@ def domain_validation(status, layer, *, reason=None):
         return
     if status not in ("PASSED", "REJECTED", "NEEDS_RULING", "ERROR"):
         return
-    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION"):
+    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION", "TRANSPORT"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
     reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS}
@@ -309,10 +314,12 @@ class ProviderAudit:
         except UnicodeError:
             return None
 
-    def call(self, *, model, body, send, parse, live, wire_body=None):
+    def call(self, *, model, body, send, parse, live, wire_body=None,
+             logical_attempt=None, transport_attempt=1):
         if _TURN.get() is None:
             with audit_turn("provider-" + uuid4().hex, UNAVAILABLE):
-                return self.call(model=model, body=body, send=send, parse=parse, live=live, wire_body=wire_body)
+                return self.call(model=model, body=body, send=send, parse=parse, live=live, wire_body=wire_body,
+                                 logical_attempt=logical_attempt, transport_attempt=transport_attempt)
         turn = _TURN.get()
         workflow = turn.get_workflow(self)
         task_name, path, symbol, agent, contract = _TASK.get()
@@ -323,12 +330,13 @@ class ProviderAudit:
         if isinstance(body["instructions"], ResourceInstruction):
             origin = registry().telemetry(task_name, body["instructions"], contract)
         task = TaskIdentity(task_name, "openai", safe_model, path, symbol,
-                            contract=contract, agent=agent, attempt=turn.attempt, **origin)
+                            contract=contract, agent=agent,
+                            attempt=turn.attempt if logical_attempt is None else logical_attempt, **origin)
         turn.attempt = 1
         fields = {**turn.fields(), "task": task.task, "task_operation": _OPERATION.get(), "request_id": task.request_id,
-                  "attempt": task.attempt}
+                  "attempt": task.attempt, "transport_attempt": transport_attempt}
         turn.last = fields
-        debug_fields = {**task.fields(), **turn.fields(), "task_operation": _OPERATION.get()}
+        debug_fields = {**task.fields(), **turn.fields(), "task_operation": _OPERATION.get(), "transport_attempt": transport_attempt}
         if workflow.full_provider_trace_active or html_trace() is not None:
             wire_text = self._wire_text(wire_body)
             self._private_payload(workflow, "llm.debug.request", debug_fields, {
@@ -336,7 +344,7 @@ class ProviderAudit:
                 "input_text": body["input"], "request_body": wire_text,
                 "wire_body_available": wire_text is not None,
             })
-        receipt = {**turn.fields(), "task_operation": _OPERATION.get(),
+        receipt = {**turn.fields(), "task_operation": _OPERATION.get(), "transport_attempt": transport_attempt,
                    "max_output_tokens": body["max_output_tokens"], "store": False,
                    "transport_mode": "LIVE_RESPONSES_HTTPS" if live else "INJECTED_TRANSPORT",
                    **provider_receipt()[0], "provider_elapsed_ms": UNAVAILABLE,
@@ -413,3 +421,4 @@ class ProviderAudit:
                 except Exception:
                     pass
         return value
+

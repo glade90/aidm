@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Any
 
-from braider import Braider, ContextItem, ModelChoice, ModelTarget
+from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTarget, ModelTransportUnavailable
 from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
 from aidm.provider_audit import begin_attempt, domain_validation
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
@@ -395,6 +395,9 @@ class CombatConversationAgent(Braider):
                 "returned" if result.error_code is None else "model_error",
                 hashlib.sha256((request_text + context).encode()).hexdigest(),
                 hashlib.sha256((result.text or "").encode()).hexdigest())
+            if result.error_code is BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE:
+                domain_validation("ERROR", "DM_ROUTE")
+                raise ModelTransportUnavailable()
             if result.error_code is not None:
                 reason = "MODEL_CALL_FAILED"
             else:
@@ -421,4 +424,5 @@ class CombatConversationAgent(Braider):
                 LOG.debug("dm_conversation trace=%s redacted_proposal=%s", trace,
                           _diagnostic_projection(result.text, facts))
         raise DecisionError(reason or "SEMANTIC_UNAVAILABLE")
+
 

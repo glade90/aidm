@@ -360,3 +360,52 @@ test("selector changes during pending request preserve historical label and NPC 
   assert.equal(select.value,"");
   assert.equal(label.textContent,"Party:");
 });
+
+
+test("selected speaker survives pending/late receipt, wrong returned identity fails closed",async()=>{
+  const doc=fakeDocument();
+  for(const id of ["active-speaker","speaker-control","player-message-label","combat-start","combat-reset","combat-log"])
+    doc.elements[id]=new FakeElement();
+  doc.elements["speaker-control"].hidden=true;
+  const calls=[];
+  let reads=0, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const client=new ChatApiClient({idFactory:ids(),fetcher:async(url,opts)=>{
+    const req=JSON.parse(opts.body);calls.push(req);
+    const kind=req.combat.kind;
+    const base={session_id:req.session_id,correlation_id:req.correlation_id,simulated:false};
+    if(kind==="START") return {ok:true,status:200,json:async()=>({...base,status:"NEEDS_PLAYER_INPUT",combat:speakerFixture,message:"Declare."})};
+    if(kind==="DECLARE") return {ok:false,status:504,json:async()=>({...base,status:"ERROR",combat:null,message:"Unknown outcome."})};
+    assert.equal(kind,"VIEW_LOG");
+    assert.equal(req.speaker_actor_id,undefined);
+    assert.equal(req.combat.reconcile_correlation_id,calls[1].correlation_id);
+    const receipt={correlation_id:calls[1].correlation_id,state:"RESOLVED"};
+    reads++;
+    // First poll's fabricated Sho identity does not imply a verified result.
+    return {ok:true,status:200,json:async()=>({...base,status:"NEEDS_PLAYER_INPUT",
+      recovery:receipt,combat:speakerFixture,message:"Ready.",
+      player_speaker:reads===1?{actor_id:"sho",name:"Sho"}:{actor_id:"alho",name:"Alho"},
+      response_speaker:{actor_id:"evro",name:"Evro"}})};
+  }});
+  const mounted=mountChat({documentRef:doc,client,recoveryDelay:()=>gate,maxRecoveryPolls:1});
+  await doc.elements["combat-start"].listeners.click();
+  const select=doc.elements["active-speaker"], input=doc.elements["player-message"],log=doc.elements["transcript"];
+  select.value="alho";select.listeners.change();
+  input.value="Evro, are you ready?";
+  const inFlight=mounted.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(client.pendingRecovery.speakerActorId,"alho");
+  assert.equal(calls[1].speaker_actor_id,"alho");
+  select.value="sho";select.listeners.change();
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  release();await inFlight;
+  assert.equal(client.actionUncertain,true);
+  assert.equal(log.children.filter(item=>item.children[0]?.textContent==="Evro").length,0);
+  // Explicit journal read recovers the verified original NPC response.
+  await doc.elements["combat-log"].listeners.click();
+  assert.equal(client.actionUncertain,false);
+  assert.equal(select.value,"sho");
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  assert.equal(log.children.filter(item=>item.children[0]?.textContent==="Evro").length,1);
+  assert.deepEqual(calls.map(x=>x.combat.kind),["START","DECLARE","VIEW_LOG","VIEW_LOG"]);
+});
