@@ -184,6 +184,16 @@ class CombatRulesSnapshot:
         i = 0 if distance <= short else 1 if distance <= medium else 2
         return ("SHORT", "MEDIUM", "LONG")[i], p.range_hits[i]
 
+    def missile_ranges(self, weapon_ref):
+        """Pinned (short, medium, long) feet for read-only presentation.
+
+        The same recorded row as missile_range(); no rule decision is made here.
+        """
+        row = self._equipment(weapon_ref)
+        if not row.missile or row.ranges is None:
+            raise UnsupportedRule("Equipment has no recorded missile ranges")
+        return tuple(row.ranges)
+
     def validate_cover(self, penalty):
         p = self.equipment.parameters
         if type(penalty) is not int or not p.cover_min <= penalty <= p.cover_max:

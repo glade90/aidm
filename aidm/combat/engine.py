@@ -2284,6 +2284,29 @@ class CombatEngine:
                                  "contributions": components}
         return result
 
+    def _selected_weapon_ref(self, actor: Combatant) -> str | None:
+        """Currently wielded item reference; the single source for player reads.
+
+        In the missile fixture the verified round declaration can change the
+        weapon without changing the immutable loadout. Called under the lock.
+        """
+        intent = self._declared.get(actor.encounter_actor_id)
+        if intent is None and self._managed_rounds:
+            intent = self._previous_declared.get(actor.encounter_actor_id)
+        return (self._wielded_refs[actor.encounter_actor_id] if self._managed_rounds
+                else intent.weapon_ref if self._missile_scene is not None
+                and intent is not None and intent.action in ("ATTACK_MELEE", "ATTACK_MISSILE")
+                else actor.selected_weapon_ref)
+
+    def geoviewer_scene(self) -> dict[str, Any]:
+        """DES-018.2.2 player-safe battlefield facts for the browser GeoViewer.
+
+        Read-only: one coherent engine/graph version under the engine lock.
+        """
+        from .geoviewer import build_scene
+        with self._lock:
+            return build_scene(self)
+
     def player_query_actors(self) -> tuple[dict[str, Any], ...]:
         """Scoped read projection; own character statistics and verified weapon.
 
@@ -2311,15 +2334,7 @@ class CombatEngine:
                 if (not actor.equipped_items or row.get("hp_current", 0) <= 0
                         or "DEAD" in row.get("conditions", ())):
                     continue
-                # In the missile fixture the verified round declaration can
-                # change the weapon without changing the immutable loadout.
-                intent = self._declared.get(actor.encounter_actor_id)
-                if intent is None and self._managed_rounds:
-                    intent = self._previous_declared.get(actor.encounter_actor_id)
-                selected_ref = (self._wielded_refs[actor.encounter_actor_id] if self._managed_rounds
-                                else intent.weapon_ref if self._missile_scene is not None
-                                and intent is not None and intent.action in ("ATTACK_MELEE", "ATTACK_MISSILE")
-                                else actor.selected_weapon_ref)
+                selected_ref = self._selected_weapon_ref(actor)
                 item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
                 if item is None:
                     continue
