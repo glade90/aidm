@@ -30,7 +30,7 @@ from aidm.counter_assets import counter_metadata
 from aidm.geometry import SpatialError
 
 from .missile import RANGES as LEGACY_MISSILE_RANGES, declared_actor
-from .rules_reference import UnsupportedRule, resolve_wielded_weapon
+from .rules_reference import UnsupportedRule, class_level_parts, resolve_wielded_weapon
 from .state import Controller, Origin
 
 CONTRACT = "aidm.geoviewer.v1"
@@ -62,20 +62,20 @@ _MODES = {"melee": "MELEE", "missile": "MISSILE", "both": "MELEE_OR_MISSILE"}
 
 
 def describe_class_level(ref: str | None) -> dict[str, Any]:
-    """Race/class/level from the engine's own class_level_ref convention.
+    """Race/class/level for display, from the rules' own class_level_parts parser.
 
     "human.fighter.1" -> Human Fighter 1; "halfling.1" -> the demi-human race
-    class Halfling 1. Mirrors pequod_rules._actor_class: anything else is
+    class Halfling 1. Whatever the rules parser rejects, and any blank part, is
     unknown (all None), never guessed.
     """
     unknown = {"race": None, "character_class": None, "level": None}
-    parts = (ref or "").split(".")
-    if len(parts) not in (2, 3) or (len(parts) == 3 and parts[0] != "human"):
+    try:
+        race, klass, level = class_level_parts(ref)
+    except UnsupportedRule:
         return unknown
-    if not parts[-1].isdigit() or not all(p for p in parts[:-1]):
+    if not race or not klass:  # "human..1" has no class
         return unknown
-    klass = parts[-2].title()
-    return {"race": parts[0].title(), "character_class": klass, "level": int(parts[-1])}
+    return {"race": race, "character_class": klass, "level": level}
 
 
 def _number(value: Any) -> float | None:

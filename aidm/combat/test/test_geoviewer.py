@@ -12,6 +12,7 @@ colour semantics (melee reach, range, line of sight) are decided and checked.
 """
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,12 +22,14 @@ from aidm.battle_registry import BattleFixture, prepare_dice
 from aidm.combat import geoviewer as gv
 from aidm.combat.fixtures import canonical_computed_scene, canonical_three_vs_three
 from aidm.combat.missile_fixtures import missile_test_battle
-from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
+from aidm.combat.pequod_rules import _actor_class
+from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile, UnsupportedRule, class_level_parts
 from aidm.combat.session import CombatSessionService
 from aidm.combat.state import MeleeEligibility
 from aidm.combat.test.test_combat_session import FakeLogger, act, make_app, start
 from aidm.combat.test.test_engine import make_engine
 from aidm.combat.test.test_missile import make as make_missile_engine
+from aidm.combat_reference_repository import ClassLevelKey
 from aidm.config import load_config
 from aidm.geometry import SpatialError, SpatialErrorCode
 from aidm.meta.geoviewer_view import GeoViewerView
@@ -96,9 +99,41 @@ def test_every_state_is_in_the_documented_set_and_the_http_schema_accepts_it():
     ("human.fighter.x", (None, None, None)), ("human..1", (None, None, None)),
     ("a.b.c.d", (None, None, None)),
 ])
-def test_race_class_level_mirrors_the_engine_convention_and_never_guesses(ref, expected):
+def test_race_class_level_follows_the_engine_convention_and_never_guesses(ref, expected):
     got = gv.describe_class_level(ref)
     assert (got["race"], got["character_class"], got["level"]) == expected
+
+
+# The viewer must not carry its own copy of the class-level convention: the rules snapshot and the
+# viewer read it through class_level_parts, so what the player sees is what the rules resolve.
+@pytest.mark.parametrize("ref,message", [
+    (None, "Missing supported class-level identity"),
+    ("", "Missing supported class-level identity"),
+    ("fighter", "Missing supported class-level identity"),
+    ("elf.fighter.1", "Missing supported class-level identity"),
+    ("a.b.c.d", "Missing supported class-level identity"),
+    ("human.fighter.x", "Unsupported class-level identity"),
+    ("human.fighter.", "Unsupported class-level identity"),
+    ("human.fighter.\u00b2", "Unsupported class-level identity"),  # isdigit() accepts it, int() does not
+])
+def test_rules_snapshot_and_viewer_reject_class_levels_through_one_parser(ref, message):
+    with pytest.raises(UnsupportedRule, match=message):
+        class_level_parts(ref)
+    with pytest.raises(UnsupportedRule, match=message):
+        _actor_class(SimpleNamespace(class_level_ref=ref), "2026-10-18")
+    assert gv.describe_class_level(ref) == {"race": None, "character_class": None, "level": None}
+
+
+@pytest.mark.parametrize("ref,race,klass,level", [
+    ("human.fighter.1", "Human", "Fighter", 1),
+    ("halfling.1", "Halfling", "Halfling", 1),
+])
+def test_rules_class_level_key_and_viewer_agree(ref, race, klass, level):
+    assert class_level_parts(ref) == (race, klass, level)
+    assert (_actor_class(SimpleNamespace(class_level_ref=ref), "2026-10-18")
+            == ClassLevelKey("2026-10-18", klass, level))
+    shown = gv.describe_class_level(ref)
+    assert (shown["race"], shown["character_class"], shown["level"]) == (race, klass, level)
 
 
 # ── The canonical default (legacy) scene through the real HTTP path ──────────────

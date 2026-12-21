@@ -14,18 +14,15 @@ from aidm.combat_reference_repository import AbilityHitSnapshot, ClassLevelKey
 from aidm.equipment_reference_repository import EquipmentSnapshot, die_sides
 from aidm.rule_profiles import RuleProfileSnapshot
 from .hit_chart import MonsterHitChart, HitChartError
-from .rules_reference import WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule, effective_ability_score
+from .rules_reference import (
+    WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule, class_level_parts, effective_ability_score)
 from .state import Origin
 
 
 def _actor_class(actor, version):
-    parts = (actor.class_level_ref or "").split(".")
-    if len(parts) not in (2, 3) or (len(parts) == 3 and parts[0] != "human"):
-        raise UnsupportedRule("Missing supported class-level identity")
+    _race, klass, level = class_level_parts(actor.class_level_ref)
     try:
-        if not parts[-1].isdigit():
-            raise ValueError()
-        return ClassLevelKey(version, parts[-2].title(), int(parts[-1]))
+        return ClassLevelKey(version, klass, level)
     except (CatalogueError, ValueError):
         raise UnsupportedRule("Unsupported class-level identity") from None
 
