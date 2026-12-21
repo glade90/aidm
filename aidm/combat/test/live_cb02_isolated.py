@@ -173,6 +173,11 @@ def main():
     parser.add_argument("--stepwise", action="store_true",
                         help="after the team call, resolve each goblin's destination one at a time with the stop_point tool")
     parser.add_argument("--reasoning-effort", help="optional reasoning.effort for models that take it (both the team call and the steps)")
+    parser.add_argument("--max-tool-calls", type=int, help="override the per-step tool-call cap for this test only")
+    parser.add_argument("--escalate-after-blocked", metavar="EFFORT",
+                        help="raise reasoning.effort for the rest of a step once a stop_point result is BLOCKED")
+    parser.add_argument("--escalate-revision", metavar="EFFORT",
+                        help="use this reasoning.effort for the revision attempt (after a validation failure)")
     parser.add_argument("--model", help="override the configured model for this test only")
     parser.add_argument("--repeat", type=int, default=1, help="independent runs (each in its own run NN folder) with a summary")
     args = parser.parse_args()
@@ -232,12 +237,18 @@ def execute(args, parser, out):
             parser.error("Use the configured development live provider.")
         key, model = settings.get_secret("OPENAI_API_KEY"), args.model or settings.llm_model
 
+        from aidm.combat import destination_step as _ds
         if args.reasoning_effort:
-            from aidm.combat import destination_step as _ds
             _ds.EXTRA_BODY["reasoning"] = {"effort": args.reasoning_effort}
+        if args.max_tool_calls:
+            _ds.MAX_TOOL_CALLS = args.max_tool_calls
+        if args.escalate_after_blocked:
+            _ds.ESCALATION["after_blocked"] = args.escalate_after_blocked
+        if args.escalate_revision:
+            _ds.ESCALATION["revision"] = args.escalate_revision
 
         def transport(body, key, timeout):
-            if args.reasoning_effort:
+            if args.reasoning_effort and "reasoning" not in json.loads(body):   # team call; steps set their own
                 body = json.dumps({**json.loads(body), "reasoning": {"effort": args.reasoning_effort}},
                                   separators=(",", ":")).encode()
             captured["body"] = json.loads(body)

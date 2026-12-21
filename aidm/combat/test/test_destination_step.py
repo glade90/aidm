@@ -288,3 +288,23 @@ def test_extra_body_reaches_the_request_only_when_set(world, monkeypatch):
     t = scripted(final(1))
     ds.run_step(t, "k", "m", s, {})
     assert t.calls[0]["reasoning"] == {"effort": "low"}
+
+
+def test_escalation_is_off_by_default_and_raises_effort_after_blocked_and_on_revision(world, monkeypatch):
+    s = step(world, "04", earlier=(g1_intent(world),))     # goblin 01 blocks the straight line to slot 1
+    straight = lambda: call("stop_point", {"goal_slot": 1, "destination": [6.5, 4.330127, 0], "waypoints": []})
+    t = scripted(straight(), final(1))
+    ans, log = ds.run_step(t, "k", "m", s, {})
+    assert log["tool_calls"][0]["result"]["stopped_by"] == "BLOCKED"
+    assert log["efforts"] == [None, None] and all("reasoning" not in c for c in t.calls)
+    monkeypatch.setitem(ds.ESCALATION, "after_blocked", "high")
+    t = scripted(straight(), final(1))
+    ans, log = ds.run_step(t, "k", "m", s, {})
+    assert log["efforts"] == [None, "high"] and "reasoning" not in t.calls[0]   # only after the BLOCKED result
+    monkeypatch.setitem(ds.ESCALATION, "revision", "medium")
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {}, failure="BLOCKED: x")
+    assert t.calls[0]["reasoning"] == {"effort": "medium"}
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {})                        # a first attempt is not escalated
+    assert "reasoning" not in t.calls[0]

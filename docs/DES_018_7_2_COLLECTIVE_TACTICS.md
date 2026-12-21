@@ -161,3 +161,19 @@ and still never proposed a waypoint: the model's limit with this task, not feedb
 gpt-4.1-mini is deprecated, so the harness gained `--reasoning-effort` (optional `reasoning.effort` for both the team call and the
 steps; test-harness only), provider errors and incomplete responses in a step are now reported with the provider's own text instead of
 raising, and the next batch uses `--model gpt-6-luna`.
+
+## Harness-only experiments: tool-call cap and reasoning escalation
+
+Run 4 of the 10-run `gpt-6-luna` batch used 21 tool calls: one goblin (G6, far target, boxed in by two wave-mates)
+spent 12 of them (8 on its first attempt, which reached the cap, then 4 on the revision) and 39 s of the 49.7 s step
+time. Luna does use waypoints and does recover from a BLOCKED result, but by trial and error.
+
+Three harness flags exist to test whether the tail can be shortened without adding Python corrections. They are
+empty/unset in production and change no behaviour unless passed to `live_cb02_isolated`:
+
+- `--max-tool-calls N` overrides `MAX_TOOL_CALLS` (default 8) for the test.
+- `--escalate-after-blocked EFFORT` sets `reasoning.effort` for every later round of a step once a `stop_point`
+  result was BLOCKED.
+- `--escalate-revision EFFORT` sets `reasoning.effort` for the revision attempt (the one carrying the validation reason).
+
+The effort used on each round is recorded as `efforts` in each attempt of `report.json`.

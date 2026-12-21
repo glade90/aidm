@@ -27,6 +27,10 @@ FULL_ALLOWANCE_SLACK_FT = 0.05
 PROGRESS_SLACK_FT = 0.05
 MAX_TOOL_CALLS = 8
 EXTRA_BODY: dict = {}   # test-harness only: extra request fields (e.g. reasoning effort) for model comparisons
+# Test-harness only, empty in production: raise reasoning effort when a step is going badly.
+#   "after_blocked": effort for every round after a stop_point result was BLOCKED (sticky within the step)
+#   "revision":      effort for every round of the revision attempt (the one carrying validation_failure)
+ESCALATION: dict = {}
 
 STEP_INSTRUCTIONS = (
     "You plan ONE hostile combatant's movement for this round. The team plan already chose its target. "
@@ -290,7 +294,8 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
     if failure:
         user["validation_failure"] = failure
     items = [{"role": "user", "content": json.dumps(user, separators=(",", ":"))}]
-    log = {"requests": [], "tool_calls": [], "input_tokens": 0, "output_tokens": 0, "latency_s": 0.0}
+    log = {"requests": [], "tool_calls": [], "input_tokens": 0, "output_tokens": 0, "latency_s": 0.0,
+           "efforts": []}
     for round_no in range(MAX_TOOL_CALLS + 2):
         body = {"model": model, "instructions": STEP_INSTRUCTIONS, "input": items, "store": False,
                 "max_output_tokens": 1500,
@@ -299,6 +304,14 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         if len(log["tool_calls"]) < MAX_TOOL_CALLS:
             body["tools"] = TOOLS
         body.update(EXTRA_BODY)
+        effort = None
+        if failure and ESCALATION.get("revision"):
+            effort = ESCALATION["revision"]
+        if ESCALATION.get("after_blocked") and any(c["result"].get("stopped_by") == "BLOCKED" for c in log["tool_calls"]):
+            effort = ESCALATION["after_blocked"]
+        if effort:
+            body["reasoning"] = {"effort": effort}
+        log["efforts"].append((body.get("reasoning") or {}).get("effort"))
         started = perf_counter()
         try:
             response = transport(json.dumps(body, separators=(",", ":")).encode(), key, timeout)
