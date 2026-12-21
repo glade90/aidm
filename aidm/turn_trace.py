@@ -215,7 +215,9 @@ class TurnTrace:
         # Only host-owned status/error and no arbitrary outcome payload.
         with self.lock:
             self.worker={"status":getattr(getattr(result,"status",None),"value",None),
-                         "error":getattr(getattr(getattr(result,"error",None),"code",None),"value",None)}
+                         "error":getattr(getattr(getattr(result,"error",None),"code",None),"value",None),
+                         "player_speaker":json.loads(self._encode(getattr(result,"data",{}).get("player_speaker"))),
+                         "response_speaker":json.loads(self._encode(getattr(result,"data",{}).get("response_speaker")))}
 
     def record_http(self,public,status_code,elapsed_ms):
         with self.lock:
@@ -223,7 +225,9 @@ class TurnTrace:
             # Combat state/receipts already appear in the recorded call output.
             self.http={"status":public.get("status"),"error":(public.get("error") or {}).get("code"),
                        "http_status":status_code,"elapsed_ms":elapsed_ms,
-                       "message":json.loads(self._encode(public.get("message","")))}
+                       "message":json.loads(self._encode(public.get("message",""))),
+                       "player_speaker":json.loads(self._encode(public.get("player_speaker"))),
+                       "response_speaker":json.loads(self._encode(public.get("response_speaker")))}
             self._touch()
 
     def summary(self,sequence):
@@ -282,7 +286,11 @@ class TurnTrace:
                 '</b><span>'+kind+' · +'+str(step["started_ms"])+' ms'+timing+
                 ' · '+escape(step["thread"])+'</span></summary>'+''.join(contents)+'</details>')
         graphs=position_graphs(self.before,self.after)
-        response=("<h3>DM response to player</h3><blockquote>"+escape(str(self.http["message"]))+
+        def speaker_label(value):
+            return escape(f'{value.get("name","")} ({value.get("actor_id","")})') if isinstance(value,dict) else ""
+        submitted = speaker_label((self.http or {}).get("player_speaker") or (self.worker or {}).get("player_speaker"))
+        responded = speaker_label((self.http or {}).get("response_speaker"))
+        response=("<h3>"+("NPC response — "+responded if responded else "DM response to player")+"</h3><blockquote>"+escape(str(self.http["message"]))+
                   "</blockquote><p class='meta'>"+escape(str(self.http["status"]))+
                   " · HTTP "+str(self.http["http_status"])+" · "+str(self.http["elapsed_ms"])+" ms</p>") if self.http else ""
         worker=("<p class='meta'>Worker outcome: "+escape(str(self.worker["status"]))+
@@ -290,7 +298,7 @@ class TurnTrace:
                 str(self.duration_ms)+" ms</p>") if self.worker else ""
         metadata=escape(" · ".join(str(x) for x in (self.session_id,self.correlation_id,self.request_id,self.operation) if x))
         return (f'<section id="comment-{sequence}" class="comment"><h2>Comment {sequence}</h2>'+
-             '<p class="meta">'+metadata+'</p><h3>Player input / operation</h3><blockquote>'+escape(str(self.comment))+
+             '<p class="meta">'+metadata+'</p><h3>Player input / operation'+(" — "+submitted if submitted else "")+'</h3><blockquote>'+escape(str(self.comment))+
             '</blockquote>'+response+worker+'<h3>Position graph — before</h3>'+graphs[0]+
             '<h3>Execution flow</h3><p class="meta">Actual call-start order; indentation shows captured caller ancestry; parallel calls can overlap. '+
             'Capture limits: 400 call rows, 2 MB per payload, 24 MB aggregate payload; credential-pattern and configured-key redaction enabled. Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
@@ -733,4 +741,3 @@ def traced(*arguments):
             return result
         return call
     return decorate
-

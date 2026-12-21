@@ -213,3 +213,10 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 .trace-export-comments { display:grid; gap:3px; max-height:190px; overflow:auto; padding:5px 0; }
 .trace-export-comments label { display:flex; gap:6px; align-items:start; overflow-wrap:anywhere; }
 .trace-export summary { cursor:pointer; font-size:.82rem; }
+
+/* Active speaker is a local selection, not a combat decision or target. */
+.speaker-control { display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap; }
+.speaker-control[hidden] { display:none; }
+.speaker-control select { max-width:100%; min-width:9rem; padding:6px; font:inherit; }
+.message--npc { align-self:flex-start; border-left:3px solid #16805b; }
+.message--npc .speaker { color:#16805b; }

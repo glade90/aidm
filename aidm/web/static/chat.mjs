@@ -47,6 +47,8 @@ export function mountChat({
   const form = documentRef.getElementById("chat-form");
   const input = documentRef.getElementById("player-message");
   const inputLabel = documentRef.getElementById("player-message-label");
+  const speakerSelect = documentRef.getElementById("active-speaker");
+  const speakerControl = documentRef.getElementById("speaker-control");
   const button = documentRef.getElementById("send-button");
   const transcript = documentRef.getElementById("transcript");
   const status = documentRef.getElementById("service-status");
@@ -74,20 +76,68 @@ export function mountChat({
   const shownEvents = new Set();
   let visibleEncounterId = null;
   let pending = false;
+  let speakerEncounterId = null;
+  let speakerOptions = [];
+  let activeSpeakerId = null;
+
+  function selectedSpeaker() {
+    return speakerOptions.find(a => a.actor_id === activeSpeakerId) ?? null;
+  }
+
+  function updateInputLabel(view) {
+    if (!inputLabel) return;
+    const selected = selectedSpeaker();
+    if (selected) inputLabel.textContent = selected.name + ":";
+    else if (speakerControl && !speakerControl.hidden) inputLabel.textContent = "Party:";
+    else {
+      const next = view?.next_decision;
+      inputLabel.textContent = view?.awaiting_player && typeof next?.input_label === "string"
+        ? next.input_label : "Your message";
+    }
+  }
+
+  function refreshSpeakers(view) {
+    if (!speakerSelect || !speakerControl) { updateInputLabel(view); return; }
+    if (speakerEncounterId !== view.encounter_id) {
+      activeSpeakerId = null;
+      speakerEncounterId = view.encounter_id;
+    }
+    speakerOptions = Array.isArray(view.available_speakers) && !view.terminal
+      ? view.available_speakers.filter(a => typeof a.actor_id === "string" && a.actor_id.length
+          && typeof a.name === "string" && a.name.length) : [];
+    if (!selectedSpeaker()) activeSpeakerId = null;
+    const option = (value, label) => {
+      const node = documentRef.createElement("option");
+      node.value = value;
+      node.textContent = label;
+      return node;
+    };
+    speakerSelect.replaceChildren(option("", "Party"),
+      ...speakerOptions.map(a => option(a.actor_id, a.name)));
+    speakerSelect.value = activeSpeakerId ?? "";
+    speakerControl.hidden = speakerOptions.length === 0;
+    updateInputLabel(view);
+  }
+  speakerSelect?.addEventListener("change", () => {
+    const requested = speakerSelect.value;
+    activeSpeakerId = speakerOptions.some(a => a.actor_id === requested) ? requested : null;
+    speakerSelect.value = activeSpeakerId ?? "";
+    updateInputLabel(client.combatState);
+  });
 
   function setStatus(text, state = "ready") {
     status.textContent = text;
     if (connection) connection.dataset.state = state;
   }
 
-  function addMessage(role, content, { kind = "normal", note = "" } = {}) {
+  function addMessage(role, content, { kind = "normal", note = "", speakerName = null } = {}) {
     const item = documentRef.createElement("li");
     item.className = `message message--${role}`;
     if (kind === "error") item.className += " message--error";
 
     const speaker = documentRef.createElement("span");
     speaker.className = "speaker";
-    speaker.textContent = role === "player" ? "You" : "Dungeon Master";
+    speaker.textContent = speakerName ?? (role === "player" ? "You" : "Dungeon Master");
     const paragraph = documentRef.createElement("p");
     paragraph.textContent = content;
     item.appendChild(speaker);
@@ -132,11 +182,7 @@ export function mountChat({
   function showCombat(view, { fullLog = false } = {}) {
     if (!view) return;
     showClock(view.clock);
-    if (inputLabel) {
-      const next = view.next_decision;
-      inputLabel.textContent = view.awaiting_player && typeof next?.input_label === "string"
-        ? next.input_label : "Your message";
-    }
+    refreshSpeakers(view);
     if (!combatBoard || !combatEvents) return;
     if (visibleEncounterId !== view.encounter_id) {
       shownEvents.clear();
@@ -237,16 +283,21 @@ export function mountChat({
 
     setPending(true);
     setStatus("Waiting for Dungeon Master…", "working");
-    addMessage("player", message);
+    // Snapshot identity at submission; selector remains usable while the
+    // request is pending, but never relabels an existing transcript item.
+    const submitted = selectedSpeaker();
+    const submissionLabel = submitted?.name ?? (speakerControl && !speakerControl.hidden ? "Party" : null);
+    addMessage("player", message, { speakerName: submissionLabel });
     input.value = "";
 
     try {
-      const result = await client.send(message);
+      const result = await client.send(message, submitted?.actor_id ?? null);
       const failure = result.status === "ERROR";
       const note = result.simulated
         ? "Simulated · No dice, damage or HP changes"
         : result.status !== "COMPLETED" ? result.status.replaceAll("_", " ") : "";
-      addMessage("dm", combatReplyText(result), { kind: failure ? "error" : "normal", note });
+      addMessage(result.responseSpeaker ? "npc" : "dm", combatReplyText(result),
+        { kind: failure ? "error" : "normal", note, speakerName: result.responseSpeaker?.name ?? null });
       showCombat(result.combat);
       if (client.actionUncertain || (failure && !result.combat)) showUncertainClock();
       setStatus(client.actionUncertain ? "Outcome uncertain — read combat log before retrying"
