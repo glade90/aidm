@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.29.0",
+  "revision": "1.34.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -290,9 +290,9 @@
     {
       "id": "TASK-CB-02",
       "type": "task",
-      "revision": "1.4.0",
+      "revision": "1.9.0",
       "path": "tasks/combat/plan-independent-round.md",
-      "sha256": "05dc86f23670da6fa3a3b71cfa3f185e85de4a509ca7c8e8221692add25e20fa",
+      "sha256": "02ac295568d8969c9f9bee266d81fd0eacf5e76bb0937f9df0f8b4e1805028aa",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -301,14 +301,14 @@
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "Owner-directed DES-018.7.2 collective tactics candidate; UAT pending"
     },
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.11.0",
+      "revision": "1.16.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "4992ece6ff07eedbe7690529bb9fb9cf9d542170367982f2d7a9158c77542cbc",
+      "sha256": "9374947b051b2c9e74a9288ef2da0a1b07057c8468f982acb3db4d02a6a08dd2",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
@@ -317,11 +317,11 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-02@1.4.0",
+        "TASK-CB-02@1.9.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0"
       ],
-      "approval": "Owner-directed DES-018.7 UAT correction candidate"
+      "approval": "Owner-directed DES-018.7.2 collective tactics candidate; UAT pending"
     },
     {
       "id": "TASK-CB-03",

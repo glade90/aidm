@@ -168,6 +168,7 @@ class FakeElement {
   }
   addEventListener(name, cb) { this.listeners[name] = cb; }
   appendChild(item) { this.children.push(item); }
+  replaceChildren(...items) { this.children = items; }
   focus() { this.focusCount++; }
   requestSubmit() {
     return this.listeners.submit?.({ preventDefault() {} });
@@ -294,4 +295,117 @@ test("optional diagnostic capability is header-only and completes independently 
   });
   assert.equal((await client.send("Inspect")).status,"COMPLETED");
   assert.equal(finished,1);
+});
+
+const speakerFixture = {
+  encounter_id:"enc-a",state_version:0,current_round:1,log_next_cursor:1,new_log_entries:[],
+  awaiting_player:true,next_decision:{actor_id:"sho",decision_token:"tok",input_kind:"ACTOR_CLARIFICATION",input_label:"Sho:"},
+  available_speakers:[{actor_id:"alho",name:"Alho"},{actor_id:"sho",name:"Sho"}],
+  party_status:[{actor_id:"alho",name:"Alho"},{actor_id:"sho",name:"Sho"},{actor_id:"evro",name:"Evro"}],
+};
+
+test("stable speaker claim is separate from decision actor and original text; control requests omit it", async()=>{
+  const calls=[];
+  const client=new ChatApiClient({idFactory:ids(),fetcher:async(url,opts)=>{
+    const req=JSON.parse(opts.body);calls.push(req);
+    return {ok:true,status:200,async json(){return {status:"NEEDS_PLAYER_INPUT",message:"Ready.",
+      session_id:req.session_id,correlation_id:req.correlation_id,combat:speakerFixture,
+      ...(req.speaker_actor_id ? {player_speaker:{actor_id:"alho",name:"Alho"},response_speaker:{actor_id:"evro",name:"Evro"}} : {})};}};
+  }});
+  await client.startCombat();
+  const r=await client.send("Evro, are you ready?","alho");
+  assert.equal(calls[1].message,"Evro, are you ready?");
+  assert.equal(calls[1].speaker_actor_id,"alho");
+  assert.equal(calls[1].combat.actor_id,"sho");
+  assert.deepEqual(r.responseSpeaker,{actor_id:"evro",name:"Evro"});
+  assert.equal((await client.send("I attack","evro")).status,"BLOCKED");
+  assert.equal(calls.length,2);
+  await client.viewCombatLog();
+  assert.equal(calls[2].speaker_actor_id,undefined);
+});
+
+test("selector changes during pending request preserve historical label and NPC reply attribution",async()=>{
+  const doc=fakeDocument();
+  for(const id of ["active-speaker","speaker-control","player-message-label","combat-start","combat-reset"])
+    doc.elements[id]=new FakeElement();
+  doc.elements["speaker-control"].hidden=true;
+  const submitted=[];
+  let finish;
+  const client={combatState:null,
+    async startCombat(){ this.combatState=speakerFixture;return {status:"NEEDS_PLAYER_INPUT",message:"Party declare.",combat:speakerFixture}; },
+    async send(text,speaker){submitted.push({text,speaker}); return new Promise(resolve=>{finish=resolve;});},
+    async resetCombat(){this.combatState={...speakerFixture,encounter_id:"enc-b"};return {status:"NEEDS_PLAYER_INPUT",message:"New battle",combat:this.combatState};}
+  };
+  const mount=mountChat({documentRef:doc,client,confirmReset:()=>true});
+  await doc.elements["combat-start"].listeners.click();
+  const select=doc.elements["active-speaker"],input=doc.elements["player-message"],label=doc.elements["player-message-label"];
+  assert.deepEqual(select.children.map(o=>o.textContent),["Party","Alho","Sho"]);
+  assert.equal(label.textContent,"Party:");
+  select.value="alho";select.listeners.change();
+  assert.equal(label.textContent,"Alho:");
+  input.value="Evro, are you ready?";
+  const pending=mount.submit({preventDefault(){}});
+  assert.deepEqual(submitted,[{text:"Evro, are you ready?",speaker:"alho"}]);
+  select.value="sho";select.listeners.change();
+  assert.equal(label.textContent,"Sho:");
+  const log=doc.elements["transcript"];
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  finish({status:"NEEDS_PLAYER_INPUT",message:"Ready.",responseSpeaker:{actor_id:"evro",name:"Evro"},combat:speakerFixture});
+  await pending;
+  assert.equal(log.children[2].children[0].textContent,"Evro");
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  assert.equal(select.value,"sho");
+  assert.equal(label.textContent,"Sho:");
+  await doc.elements["combat-reset"].listeners.click();
+  assert.equal(select.value,"");
+  assert.equal(label.textContent,"Party:");
+});
+
+
+test("selected speaker survives pending/late receipt, wrong returned identity fails closed",async()=>{
+  const doc=fakeDocument();
+  for(const id of ["active-speaker","speaker-control","player-message-label","combat-start","combat-reset","combat-log"])
+    doc.elements[id]=new FakeElement();
+  doc.elements["speaker-control"].hidden=true;
+  const calls=[];
+  let reads=0, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const client=new ChatApiClient({idFactory:ids(),fetcher:async(url,opts)=>{
+    const req=JSON.parse(opts.body);calls.push(req);
+    const kind=req.combat.kind;
+    const base={session_id:req.session_id,correlation_id:req.correlation_id,simulated:false};
+    if(kind==="START") return {ok:true,status:200,json:async()=>({...base,status:"NEEDS_PLAYER_INPUT",combat:speakerFixture,message:"Declare."})};
+    if(kind==="DECLARE") return {ok:false,status:504,json:async()=>({...base,status:"ERROR",combat:null,message:"Unknown outcome."})};
+    assert.equal(kind,"VIEW_LOG");
+    assert.equal(req.speaker_actor_id,undefined);
+    assert.equal(req.combat.reconcile_correlation_id,calls[1].correlation_id);
+    const receipt={correlation_id:calls[1].correlation_id,state:"RESOLVED"};
+    reads++;
+    // First poll's fabricated Sho identity does not imply a verified result.
+    return {ok:true,status:200,json:async()=>({...base,status:"NEEDS_PLAYER_INPUT",
+      recovery:receipt,combat:speakerFixture,message:"Ready.",
+      player_speaker:reads===1?{actor_id:"sho",name:"Sho"}:{actor_id:"alho",name:"Alho"},
+      response_speaker:{actor_id:"evro",name:"Evro"}})};
+  }});
+  const mounted=mountChat({documentRef:doc,client,recoveryDelay:()=>gate,maxRecoveryPolls:1});
+  await doc.elements["combat-start"].listeners.click();
+  const select=doc.elements["active-speaker"], input=doc.elements["player-message"],log=doc.elements["transcript"];
+  select.value="alho";select.listeners.change();
+  input.value="Evro, are you ready?";
+  const inFlight=mounted.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(client.pendingRecovery.speakerActorId,"alho");
+  assert.equal(calls[1].speaker_actor_id,"alho");
+  select.value="sho";select.listeners.change();
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  release();await inFlight;
+  assert.equal(client.actionUncertain,true);
+  assert.equal(log.children.filter(item=>item.children[0]?.textContent==="Evro").length,0);
+  // Explicit journal read recovers the verified original NPC response.
+  await doc.elements["combat-log"].listeners.click();
+  assert.equal(client.actionUncertain,false);
+  assert.equal(select.value,"sho");
+  assert.equal(log.children[1].children[0].textContent,"Alho");
+  assert.equal(log.children.filter(item=>item.children[0]?.textContent==="Evro").length,1);
+  assert.deepEqual(calls.map(x=>x.combat.kind),["START","DECLARE","VIEW_LOG","VIEW_LOG"]);
 });

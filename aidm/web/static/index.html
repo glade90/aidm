@@ -13,6 +13,22 @@
   <aside id="trace-sidebar" hidden aria-label="Private operator diagnostics" class="trace-sidebar">
     <button id="trace-toggle" type="button" aria-expanded="true" aria-controls="trace-body">◀ Hide trace</button>
     <div id="trace-body" class="trace-body">
+      <div class="trace-export">
+        <button id="trace-new" type="button">Start New Trace</button>
+        <label for="trace-export-session">Export trace session</label>
+        <select id="trace-export-session" aria-label="Export trace session"></select>
+        <div class="trace-export-buttons">
+          <button id="trace-export-entire" type="button" disabled>Export Entire Session</button>
+          <button id="trace-export-summary" type="button" disabled>Export Summary</button>
+          <button id="trace-export-refresh" type="button">Refresh</button>
+        </div>
+        <details id="trace-selection">
+          <summary>Select comments to export</summary>
+          <div id="trace-export-comments" class="trace-export-comments"></div>
+          <button id="trace-export-selected" type="button" disabled>Export Selected Comments</button>
+        </details>
+        <p id="trace-export-status" class="trace-meta" role="status">No completed comments.</p>
+      </div>
       <nav class="trace-navigation" aria-label="Trace comment navigation">
         <button id="trace-previous" type="button" disabled aria-label="Previous comment">◀ Back</button>
         <span id="trace-comment-position" class="trace-meta" aria-live="polite">No comments</span>
@@ -147,6 +163,10 @@
     </section>
 
     <form id="chat-form" class="chat-composer">
+      <div id="speaker-control" class="speaker-control" hidden>
+        <label for="active-speaker">Speak as</label>
+        <select id="active-speaker" name="active-speaker"><option value="">Party</option></select>
+      </div>
       <label id="player-message-label" for="player-message">Your message</label>
       <div class="composer-controls">
         <textarea id="player-message" name="message" rows="2" maxlength="4000"

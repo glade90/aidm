@@ -1,7 +1,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import {TraceHistory,safeCounterAttribute} from "../static/live-trace.mjs";
+import {TraceHistory,TraceExportSelection,safeCounterAttribute} from "../static/live-trace.mjs";
 
 test("history navigation switches the exact comment and graph; live follows only latest",()=>{
   const h=new TraceHistory();
@@ -59,4 +59,27 @@ test("counter markup admits only bounded WebP data and local graph symbols",()=>
   assert.equal(safeCounterAttribute("use","href","#aidm-counter-"+"b".repeat(32),symbols),false);
   assert.equal(safeCounterAttribute("image","onload","alert(1)",symbols),false);
   assert.equal(safeCounterAttribute("div","id",id,symbols),false);
+});
+
+
+test("export selection rotates independently and retains previous sessions",()=>{
+  let calls=0;
+  const selection=new TraceExportSelection(()=>String(++calls));
+  const first=selection.current;
+  selection.update(first,{trace_session:"a",comments:[1,2,3].map(comment_id=>({comment_id}))});
+  selection.setSelected(3,true);
+  selection.setSelected(1,true);
+  selection.setSelected(4,true);
+  assert.deepEqual(selection.request("selected"),{mode:"selected",selected:[1,3]});
+  const second=selection.start();
+  assert.notEqual(first.key,second.key);
+  assert.equal(selection.request("selected"),null);
+  selection.update(first,{trace_session:"a",comments:[1,2,3,4].map(comment_id=>({comment_id}))});
+  selection.update(second,{trace_session:"b",comments:[{comment_id:1}]});
+  assert.equal(selection.chosen,second);
+  selection.choose(1);
+  assert.deepEqual(selection.request("selected"),{mode:"selected",selected:[1,3]});
+  assert.deepEqual(selection.request("entire"),{mode:"entire"});
+  assert.deepEqual(selection.request("summary"),{mode:"summary"});
+  assert.equal(selection.current,second);
 });
