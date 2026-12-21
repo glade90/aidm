@@ -1086,3 +1086,36 @@ def test_battle_selector_rejects_fixture_claim_on_nonselection_turn(kind):
         assert attempted.json()["status"] == "NEEDS_PLAYER_INPUT"
         assert not sources
         assert not service._sessions
+
+
+def test_trace_rotation_and_export_leave_real_combat_state_unchanged(tmp_path):
+    from aidm.turn_trace import TraceArchive
+    instance, service, sources=make_app()
+    archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    header="X-AIDM-Trace-Session-Key"
+    with TestClient(instance) as client:
+        client.headers[header]="a"*32
+        view=start(client)["combat"]
+        view=act(client,view,"HOLD",action_id="trace-action-1")["combat"]
+        engine=service._sessions["s1"].engine
+        before=engine.snapshot()
+        journal=engine.journal()
+        cursor=sources[0].cursor
+        for mode in ("summary","entire"):
+            assert client.post("/api/trace-export",json={"mode":mode}).status_code==200
+        client.headers[header]="b"*32  # Start New Trace changes diagnostic header only.
+        assert client.get("/api/trace-session").status_code==404
+        assert service._sessions["s1"].engine is engine
+        assert engine.snapshot()==before and engine.journal()==journal
+        assert sources[0].cursor==cursor
+        assert log(client,view)["combat"]["encounter_id"]==view["encounter_id"]
+        assert engine.snapshot()==before and engine.journal()==journal
+        assert sources[0].cursor==cursor
+        assert archive.session("b"*32).summary()["comments"][0]["operation"]=="VIEW_LOG"
+        old=client.get("/api/trace-session",headers={header:"a"*32}).json()
+        assert [c["operation"] for c in old["comments"]]==["START","ACTION"]
+        assert client.post("/api/trace-export",headers={header:"a"*32},json={"mode":"selected","selected":[1]}).status_code==200
+        result=reset(client,view)
+        assert result["combat"]["encounter_id"]!=view["encounter_id"]
+        assert [c["operation"] for c in archive.session("b"*32).summary()["comments"]]==["VIEW_LOG","RESET"]
+        assert len(archive.session("a"*32).summary()["comments"])==2

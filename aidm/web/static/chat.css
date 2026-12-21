@@ -201,3 +201,15 @@ button:disabled { background: #a7b1b1; cursor: progress; }
 .trace-graph-controls { display:flex; gap:6px; margin-bottom:6px; }
 .trace-graph-controls button[aria-pressed="true"] { background:#284b4b; box-shadow:inset 0 0 0 2px #a6dfc3; }
 .trace-graph-controls button[aria-pressed="false"]:not(:disabled) { background:#687781; }
+
+
+
+/* Private trace export controls; never alter the game controls. */
+.trace-export { display:grid; gap:6px; padding:8px; margin-bottom:12px; background:#fff; border:1px solid #cbd5e1; border-radius:5px; }
+.trace-export label { font-size:.8rem; }
+.trace-export select { width:100%; min-width:0; font-size:.8rem; }
+.trace-export button { font-size:.75rem; padding:6px 9px; }
+.trace-export-buttons { display:flex; flex-wrap:wrap; gap:5px; }
+.trace-export-comments { display:grid; gap:3px; max-height:190px; overflow:auto; padding:5px 0; }
+.trace-export-comments label { display:flex; gap:6px; align-items:start; overflow-wrap:anywhere; }
+.trace-export summary { cursor:pointer; font-size:.82rem; }
