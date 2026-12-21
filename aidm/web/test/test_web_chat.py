@@ -485,3 +485,27 @@ def test_trace_export_api_only_serves_capability_scoped_completed_comments(tmp_p
     with TestClient(app()) as client:
         assert client.get("/api/trace-session",headers=old).status_code==404
         assert client.post("/api/trace-export",headers=old,json={"mode":"entire"}).status_code==404
+
+
+def test_speaker_claim_must_be_current_typed_encounter_message():
+    with TestClient(app()) as client:
+        for body in (
+            {"message":"I hold","speaker_actor_id":"alho"},
+            {"combat":{"kind":"START"},"speaker_actor_id":"alho"},
+            {"message":"I hold","speaker_actor_id":"<script>"},
+        ):
+            assert client.post("/api/turn",json=body).status_code==422
+
+
+def test_reply_attribution_contract_rejects_non_npc_and_action_labels():
+    import json
+    from aidm.dm.combat_queries import DecisionError, validate_decision
+    facts={"active_speaker":{"actor_id":"p1","name":"PC"},
+           "available_npc_speakers":[{"actor_id":"npc1","name":"Retainer"}]}
+    reply={"route":"INFORMATION","answer":"I am ready.","evidence":[],"statistic_refs":[],
+           "reply_actor_id":"npc1"}
+    assert validate_decision(json.dumps(reply),facts).reply_actor_id=="npc1"
+    for bad in ({**reply,"reply_actor_id":"p1"},{**reply,"reply_actor_id":"enemy"},
+                {**reply,"route":"ACTION","intent_updates":[]}):
+        with pytest.raises(DecisionError,match="INVALID_REPLY_SPEAKER"):
+            validate_decision(json.dumps(bad),facts)

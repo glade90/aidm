@@ -163,6 +163,10 @@
     </section>
 
     <form id="chat-form" class="chat-composer">
+      <div id="speaker-control" class="speaker-control" hidden>
+        <label for="active-speaker">Speak as</label>
+        <select id="active-speaker" name="active-speaker"><option value="">Party</option></select>
+      </div>
       <label id="player-message-label" for="player-message">Your message</label>
       <div class="composer-controls">
         <textarea id="player-message" name="message" rows="2" maxlength="4000"
@@ -176,4 +180,3 @@
   </div>
 </body>
 </html>
-

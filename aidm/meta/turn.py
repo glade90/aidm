@@ -81,6 +81,7 @@ class TurnRequest(BaseModel):
     message: str | None = Field(default=None, max_length=4000)
     session_id: str | None = None
     correlation_id: str | None = None
+    speaker_actor_id: str | None = None  # Claim, not combat decision actor/target.
     combat: CombatTurnIntent | None = None
 
     @field_validator("message")
@@ -88,7 +89,7 @@ class TurnRequest(BaseModel):
     def nonblank_message(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
 
-    @field_validator("session_id", "correlation_id")
+    @field_validator("session_id", "correlation_id", "speaker_actor_id")
     @classmethod
     def safe_identifier(cls, value: str | None) -> str | None:
         if value is not None and _IDENTIFIER.fullmatch(value) is None:
@@ -97,6 +98,8 @@ class TurnRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_text_at_action_time(self):
+        if self.speaker_actor_id is not None and (self.combat is None or self.combat.kind not in ("ACTION", "DECLARE")):
+            raise ValueError("Character speaker requires a current encounter message")
         # Preserve strict legacy request validation. START/VIEW_LOG are the
         # only permitted typed control turns without player prose.
         if (self.combat is None or self.combat.kind in ("ACTION", "DECLARE")) and not self.message:
@@ -138,6 +141,13 @@ class CombatDecisionView(BaseModel):
     allowed_targets: list[str]
     input_kind: Literal["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION"] | None = None
     input_label: str | None = Field(default=None, max_length=160)
+
+
+class SpeakerView(BaseModel):
+    """Server-projected stable encounter actor identity, never a client name."""
+    model_config = ConfigDict(extra="forbid")
+    actor_id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=160)
 
 
 class PartyMemberView(BaseModel):
@@ -183,6 +193,7 @@ class PlayerCombatView(BaseModel):
     new_log_entries: list[CombatLogView]
     log_next_cursor: int = Field(ge=0)
     party_status: list[PartyMemberView] = Field(default_factory=list)
+    available_speakers: list[SpeakerView] = Field(default_factory=list)
     surviving_party_summary: list[PartyMemberView] | None = None
     deferred_labels: list[str]
 
@@ -202,6 +213,8 @@ class TurnResponse(BaseModel):
     tool_outcome: dict[str, bool] | None = None
     error: TurnError | None = None
     combat: PlayerCombatView | None = None
+    player_speaker: SpeakerView | None = None
+    response_speaker: SpeakerView | None = None
 
 
 _FALLBACK = {
@@ -233,6 +246,33 @@ def _response(request: InternalRequest, result: InternalResult) -> TurnResponse:
                 error=TurnError(code=ErrorCode.INTERNAL_ERROR,
                                 message="The operation could not be completed."),
             )
+    player_speaker = response_speaker = None
+    try:
+        # Only a trusted encounter result can attach an identity. The player
+        # claim cannot supply a name or an NPC response label.
+        if combat_view is not None:
+            roster = {a.actor_id: a.name for a in combat_view.party_status}
+            for key in ("player_speaker", "response_speaker"):
+                raw = result.data.get(key)
+                if raw is None:
+                    continue
+                ident = SpeakerView.model_validate(raw)
+                if roster.get(ident.actor_id) != ident.name:
+                    raise ValueError("Speaker is not in the verified party")
+                if key == "player_speaker":
+                    if request.payload.get("speaker_actor_id") != ident.actor_id:
+                        raise ValueError("Speaker mismatch")
+                    player_speaker = ident
+                else:
+                    if ident.actor_id in {a.actor_id for a in combat_view.available_speakers}:
+                        raise ValueError("NPC reply cannot impersonate a player speaker")
+                    response_speaker = ident
+    except (ValueError, TypeError, ValidationError):
+        return TurnResponse(status=ResultStatus.ERROR,
+            message="The speaker attribution could not be safely displayed.",
+            request_id=request.request_id, correlation_id=request.correlation_id,
+            session_id=request.session_id,
+            error=TurnError(code=ErrorCode.INTERNAL_ERROR, message="The operation could not be completed."))
     return TurnResponse(
         status=result.status,
         message=result.safe_summary or (result.error.message if result.error else _FALLBACK[result.status]),
@@ -243,6 +283,7 @@ def _response(request: InternalRequest, result: InternalResult) -> TurnResponse:
         tool_outcome={"mock": True} if mock else None,
         error=TurnError(code=result.error.code, message=result.error.message) if result.error else None,
         combat=combat_view,
+        player_speaker=player_speaker, response_speaker=response_speaker,
     )
 
 
@@ -278,6 +319,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         caller="Meta", capability="dm", operation="player_turn",
         payload={
             "message": payload.message if payload.message is not None else "",
+            **({"speaker_actor_id": payload.speaker_actor_id} if payload.speaker_actor_id is not None else {}),
             **({"combat": payload.combat.model_dump(mode="json", exclude_none=True)}
                if payload.combat is not None else {}),
         },
@@ -422,4 +464,3 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         timing("turn.http.finished",status=result.status.value)
         # The shared safe_call rejects mismatched IDs and fabricated write receipts.
         return await trace_reply(result)
-
