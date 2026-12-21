@@ -138,7 +138,11 @@ export class ChatApiClient {
     };
   }
 
-  async send(message) {
+  async send(message, speakerActorId = null) {
+    if (speakerActorId !== null && !this.combatState?.available_speakers?.some(a => a.actor_id === speakerActorId)) {
+      return { status: "BLOCKED", message: "Select an authorised player character or Party.",
+        combat: this.combatState, simulated: false };
+    }
     if (!this.combatState) return this._send(message, null);
     if (this.actionUncertain) return this.recoveryRequired();
     if (this.combatState.terminal) {
@@ -163,20 +167,21 @@ export class ChatApiClient {
       expected_encounter_version: this.combatState.state_version,
       client_action_id: this.idFactory("action"),
       log_since_sequence: this.combatState.log_next_cursor,
-    });
+    }, speakerActorId);
     if (result.status === "ERROR" || (result.status === "BLOCKED" && !result.combat)) {
       this.actionUncertain = true;
       this.uncertainAction = true;
       this.pendingRecovery = {
         correlationId: result.correlationId,
         encounterId: this.combatState.encounter_id,
+        speakerActorId,
       };
       this.recoveryUnavailable = false;
     }
     return result;
   }
 
-  async _send(message, combat) {
+  async _send(message, combat, speakerActorId = null) {
     const correlationId = this.idFactory("turn");
     if ((combat === null || ["ACTION", "DECLARE"].includes(combat.kind))
         && (typeof message !== "string" || !message.trim())) {
@@ -195,10 +200,12 @@ export class ChatApiClient {
       // The ONLY game network call made by this client.
       const response = await this.fetcher(this.endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key} : {}) },
+        headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key,
+          ...(diagnostic.sessionKey ? {"X-AIDM-Trace-Session-Key":diagnostic.sessionKey} : {})} : {}) },
         body: JSON.stringify({
           ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
           session_id: this.sessionId, correlation_id: correlationId,
+          ...(speakerActorId !== null ? { speaker_actor_id: speakerActorId } : {}),
           ...(combat !== null ? { combat } : {}),
         }),
       });
@@ -274,6 +281,23 @@ export class ChatApiClient {
           return this.badReply(correlationId);
         }
       }
+
+      // Validate a receipt against the immutable original speaker, not the
+      // current selector (or the read-only VIEW_LOG request's absent claim).
+      const expectedSpeaker = original ? this.pendingRecovery?.speakerActorId ?? null : speakerActorId;
+      const playerSpeaker = body.player_speaker ?? null;
+      const responseSpeaker = body.response_speaker ?? null;
+      const validSpeaker = (speaker) => speaker && typeof speaker.actor_id === "string"
+        && typeof speaker.name === "string" && combatView?.party_status?.some(
+          actor => actor.actor_id === speaker.actor_id && actor.name === speaker.name);
+      if ((playerSpeaker !== null && (!validSpeaker(playerSpeaker) || playerSpeaker.actor_id !== expectedSpeaker))
+          || ((!original || recovered) && expectedSpeaker !== null
+              && !["ERROR", "BLOCKED"].includes(body.status) && playerSpeaker === null)
+          || (responseSpeaker !== null && (!validSpeaker(responseSpeaker)
+              || combatView?.available_speakers?.some(a => a.actor_id === responseSpeaker.actor_id)
+              || (original && !recovered)))) {
+        return this.badReply(correlationId);
+      }
       if (combatView !== null && body.status !== "ERROR") {
         if (combat && ["ACTION", "DECLARE", "VIEW_LOG"].includes(combat.kind)
             && combatView.encounter_id !== combat.encounter_id) {
@@ -287,6 +311,8 @@ export class ChatApiClient {
         correlationId, sessionId: this.sessionId,
         simulated: body.simulated === true, combat: body.status === "ERROR" ? null : combatView,
         recoveryState, recovered,
+        ...(playerSpeaker ? { playerSpeaker } : {}),
+        ...(responseSpeaker ? { responseSpeaker } : {}),
       };
     } catch {
       // Never render raw network errors or backend tracebacks.

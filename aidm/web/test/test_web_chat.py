@@ -437,6 +437,80 @@ def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(t
         assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(last)
 
 
+
+def test_trace_export_api_only_serves_capability_scoped_completed_comments(tmp_path):
+    from zipfile import ZipFile
+    from io import BytesIO
+    from aidm.turn_trace import TraceArchive, traced
+
+    @traced("value")
+    def observed(value):
+        return value
+
+    def handler(request):
+        observed("sk-aaaaaaaaaaaaaaaaaaaa")
+        return safe_failure(request,ErrorCode.UNSUPPORTED_RULE,status=ResultStatus.BLOCKED)
+
+    instance=app(dm_handler=handler)
+    archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    old={"X-AIDM-Trace-Session-Key":"a"*32}
+    new={"X-AIDM-Trace-Session-Key":"b"*32}
+    with TestClient(instance) as client:
+        for i,headers in ((1,old),(2,old),(3,old),(4,new)):
+            result=client.post("/api/turn",headers=headers,json={
+                "message":f"Private comment {i}","session_id":"trace-game","correlation_id":f"trace-{i}"})
+            assert result.json()["status"]=="BLOCKED"
+        summary=client.get("/aidm/api/trace-session",headers=old)
+        assert summary.status_code==200
+        assert [c["comment_id"] for c in summary.json()["comments"]]==[1,2,3]
+        assert "Private comment" not in summary.text
+        assert client.get("/api/trace-session",headers=new).json()["comments"][0]["correlation_id"]=="trace-4"
+        for headers in ({},{"X-AIDM-Trace-Session-Key":"c"*32},
+                        {"X-AIDM-Trace-Session-Key":summary.json()["trace_session"]}):
+            assert client.get("/api/trace-session",headers=headers).status_code==404
+            assert client.post("/api/trace-export",headers=headers,json={"mode":"entire"}).status_code==404
+        single=client.post("/api/trace-export",headers=old,json={"mode":"selected","selected":[1]})
+        assert single.status_code==200
+        assert "attachment" in single.headers["content-disposition"]
+        assert single.headers["cache-control"]=="no-store"
+        assert "Private comment 1" in single.text and "Private comment 2" not in single.text
+        assert "sk-aaaaaaaaaaaaaaaaaaaa" not in single.text
+        zipped=client.post("/aidm/api/trace-export",headers=old,json={"mode":"selected","selected":[3,1]})
+        assert zipped.status_code==200
+        with ZipFile(BytesIO(zipped.content)) as z:
+            assert set(z.namelist())=={"index.html","summary.json","comment-000001.html","comment-000003.html"}
+        assert client.post("/api/trace-export",headers=new,json={"mode":"selected","selected":[3]}).status_code==400
+        assert client.post("/api/trace-export",headers=old,json={"mode":"entire","selected":[1]}).status_code==400
+        assert len(archive.session("a"*32).summary()["comments"])==3
+    with TestClient(app()) as client:
+        assert client.get("/api/trace-session",headers=old).status_code==404
+        assert client.post("/api/trace-export",headers=old,json={"mode":"entire"}).status_code==404
+
+
+def test_speaker_claim_must_be_current_typed_encounter_message():
+    with TestClient(app()) as client:
+        for body in (
+            {"message":"I hold","speaker_actor_id":"alho"},
+            {"combat":{"kind":"START"},"speaker_actor_id":"alho"},
+            {"message":"I hold","speaker_actor_id":"<script>"},
+        ):
+            assert client.post("/api/turn",json=body).status_code==422
+
+
+def test_reply_attribution_contract_rejects_non_npc_and_action_labels():
+    import json
+    from aidm.dm.combat_queries import DecisionError, validate_decision
+    facts={"active_speaker":{"actor_id":"p1","name":"PC"},
+           "available_npc_speakers":[{"actor_id":"npc1","name":"Retainer"}]}
+    reply={"route":"INFORMATION","answer":"I am ready.","evidence":[],"statistic_refs":[],
+           "reply_actor_id":"npc1"}
+    assert validate_decision(json.dumps(reply),facts).reply_actor_id=="npc1"
+    for bad in ({**reply,"reply_actor_id":"p1"},{**reply,"reply_actor_id":"enemy"},
+                {**reply,"route":"ACTION","intent_updates":[]}):
+        with pytest.raises(DecisionError,match="INVALID_REPLY_SPEAKER"):
+            validate_decision(json.dumps(bad),facts)
+
+
 @pytest.mark.parametrize("trace_enabled", [False, True])
 def test_late_declaration_reconciles_exact_original_round_without_replay(tmp_path, trace_enabled):
     """DES-014.1.1: a real engine round finishes after Meta's HTTP deadline."""
@@ -468,7 +542,7 @@ def test_late_declaration_reconciles_exact_original_round_without_replay(tmp_pat
     if trace_enabled:
         app.state.html_trace_archive = TraceArchive(tmp_path / "private")
     key = "a"*32
-    headers = {"X-AIDM-Trace-Key":key} if trace_enabled else {}
+    headers = {"X-AIDM-Trace-Key":key,"X-AIDM-Trace-Session-Key":key} if trace_enabled else {}
     with TestClient(app) as client:
         initial = start(client)
         active = service._sessions["s1"]
@@ -568,3 +642,141 @@ def test_reconciliation_contract_is_read_only():
             TurnRequest.model_validate({"session_id":"s","combat":body})
     with pytest.raises(ValidationError):
         TurnRequest.model_validate({"combat":{"kind":"VIEW_LOG","encounter_id":"e","reconcile_correlation_id":"old"}})
+
+
+def test_late_selected_speaker_receipt_preserves_npc_identity_and_next_round(tmp_path):
+    """Integrated 014.1.1/.3: real HTTP, delayed model reply, and combat engine."""
+    import json
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    from aidm.combat.round_agent import CombatRoundAgent
+    from aidm.combat.session import CombatSessionService
+    from aidm.turn_trace import TraceArchive
+
+    entered, release = Event(), Event()
+    transport_calls = []
+
+    def transport(body, key, timeout):
+        wire = json.loads(body)
+        ctx = json.loads(wire["input"])
+        transport_calls.append((body, ctx))
+        if "facts" in ctx:
+            text = ctx["request"]["utterance"]
+            speaker = ctx["facts"]["active_speaker"]
+            assert "reply_actor_id" in wire["text"]["format"]["schema"]["required"]
+            if text == "Evro, are you ready?":
+                assert speaker == {"actor_id": "alho", "name": "Alho"}
+                if len(transport_calls) == 1:
+                    entered.set()
+                    assert release.wait(10), "controlled transport not released"
+                reply = {"route": "INFORMATION", "answer": "I am ready.",
+                         "evidence": [], "statistic_refs": [], "intent_updates": [],
+                         "reply_actor_id": "evro"}
+            else:
+                assert text == "I hold"
+                reply = {"route": "ACTION", "answer": None, "evidence": [],
+                         "statistic_refs": [], "reply_actor_id": None,
+                         "intent_updates": [{"actor_id": speaker["actor_id"], "quote": text,
+                             "weapon_ref": None, "weapon_quote": None, "ordinary_attack": False,
+                             "target_id": None, "target_alternatives": []}]}
+            raw = json.dumps(reply)
+        elif ctx.get("request", {}).get("operation") == "HUMAN":
+            raw = json.dumps({"status": "PLAN", "orders": [
+                {"actor_id": actor["actor_id"], "action": "HOLD", "weapon_ref": None,
+                 "target_id": None, "provenance": "EXPLICIT", "inherit_round": None,
+                 "delay_source": None} for actor in ctx["actors"]],
+                "clarify_actor": None, "message": None})
+        else:
+            raw = "The combatants trade blows."
+        return {"status": "completed", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": raw}]}]}
+
+    dice = FixedRollSource((6, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
+    specialist = CombatRoundAgent.from_live_policy(OpenAIResponsesPolicy(
+        api_key="offline-speaker-receipt", model="fixture-model", transport=transport))
+    service = CombatSessionService(whole_party=True, intent_policy=specialist,
+                                   roll_source_factory=lambda: dice)
+    instance = create_chat_app(settings=load_config(environ={
+        "AIDM_MODE": "test", "AIDM_REQUEST_TIMEOUT_SECONDS": "0.5"}),
+        logger=FakeLogger(), combat_session_handler=service)
+    archive = instance.state.html_trace_archive = TraceArchive(tmp_path / "private")
+    trace_key = "a" * 32
+
+    def submit(client, view, text, speaker, correlation, action):
+        decision = view["next_decision"]
+        return client.post("/api/turn", json={"session_id": "s1",
+            "correlation_id": correlation, "speaker_actor_id": speaker, "message": text,
+            "combat": {"kind": "DECLARE", "encounter_id": view["encounter_id"],
+                "actor_id": decision["actor_id"], "decision_token": decision["decision_token"],
+                "expected_encounter_version": view["state_version"], "client_action_id": action,
+                "log_since_sequence": view["log_next_cursor"]}})
+
+    def recover(client, view, original, correlation):
+        return client.post("/api/turn", json={"session_id": "s1", "correlation_id": correlation,
+            "combat": {"kind": "VIEW_LOG", "encounter_id": view["encounter_id"],
+                       "reconcile_correlation_id": original, "log_since_sequence": 0}}).json()
+
+    with TestClient(instance) as client:
+        client.headers["X-AIDM-Trace-Session-Key"] = trace_key
+        first = client.post("/api/turn", json={"session_id": "s1", "correlation_id": "start",
+            "combat": {"kind": "START"}}).json()["combat"]
+        active = service._sessions["s1"]
+        engine = active.engine
+
+        def authority():
+            return (engine.snapshot(), engine.journal(), dice.cursor, tuple(active.round_draft),
+                    active.round_token, tuple(active.round_history), dict(active.round_weapon_choices),
+                    frozenset(active.seen_actions))
+
+        before = authority()
+        try:
+            timed = submit(client, first, "Evro, are you ready?", "alho", "late-npc", "late-action")
+            assert timed.status_code == 504 and timed.json()["error"]["code"] == "TIMEOUT"
+            assert entered.is_set() and len(transport_calls) == 1
+            pending = recover(client, first, "late-npc", "poll-pending")
+            assert pending["recovery"]["state"] == "PENDING" and pending["player_speaker"] is None
+            assert submit(client, first, "I hold", "sho-rembo", "blocked", "other-action").json()["status"] == "BLOCKED"
+            assert authority() == before and len(transport_calls) == 1
+        finally:
+            release.set()
+
+        deadline = monotonic() + 10
+        while True:
+            result = recover(client, first, "late-npc", "poll-result")
+            if result["recovery"]["state"] != "PENDING":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result["recovery"] == {"correlation_id": "late-npc", "state": "RESOLVED"}, result
+        assert result["correlation_id"] == "poll-result"
+        assert result["player_speaker"] == {"actor_id": "alho", "name": "Alho"}
+        assert result["response_speaker"] == {"actor_id": "evro", "name": "Evro"}
+        assert result["message"] == "I am ready."
+        assert len(transport_calls) == 1
+        assert authority() == before
+        reread = recover(client, first, "late-npc", "poll-again")
+        assert reread["response_speaker"] == result["response_speaker"]
+        assert reread["combat"] == result["combat"] and len(transport_calls) == 1
+        assert authority() == before
+
+        # The late read-only dialogue neither commits an intention nor
+        # consumes the current decision. A new scoped declaration still works.
+        accepted = submit(client, first, "I hold", "alho", "next-declaration", "next-action").json()
+        assert recover(client, first, "late-npc", "stale")["recovery"]["state"] == "UNAVAILABLE"
+        assert accepted["status"] == "NEEDS_PLAYER_INPUT", accepted
+        assert len(active.round_draft) == 1 and active.round_draft[0].actor_id == "alho"
+        assert dice.cursor == before[2]
+        follow = submit(client, accepted["combat"], "I hold", "sho-rembo", "finish", "finish-action").json()
+        assert follow["combat"]["current_round"] == 2, follow
+        assert follow["player_speaker"]["actor_id"] == "sho-rembo"
+        assert len(active.round_history) == 1 and dice.cursor > before[2]
+        summary = archive.session(trace_key).summary()["comments"]
+        assert not any(c["correlation_id"].startswith("poll-") for c in summary)
+        original = next(c for c in summary if c["correlation_id"] == "late-npc")
+        html = (archive.session(trace_key).path / original["file"]).read_text(encoding="utf-8")
+        assert "Player input / operation — Alho (alho)" in html
+        assert "Late worker NPC response — Evro (evro)" in html
+        assert "<h3>DM response to player</h3>" in html and "HTTP 504" in html
+        assert "<h3>NPC response — Evro (evro)</h3>" not in html

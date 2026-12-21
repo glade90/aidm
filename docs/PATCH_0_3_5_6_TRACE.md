@@ -31,43 +31,66 @@ does not stop or reconfigure a running game. The controller explicitly supplies
 AIDM_HTML_TRACE=1 or 0. AIDM reads this host-owned environment setting at startup;
 development mode only. No chat checkbox, browser request flag or dotenv opt-in.
 
-A single timestamped standalone HTML report accumulates all valid submitted
-user comments for that enabled service run, across encounters and sessions.
-New service starts create a new report, preserving earlier reports.
+### DES-035.6 — session archive and selective export
+
+The original monolithic report is superseded. When host tracing is armed,
+every valid completed operation (including START, RESET, VIEW_LOG, read-only
+information and errors) creates a numbered standalone HTML file. Malformed
+HTTP requests remain outside the admitted-operation trace. The operation's
+actual HTTP outcome and DM response are recorded separately from the worker
+outcome; if the HTTP wait times out, the comment is exportable only after the
+worker completes. An unfinished request is never silently re-executed.
+
 Windows: `%LOCALAPPDATA%\AIDM\diagnostics\turn-traces`
 POSIX: `~/.local/state/aidm/diagnostics/turn-traces`
 
-Open the newest HTML locally and refresh as comments finish. One tab per
-comment, chronological admission order (parallel requests may complete out
-of order). Each tab contains:
-- Original comment and correlation ID.
-- Before position graph, captured from the existing authoritative spatial
-  snapshot inside the session lock before dispatch.
-- Vertical actual execution flow: clickable expandable call rows with
-  input/output, errors and timing. LLM rows group rendered instructions,
-  request, response, extracted proposal, receipts and domain validation.
-  Nested/parallel call start order and thread names are shown, not a fabricated
-  serial sequence. Large payloads are collapsed; omissions/caps are explicit.
-- After position graph, captured under the same lock after dispatch. Both
-  use the same frame and scale, actual coordinates and verified footprints
-  where available. No fabricated graph for comments without an encounter.
+Each trace session has its own private timestamp-and-random-ID directory:
+`index.html`, `summary.json`, and `comment-000001.html`, etc. Admission order
+determines numbering. The index and summary are small regenerable metadata;
+completed comment HTML is immutable and self-contained. There is no network
+dependency for offline viewing: embedded graphs, counters and CSS, expandable
+recorded Python/LLM flow, timings, before/after snapshots, original input and
+actual response, correlation/request IDs, retries, validations and errors.
+Snapshots and call output are taken at existing authoritative boundaries;
+this is not a full Python profiler or deterministic replay. RESET captures
+the original encounter before and the resulting authoritative encounter after.
 
-Instrument existing Meta/DM/session/planner/validation/engine/geometry
-boundaries and provider transport. This is not an exhaustive Python profiler.
-No additional model calls, dice, movement commits or game-state mutations.
-Valid comments refused before dispatch appear as rejected tabs; malformed
-HTTP requests do not. START/RESET/VIEW_LOG without prose do not create tabs.
-A timeout can leave the actual worker running; the completed report tab
-appears when the worker finishes. Trace failures cannot retry game actions.
+The live trace panel retains DES-035.5's graph, call hierarchy and comment
+navigation. **Start New Trace** rotates the diagnostic capability only,
+without making a game request, restarting the server or resetting the battle.
+The prior trace remains selectable in the export session list. Numbering
+starts again at one; an in-flight worker remains assigned to its original
+trace. The page supports:
+- Export Summary: lightweight metadata-only JSON (comment and correlation IDs,
+  operations, HTTP/worker outcomes and timing, observed Python and physical
+  provider call counts, retries, errors, validation and omitted-section counts).
+- Export Selected: one HTML file or a ZIP of exactly the selected completed
+  comments, with a matching index and summary.
+- Export Entire Trace: ordered ZIP of all completed comments, index and summary.
 
-Reports contain private encounter and provider data; no report HTTP route,
-no static serving and no raw report returned through the player API or panel.
-Verify restrictive owner-only Windows ACLs on the local directory and
-parents, same as DES-035.4. Do not share/sync or enter secrets in comments.
-Large captures are bounded per turn. Escaping, credential screening, exclusive
-temporary files and atomic replacement protect the report. Retention is
-operator-managed; delete old reports after use. Unchecked launch writes no
-new report. Existing one-shot JSONL audit remains independent.
+Trace files contain private encounter and model payloads. The host startup
+switch remains OFF by default; no browser flag can enable it. Export endpoints
+are available only when armed and require an unguessable per-trace capability
+sent in a header, never a URL, log entry or archive. Capabilities are scoped to
+the admitted game session, retained in the current browser page and server
+process (not persistent browser storage); after reload/restart previous files
+remain accessible to the host operator via their private local directories.
+Legacy direct API tracing without a capability is disk-only and game-session
+isolated. No directory listing or file-path addressing is provided. The
+summary excludes raw messages, prompts, responses, graphs and capabilities.
+Verify restrictive owner-only Windows ACLs on the directory and parents, as
+in DES-035.4. Review exports before sharing; avoid secrets in messages. Capture
+caps and credential omission apply to all exports; no external scripts or
+remote image requests. Retention is operator-managed. Unchecked launch writes
+no new trace. One-shot JSONL audit remains independent.
+
+Technical verification on PEQUOD: run a multi-round fixture with trace
+enabled, including information, a failed/retried operation and RESET. Compare
+summary counts and times against receipts/journal. Export one comment, a
+non-contiguous selection, summary and entire session; extract and open offline,
+check contents/exclusions and sizes. Start a new trace mid-battle, compare
+HP, initiative, dice receipts, journal and GameClock before/after, and export
+the original session again. With host trace off, confirm no archive or export.
 
 ## Acceptance
 
@@ -78,3 +101,4 @@ routing and configured live model, examine the HTML tabs, and repeat varied
 legitimate intentions. Do not mark DES-018.7 accepted on mocked output.
 Prior delayed-missile precedence, timeout reconciliation and live latency
 remain separate open issues. Do not release/merge without the exact-source gate.
+

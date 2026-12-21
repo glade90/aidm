@@ -1086,3 +1086,162 @@ def test_battle_selector_rejects_fixture_claim_on_nonselection_turn(kind):
         assert attempted.json()["status"] == "NEEDS_PLAYER_INPUT"
         assert not sources
         assert not service._sessions
+
+
+def test_trace_rotation_and_export_leave_real_combat_state_unchanged(tmp_path):
+    from aidm.turn_trace import TraceArchive
+    instance, service, sources=make_app()
+    archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    header="X-AIDM-Trace-Session-Key"
+    with TestClient(instance) as client:
+        client.headers[header]="a"*32
+        view=start(client)["combat"]
+        view=act(client,view,"HOLD",action_id="trace-action-1")["combat"]
+        engine=service._sessions["s1"].engine
+        before=engine.snapshot()
+        journal=engine.journal()
+        cursor=sources[0].cursor
+        for mode in ("summary","entire"):
+            assert client.post("/api/trace-export",json={"mode":mode}).status_code==200
+        client.headers[header]="b"*32  # Start New Trace changes diagnostic header only.
+        assert client.get("/api/trace-session").status_code==404
+        assert service._sessions["s1"].engine is engine
+        assert engine.snapshot()==before and engine.journal()==journal
+        assert sources[0].cursor==cursor
+        assert log(client,view)["combat"]["encounter_id"]==view["encounter_id"]
+        assert engine.snapshot()==before and engine.journal()==journal
+        assert sources[0].cursor==cursor
+        assert archive.session("b"*32).summary()["comments"][0]["operation"]=="VIEW_LOG"
+        old=client.get("/api/trace-session",headers={header:"a"*32}).json()
+        assert [c["operation"] for c in old["comments"]]==["START","ACTION"]
+        assert client.post("/api/trace-export",headers={header:"a"*32},json={"mode":"selected","selected":[1]}).status_code==200
+        result=reset(client,view)
+        assert result["combat"]["encounter_id"]!=view["encounter_id"]
+        assert [c["operation"] for c in archive.session("b"*32).summary()["comments"]]==["VIEW_LOG","RESET"]
+        assert len(archive.session("a"*32).summary()["comments"])==2
+
+
+def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
+    """Actual Meta/DM/CB01/Engine; injected transport, no paid provider."""
+    from aidm.combat.round_agent import CombatRoundAgent
+    from aidm.turn_trace import TraceArchive
+
+    calls=[]
+    def transport(body, key, timeout):
+        wire=json.loads(body)
+        ctx=json.loads(wire["input"])
+        calls.append((wire,ctx))
+        if "facts" in ctx:
+            text=ctx["request"]["utterance"]
+            facts=ctx["facts"]
+            speaker=facts.get("active_speaker")
+            reply={"route":"ACTION","answer":None,"evidence":[],"statistic_refs":[],"intent_updates":[]}
+            if speaker is not None:
+                assert "reply_actor_id" in wire["text"]["format"]["schema"]["required"]
+                reply["reply_actor_id"]=None
+            if text=="Evro, are you ready?":
+                assert speaker == {"actor_id":"alho","name":"Alho"}
+                assert {"actor_id":"evro","name":"Evro"} in facts["available_npc_speakers"]
+                reply.update(route="INFORMATION",answer="I am ready.",reply_actor_id="evro")
+            elif text=="Evro, protect me":
+                reply.update(route="UNSUPPORTED",answer="No standing order was changed.")
+            elif text=="How am I doing?":
+                assert speaker["actor_id"]=="sho-rembo"
+                reply.update(route="INFORMATION",answer="You are still in the fight.")
+            elif text in ("I attack Orc 1","Sho attacks Orc 1"):
+                actor="alho" if text.startswith("I ") else "sho-rembo"
+                reply["intent_updates"]=[{"actor_id":actor,"quote":text,"weapon_ref":None,
+                    "weapon_quote":None,"ordinary_attack":True,"target_id":"orc-01","target_alternatives":[]}]
+            elif text=="I hold":
+                reply["intent_updates"]=[{"actor_id":speaker["actor_id"],"quote":text,"weapon_ref":None,
+                    "weapon_quote":None,"ordinary_attack":False,"target_id":None,"target_alternatives":[]}]
+            raw=json.dumps(reply)
+        elif ctx.get("request",{}).get("operation")=="HUMAN":
+            rows=[]
+            resolved={r["actor_id"] for r in ctx.get("resolved_ordinary_attacks",[])}
+            for a in ctx["actors"]:
+                if a["actor_id"] not in resolved:
+                    rows.append({"actor_id":a["actor_id"],"action":"HOLD","weapon_ref":None,
+                                 "target_id":None,"provenance":"EXPLICIT","inherit_round":None,"delay_source":None})
+            raw=json.dumps({"status":"PLAN","orders":rows,"clarify_actor":None,"message":None})
+        else:
+            raw="The combatants trade blows."
+        return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":raw}]}]}
+
+    policy=CombatRoundAgent.from_live_policy(OpenAIResponsesPolicy(
+        api_key="offline-speaker-test",model="fixture-model",transport=transport))
+    dice=FixedRollSource((6,2,1,1,1,1,1,1,6,2,1,1,1,1,1,1,1,1,1,1))
+    svc=CombatSessionService(whole_party=True,intent_policy=policy,roll_source_factory=lambda:dice)
+    instance=create_chat_app(settings=load_config(environ={"AIDM_MODE":"test"}),logger=FakeLogger(),
+                             combat_session_handler=svc)
+    archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    trace_key="a"*32
+
+    def send(client,view,text,ident,sequence):
+        d=view["next_decision"]
+        return client.post("/api/turn",json={"session_id":"s1","correlation_id":f"speaker-{sequence}",
+            "message":text, **({"speaker_actor_id":ident} if ident is not None else {}),
+            "combat":{"kind":"DECLARE","encounter_id":view["encounter_id"],
+                       "actor_id":d["actor_id"],"decision_token":d["decision_token"],
+                       "expected_encounter_version":view["state_version"],"client_action_id":f"action-{sequence}",
+                       "log_since_sequence":view["log_next_cursor"]}}).json()
+
+    with TestClient(instance) as client:
+        client.headers["X-AIDM-Trace-Session-Key"]=trace_key
+        view=start(client)["combat"]
+        assert view["available_speakers"]==[{"actor_id":"alho","name":"Alho"},{"actor_id":"sho-rembo","name":"Sho-Rembo"}]
+        active=svc._sessions["s1"];engine=active.engine
+        def authoritative():
+            return (engine.snapshot(),engine.journal(),dice.cursor,
+                    engine.clock_runtime.player_clock() if engine.clock_runtime else None)
+        before=authoritative()
+        for n,actor in enumerate(("evro","orc-01","another-session"),1):
+            denied=send(client,view,"I attack Orc 1",actor,n)
+            assert denied["status"]=="BLOCKED" and denied["error"]["code"]=="UNAUTHORISED"
+        assert not calls and authoritative()==before
+        npc=send(client,view,"Evro, are you ready?","alho",4)
+        assert npc["message"]=="I am ready."
+        assert npc["player_speaker"]=={"actor_id":"alho","name":"Alho"}
+        assert npc["response_speaker"]=={"actor_id":"evro","name":"Evro"}
+        assert npc["combat"]["next_decision"]==view["next_decision"]
+        unsupported=send(client,view,"Evro, protect me","alho",5)
+        assert unsupported["message"]=="No standing order was changed." and unsupported["response_speaker"] is None
+        assert authoritative()==before and not active.round_draft
+        bad=send(client,view,"Sho attacks Orc 1","alho",6)
+        assert bad["status"]=="NEEDS_PLAYER_INPUT" and "UNGROUNDED_PLAYER_INTENT" in bad["message"]
+        assert authoritative()==before and not active.round_draft
+        first=send(client,view,"I attack Orc 1","alho",7)
+        assert first["status"]=="NEEDS_PLAYER_INPUT",first
+        view=first["combat"]
+        assert view["current_round"]==1 and authoritative()==before
+        assert len(active.round_draft)==1 and active.round_draft[0].actor_id=="alho"
+        assert active.round_draft[0].target_id=="orc-01"
+        saved=active.round_draft
+        assert view["next_decision"]["actor_id"]=="sho-rembo"
+        info=send(client,view,"How am I doing?","sho-rembo",8)
+        assert info["response_speaker"] is None and authoritative()==before and active.round_draft==saved
+        assert info["combat"]["next_decision"]==view["next_decision"]
+        complete=send(client,view,"I hold","sho-rembo",9)
+        assert complete["combat"]["current_round"]==2,complete
+        assert complete["player_speaker"]["actor_id"]=="sho-rembo"
+        assert dice.cursor>before[2]
+        assert active.round_history[-1][1][0]==saved[0]
+        assert active.round_history[-1][1][1].actor_id=="sho-rembo"
+        assert active.round_history[-1][1][1].action=="HOLD"
+        assert not active.round_draft
+        contexts=[c for _,c in calls if c.get("request",{}).get("operation")=="HUMAN"]
+        assert [[a["actor_id"] for a in c["actors"]] for c in contexts]==[["alho"],["sho-rembo"]]
+        assert contexts[0]["active_speaker"]["name"]=="Alho"
+        assert contexts[1]["active_speaker"]["name"]=="Sho-Rembo"
+        assert "I attack Orc 1" not in contexts[1]["clarification"]["earlier_player_text"]
+        session=archive.session(trace_key)
+        row=next(r for r in session.summary()["comments"] if r["correlation_id"]=="speaker-4")
+        report=(session.path/row["file"]).read_text(encoding="utf-8")
+        assert "Player input / operation — Alho (alho)" in report
+        assert "NPC response — Evro (evro)" in report
+        # Party mode retains the original collective wire schema and scope.
+        collect=send(client,complete["combat"],"Party holds",None,10)
+        assert collect["combat"]["current_round"]>=2,collect
+        dm_wires=[(w,c) for w,c in calls if c.get("request",{}).get("utterance")=="Party holds"]
+        assert dm_wires and "active_speaker" not in dm_wires[-1][1]["facts"]
+        assert "reply_actor_id" not in dm_wires[-1][0]["text"]["format"]["schema"]["required"]

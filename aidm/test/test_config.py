@@ -37,7 +37,14 @@ class ConfigurationTests(unittest.TestCase):
         got = self.load({"AIDM_MODE": "development", "AIDM_DEBUG": "1"})
         self.assertTrue(got.debug)
         self.assertEqual(got.log_level, "INFO")
-        self.assertEqual(got.request_timeout_seconds, 30.0)
+        self.assertEqual(got.request_timeout_seconds, 45.0)
+
+    def test_default_live_model_is_gpt_6_luna_and_an_explicit_value_overrides_it(self):
+        self.assertEqual(self.load({"AIDM_MODE": "development"}).llm_model, "gpt-6-luna")
+        self.assertEqual(self.load({"AIDM_MODE": "development", "AIDM_LLM_MODEL": "  "}).llm_model, "gpt-6-luna")
+        self.assertEqual(self.load({"AIDM_MODE": "development", "AIDM_LLM_MODEL": "gpt-4.1-mini"}).llm_model,
+                         "gpt-4.1-mini")
+        self.assertFalse(self.load({"AIDM_MODE": "development"}).live_llm)     # a default model never enables live mode
 
     def test_modifier_attempt_limit_configuration(self):
         self.assertEqual(self.load().modifier_max_attempts, 10)

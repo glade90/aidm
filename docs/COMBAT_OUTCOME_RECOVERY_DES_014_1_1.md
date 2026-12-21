@@ -16,3 +16,31 @@ The configured Meta HTTP wait defaults to 30 seconds. Shielded typed combat work
 Controlled browser tests exercise late completion, stale/mismatched/unavailable receipt, manual inspection, blocked action/reset, one narration, journal delta and updated clock/HP/token. A real deterministic whole-party round is deliberately delayed past the HTTP deadline, with/without live HTML tracing. Verify exactly one planning call, one initiative, correct dice consumption, identical journal/HP/clock on repeat receipt/full log, no other session or stale receipt leak.
 
 BON PEQUOD: use exact candidate, configured model and unchanged deadline. Play ordinary live round (trace off/on) and record latency; on controlled late worker verify status changes to pending, no duplicate declaration or reset, and authoritative recovery. For natural long-running round, timeout alone must not be confused with a failed action. Review trace and journal against exact round. Do not merge without acceptance.
+
+## DES-014.1.3 integration
+
+The original boundary retains the verified submitted character ID. A receipt
+returns original player/NPC attribution, not the currently selected actor.
+The client stores the original speaker ID with the pending correlation and
+encounter; receipt reads omit any speaker claim. A mismatched returned speaker
+fails closed without advancing the verified view or enabling replay. Automatic
+and manual receipt recovery render the actual NPC reply label when present.
+
+The original trace continues to show its actual HTTP timeout (not NPC
+dialogue); the late worker NPC identity is separately labelled on that same
+comment, and receipt checks create no extra trace comments.
+
+## Release integration (21 Dec 2026)
+
+BON's standalone 6/6 UAT for d3c40eb2 remains the accepted functional
+evidence. Merge current main 361675c9 into the original PR #101 branch.
+The four overlapping files keep the original receipt and per-session worker
+guard, the accepted character speaker fields and verified original speaker,
+and the current per-comment trace facilities. The controlled tests cover
+a real delayed whole-party round with trace enabled/disabled, late selected
+NPC dialogue with a successful model response after the HTTP deadline,
+no state or dice change during read-only polling, wrong-speaker rejection,
+and correct original dialogue attribution after selection changes. No provider
+retry policy, movement mechanics, deadlines or receipt architecture changed.
+PRs #103/#104 are deliberately excluded; #105 is already part of main and
+remains intact. Final integration belongs to ALEK.
