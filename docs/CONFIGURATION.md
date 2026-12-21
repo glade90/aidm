@@ -22,6 +22,7 @@
 | `AIDM_DEBUG` | boolean | `false` | `true/false`, `yes/no`, `on/off`, `1/0` (case-insensitive) |
 | `AIDM_LOG_LEVEL` | enum | `INFO` | `INFO`, `DEBUG`, `TRACE`; this story does not configure a logger |
 | `AIDM_REQUEST_TIMEOUT_SECONDS` | positive finite float | `45` | Future runtime/provider adapters decide when to use it |
+| `AIDM_LLM_MODEL` | non-empty model name | `gpt-6-luna` | Live provider model; an explicit value (environment or development `.env`) overrides the default. Does not enable live mode (`AIDM_LIVE_LLM`) |
 
 Do not invent or hard-code a live provider API-key name before AIDM-DES-015 selects one.
 

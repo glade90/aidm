@@ -212,3 +212,9 @@ three more calls to gain 0.4 ft). Both fields were removed; blocker tracks and t
 - In collective mode the team-call schema now requires `tactical_reason` to be a string (it was nullable). One of ten Luna
   runs returned null for all six orders, which `validate_order` rejects (`UNJUSTIFIED_TACTICAL_MANEUVER`) for coordinated
   moves; the schema, not Python, now prevents it.
+
+### Default live model (owner decision, 2026-12-21)
+
+`aidm/config.py` `DEFAULT_LLM_MODEL = "gpt-6-luna"` is used when `AIDM_LLM_MODEL` is unset or blank. It does not enable
+live mode (`AIDM_LIVE_LLM`). An explicit `AIDM_LLM_MODEL` in the environment or a development `.env` overrides it, so a
+local `.env` that still names `gpt-4.1-mini` must be edited or cleared to take effect.
