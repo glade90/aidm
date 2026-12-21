@@ -156,7 +156,8 @@ export class ChatApiClient {
       // The ONLY game network call made by this client.
       const response = await this.fetcher(this.endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key} : {}) },
+        headers: { "Content-Type": "application/json", ...(diagnostic ? {"X-AIDM-Trace-Key": diagnostic.key,
+          ...(diagnostic.sessionKey ? {"X-AIDM-Trace-Session-Key":diagnostic.sessionKey} : {})} : {}) },
         body: JSON.stringify({
           ...((combat === null || ["ACTION", "DECLARE"].includes(combat.kind)) ? { message } : {}),
           session_id: this.sessionId, correlation_id: correlationId,
@@ -236,3 +237,4 @@ export class ChatApiClient {
     };
   }
 }
+

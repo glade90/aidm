@@ -1,4 +1,4 @@
-"""Owner-only, opt-in HTML trace of one existing player turn.
+"""Owner-only, opt-in HTML trace of existing player turns.
 
 No extra provider calls or game state ownership. Live projection is opt-in and per-turn capability scoped.
 Explicitly selected function arguments/results only; never inspect self or locals.
@@ -15,6 +15,8 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
 from threading import Lock, current_thread
 from time import perf_counter
 from collections import defaultdict
@@ -70,6 +72,18 @@ class TurnTrace:
         self.revision=0
         self.graph_revision=0
         self.complete=False
+        self.archived=False
+        self.sequence=None
+        self.session_id=None
+        self.request_id=None
+        self.operation="MESSAGE"
+        self.http=None
+        self.worker=None
+        self.python_errors=0
+        self.python_calls=0
+        self.semantic_route=None
+        self.provider_stats={}
+        self.duration_ms=None
 
     def _encode(self,value):
         value=json.dumps(_project(value),ensure_ascii=False,indent=2,allow_nan=False)
@@ -112,6 +126,7 @@ class TurnTrace:
 
     def start(self,label,data):
         with self.lock:
+            self.python_calls+=1
             step=self._new(label)
             self._section(step,"Input",data)
             if step is not None:
@@ -120,6 +135,12 @@ class TurnTrace:
 
     def finish(self,step,data):
         with self.lock:
+            if isinstance(data,dict) and data.get("exception_type"):
+                self.python_errors+=1
+            if step is not None and step["label"]=="CombatConversationAgent.interpret" and isinstance(data,dict):
+                route=getattr(data.get("result"),"route",None)
+                if route in ("ACTION","INFORMATION","UNKNOWN","UNSUPPORTED","CLARIFY"):
+                    self.semantic_route=route
             if step is not None:
                 step["elapsed_ms"]=round((perf_counter()-self.started)*1000-step["started_ms"],2)
             self._section(step,"Output",data)
@@ -131,6 +152,19 @@ class TurnTrace:
     def provider(self,event,fields,payload):
         with self.lock:
             ident=fields.get("request_id")
+            # Count receipts independently of the bounded HTML capture.
+            stats=self.provider_stats.setdefault(ident,{"retry":False,"error":False,"validation":False,"elapsed_ms":None})
+            stats["retry"] |= any(type(fields.get(k)) is int and fields[k]>1
+                                  for k in ("attempt","transport_attempt"))
+            if isinstance(payload,Mapping):
+                stats["retry"] |= type(payload.get("transport_attempt")) is int and payload["transport_attempt"]>1
+                if event=="Provider receipt" and type(payload.get("provider_elapsed_ms")) in (int,float):
+                    stats["elapsed_ms"]=payload["provider_elapsed_ms"]
+                if event=="Domain validation":
+                    stats["validation"] |= payload.get("validation") in ("REJECTED","NEEDS_RULING","ERROR")
+                stats["error"] |= ("parse_failure" in event or
+                    event=="Provider receipt" and type(payload.get("http_status")) is int and payload["http_status"]>=400 or
+                    event=="Domain validation" and payload.get("validation")=="ERROR")
             if ident not in self.providers:
                 self.providers[ident]=self._new("LLM "+str(fields.get("task","unknown"))+
                     " · attempt "+str(fields.get("attempt",1)))
@@ -177,10 +211,46 @@ class TurnTrace:
             # No fabricated position graph when snapshot unavailable.
             pass
 
+    def record_worker(self,result):
+        # Only host-owned status/error and no arbitrary outcome payload.
+        with self.lock:
+            self.worker={"status":getattr(getattr(result,"status",None),"value",None),
+                         "error":getattr(getattr(getattr(result,"error",None),"code",None),"value",None)}
+
+    def record_http(self,public,status_code,elapsed_ms):
+        with self.lock:
+            # Exact public DM response, redacted by the same capture filter.
+            # Combat state/receipts already appear in the recorded call output.
+            self.http={"status":public.get("status"),"error":(public.get("error") or {}).get("code"),
+                       "http_status":status_code,"elapsed_ms":elapsed_ms,
+                       "message":json.loads(self._encode(public.get("message","")))}
+            self._touch()
+
+    def summary(self,sequence):
+        # Explicit allowlist: no utterances, prompts, responses, graph,
+        # credentials, capabilities or free-text errors in this projection.
+        return {"comment_id":sequence,"correlation_id":self.correlation_id,
+                "request_id":self.request_id,"operation":self.operation,"semantic_route":self.semantic_route,
+                "duration_ms":self.duration_ms,
+                "http_elapsed_ms":self.http["elapsed_ms"] if self.http else None,
+                "http_status":self.http["http_status"] if self.http else None,
+                "outcome":self.http["status"] if self.http else None,
+                "error_code":self.http["error"] if self.http else None,
+                "worker_outcome":self.worker["status"] if self.worker else None,
+                "worker_error_code":self.worker["error"] if self.worker else None,
+                "llm_calls":len(self.provider_stats),
+                "llm_elapsed_ms":round(sum(x["elapsed_ms"] or 0 for x in self.provider_stats.values()),3),
+                "llm_retries":sum(x["retry"] for x in self.provider_stats.values()),
+                "llm_error_calls":sum(x["error"] for x in self.provider_stats.values()),
+                "llm_validation_failures":sum(x["validation"] for x in self.provider_stats.values()),
+                "python_calls":self.python_calls,"python_errors":self.python_errors,"omitted":self.dropped,
+                "file":comment_filename(sequence)}
+
     def live_view(self, after):
         """Incremental copies of already-redacted trace sections, never the archive file."""
         with self.lock:
             data={"revision":self.revision,"complete":self.complete,"comment":self.comment,
+                  "archived":self.archived,"sequence":self.sequence,"trace_session":self.session_id,
                   "dropped":self.dropped,"steps":[{**s,"sections":list(s["sections"])}
                     for s in self.steps if s["revision"]>after]}
             if self.graph_revision>after:
@@ -212,11 +282,18 @@ class TurnTrace:
                 '</b><span>'+kind+' · +'+str(step["started_ms"])+' ms'+timing+
                 ' · '+escape(step["thread"])+'</span></summary>'+''.join(contents)+'</details>')
         graphs=position_graphs(self.before,self.after)
+        response=("<h3>DM response to player</h3><blockquote>"+escape(str(self.http["message"]))+
+                  "</blockquote><p class='meta'>"+escape(str(self.http["status"]))+
+                  " · HTTP "+str(self.http["http_status"])+" · "+str(self.http["elapsed_ms"])+" ms</p>") if self.http else ""
+        worker=("<p class='meta'>Worker outcome: "+escape(str(self.worker["status"]))+
+                " · "+escape(str(self.worker["error"] or "no error"))+" · "+
+                str(self.duration_ms)+" ms</p>") if self.worker else ""
+        metadata=escape(" · ".join(str(x) for x in (self.session_id,self.correlation_id,self.request_id,self.operation) if x))
         return (f'<section id="comment-{sequence}" class="comment"><h2>Comment {sequence}</h2>'+
-            '<p class="meta">'+escape(self.correlation_id)+'</p><blockquote>'+escape(self.comment)+
-            '</blockquote><h3>Position graph — before</h3>'+graphs[0]+
+             '<p class="meta">'+metadata+'</p><h3>Player input / operation</h3><blockquote>'+escape(str(self.comment))+
+            '</blockquote>'+response+worker+'<h3>Position graph — before</h3>'+graphs[0]+
             '<h3>Execution flow</h3><p class="meta">Actual call-start order; indentation shows captured caller ancestry; parallel calls can overlap. '+
-            'Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
+            'Capture limits: 400 call rows, 2 MB per payload, 24 MB aggregate payload; credential-pattern and configured-key redaction enabled. Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
             ''.join(sections)+'</div><h3>Position graph — after</h3>'+graphs[1]+'</section>')
 
 
@@ -300,15 +377,198 @@ def position_graphs(before,after):
     return render(before),render(after)
 
 
-class TraceArchive:
-    """One private standalone report per enabled service run; tab per comment."""
-    def __init__(self, root=None):
+def comment_filename(sequence):
+    return f"comment-{sequence:06d}.html"
+
+
+_PAGE_HEADER = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>AIDM execution trace</title><style>
+body{font:15px system-ui;max-width:1050px;margin:2rem auto;padding:0 1rem;background:#f4f6fa;color:#172033}
+nav{display:flex;flex-wrap:wrap;gap:.4rem;margin:1rem 0}
+nav a{background:white;border:1px solid #b8c2d0;border-radius:.4rem;padding:.6rem;color:#18466e;text-decoration:none}
+.comment{display:block;background:white;border:1px solid #d5dce6;border-radius:.6rem;padding:1rem}
+
+blockquote{margin:0;padding:1rem;background:#eaf1fb;border-left:4px solid #2563eb;white-space:pre-wrap}
+.meta{font-size:12px;color:#596579}
+.graph{border:1px solid #d5dce6;padding:.6rem;border-radius:.4rem}.graph svg{width:100%;max-height:380px}
+.flow{display:flex;flex-direction:column;gap:1.25rem;padding:0 1rem}
+.call{position:relative;border:1px solid #aac5e8;background:#e0ecfc;border-radius:.4rem;padding:.7rem;min-width:0}
+.call.llm{background:#e7d5fa;border-color:#a67bd0}
+.call summary{cursor:pointer}.call summary span{display:block;margin:.25rem 0 0 1rem;font-size:12px;color:#596579}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem;font:13px monospace}
+.payload summary{background:#edf1f7;padding:.5rem;cursor:pointer}
+</style></head><body><h1>AIDM — execution trace</h1><p class="meta">Private operator diagnostic · offline archive.</p>"""
+
+
+def _page(content):
+    return _PAGE_HEADER + "<main>"+content+"</main></body></html>"
+
+
+def _summary_bytes(session_id,rows):
+    return json.dumps({"schema_version":1,"trace_session":session_id,"comments":rows},
+                      ensure_ascii=False,allow_nan=False,indent=2).encode("utf-8")
+
+
+def _index_bytes(session_id,rows):
+    links="".join(f'<li><a href="{row["file"]}">Comment {row["comment_id"]}</a> — '+
+                  escape(str(row["operation"]))+" · "+escape(str(row["outcome"] or "Unknown"))+
+                  "</li>" for row in rows)
+    return _page("<h2>Trace session "+escape(session_id)+"</h2><p><a href='summary.json'>Diagnostic summary</a></p><ol>"+
+                 links+"</ol>").encode("utf-8")
+
+
+def _atomic_write(path,data):
+    temporary=path.parent/("."+uuid4().hex+".tmp")
+    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data)
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class TraceSession:
+    """Private disk-backed comments. Only small metadata remains in memory."""
+    def __init__(self,root):
         self.root=root
+        self.id=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")+"-"+uuid4().hex[:12]
+        self.path=None
         self.lock=Lock()
         self.next_sequence=0
-        self.panels={}
-        self.path=None
+        self.rows={}
+
+    def reserve(self):
+        with self.lock:
+            self.next_sequence+=1
+            return self.next_sequence
+
+    def _directory(self):
+        root=Path(self.root) if self.root is not None else (
+            Path(os.environ["LOCALAPPDATA"])/"AIDM" if os.environ.get("LOCALAPPDATA")
+            else Path.home()/".local"/"state"/"aidm")/"diagnostics"/"turn-traces"
+        root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if root.is_symlink() or (os.name!="nt" and root.stat().st_mode&0o077):
+            raise ValueError("Private trace directory required")
+        if self.path is None:
+            path=root/self.id
+            path.mkdir(mode=0o700)
+            self.path=path
+        if self.path.is_symlink() or (os.name!="nt" and self.path.stat().st_mode&0o077):
+            raise ValueError("Private trace session directory required")
+        return self.path
+
+    def append(self,sequence,trace):
+        # Rendering and writing is outside the gameplay/session lock.
+        page=_page(trace.panel(sequence)).encode("utf-8")
+        row=trace.summary(sequence)
+        with self.lock:
+            root=self._directory()
+            path=root/comment_filename(sequence)
+            if sequence in self.rows or path.exists() or path.is_symlink():
+                raise ValueError("Trace comment already exists")
+            _atomic_write(path,page)
+            self.rows[sequence]=row
+            rows=[self.rows[n] for n in sorted(self.rows)]
+            # These small files may be regenerated; comment HTML is immutable.
+            _atomic_write(root/"summary.json",_summary_bytes(self.id,rows))
+            _atomic_write(root/"index.html",_index_bytes(self.id,rows))
+        return path
+
+    def summary(self):
+        with self.lock:
+            return {"schema_version":1,"trace_session":self.id,
+                    "comments":[dict(self.rows[n]) for n in sorted(self.rows)]}
+
+    def export(self,mode,selected=None):
+        """A scoped immutable snapshot. ZIP is spooled in the private directory."""
+        with self.lock:
+            if mode=="summary":
+                return ("summary.json","application/json",
+                        _summary_bytes(self.id,[self.rows[n] for n in sorted(self.rows)]))
+            if mode=="entire":
+                ids=sorted(self.rows)
+            elif mode=="selected" and isinstance(selected,list) and selected and all(
+                type(n) is int and n>0 for n in selected) and len(set(selected))==len(selected):
+                ids=sorted(selected)
+                if not all(n in self.rows for n in ids):
+                    raise ValueError("Unknown or incomplete trace comment")
+            else:
+                raise ValueError("Invalid export")
+            if not ids:
+                raise ValueError("No completed comments")
+            root=self._directory()
+            paths=[root/comment_filename(n) for n in ids]
+            if any(path.is_symlink() or not path.is_file() for path in paths):
+                raise ValueError("Trace file unavailable")
+            rows=[dict(self.rows[n]) for n in ids]
+        if mode=="selected" and len(ids)==1:
+            return (paths[0].name,"text/html",paths[0].read_bytes())
+        stream=tempfile.SpooledTemporaryFile(max_size=8_000_000,mode="w+b",dir=root)
+        try:
+            with ZipFile(stream,"w",compression=ZIP_DEFLATED,compresslevel=4) as zip_file:
+                zip_file.writestr("index.html",_index_bytes(self.id,rows))
+                zip_file.writestr("summary.json",_summary_bytes(self.id,rows))
+                for path in paths:
+                    zip_file.write(path,arcname=path.name)
+            stream.seek(0)
+            return (self.id+(".zip" if mode=="entire" else "-selected.zip"),"application/zip",stream)
+        except BaseException:
+            stream.close()
+            raise
+
+
+class TraceArchive:
+    """Host-armed manager: separate archive sessions and four live capabilities."""
+    def __init__(self,root=None):
+        self.root=root
+        self.lock=Lock()
+        self.sessions={}
+        self.local_sessions={}
         self.live={}
+        self.default=TraceSession(root)
+
+    def reserve_for(self,key=None,game_session=None):
+        # A browser capability is bound to its game session, never to a
+        # client-provided path or public correlation ID. Legacy direct/API
+        # capture remains disk-only, isolated by validated game session.
+        with self.lock:
+            if key is not None:
+                if not isinstance(key,str) or not _LIVE_KEY.fullmatch(key):
+                    return None
+                record=self.sessions.get(key)
+                if record is None:
+                    if len(self.sessions)>=256:
+                        return None
+                    record=(game_session,TraceSession(self.root))
+                    self.sessions[key]=record
+                if record[0]!=game_session:
+                    return None
+                session=record[1]
+            elif game_session is None:
+                session=self.default
+            else:
+                session=self.local_sessions.get(game_session)
+                if session is None:
+                    if len(self.local_sessions)>=256:
+                        return None
+                    session=self.local_sessions[game_session]=TraceSession(self.root)
+        return session,session.reserve()
+
+    def session(self,key):
+        if not isinstance(key,str) or not _LIVE_KEY.fullmatch(key):
+            return None
+        with self.lock:
+            record=self.sessions.get(key)
+            return record[1] if record else None
+
+    def reserve(self):
+        return self.default.reserve()
+
+    def append(self,sequence,trace):
+        return self.default.append(sequence,trace)
 
     def register_live(self,key,trace):
         if not isinstance(key,str) or not _LIVE_KEY.fullmatch(key):
@@ -316,7 +576,7 @@ class TraceArchive:
         with self.lock:
             if key in self.live:
                 return
-            # Bound retained live payloads; never evict an active trace to admit another.
+            # Bound the live projection independently of the disk archive.
             if len(self.live)>=4:
                 oldest=next((k for k,v in self.live.items() if v.complete),None)
                 if oldest is None:
@@ -331,63 +591,83 @@ class TraceArchive:
             trace=self.live.get(key)
         return trace.live_view(after) if trace is not None else None
 
-    def reserve(self):
-        with self.lock:
-            self.next_sequence+=1
-            return self.next_sequence
 
-    def append(self,sequence,trace):
+def _finish_archive(session,sequence,trace):
+    archived=False
+    try:
+        session.append(sequence,trace)
+        archived=True
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("HTML trace unavailable")
+    finally:
+        with trace.lock:
+            trace.archived=archived
+            trace.complete=True
+            trace._touch()
+
+
+class TraceCompletion:
+    """Finalize exactly once, after both worker and actual HTTP response.
+
+    A timed-out HTTP wait may precede the authoritative worker result. Do not
+    manufacture a rollback or prematurely archive the unfinished worker.
+    """
+    def __init__(self,session,sequence):
+        self.session=session
+        self.sequence=sequence
+        self.lock=Lock()
+        self.report=None
+        self.response=None
+        self.finalized=False
+
+    def worker_finished(self,trace):
         with self.lock:
-            root=self.root or (Path(os.environ["LOCALAPPDATA"])/"AIDM" if os.environ.get("LOCALAPPDATA")
-                else Path.home()/".local"/"state"/"aidm")/"diagnostics"/"turn-traces"
-            root.mkdir(mode=0o700,parents=True,exist_ok=True)
-            if root.is_symlink() or (os.name!="nt" and root.stat().st_mode&0o077):
-                raise ValueError("Private trace directory required")
-            if self.path is None:
-                stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-                self.path=root/(stamp+"-"+uuid4().hex[:12]+".html")
-            self.panels[sequence]=trace.panel(sequence)
-            nav=''.join(f'<a href="#comment-{n}">Comment {n}</a>' for n in sorted(self.panels))
-            panels=''.join(self.panels[n] for n in sorted(self.panels))
-            page='''<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>AIDM execution trace</title><style>
-body{font:15px system-ui;max-width:1050px;margin:2rem auto;padding:0 1rem;background:#f4f6fa;color:#172033}
-nav{display:flex;flex-wrap:wrap;gap:.4rem;margin:1rem 0}
-nav a{background:white;border:1px solid #b8c2d0;border-radius:.4rem;padding:.6rem;color:#18466e;text-decoration:none}
-.comment{display:none;background:white;border:1px solid #d5dce6;border-radius:.6rem;padding:1rem}
-.comment:target{display:block}main:not(:has(.comment:target)) .comment:last-child{display:block}
-blockquote{margin:0;padding:1rem;background:#eaf1fb;border-left:4px solid #2563eb;white-space:pre-wrap}
-.meta{font-size:12px;color:#596579}
-.graph{border:1px solid #d5dce6;padding:.6rem;border-radius:.4rem}.graph svg{width:100%;max-height:380px}
-.flow{display:flex;flex-direction:column;gap:1.25rem;padding:0 1rem}
-.call{position:relative;border:1px solid #aac5e8;background:#e0ecfc;border-radius:.4rem;padding:.7rem;min-width:0}
-.call.llm{background:#e7d5fa;border-color:#a67bd0}
-.call summary{cursor:pointer}.call summary span{display:block;margin:.25rem 0 0 1rem;font-size:12px;color:#596579}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f6;padding:.8rem;font:13px monospace}
-.payload summary{background:#edf1f7;padding:.5rem;cursor:pointer}
-</style></head><body><h1>AIDM — execution trace</h1><p class="meta">Private operator diagnostic · refresh to see newly completed comments.</p>'''
-            page+='<nav aria-label="Comment tabs">'+nav+'</nav><main>'+panels+'</main></body></html>'
-            temporary=root/("."+uuid4().hex+".tmp")
-            fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            try:
-                with os.fdopen(fd,"w",encoding="utf-8") as stream:
-                    stream.write(page)
-                os.replace(temporary,self.path)
-            finally:
-                temporary.unlink(missing_ok=True)
-            return self.path
+            self.report=trace
+            response=self.response
+            if response is not None and not self.finalized:
+                self.finalized=True
+            else:
+                response=None
+        if response is not None:
+            self._finish(trace,response)
+
+    def http_finished(self,public,status_code,elapsed_ms):
+        with self.lock:
+            self.response=(public,status_code,elapsed_ms)
+            trace=self.report
+            if trace is not None and not self.finalized:
+                self.finalized=True
+            else:
+                trace=None
+        if trace is not None:
+            self._finish(trace,self.response)
+
+    def _finish(self,trace,response):
+        # Only the second of the two notifications may reach here.
+        try:
+            trace.record_http(*response)
+        except Exception:
+            pass
+        _finish_archive(self.session,self.sequence,trace)
 
 
 @contextmanager
-def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None, comment="", sequence=None, live_key=None):
+def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive=None,
+               comment="", sequence=None, live_key=None, session=None, completion=None,
+               request_id=None, operation="MESSAGE"):
     trace=None
     if enabled:
         try:
             archive=archive or TraceArchive(root)
-            sequence=sequence if sequence is not None else archive.reserve()
+            session=session or archive.default
+            sequence=sequence if sequence is not None else session.reserve()
             trace=TurnTrace(correlation_id,secret=secret,root=root)
+            trace.correlation_id=json.loads(trace._encode(correlation_id))
+            trace.request_id=json.loads(trace._encode(request_id))
+            trace.operation=operation
+            trace.sequence=sequence
+            trace.session_id=session.id
             trace.comment=json.loads(trace._encode(comment))
             archive.register_live(live_key,trace)
         except Exception:
@@ -400,18 +680,15 @@ def trace_turn(correlation_id, enabled=False, *, secret=None, root=None, archive
         _PARENT.reset(parent_token)
         _CURRENT.reset(token)
         if trace is not None:
-            with trace.lock:
-                trace.complete=True
-                trace._touch()
-            try:
-                archive.append(sequence,trace)
-            except Exception:
-                import logging
-                logging.getLogger(__name__).warning("HTML trace unavailable")
+            trace.duration_ms=round((perf_counter()-trace.started)*1000,3)
+            if completion is not None:
+                completion.worker_finished(trace)
+            else:
+                _finish_archive(session,sequence,trace)
 
 
 @contextmanager
-def trace_positions(engine):
+def trace_positions(engine, *, after=None):
     report=current()
     if report is not None:
         report.position(engine,"before")
@@ -419,7 +696,7 @@ def trace_positions(engine):
         yield
     finally:
         if report is not None:
-            report.position(engine,"after")
+            report.position(after() if after is not None else engine,"after")
 
 
 def traced(*arguments):
@@ -456,3 +733,4 @@ def traced(*arguments):
             return result
         return call
     return decorate
+

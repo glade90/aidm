@@ -532,7 +532,7 @@ class CombatSessionService:
             if (current is None or not isinstance(body.get("encounter_id"), str)
                     or body["encounter_id"] != current.encounter_id):
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
-            with current.lock:
+            with current.lock, trace_positions(current.engine, after=lambda: self._sessions[request.session_id].engine):
                 if current.engine.condition_runtime is not None:
                     # A campaign clock/ledger cannot be discarded by browser RESET.
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
@@ -540,7 +540,7 @@ class CombatSessionService:
                     fresh = self._fresh_encounter(request.session_id, fixture_id or current.fixture_id)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
-                with fresh.lock, trace_positions(fresh.engine):
+                with fresh.lock:
                     if fresh.modifier_batch is not None:
                         try:
                             fresh.modifier_batch.initialize()
@@ -1530,3 +1530,4 @@ class CombatSessionService:
             request, status, safe_summary=summary, error_code=error_code,
             data={"combat_view": view},
         )
+

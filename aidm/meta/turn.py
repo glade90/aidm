@@ -12,6 +12,7 @@ strictly an allowlisted projection; an injected Combat Session owns state.
 from __future__ import annotations
 
 import asyncio
+import json
 from time import perf_counter
 from aidm.logging import log
 import re
@@ -27,7 +28,7 @@ from aidm.internal_messages import (
     safe_call, safe_failure, make_result,
 )
 from aidm.meta.runtime import MissingServiceError
-from aidm.turn_trace import trace_turn
+from aidm.turn_trace import TraceCompletion, trace_turn
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 router = APIRouter()
@@ -284,6 +285,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         session_id=payload.session_id,
     )
     with runtime.correlation(boundary.correlation_id):
+        admitted=perf_counter()
         # Only host startup configuration controls tracing; never browser input.
         archive=request.app.state.html_trace_archive
         live_key=request.headers.get("X-AIDM-Trace-Key")
@@ -291,7 +293,17 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         # secret capability allows only the originating browser to poll it.
         from aidm.turn_trace import _LIVE_KEY
         live_key=live_key if live_key and _LIVE_KEY.fullmatch(live_key) else None
-        enabled=bool(archive is not None and (payload.message or (live_key and payload.combat)))
+        enabled=bool(archive is not None and (payload.message or payload.combat))
+        reservation=None
+        if enabled:
+            try:
+                reservation=archive.reserve_for(request.headers.get("X-AIDM-Trace-Session-Key"),boundary.session_id)
+            except Exception:
+                pass
+        enabled=reservation is not None
+        trace_session,sequence=reservation if enabled else (None,None)
+        completion=TraceCompletion(trace_session,sequence) if enabled else None
+        trace_operation=payload.combat.kind if payload.combat else "MESSAGE"
         trace_comment=payload.message or (payload.combat.kind if payload.combat else "")
         secret = None
         if enabled:
@@ -299,26 +311,40 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
                 secret=runtime.settings.get_secret("OPENAI_API_KEY")
             except Exception:
                 pass
-        sequence=archive.reserve() if enabled else None
-        def rejected(result):
+        async def trace_reply(result):
+            reply=_json(boundary,result)
+            if completion is not None:
+                try:
+                    # Observe the actual public HTTP response, including a
+                    # timeout that can precede the worker's late completion.
+                    await asyncio.to_thread(completion.http_finished,json.loads(reply.body),
+                                            reply.status_code,round((perf_counter()-admitted)*1000,3))
+                except Exception:
+                    pass
+            return reply
+
+        async def rejected(result):
             # A valid comment refused before dispatch is still a comment tab.
             with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
-                            comment=trace_comment,sequence=sequence,live_key=live_key) as report:
+                            comment=trace_comment,sequence=sequence,live_key=live_key,
+                            session=trace_session,completion=completion,request_id=boundary.request_id,
+                            operation=trace_operation) as report:
                 if report is not None:
                     try:
                         step=report.start("Meta.player_turn",boundary.payload)
                         report.finish(step,result)
+                        report.record_worker(result)
                     except Exception:
                         pass
-            return _json(boundary,result)
+            return await trace_reply(result)
         if not runtime.ready:
-            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return await rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         try:
             handler = runtime.registry.get("dm")
         except MissingServiceError:
-            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return await rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         if not callable(handler):
-            return rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
+            return await rejected(safe_failure(boundary, ErrorCode.DEPENDENCY_UNAVAILABLE))
         # Keep the real worker task alive across the HTTP deadline. A timeout
         # cancels waiting, not the synchronous combat operation. Serialize typed
         # combat requests per session at the HTTP boundary so a journal read can
@@ -331,7 +357,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         if session_key is not None:
             previous = pending.get(session_key)
             if previous is not None and not previous.done():
-                return rejected(make_result(boundary, ResultStatus.BLOCKED,
+                return await rejected(make_result(boundary, ResultStatus.BLOCKED,
                     error_code=ErrorCode.TIMEOUT,
                     safe_summary="A combat request is still running. Your last verified journal remains available. Check the combat log again before issuing another action."))
         started=perf_counter()
@@ -346,7 +372,9 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
         def worker():
             timing("turn.worker.started")
             with trace_turn(boundary.correlation_id,enabled,secret=secret,archive=archive,
-                            comment=trace_comment,sequence=sequence,live_key=live_key) as report:
+                            comment=trace_comment,sequence=sequence,live_key=live_key,
+                            session=trace_session,completion=completion,request_id=boundary.request_id,
+                            operation=trace_operation) as report:
                 step=None
                 if report is not None:
                     try:
@@ -358,6 +386,7 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
                     if report is not None:
                         try:
                             report.finish(step,result)
+                            report.record_worker(result)
                         except Exception:
                             pass
                     return result
@@ -392,4 +421,5 @@ async def player_turn(payload: TurnRequest, request: Request) -> Any:
             result = safe_failure(boundary, ErrorCode.INTERNAL_ERROR)
         timing("turn.http.finished",status=result.status.value)
         # The shared safe_call rejects mismatched IDs and fabricated write receipts.
-        return _json(boundary, result)
+        return await trace_reply(result)
+

@@ -435,3 +435,53 @@ def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(t
         assert last["complete"] is True
         assert any(s["elapsed_ms"] is not None for s in last["steps"])
         assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(last)
+
+
+
+def test_trace_export_api_only_serves_capability_scoped_completed_comments(tmp_path):
+    from zipfile import ZipFile
+    from io import BytesIO
+    from aidm.turn_trace import TraceArchive, traced
+
+    @traced("value")
+    def observed(value):
+        return value
+
+    def handler(request):
+        observed("sk-aaaaaaaaaaaaaaaaaaaa")
+        return safe_failure(request,ErrorCode.UNSUPPORTED_RULE,status=ResultStatus.BLOCKED)
+
+    instance=app(dm_handler=handler)
+    archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
+    old={"X-AIDM-Trace-Session-Key":"a"*32}
+    new={"X-AIDM-Trace-Session-Key":"b"*32}
+    with TestClient(instance) as client:
+        for i,headers in ((1,old),(2,old),(3,old),(4,new)):
+            result=client.post("/api/turn",headers=headers,json={
+                "message":f"Private comment {i}","session_id":"trace-game","correlation_id":f"trace-{i}"})
+            assert result.json()["status"]=="BLOCKED"
+        summary=client.get("/aidm/api/trace-session",headers=old)
+        assert summary.status_code==200
+        assert [c["comment_id"] for c in summary.json()["comments"]]==[1,2,3]
+        assert "Private comment" not in summary.text
+        assert client.get("/api/trace-session",headers=new).json()["comments"][0]["correlation_id"]=="trace-4"
+        for headers in ({},{"X-AIDM-Trace-Session-Key":"c"*32},
+                        {"X-AIDM-Trace-Session-Key":summary.json()["trace_session"]}):
+            assert client.get("/api/trace-session",headers=headers).status_code==404
+            assert client.post("/api/trace-export",headers=headers,json={"mode":"entire"}).status_code==404
+        single=client.post("/api/trace-export",headers=old,json={"mode":"selected","selected":[1]})
+        assert single.status_code==200
+        assert "attachment" in single.headers["content-disposition"]
+        assert single.headers["cache-control"]=="no-store"
+        assert "Private comment 1" in single.text and "Private comment 2" not in single.text
+        assert "sk-aaaaaaaaaaaaaaaaaaaa" not in single.text
+        zipped=client.post("/aidm/api/trace-export",headers=old,json={"mode":"selected","selected":[3,1]})
+        assert zipped.status_code==200
+        with ZipFile(BytesIO(zipped.content)) as z:
+            assert set(z.namelist())=={"index.html","summary.json","comment-000001.html","comment-000003.html"}
+        assert client.post("/api/trace-export",headers=new,json={"mode":"selected","selected":[3]}).status_code==400
+        assert client.post("/api/trace-export",headers=old,json={"mode":"entire","selected":[1]}).status_code==400
+        assert len(archive.session("a"*32).summary()["comments"])==3
+    with TestClient(app()) as client:
+        assert client.get("/api/trace-session",headers=old).status_code==404
+        assert client.post("/api/trace-export",headers=old,json={"mode":"entire"}).status_code==404
