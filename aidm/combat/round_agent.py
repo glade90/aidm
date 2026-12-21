@@ -75,12 +75,15 @@ class ResponsesBraiderRuntime:
                 from aidm.dm.combat_queries import SPEAKER_SCHEMA, SPEAKER_ROUND_SCHEMA
                 schema=(SPEAKER_ROUND_SCHEMA if "intent_scope" in trusted["facts"] else SPEAKER_SCHEMA)
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
-                from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA
-                schema=(INDEPENDENT_MOVEMENT_SCHEMA if trusted["request"].get("operation")=="INDEPENDENT"
+                from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, COLLECTIVE_SCHEMA
+                schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else
+                        INDEPENDENT_MOVEMENT_SCHEMA if trusted["request"].get("operation")=="INDEPENDENT"
                         else MOVEMENT_SCHEMA)
+            collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
-                max_output_tokens=self._max_output_tokens,max_text_chars=self._max_text_chars,
+                max_output_tokens=4096 if collective else self._max_output_tokens,
+                max_text_chars=32000 if collective else self._max_text_chars,
                 response_schema=schema,
                 **({"response_schema_name": self._response_schema_name}
                    if self._response_schema_name != "melee_modifiers" else {}))

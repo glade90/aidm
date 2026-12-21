@@ -86,6 +86,8 @@ class OpenAIResponsesPolicy:
                 response_schema: dict[str, Any] | None = None,
                 response_schema_name: str = "melee_modifiers") -> str:
         batch = response_schema_name == "batch_melee_modifiers" and response_schema is not None
+        batch = batch or (response_schema_name=="combat_round_plan" and response_schema is not None
+                          and "assessment" in response_schema.get("properties",{}))
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= (4096 if batch else 1200)
                 or type(max_text_chars) is not int or not 1 <= max_text_chars <= (32000 if batch else 12000)):
             raise ValueError("Invalid bounded response budget")

@@ -29,6 +29,9 @@ _LEVELS = frozenset(("INFO", "DEBUG", "TRACE"))
 _BOOLEAN_TRUE = frozenset(("true", "1", "yes", "on"))
 _BOOLEAN_FALSE = frozenset(("false", "0", "no", "off"))
 DEFAULT_MODIFIER_MAX_ATTEMPTS = 10
+# Owner decision (2026-12-21): the default live model. An explicit AIDM_LLM_MODEL (environment or
+# development .env) overrides it; live mode itself still stays off unless AIDM_LIVE_LLM is enabled.
+DEFAULT_LLM_MODEL = "gpt-6-luna"
 
 
 class ConfigError(ValueError):
@@ -208,7 +211,7 @@ def load_config(
     if level not in _LEVELS:
         raise ConfigError("AIDM_LOG_LEVEL") from None
     try:
-        timeout = float(effective.get("AIDM_REQUEST_TIMEOUT_SECONDS", "30"))
+        timeout = float(effective.get("AIDM_REQUEST_TIMEOUT_SECONDS", "45"))
     except (TypeError, ValueError):
         raise ConfigError("AIDM_REQUEST_TIMEOUT_SECONDS") from None
     if not math.isfinite(timeout) or timeout <= 0:
@@ -218,7 +221,7 @@ def load_config(
     # development .env / process-environment semantics as all other settings.
     # Defaults stay OFFLINE, and .env is ignored entirely outside development.
     live_llm = _bool(effective.get("AIDM_LIVE_LLM", "false"), "AIDM_LIVE_LLM")
-    llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or None
+    llm_model = effective.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
     trace_next_turn = _bool(effective.get("AIDM_TRACE_NEXT_TURN", "false"), "AIDM_TRACE_NEXT_TURN")
     trace_full_payload = _bool(effective.get("AIDM_TRACE_FULL_PAYLOAD", "false"), "AIDM_TRACE_FULL_PAYLOAD")
     # Host-owned startup setting, not a browser or .env preference.
