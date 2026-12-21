@@ -201,3 +201,14 @@ Python still validates only. Untested live at this commit.
 First probe batch, run 3: 29 tool calls and 51.7 s of step time. Luna does issue parallel calls, but it chased
 `lost_to_obstruction_ft` towards zero after it already held a legal route (G5 had an accepted route at call 4 and spent
 three more calls to gain 0.4 ft). Both fields were removed; blocker tracks and the parallel-probe instruction stay.
+
+## Turn deadline and team-call reason (owner decisions, 2026-12-21)
+
+- The default `AIDM_REQUEST_TIMEOUT_SECONDS` is raised from 30 to 45 s (`aidm/config.py`, `.env.example`,
+  `docs/CONFIGURATION.md`) so a turn can hold the player's declaration call plus the collective plan. Measured on the
+  offline S25 fixture with `gpt-6-luna`: mean 19.7 s and slowest 27.3 s for the monster side alone (10 runs); the player
+  call is not yet timed. A `.env` or launcher that sets the variable explicitly overrides the default. As before, a turn
+  that times out may still complete in its worker: no rollback is implied (see DES-018.7 notes).
+- In collective mode the team-call schema now requires `tactical_reason` to be a string (it was nullable). One of ten Luna
+  runs returned null for all six orders, which `validate_order` rejects (`UNJUSTIFIED_TACTICAL_MANEUVER`) for coordinated
+  moves; the schema, not Python, now prevents it.

@@ -21,7 +21,7 @@
 | `AIDM_MODE` | enum | `development` locally / `ci` when `CI=true` | Process-only; controls whether .env may be read |
 | `AIDM_DEBUG` | boolean | `false` | `true/false`, `yes/no`, `on/off`, `1/0` (case-insensitive) |
 | `AIDM_LOG_LEVEL` | enum | `INFO` | `INFO`, `DEBUG`, `TRACE`; this story does not configure a logger |
-| `AIDM_REQUEST_TIMEOUT_SECONDS` | positive finite float | `30` | Future runtime/provider adapters decide when to use it |
+| `AIDM_REQUEST_TIMEOUT_SECONDS` | positive finite float | `45` | Future runtime/provider adapters decide when to use it |
 
 Do not invent or hard-code a live provider API-key name before AIDM-DES-015 selects one.
 

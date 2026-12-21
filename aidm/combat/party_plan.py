@@ -92,6 +92,8 @@ COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["movement"]={"t
                   "are planned in a separate per-combatant step, never in this call."}
 COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]={"type":"boolean","enum":[False],
     "description":"Always false in collective mode. Do not request an approach: each attacker's goal spot and route are planned per combatant after this call."}
+COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["tactical_reason"]={"type":"string",
+    "description":"Required in collective mode: one short sentence on why this combatant takes this target. Never null."}
 INSTRUCTIONS = instructions_for("CB-01")
 
 

@@ -208,7 +208,7 @@ def load_config(
     if level not in _LEVELS:
         raise ConfigError("AIDM_LOG_LEVEL") from None
     try:
-        timeout = float(effective.get("AIDM_REQUEST_TIMEOUT_SECONDS", "30"))
+        timeout = float(effective.get("AIDM_REQUEST_TIMEOUT_SECONDS", "45"))
     except (TypeError, ValueError):
         raise ConfigError("AIDM_REQUEST_TIMEOUT_SECONDS") from None
     if not math.isfinite(timeout) or timeout <= 0:

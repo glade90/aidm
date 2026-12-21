@@ -37,7 +37,7 @@ class ConfigurationTests(unittest.TestCase):
         got = self.load({"AIDM_MODE": "development", "AIDM_DEBUG": "1"})
         self.assertTrue(got.debug)
         self.assertEqual(got.log_level, "INFO")
-        self.assertEqual(got.request_timeout_seconds, 30.0)
+        self.assertEqual(got.request_timeout_seconds, 45.0)
 
     def test_modifier_attempt_limit_configuration(self):
         self.assertEqual(self.load().modifier_max_attempts, 10)

@@ -286,3 +286,4 @@ def test_collective_semantic_approach_is_rejected_not_routed_by_python():
 def test_schema_forces_approach_false_in_the_team_call():
     props=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]
     assert props["approach"]["enum"]==[False] and props["movement"]["type"]=="null"
+    assert props["tactical_reason"]["type"]=="string"            # never null in collective mode
