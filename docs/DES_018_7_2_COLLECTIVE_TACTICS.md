@@ -184,3 +184,17 @@ The effort used on each round is recorded as `efforts` in each attempt of `repor
 the per-request `max_output_tokens` (1500) includes reasoning tokens, so at `high` effort the model was cut off
 (`INCOMPLETE_RESPONSE`) in runs 6 and 7 (G6, in run 6 on its revision, leaving G6 stationary). The result is confounded.
 `--max-output-tokens N` (harness only) now lifts that cap, and truncated responses' tokens are counted in the step totals.
+
+### Measuring tool reports more facts, and several routes per turn (option 3)
+
+The slow case is trial and error: one blocked line per model turn. Three changes, all measurement, none chooses a route:
+
+- A BLOCKED `stop_point` result lists each blocker's whole fixed `track_ft` (start, waypoints, end) with its footprint,
+  not just its start and final positions.
+- Every result gives `best_possible_remaining_ft` (the best any route could do if nothing were in the way) and
+  `lost_to_obstruction_ft` (what the obstruction costs this route).
+- The step instructions ask the model to test several routes in the same turn (parallel `stop_point` calls, for example
+  one on each side of the blocker). The cap still counts calls; calls beyond it in one turn are answered with
+  `TOOL_CALL_LIMIT`.
+
+Python still validates only. Untested live at this commit.

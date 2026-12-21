@@ -322,3 +322,32 @@ def test_max_output_tokens_is_a_module_setting(world, monkeypatch):
     t = scripted(final(1))
     ds.run_step(t, "k", "m", s, {})
     assert t.calls[0]["max_output_tokens"] == 4000
+
+
+def test_blocked_result_shows_the_blockers_whole_track_and_what_obstruction_costs(world):
+    g1 = g1_intent(world)
+    s = step(world, "04", earlier=(g1,))
+    out = s.stop_point(1, [6.5, 4.330127, 0], [])
+    assert out["stopped_by"] == "BLOCKED" and out["blocker_ids"] == [G + "01"]
+    b = out["blockers"][0]
+    assert b["actor_id"] == G + "01" and b["track_ft"][0] == b["starts_at_ft"] and b["track_ft"][-1] == [9.0, 0.0, 0.0]
+    assert 0.0 <= out["best_possible_remaining_ft"] <= out["remaining_to_goal_ft"]
+    assert out["lost_to_obstruction_ft"] == pytest.approx(out["remaining_to_goal_ft"] - out["best_possible_remaining_ft"])
+    free = step(world, "01").stop_point(3, [9, 0, 0], [])
+    assert free["lost_to_obstruction_ft"] == pytest.approx(0.0)
+
+
+def test_several_calls_in_one_turn_are_all_answered_and_bounded_by_the_cap(world, monkeypatch):
+    s = step(world, "01")
+    both = {"output": [*call("stop_point", {"goal_slot": 3, "destination": [9, 0, 0], "waypoints": []}, "a")["output"],
+                       *call("stop_point", {"goal_slot": 3, "destination": [9, 0, 0], "waypoints": []}, "b")["output"],
+                       *call("stop_point", {"goal_slot": 3, "destination": [9, 0, 0], "waypoints": []}, "c")["output"]],
+            "usage": {"input_tokens": 10, "output_tokens": 2}}
+    monkeypatch.setattr(ds, "MAX_TOOL_CALLS", 2)
+    t = scripted(both, final(1))
+    ans, log = ds.run_step(t, "k", "m", s, {})
+    outs = [i for i in t.calls[1]["input"] if i.get("type") == "function_call_output"]
+    assert [o["call_id"] for o in outs] == ["a", "b", "c"]                       # every call is answered
+    assert len(log["tool_calls"]) == 3 and "error" in log["tool_calls"][2]["result"]
+    assert log["tool_calls"][2]["result"]["error"].startswith("TOOL_CALL_LIMIT")
+    assert ans is not None and ans["chosen_result"] == 1

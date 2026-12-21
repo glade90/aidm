@@ -44,7 +44,10 @@ STEP_INSTRUCTIONS = (
     "melee contact is achieved. Aim the route at the goal. Move directly toward it, avoiding obstacles and creatures, "
     "and use the whole allowance unless melee contact is reached sooner. A route with needless bends is rejected: add a "
     "waypoint only to get around something, never to use up distance. If the straight line is blocked (stopped_by BLOCKED), "
-    "changing the goal spot rarely helps: route around the blocker with a waypoint beside it (the result lists the blockers). Never calculate distances yourself. "
+    "changing the goal spot rarely helps: route around the blocker with a waypoint beside it (the result lists each blocker with "
+    "its whole track_ft and footprint_ft, and lost_to_obstruction_ft says how much the obstruction costs you). When blocked, "
+    "test several different routes in the SAME turn by calling stop_point several times at once (for example one passing each side "
+    "of the blocker) instead of one route per turn. Never calculate distances yourself. "
     "Each stop_point result has a result_number, would_be_accepted and its validation. Your final answer is the "
     "result_number of the stop_point result you choose and a short tactical_reason; you cannot supply coordinates. "
     "You may call stop_point at most 8 times in total. "
@@ -258,13 +261,21 @@ class Step:
                "would_be_accepted": reason is None, "validation": reason or "OK"}
         if m["blockers"]:
             fixed = {i.actor_id: list(i.destination) for i in self.earlier}
+            tracks = {i.actor_id: [list(self.rows[i.actor_id]["position_ft"]), *[list(w) for w in i.waypoints],
+                                   list(i.destination)] for i in self.earlier if i.actor_id in self.rows}
             out["blockers"] = [{"actor_id": b, "starts_at_ft": self.rows[b]["position_ft"] if b in self.rows else None,
                                 "final_position_ft": fixed.get(b),
+                                "track_ft": tracks.get(b),     # its whole fixed route (start, waypoints, end); absent if it does not move
                                 "footprint_ft": self.rows[b]["footprint_ft"] if b in self.rows else None}
                                for b in m["blockers"]]
         if goal is not None:
             out["remaining_to_goal_ft"] = dist(m["stop"][:2], goal[:2])
             out["straight_route_remaining_ft"] = self._direct_remaining(goal_slot, goal)
+            if self.allowance is not None:
+                # Nothing in the way: the best any route could do. The gap is what obstruction costs.
+                floor = max(0.0, dist(self.start[:2], goal[:2]) - self.allowance)
+                out["best_possible_remaining_ft"] = floor
+                out["lost_to_obstruction_ft"] = max(0.0, out["remaining_to_goal_ft"] - floor)
         return out
 
 
@@ -347,8 +358,11 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         items.extend(response.get("output", ()))
         for call in calls:
             try:
-                args = json.loads(call["arguments"])
-                result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
+                if len(log["tool_calls"]) >= MAX_TOOL_CALLS:      # several calls in one turn may not exceed the cap
+                    result = {"error": f"TOOL_CALL_LIMIT: at most {MAX_TOOL_CALLS} stop_point calls; choose one of your results"}
+                else:
+                    args = json.loads(call["arguments"])
+                    result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
             except (KeyError, ValueError, TypeError) as exc:
                 result = {"error": f"BAD_TOOL_ARGUMENTS: {exc}"}
             result["result_number"] = len(log["tool_calls"]) + 1
