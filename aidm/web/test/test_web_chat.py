@@ -509,3 +509,274 @@ def test_reply_attribution_contract_rejects_non_npc_and_action_labels():
                 {**reply,"route":"ACTION","intent_updates":[]}):
         with pytest.raises(DecisionError,match="INVALID_REPLY_SPEAKER"):
             validate_decision(json.dumps(bad),facts)
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_late_declaration_reconciles_exact_original_round_without_replay(tmp_path, trace_enabled):
+    """DES-014.1.1: a real engine round finishes after Meta's HTTP deadline."""
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.test.test_party_plan import make, plan, ALHO, SHO, start, state, events
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.config import load_config
+    from aidm.web.app import create_chat_app
+    from aidm.turn_trace import TraceArchive
+
+    _, service, model, dice, narration, _ = make(
+        [plan(ALHO, SHO)], faces=(6,2,1,1,1,18,2,1,1))
+    entered, release = Event(), Event()
+    dispatched = []
+
+    def delayed_session(request):
+        kind = request.payload["combat"]["kind"]
+        dispatched.append(kind)
+        if kind == "DECLARE":
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("Controlled worker was not released")
+        return service.handle(request)
+
+    app = create_chat_app(settings=load_config(environ={
+        "AIDM_MODE":"test", "AIDM_REQUEST_TIMEOUT_SECONDS":"0.5"}),
+        logger=FakeLogger(), combat_session_handler=delayed_session)
+    if trace_enabled:
+        app.state.html_trace_archive = TraceArchive(tmp_path / "private")
+    key = "a"*32
+    headers = {"X-AIDM-Trace-Key":key,"X-AIDM-Trace-Session-Key":key} if trace_enabled else {}
+    with TestClient(app) as client:
+        initial = start(client)
+        active = service._sessions["s1"]
+        engine = active.engine
+        before = state(active, dice)
+        declaration = {
+            "session_id":"s1", "correlation_id":"original-declaration",
+            "message":"Alho uses her flail against Orc 1 and Sho attacks Orc 2 with her handaxe.",
+            "combat":{"kind":"DECLARE","encounter_id":initial["encounter_id"],
+                "decision_token":initial["next_decision"]["decision_token"],
+                "expected_encounter_version":initial["state_version"],
+                "client_action_id":"original-action","log_since_sequence":initial["log_next_cursor"]},
+        }
+
+        def recover(correlation_id="recovery-1", original="original-declaration",
+                    session="s1", encounter=None):
+            return client.post("/api/turn",json={
+                "session_id":session,"correlation_id":correlation_id,
+                "combat":{"kind":"VIEW_LOG","encounter_id":encounter or initial["encounter_id"],
+                          "log_since_sequence":0,"reconcile_correlation_id":original}},
+                headers=headers)
+
+        try:
+            timeout = client.post("/api/turn",json=declaration,headers=headers)
+            assert timeout.status_code == 504
+            assert entered.is_set()
+            assert timeout.json()["error"]["code"] == "TIMEOUT"
+            pending = recover().json()
+            assert pending["recovery"] == {"correlation_id":"original-declaration","state":"PENDING"}
+            assert pending["status"] == "BLOCKED" and pending["combat"] is None
+            assert recover(original="different-turn").json()["recovery"]["state"] == "UNAVAILABLE"
+            assert recover(session="different-session").json()["recovery"]["state"] == "UNAVAILABLE"
+            assert recover(encounter="different-encounter").json()["recovery"]["state"] == "UNAVAILABLE"
+            replay = client.post("/api/turn",json=declaration).json()
+            assert replay["status"] == "BLOCKED"
+            reset = client.post("/api/turn",json={"session_id":"s1","combat":{
+                "kind":"RESET","encounter_id":initial["encounter_id"]}}).json()
+            assert reset["status"] == "BLOCKED"
+            assert state(active,dice) == before and dice.cursor == 0
+            assert dispatched == ["START","DECLARE"] and not model.calls
+        finally:
+            release.set()
+
+        deadline = monotonic()+10
+        while True:
+            result = recover("recovery-final").json()
+            if result["recovery"]["state"] != "PENDING":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result["recovery"] == {"correlation_id":"original-declaration","state":"RESOLVED"}, result
+        assert result["correlation_id"] == "recovery-final"
+        assert result["status"] == "NEEDS_PLAYER_INPUT", result
+        view = result["combat"]
+        assert view["current_round"] == 2
+        assert view["clock"]["completed_combat_rounds"] == 1
+        assert view["state_version"] > initial["state_version"]
+        assert view["next_decision"]["decision_token"] != initial["next_decision"]["decision_token"]
+        assert view["party_status"] != initial["party_status"]
+        assert view["new_log_entries"] and "The verified exchange concludes." in result["message"]
+        assert len(events(engine,"SIDE_INITIATIVE")) == 1
+        assert len(model.calls) == len(narration.calls) == 1
+        assert dispatched == ["START","DECLARE"] and dice.cursor == 9
+        after = state(active,dice)
+        again = recover("recovery-repeat").json()
+        assert again["combat"] == view and again["message"] == result["message"]
+        assert state(active,dice) == after and dispatched == ["START","DECLARE"]
+        if trace_enabled:
+            trace = client.get("/api/live-trace",headers=headers)
+            assert trace.status_code == 200 and trace.json()["complete"] is True
+        full = client.post("/api/turn",json={"session_id":"s1","combat":{
+            "kind":"VIEW_LOG","encounter_id":initial["encounter_id"],"log_since_sequence":0}}).json()
+        assert full["combat"]["party_status"] == view["party_status"]
+        assert full["combat"]["clock"] == view["clock"]
+        assert full["combat"]["state_version"] == view["state_version"]
+        assert full["combat"]["next_decision"] == view["next_decision"]
+        assert full["combat"]["log_next_cursor"] == view["log_next_cursor"]
+        assert [e for e in full["combat"]["new_log_entries"] if e["seq"] > initial["log_next_cursor"]] == view["new_log_entries"]
+        assert state(active,dice) == after
+        assert dispatched == ["START","DECLARE","VIEW_LOG"]
+        # Explicit restart/next mutation invalidates the old snapshot. A
+        # delayed browser cannot recover an obsolete turn and act on it.
+        assert client.post("/api/turn",json={"session_id":"s1","combat":{
+            "kind":"START"}}).status_code == 200
+        assert recover("old-recovery").json()["recovery"]["state"] == "UNAVAILABLE"
+        assert state(active,dice) == after
+
+
+def test_reconciliation_contract_is_read_only():
+    from aidm.meta.turn import TurnRequest
+    from pydantic import ValidationError
+    for body in (
+        {"kind":"RESET","encounter_id":"e","reconcile_correlation_id":"old"},
+        {"kind":"VIEW_LOG","encounter_id":"e","reconcile_correlation_id":"old","client_action_id":"x"},
+    ):
+        with pytest.raises(ValidationError):
+            TurnRequest.model_validate({"session_id":"s","combat":body})
+    with pytest.raises(ValidationError):
+        TurnRequest.model_validate({"combat":{"kind":"VIEW_LOG","encounter_id":"e","reconcile_correlation_id":"old"}})
+
+
+def test_late_selected_speaker_receipt_preserves_npc_identity_and_next_round(tmp_path):
+    """Integrated 014.1.1/.3: real HTTP, delayed model reply, and combat engine."""
+    import json
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    from aidm.combat.round_agent import CombatRoundAgent
+    from aidm.combat.session import CombatSessionService
+    from aidm.turn_trace import TraceArchive
+
+    entered, release = Event(), Event()
+    transport_calls = []
+
+    def transport(body, key, timeout):
+        wire = json.loads(body)
+        ctx = json.loads(wire["input"])
+        transport_calls.append((body, ctx))
+        if "facts" in ctx:
+            text = ctx["request"]["utterance"]
+            speaker = ctx["facts"]["active_speaker"]
+            assert "reply_actor_id" in wire["text"]["format"]["schema"]["required"]
+            if text == "Evro, are you ready?":
+                assert speaker == {"actor_id": "alho", "name": "Alho"}
+                if len(transport_calls) == 1:
+                    entered.set()
+                    assert release.wait(10), "controlled transport not released"
+                reply = {"route": "INFORMATION", "answer": "I am ready.",
+                         "evidence": [], "statistic_refs": [], "intent_updates": [],
+                         "reply_actor_id": "evro"}
+            else:
+                assert text == "I hold"
+                reply = {"route": "ACTION", "answer": None, "evidence": [],
+                         "statistic_refs": [], "reply_actor_id": None,
+                         "intent_updates": [{"actor_id": speaker["actor_id"], "quote": text,
+                             "weapon_ref": None, "weapon_quote": None, "ordinary_attack": False,
+                             "target_id": None, "target_alternatives": []}]}
+            raw = json.dumps(reply)
+        elif ctx.get("request", {}).get("operation") == "HUMAN":
+            raw = json.dumps({"status": "PLAN", "orders": [
+                {"actor_id": actor["actor_id"], "action": "HOLD", "weapon_ref": None,
+                 "target_id": None, "provenance": "EXPLICIT", "inherit_round": None,
+                 "delay_source": None} for actor in ctx["actors"]],
+                "clarify_actor": None, "message": None})
+        else:
+            raw = "The combatants trade blows."
+        return {"status": "completed", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": raw}]}]}
+
+    dice = FixedRollSource((6, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
+    specialist = CombatRoundAgent.from_live_policy(OpenAIResponsesPolicy(
+        api_key="offline-speaker-receipt", model="fixture-model", transport=transport))
+    service = CombatSessionService(whole_party=True, intent_policy=specialist,
+                                   roll_source_factory=lambda: dice)
+    instance = create_chat_app(settings=load_config(environ={
+        "AIDM_MODE": "test", "AIDM_REQUEST_TIMEOUT_SECONDS": "0.5"}),
+        logger=FakeLogger(), combat_session_handler=service)
+    archive = instance.state.html_trace_archive = TraceArchive(tmp_path / "private")
+    trace_key = "a" * 32
+
+    def submit(client, view, text, speaker, correlation, action):
+        decision = view["next_decision"]
+        return client.post("/api/turn", json={"session_id": "s1",
+            "correlation_id": correlation, "speaker_actor_id": speaker, "message": text,
+            "combat": {"kind": "DECLARE", "encounter_id": view["encounter_id"],
+                "actor_id": decision["actor_id"], "decision_token": decision["decision_token"],
+                "expected_encounter_version": view["state_version"], "client_action_id": action,
+                "log_since_sequence": view["log_next_cursor"]}})
+
+    def recover(client, view, original, correlation):
+        return client.post("/api/turn", json={"session_id": "s1", "correlation_id": correlation,
+            "combat": {"kind": "VIEW_LOG", "encounter_id": view["encounter_id"],
+                       "reconcile_correlation_id": original, "log_since_sequence": 0}}).json()
+
+    with TestClient(instance) as client:
+        client.headers["X-AIDM-Trace-Session-Key"] = trace_key
+        first = client.post("/api/turn", json={"session_id": "s1", "correlation_id": "start",
+            "combat": {"kind": "START"}}).json()["combat"]
+        active = service._sessions["s1"]
+        engine = active.engine
+
+        def authority():
+            return (engine.snapshot(), engine.journal(), dice.cursor, tuple(active.round_draft),
+                    active.round_token, tuple(active.round_history), dict(active.round_weapon_choices),
+                    frozenset(active.seen_actions))
+
+        before = authority()
+        try:
+            timed = submit(client, first, "Evro, are you ready?", "alho", "late-npc", "late-action")
+            assert timed.status_code == 504 and timed.json()["error"]["code"] == "TIMEOUT"
+            assert entered.is_set() and len(transport_calls) == 1
+            pending = recover(client, first, "late-npc", "poll-pending")
+            assert pending["recovery"]["state"] == "PENDING" and pending["player_speaker"] is None
+            assert submit(client, first, "I hold", "sho-rembo", "blocked", "other-action").json()["status"] == "BLOCKED"
+            assert authority() == before and len(transport_calls) == 1
+        finally:
+            release.set()
+
+        deadline = monotonic() + 10
+        while True:
+            result = recover(client, first, "late-npc", "poll-result")
+            if result["recovery"]["state"] != "PENDING":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result["recovery"] == {"correlation_id": "late-npc", "state": "RESOLVED"}, result
+        assert result["correlation_id"] == "poll-result"
+        assert result["player_speaker"] == {"actor_id": "alho", "name": "Alho"}
+        assert result["response_speaker"] == {"actor_id": "evro", "name": "Evro"}
+        assert result["message"] == "I am ready."
+        assert len(transport_calls) == 1
+        assert authority() == before
+        reread = recover(client, first, "late-npc", "poll-again")
+        assert reread["response_speaker"] == result["response_speaker"]
+        assert reread["combat"] == result["combat"] and len(transport_calls) == 1
+        assert authority() == before
+
+        # The late read-only dialogue neither commits an intention nor
+        # consumes the current decision. A new scoped declaration still works.
+        accepted = submit(client, first, "I hold", "alho", "next-declaration", "next-action").json()
+        assert recover(client, first, "late-npc", "stale")["recovery"]["state"] == "UNAVAILABLE"
+        assert accepted["status"] == "NEEDS_PLAYER_INPUT", accepted
+        assert len(active.round_draft) == 1 and active.round_draft[0].actor_id == "alho"
+        assert dice.cursor == before[2]
+        follow = submit(client, accepted["combat"], "I hold", "sho-rembo", "finish", "finish-action").json()
+        assert follow["combat"]["current_round"] == 2, follow
+        assert follow["player_speaker"]["actor_id"] == "sho-rembo"
+        assert len(active.round_history) == 1 and dice.cursor > before[2]
+        summary = archive.session(trace_key).summary()["comments"]
+        assert not any(c["correlation_id"].startswith("poll-") for c in summary)
+        original = next(c for c in summary if c["correlation_id"] == "late-npc")
+        html = (archive.session(trace_key).path / original["file"]).read_text(encoding="utf-8")
+        assert "Player input / operation — Alho (alho)" in html
+        assert "Late worker NPC response — Evro (evro)" in html
+        assert "<h3>DM response to player</h3>" in html and "HTTP 504" in html
+        assert "<h3>NPC response — Evro (evro)</h3>" not in html

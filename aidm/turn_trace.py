@@ -296,6 +296,13 @@ class TurnTrace:
         worker=("<p class='meta'>Worker outcome: "+escape(str(self.worker["status"]))+
                 " · "+escape(str(self.worker["error"] or "no error"))+" · "+
                 str(self.duration_ms)+" ms</p>") if self.worker else ""
+        # The original HTTP response can be a timeout while the worker later
+        # produces a verified NPC reply. Do not relabel that HTTP error as NPC
+        # dialogue; retain the late worker's identity in its own section.
+        worker_speaker = speaker_label((self.worker or {}).get("response_speaker"))
+        if worker_speaker and worker_speaker != responded:
+            worker += ("<p class='meta'>Late worker NPC response — "+worker_speaker+
+                       " · not sent in the original HTTP response</p>")
         metadata=escape(" · ".join(str(x) for x in (self.session_id,self.correlation_id,self.request_id,self.operation) if x))
         return (f'<section id="comment-{sequence}" class="comment"><h2>Comment {sequence}</h2>'+
              '<p class="meta">'+metadata+'</p><h3>Player input / operation'+(" — "+submitted if submitted else "")+'</h3><blockquote>'+escape(str(self.comment))+
