@@ -494,9 +494,9 @@ class ComputedSpatialProvider(MockSpatialProvider):
             return self._approach_cache[key]
 
     def _search_approach(self, actor_id, target_id, allowances, *, expected_version, round_index):
-        """Bounded open-space search for a useful straight segment.
+        """Bounded approach search with swept, budgeted turns.
 
-        This is not general pathfinding. Test the direct path first, then
+        Test the direct path first, then
         sampled bearings around obstacles using the same continuous swept
         footprint solver. Rank by remaining target gap, then travel cost;
         never offer movement away from an already adjacent target.
@@ -563,6 +563,10 @@ class ComputedSpatialProvider(MockSpatialProvider):
                     best,best_score=candidate,score
                 if best_score[0]<=CONTACT_FT:
                     break
+            if best_score[0] > CONTACT_FT and direct.stopped_at_contact:
+                from aidm.approach import detour
+                best = detour(self._snapshot, self._scene, actor_id, target_id,
+                              allowances, round_index, best)
             return best
 
     @traced("intent","allowances","expected_version","round_index")
@@ -574,6 +578,18 @@ class ComputedSpatialProvider(MockSpatialProvider):
             _require(self._scene.contact_melee, "Explicit movement fixture required")
             self._check_reviewed_grants(allowances)
             return resolve_moves(self._snapshot,self._scene,(intent,),allowances,round_index)[1][0]
+
+    @traced("intents","allowances","expected_version","round_index")
+    def preview_batch(self, intents, allowances, *, expected_version, round_index):
+        """Validate simultaneous paths without publishing the graph."""
+        from aidm.movement import resolve_moves
+        with self._lock:
+            self._check_version(expected_version)
+            _require(self._scene.contact_melee, "Explicit movement fixture required")
+            self._check_reviewed_grants(allowances)
+            snapshot, receipts = resolve_moves(self._snapshot,self._scene,intents,allowances,round_index)
+            scene = replace(self._scene,cover=(),reach=())
+            return receipts, self._build(snapshot,scene)
 
     @traced("intents","allowances","expected_version","round_index")
     def move_batch(self, intents, allowances, *, expected_version, round_index):
