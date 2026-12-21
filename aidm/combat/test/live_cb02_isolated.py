@@ -174,6 +174,8 @@ def main():
                         help="after the team call, resolve each goblin's destination one at a time with the stop_point tool")
     parser.add_argument("--reasoning-effort", help="optional reasoning.effort for models that take it (both the team call and the steps)")
     parser.add_argument("--max-tool-calls", type=int, help="override the per-step tool-call cap for this test only")
+    parser.add_argument("--max-output-tokens", type=int,
+                        help="override the per-request output cap of each step (reasoning tokens count against it)")
     parser.add_argument("--escalate-after-blocked", metavar="EFFORT",
                         help="raise reasoning.effort for the rest of a step once a stop_point result is BLOCKED")
     parser.add_argument("--escalate-revision", metavar="EFFORT",
@@ -240,6 +242,8 @@ def execute(args, parser, out):
         from aidm.combat import destination_step as _ds
         if args.reasoning_effort:
             _ds.EXTRA_BODY["reasoning"] = {"effort": args.reasoning_effort}
+        if args.max_output_tokens:
+            _ds.MAX_OUTPUT_TOKENS = args.max_output_tokens
         if args.max_tool_calls:
             _ds.MAX_TOOL_CALLS = args.max_tool_calls
         if args.escalate_after_blocked:

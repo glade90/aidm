@@ -26,6 +26,7 @@ TOLERANCE_FT = 1e-6
 FULL_ALLOWANCE_SLACK_FT = 0.05
 PROGRESS_SLACK_FT = 0.05
 MAX_TOOL_CALLS = 8
+MAX_OUTPUT_TOKENS = 1500   # per model request; reasoning tokens count against it
 EXTRA_BODY: dict = {}   # test-harness only: extra request fields (e.g. reasoning effort) for model comparisons
 # Test-harness only, empty in production: raise reasoning effort when a step is going badly.
 #   "after_blocked": effort for every round after a stop_point result was BLOCKED (sticky within the step)
@@ -298,7 +299,7 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
            "efforts": []}
     for round_no in range(MAX_TOOL_CALLS + 2):
         body = {"model": model, "instructions": STEP_INSTRUCTIONS, "input": items, "store": False,
-                "max_output_tokens": 1500,
+                "max_output_tokens": MAX_OUTPUT_TOKENS,
                 "text": {"format": {"type": "json_schema", "name": "movement_step", "strict": True,
                                     "schema": RESULT_SCHEMA}}}
         if len(log["tool_calls"]) < MAX_TOOL_CALLS:
@@ -325,12 +326,12 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                     detail = ""
             return None, {**log, "error": f"PROVIDER_ERROR: {type(exc).__name__}: {exc} {detail}".strip()}
         log["latency_s"] += perf_counter() - started
-        if response.get("status") not in (None, "completed"):
-            return None, {**log, "error": f"INCOMPLETE_RESPONSE: {response.get('status')} "
-                                          f"{json.dumps(response.get('incomplete_details'))}"}
         usage = response.get("usage") or {}
         log["input_tokens"] += usage.get("input_tokens", 0)
         log["output_tokens"] += usage.get("output_tokens", 0)
+        if response.get("status") not in (None, "completed"):
+            return None, {**log, "error": f"INCOMPLETE_RESPONSE: {response.get('status')} "
+                                          f"{json.dumps(response.get('incomplete_details'))}"}
         log["requests"].append(body if round_no == 0 else {"input_len": len(items)})
         calls = [i for i in response.get("output", ()) if i.get("type") == "function_call"]
         if not calls:

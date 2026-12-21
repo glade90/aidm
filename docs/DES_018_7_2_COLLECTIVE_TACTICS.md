@@ -177,3 +177,10 @@ empty/unset in production and change no behaviour unless passed to `live_cb02_is
 - `--escalate-revision EFFORT` sets `reasoning.effort` for the revision attempt (the one carrying the validation reason).
 
 The effort used on each round is recorded as `efforts` in each attempt of `report.json`.
+
+### Escalation batch (Luna, cap 5, effort `high` after BLOCKED and on revision)
+
+9/10 placed, 58/60 first-attempt legal, mean 23.9 s per side (baseline Luna 21.9 s). Two failures were not about routing:
+the per-request `max_output_tokens` (1500) includes reasoning tokens, so at `high` effort the model was cut off
+(`INCOMPLETE_RESPONSE`) in runs 6 and 7 (G6, in run 6 on its revision, leaving G6 stationary). The result is confounded.
+`--max-output-tokens N` (harness only) now lifts that cap, and truncated responses' tokens are counted in the step totals.

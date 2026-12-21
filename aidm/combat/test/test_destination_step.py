@@ -277,6 +277,9 @@ def test_provider_error_and_incomplete_response_are_reported_not_raised(world):
     ans, log = ds.run_step(lambda b, k, t: {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
                                            "output": []}, "k", "m", s, {})
     assert ans is None and log["error"].startswith("INCOMPLETE_RESPONSE: incomplete") and "max_output_tokens" in log["error"]
+    ans, log = ds.run_step(lambda b, k, t: {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                                           "output": [], "usage": {"input_tokens": 7, "output_tokens": 1500}}, "k", "m", s, {})
+    assert log["output_tokens"] == 1500 and log["input_tokens"] == 7     # spent tokens are counted even when truncated
 
 
 def test_extra_body_reaches_the_request_only_when_set(world, monkeypatch):
@@ -308,3 +311,14 @@ def test_escalation_is_off_by_default_and_raises_effort_after_blocked_and_on_rev
     t = scripted(final(1))
     ds.run_step(t, "k", "m", s, {})                        # a first attempt is not escalated
     assert "reasoning" not in t.calls[0]
+
+
+def test_max_output_tokens_is_a_module_setting(world, monkeypatch):
+    s = step(world, "01")
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {})
+    assert t.calls[0]["max_output_tokens"] == 1500
+    monkeypatch.setattr(ds, "MAX_OUTPUT_TOKENS", 4000)
+    t = scripted(final(1))
+    ds.run_step(t, "k", "m", s, {})
+    assert t.calls[0]["max_output_tokens"] == 4000
