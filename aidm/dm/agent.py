@@ -95,6 +95,8 @@ class DungeonMasterAgent(Braider):
                 payload={
                     "message": request.payload.get("message", ""),
                     "combat": typed_combat,
+                    **({"speaker_actor_id": request.payload["speaker_actor_id"]}
+                       if "speaker_actor_id" in request.payload else {}),
                 },
                 knowledge_scope=None,
             )
@@ -109,6 +111,10 @@ class DungeonMasterAgent(Braider):
             view = outcome.data.get("combat_view")
             if isinstance(view, Mapping):
                 data = {"combat_view": dict(view)}
+                for key in ("player_speaker", "response_speaker"):
+                    identity = outcome.data.get(key)
+                    if isinstance(identity, Mapping):
+                        data[key] = dict(identity)
             return make_result(
                 request, outcome.status,
                 safe_summary=outcome.safe_summary,
@@ -116,6 +122,8 @@ class DungeonMasterAgent(Braider):
                 data=data,
             )
 
+        if request.payload.get("speaker_actor_id") is not None:
+            return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
         player_text = request.payload.get("message")
         if not isinstance(player_text, str) or not player_text.strip():
             return safe_failure(

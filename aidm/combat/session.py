@@ -46,7 +46,7 @@ from aidm.combat.engine import (
 )
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
-from aidm.combat.state import Combatant, Controller, EncounterDefinition
+from aidm.combat.state import Combatant, Controller, EncounterDefinition, Origin
 from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_result, safe_failure,
 )
@@ -197,6 +197,7 @@ class _ActiveEncounter:
     round_draft: tuple[Order, ...] = ()
     round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
     round_inputs: list[str] = field(default_factory=list)
+    round_input_speakers: list[str | None] = field(default_factory=list)
     round_weapon_choices: dict[str, str] = field(default_factory=dict)
     round_bundles: tuple = ()
     modifier_batch: object | None = None
@@ -345,6 +346,60 @@ class CombatSessionService:
         finally:
             _TIMING_LOG.info("combat_turn_wall_ms=%.3f",(perf_counter()-started)*1000)
 
+    @staticmethod
+    def _party_identity(engine, actor_id, *, human, available=True):
+        """Authority is the current encounter's party membership and controller."""
+        actor = next((a for a in engine.definition.party.members
+                      if a.encounter_actor_id == actor_id), None)
+        if actor is None:
+            return None
+        if human:
+            if actor.origin is not Origin.CHARACTER or actor.controller is not Controller.HUMAN:
+                return None
+        elif actor.origin not in (Origin.CHARACTER, Origin.NPC) or actor.controller is Controller.HUMAN:
+            return None
+        if available:
+            view = next((a for a in engine.player_view()["actors"] if a["actor_id"] == actor_id), None)
+            if view is None or view["hp_current"] <= 0 or view.get("withdrawn") or engine._is_dead(actor_id):
+                return None
+        return {"actor_id": actor.encounter_actor_id, "name": actor.display_name}
+
+    @classmethod
+    def _speaker_options(cls, engine, *, human=True):
+        return [identity for a in engine.definition.party.members
+                if (identity := cls._party_identity(engine, a.encounter_actor_id, human=human)) is not None]
+
+    @classmethod
+    def _speaker_facts(cls, engine, request, facts):
+        """Trusted identity context; original utterance remains unchanged."""
+        ident = cls._party_identity(engine, request.payload.get("speaker_actor_id"), human=True)
+        if ident is not None:
+            facts["active_speaker"] = ident
+            facts["available_npc_speakers"] = cls._speaker_options(engine, human=False)
+            facts["scope"]["speaker_contract"] = {
+                "first_person": "I/me/my refer to active_speaker, never the pending decision actor or target.",
+                "declaration_scope": "Only active_speaker may declare or revise an order. For a broader order ask the player to use Party mode.",
+                "npc_dialogue": "For a genuine read-only in-character conversation with an available allied NPC, return INFORMATION, answer as that NPC, statistic_refs=[], and its exact reply_actor_id. Otherwise use reply_actor_id=null. Do not claim an NPC command was accepted or change standing orders. Requests directing NPC actions are UNSUPPORTED pending the dedicated command route; explain that no order was changed. Never convert such a request into an action for the active speaker."
+            }
+        return ident
+
+    @staticmethod
+    def _prior_inputs(active, speaker_id):
+        # Historical first-person statements from another PC are not a new
+        # instruction from this speaker. Party input remains collective.
+        return [text for n, text in enumerate(active.round_inputs)
+                if (active.round_input_speakers[n] if n < len(active.round_input_speakers) else None)
+                in (None, speaker_id)]
+
+    @staticmethod
+    def _conversation_entry(text, answer, speaker, reply=None):
+        result = {"utterance": text, "answer": answer}
+        if speaker is not None:
+            result["speaker"] = speaker
+        if reply is not None:
+            result["reply_speaker"] = reply
+        return result
+
     def _handle(self, request: InternalRequest) -> InternalResult:
         if request.capability != "combat" or request.operation != "combat_turn" or request.is_mutation:
             return safe_failure(request, ErrorCode.UNKNOWN_CAPABILITY, status=ResultStatus.BLOCKED)
@@ -354,6 +409,9 @@ class CombatSessionService:
         if not isinstance(request.session_id, str) or _IDENT.fullmatch(request.session_id) is None:
             return safe_failure(request, ErrorCode.INVALID_INPUT, status=ResultStatus.NEEDS_PLAYER_INPUT)
         kind = body.get("kind")
+        claimed_speaker = request.payload.get("speaker_actor_id")
+        if claimed_speaker is not None and kind not in ("ACTION", "DECLARE"):
+            return safe_failure(request, ErrorCode.INVALID_INPUT, status=ResultStatus.BLOCKED)
         if kind == "START":
             return self._start(request)
         if kind == "RESET":
@@ -369,6 +427,13 @@ class CombatSessionService:
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock, trace_positions(current.engine):
                 audit_round(current.encounter_id, current.engine.round_index)
+                if claimed_speaker is not None and (
+                        request.caller != "DM" or not isinstance(claimed_speaker, str)
+                        or self._party_identity(current.engine, claimed_speaker, human=True) is None):
+                    return self._result(request, current, body,
+                        message="That character is not an authorised active player speaker.",
+                        status=ResultStatus.BLOCKED, error_code=ErrorCode.UNAUTHORISED,
+                        read_only=True, repeat_prompt=False)
                 if current.modifier_initialization_blocked:
                     return self._initialization_blocked(request, current, body)
                 if current.modifier_reassessment_blocked:
@@ -532,7 +597,7 @@ class CombatSessionService:
             if (current is None or not isinstance(body.get("encounter_id"), str)
                     or body["encounter_id"] != current.encounter_id):
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
-            with current.lock:
+            with current.lock, trace_positions(current.engine, after=lambda: self._sessions[request.session_id].engine):
                 if current.engine.condition_runtime is not None:
                     # A campaign clock/ledger cannot be discarded by browser RESET.
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
@@ -540,7 +605,7 @@ class CombatSessionService:
                     fresh = self._fresh_encounter(request.session_id, fixture_id or current.fixture_id)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
-                with fresh.lock, trace_positions(fresh.engine):
+                with fresh.lock:
                     if fresh.modifier_batch is not None:
                         try:
                             fresh.modifier_batch.initialize()
@@ -599,6 +664,13 @@ class CombatSessionService:
             return self._result(request, active, body, message="Enter a party declaration.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         required = required_ids(engine, human=True)
+        speaker = self._party_identity(engine, request.payload.get("speaker_actor_id"), human=True)
+        speaker_id = speaker["actor_id"] if speaker else None
+        scoped = (speaker_id,) if speaker_id is not None and speaker_id in required else (() if speaker else required)
+        context_inputs = self._prior_inputs(active, speaker_id) if speaker or active.round_input_speakers else list(active.round_inputs)
+        scope_draft = tuple(o for o in active.round_draft if o.actor_id in scoped)
+        scope_history = (tuple((n, tuple(o for o in orders if o.actor_id in scoped)) for n, orders in active.round_history)
+                         if speaker else tuple(active.round_history))
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
@@ -612,16 +684,19 @@ class CombatSessionService:
             facts = facts_for(engine.player_query_actors(), party_side=engine.definition.party.side.side_id,
                 pending_actor=active.round_focus, allowed_targets=prompt["allowed_targets"],
                 round_index=engine.round_index)
+            self._speaker_facts(engine, request, facts)
             draft_ids = {o.actor_id for o in active.round_draft}
             public_names = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
             focus = active.round_focus
+            if speaker and focus != speaker_id:
+                focus = None
             focus_targets = (list(dict.fromkeys(t for o in options_for(engine, focus)
                                                 for t in o["targets"]))
                              if focus is not None else prompt["allowed_targets"])
             facts["scope"].update(input_kind=prompt["input_kind"],
-                required_actor_ids=list(required),
-                unresolved_actor_ids=[i for i in required if i not in draft_ids],
-                clarification_question=active.round_question,
+                required_actor_ids=list(scoped),
+                unresolved_actor_ids=[i for i in scoped if i not in draft_ids],
+                clarification_question=active.round_question if not speaker or focus is not None else None,
                 pending_actor_name=public_names.get(focus),
                 target_choices=[{"target_id": t, "name": public_names[t]}
                                 for t in focus_targets if t in public_names])
@@ -639,32 +714,38 @@ class CombatSessionService:
                             "pending_weapon_choice": weapons.get(i),
                             "equipped": [{"weapon_ref": item.item_ref, "label": item.label}
                                          for item in engine._actors[i].equipped_items]}
-                           for i in required],
+                           for i in scoped],
                 "target_choices": [{"target_id": t, "name": public_names[t]}
                                    for t in prompt["allowed_targets"] if t in public_names],
-                "earlier_player_text": list(active.round_inputs),
+                "earlier_player_text": context_inputs,
             }
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
-                if not isinstance(decision, ConversationDecision) or decision.route not in (
-                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"):
+                if (not isinstance(decision, ConversationDecision) or decision.route not in (
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY")
+                    or (getattr(decision, "reply_actor_id", None) is not None and decision.route != "INFORMATION")):
                     raise ValueError("Invalid DM route")
             except Exception:
                 return self._result(request, active, body,
                     message="I couldn't interpret that reliably. No action was taken.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
-            if decision.route in ("INFORMATION","UNKNOWN"):
+            if decision.route in ("INFORMATION","UNKNOWN") or (speaker and decision.route in ("UNSUPPORTED","CLARIFY")):
+                reply = self._party_identity(engine, getattr(decision, "reply_actor_id", None), human=False)
+                if getattr(decision, "reply_actor_id", None) is not None and (
+                        speaker is None or reply is None or decision.route != "INFORMATION"):
+                    return self._result(request, active, body, message="I couldn't verify that speaker. No action was taken.",
+                                        status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
                 active.conversation_token = active.round_token
-                active.conversation = [*history, {"utterance": text, "answer": decision.answer}][-4:]
+                active.conversation = [*history, self._conversation_entry(text, decision.answer, speaker, reply)][-4:]
                 return self._result(request, active, body, message=decision.answer,
                                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
-                                    repeat_prompt=False)
+                                    repeat_prompt=False, response_speaker=reply)
             # DM's independent, source-grounded interpretation provides
             # player choices, never execution authority. Weapon choices are
             # scoped to the pending round, not to historical conversation.
             try:
-                weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, required, text,
+                weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, scoped, text,
                     decision.intent_updates or (), previous=weapons)
                 if decision.intent_updates is not None:
                     addressed = frozenset(u.actor_id for u in decision.intent_updates)
@@ -672,22 +753,28 @@ class CombatSessionService:
                 return self._result(request, active, body,
                     message=f"I couldn't verify the intended choice ({exc.code}). No action was taken.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        if not scoped:
+            return self._result(request, active, body,
+                message="That speaker cannot declare an action this round. No initiative was rolled.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        focus = active.round_focus if active.round_focus in scoped else None
+        question = active.round_question if not speaker or focus is not None else None
         budget = ProposalBudget()
         try:
-            proposal = ask_plan(self._party_agent, engine, text=text, required=required,
-                history=tuple(active.round_history), draft=active.round_draft,
-                clarification={"actor_id": active.round_focus, "question": active.round_question,
-                               "earlier_player_text": list(active.round_inputs)},
+            proposal = ask_plan(self._party_agent, engine, text=text, required=scoped,
+                history=scope_history, draft=scope_draft,
+                clarification={"actor_id": focus, "question": question,
+                               "earlier_player_text": context_inputs},
                 trace_id=request.correlation_id, budget=budget,
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
-                continuation_rounds=continuation_rounds)
+                continuation_rounds=continuation_rounds, active_speaker=speaker)
         except PlanError as exc:
             if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
                             "RESOLVED_INTENT_REJECTED"):
                 # Keep actual answers; never echo another identical question
                 # or consume initiative on a failed semantic repair.
-                self._remember_round_input(active, text)
+                self._remember_round_input(active, text, speaker_id)
                 active.round_weapon_choices = weapons
                 return self._result(request, active, body,
                     message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
@@ -702,18 +789,32 @@ class CombatSessionService:
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if speaker:
+            merged = {o.actor_id: o for o in active.round_draft if o.actor_id not in scoped}
+            merged.update({o.actor_id: o for o in proposal.orders})
+            orders = tuple(merged[i] for i in required if i in merged)
+            missing = [i for i in required if i not in merged]
+            if proposal.status == "PLAN" and missing:
+                # Retain a specific outstanding question about another actor.
+                # Otherwise ask only for the remaining human intention.
+                focus = active.round_focus if active.round_focus in missing else missing[0]
+                question = active.round_question if active.round_focus == focus and active.round_question else (
+                    f"{engine._actors[focus].display_name}: declare your intention for this round.")
+                proposal = replace(proposal, status="CLARIFY", orders=orders,
+                                   clarify_actor=focus, message=question)
+            else:
+                proposal = replace(proposal, orders=orders)
         if proposal.status == "CLARIFY":
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
-            self._remember_round_input(active, text)
+            self._remember_round_input(active, text, speaker_id)
             active.round_weapon_choices = weapons
             # A stale clarification request cannot alter a newer draft.
             active.round_token = "declare-" + uuid4().hex
             # Preserve the clarification exchange across its new decision token.
             # Prior language is context, not authority for a combat action.
-            active.conversation = [*history, {"utterance": text,
-                                              "answer": proposal.message}][-4:]
+            active.conversation = [*history, self._conversation_entry(text, proposal.message, speaker)][-4:]
             active.conversation_token = active.round_token
             return self._result(request, active, body, message="The round has not started.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
@@ -735,11 +836,14 @@ class CombatSessionService:
         return self._result(request, active, body, message="Combat action accepted.")
 
     @staticmethod
-    def _remember_round_input(active, text):
-        # Preserve the first declaration and up to 15 latest answers; the
-        # structured draft and verified weapon choices survive separately.
+    def _remember_round_input(active, text, speaker_id=None):
+        # Keep IDs aligned with strings, including older injected test state.
+        speakers = [*active.round_input_speakers]
+        speakers.extend([None] * (len(active.round_inputs) - len(speakers)))
         inputs = [*active.round_inputs, text]
+        speakers.append(speaker_id)
         active.round_inputs = inputs if len(inputs)<=16 else [inputs[0],*inputs[-15:]]
+        active.round_input_speakers = speakers if len(speakers)<=16 else [speakers[0],*speakers[-15:]]
 
     @traced("humans","text","correlation_id")
     def _accept_party_plan(self, active, humans, text, correlation_id, *, budget=None,
@@ -794,6 +898,7 @@ class CombatSessionService:
         active.round_question = None
         active.round_draft = ()
         active.round_inputs.clear()
+        active.round_input_speakers.clear()
         active.round_weapon_choices.clear()
         active.conversation.clear()
         active.conversation_token = None
@@ -900,6 +1005,7 @@ class CombatSessionService:
         facts = facts_for(engine.player_query_actors(),
             party_side=engine.definition.party.side.side_id, pending_actor=pending.actor_id,
             allowed_targets=pending.allowed_targets, round_index=pending.round_index)
+        speaker = self._speaker_facts(engine, request, facts)
         facts["verified_actor_identities"]=[public_identity(engine._actors[a["actor_id"]])
             for a in engine.player_query_actors() if a["side_id"]==engine.definition.party.side.side_id]
         try:
@@ -918,10 +1024,15 @@ class CombatSessionService:
         # Session-local conversational context is NOT game state, not a
         # journal event, and never used as authority for current facts.
         current.conversation_token = pending.token
-        current.conversation = [*history, {"utterance": player_text[:4000],
-                                            "answer": decision.answer}][-4:]
+        reply = self._party_identity(engine, getattr(decision, "reply_actor_id", None), human=False)
+        if getattr(decision, "reply_actor_id", None) is not None and (
+                speaker is None or reply is None or decision.route != "INFORMATION"):
+            return self._result(request,current,body,message="I couldn't verify that speaker. No action was taken.",
+                                status=ResultStatus.NEEDS_PLAYER_INPUT,read_only=True,repeat_prompt=False)
+        current.conversation = [*history, self._conversation_entry(player_text[:4000], decision.answer, speaker, reply)][-4:]
         return self._result(request, current, body, message=decision.answer,
-                            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+                            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
+                            repeat_prompt=reply is None, response_speaker=reply)
 
     def _action(self, request: InternalRequest, current: _ActiveEncounter,
                 body: Mapping[str, Any]) -> InternalResult:
@@ -959,6 +1070,14 @@ class CombatSessionService:
         if not isinstance(player_text, str) or not player_text.strip():
             return self._result(request, current, body, error_code=ErrorCode.INVALID_INPUT,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        speaker_id = request.payload.get("speaker_actor_id")
+        if speaker_id is not None and speaker_id != pending.actor_id:
+            conversation = self._conversation_route(request, current, body, pending, player_text)
+            if conversation is not None:
+                return conversation
+            return self._result(request, current, body,
+                message="The selected speaker is not the character with the current combat decision.",
+                error_code=ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED, read_only=True, repeat_prompt=False)
         visible_foes = {
             actor["actor_id"]: actor for actor in engine.player_view()["actors"]
             if actor["side_id"] != engine.definition.party.side.side_id
@@ -1301,7 +1420,7 @@ class CombatSessionService:
     def _result(self, request: InternalRequest, active: _ActiveEncounter,
                 body: Mapping[str, Any], *, message: str = "",
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
-                read_only: bool = False, repeat_prompt: bool = True) -> InternalResult:
+                read_only: bool = False, repeat_prompt: bool = True, response_speaker=None) -> InternalResult:
         engine = active.engine
         snap = engine.snapshot()
         pending = engine._pending
@@ -1368,6 +1487,7 @@ class CombatSessionService:
             "new_log_entries": public_log,
             "log_next_cursor": last_seq,
             "party_status": party,  # Owner-visible HP during the encounter.
+            "available_speakers": self._speaker_options(engine) if not engine.outcome else [],
             "surviving_party_summary": party if engine.outcome else None,
             "deferred_labels": ["Magic not resolved" if engine._missile_scene else "Missile and magic not resolved",
                                 "Movement limited to stationary scenario",
@@ -1526,7 +1646,14 @@ class CombatSessionService:
                     flavour = None
                 if isinstance(flavour, str) and flavour.strip():
                     summary += " Narrative (non-authoritative): " + flavour.strip()[:500]
-        return make_result(
-            request, status, safe_summary=summary, error_code=error_code,
-            data={"combat_view": view},
-        )
+        data = {"combat_view": view}
+        # Actor may have fallen during a completed round; its stable verified
+        # roster identity is still the submitted speaker, not the new actor.
+        player_speaker = self._party_identity(engine, request.payload.get("speaker_actor_id"), human=True, available=False)
+        if player_speaker is not None and error_code is not ErrorCode.UNAUTHORISED:
+            data["player_speaker"] = player_speaker
+        if response_speaker is not None and read_only and status is ResultStatus.NEEDS_PLAYER_INPUT:
+            verified = self._party_identity(engine, response_speaker.get("actor_id"), human=False)
+            if verified == response_speaker:
+                data["response_speaker"] = verified
+        return make_result(request, status, safe_summary=summary, error_code=error_code, data=data)

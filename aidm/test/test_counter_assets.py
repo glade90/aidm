@@ -75,7 +75,7 @@ def test_saved_trace_contains_self_contained_images_and_offline_csp(tmp_path):
         live=archive.read_live("a"*32,0)
         assert "data:image/webp;base64," in live["graph_before"]
         assert archive.read_live("b"*32,0) is None
-    report=next((tmp_path/"private").glob("*.html")).read_text(encoding="utf-8")
+    report=(archive.default.path/"comment-000001.html").read_text(encoding="utf-8")
     assert "img-src data:" in report
     assert "data:image/webp;base64," in report
     assert 'href="http' not in report

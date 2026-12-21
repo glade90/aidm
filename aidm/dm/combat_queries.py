@@ -82,6 +82,21 @@ ROUND_SCHEMA["properties"]["intent_updates"] = {
         _CONTINUATION_SCHEMA, _ORDINARY_SCHEMA, _DEFERRED_SCHEMA, _ALTERNATIVES_SCHEMA]},
 }
 
+# The selected-speaker contract is additive. Historical/party packets retain
+# their exact schemas; only a validated character context selects this variant.
+def _with_reply_speaker(schema):
+    variant = deepcopy(schema)
+    variant["required"].append("reply_actor_id")
+    variant["properties"]["reply_actor_id"] = {
+        "type": ["string", "null"],
+        "description": "Exact allied NPC ID from facts.available_npc_speakers, only for read-only in-character INFORMATION. Null for DM narration, statistics, actions or unsupported NPC commands."
+    }
+    return variant
+
+
+SPEAKER_SCHEMA = _with_reply_speaker(SCHEMA)
+SPEAKER_ROUND_SCHEMA = _with_reply_speaker(ROUND_SCHEMA)
+
 
 @dataclass(frozen=True, slots=True)
 class IntentUpdate:
@@ -111,6 +126,7 @@ class ConversationDecision:
     answer: str = ""
     evidence: tuple[str, ...] = ()
     intent_updates: tuple[IntentUpdate | ContinuationUpdate, ...] | None = None
+    reply_actor_id: str | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -218,7 +234,7 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_JSON") from None
     base_keys = {"route", "answer", "evidence"}
     if (not isinstance(obj, dict) or not base_keys <= set(obj)
-            or set(obj) - base_keys - {"intent_updates", "statistic_refs"}):
+            or set(obj) - base_keys - {"intent_updates", "statistic_refs", "reply_actor_id"}):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -234,6 +250,12 @@ def validate_decision(raw: str, facts: dict):
             or len(selected) > 64 or any(not isinstance(x, str) for x in selected)
             or len(set(selected)) != len(selected)):
         raise DecisionError("INVALID_STATISTIC_SELECTION")
+    reply_actor = obj.get("reply_actor_id")
+    if reply_actor is not None and (
+            not isinstance(reply_actor, str) or route != "INFORMATION"
+            or facts.get("active_speaker") is None or selected
+            or reply_actor not in {a["actor_id"] for a in facts.get("available_npc_speakers", ())}):
+        raise DecisionError("INVALID_REPLY_SPEAKER")
     answer = (answer or "").strip()
     if route == "ACTION":
         # Independent semantic observations for whole-party declarations.
@@ -293,7 +315,7 @@ def validate_decision(raw: str, facts: dict):
         answer = " ".join(_render_statistic(facts[ref]) for ref in stat_refs)
     elif not answer:
         raise DecisionError("ANSWER_REQUIRED")
-    return ConversationDecision(route, answer, refs)
+    return ConversationDecision(route, answer, refs, reply_actor_id=reply_actor)
 
 
 def _diagnostic_projection(raw, facts):

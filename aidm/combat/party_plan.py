@@ -961,7 +961,8 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
-             target_alternatives=None, unverified_weapon_claims=None, continuation_rounds=None):
+             target_alternatives=None, unverified_weapon_claims=None, continuation_rounds=None,
+             active_speaker=None):
     """At most three attempts; partial rows are not committed intentions."""
     started=perf_counter()
     if not human:
@@ -970,6 +971,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     and getattr(agent,"collective_enabled",False)
                     and all(engine._actors[i].side_id!=engine._party for i in required))
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human, collective=collective)
+    if human and active_speaker is not None:
+        # Only the selected actor is in this planning packet. First-person
+        # references are relative to this verified identity, not the target
+        # or currently pending clarification actor.
+        context["active_speaker"] = active_speaker
+        context["speaker_scope"] = "I/me/my refer to active_speaker; cover only the supplied actor. Other player rows are retained by the host."
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human and not engine._movement_enabled:
         # DES-004.3.2: the host has entered an active opposed battle. Supply

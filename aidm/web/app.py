@@ -12,6 +12,8 @@ strictly opt-in; default sessions use deterministic scripted intentions.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Callable
 from pathlib import Path
 import mimetypes
@@ -19,7 +21,8 @@ import re
 from html import escape
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Scope, Receive, Send
 
@@ -64,7 +67,7 @@ class AidmPrefix:
                 return await RedirectResponse("/aidm/chat", status_code=307)(scope, receive, send)
             if path.startswith("/aidm/"):
                 alias = path[len("/aidm"):]
-                if alias in ("/chat", "/api/turn", "/api/live-trace", "/status", "/health") or alias.startswith("/static/"):
+                if alias in ("/chat", "/api/turn", "/api/live-trace", "/api/trace-session", "/api/trace-export", "/status", "/health") or alias.startswith("/static/"):
                     raw = scope.get("raw_path", path.encode("utf-8"))
                     scope = dict(scope, path=alias, raw_path=raw[len(b"/aidm"):] if raw.startswith(b"/aidm/") else alias.encode("utf-8"))
         await self.app(scope, receive, send)
@@ -209,6 +212,51 @@ def create_chat_app(
         return JSONResponse(content=data if data is not None else {},status_code=200 if data is not None else 404,
                             headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
+    def trace_session(request):
+        archive=request.app.state.html_trace_archive
+        return archive.session(request.headers.get("X-AIDM-Trace-Session-Key")) if archive else None
+
+    trace_headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+                   "Referrer-Policy":"no-referrer"}
+
+    @app.get("/api/trace-session", include_in_schema=False)
+    def trace_summary(request: Request):
+        session=trace_session(request)
+        return JSONResponse(content=session.summary() if session else {},
+                            status_code=200 if session else 404,headers=trace_headers)
+
+    @app.post("/api/trace-export", include_in_schema=False)
+    async def trace_export(request: Request):
+        session=trace_session(request)
+        if session is None:
+            return JSONResponse({},status_code=404,headers=trace_headers)
+        try:
+            raw=await request.body()
+            if len(raw)>65536:
+                raise ValueError("Selection too large")
+            body=json.loads(raw)
+            if not isinstance(body,dict) or set(body)-{"mode","selected"} or (
+                body.get("mode")!="selected" and "selected" in body):
+                raise ValueError("Invalid trace selection")
+            filename,media,data=await asyncio.to_thread(session.export,body.get("mode"),body.get("selected"))
+        except (ValueError,TypeError,UnicodeError):
+            return JSONResponse({"error":"Select completed comments from this trace session."},
+                                status_code=400,headers=trace_headers)
+        except Exception:
+            return JSONResponse({"error":"Trace export unavailable."},status_code=503,headers=trace_headers)
+        headers={**trace_headers,"Content-Disposition":f'attachment; filename="{filename}"',
+                 "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"}
+        if isinstance(data,bytes):
+            return Response(content=data,media_type=media,headers=headers)
+        def chunks():
+            try:
+                while block:=data.read(65536):
+                    yield block
+            finally:
+                data.close()
+        return StreamingResponse(chunks(),media_type=media,headers=headers,
+                                 background=BackgroundTask(data.close))
+
     @app.get("/chat", include_in_schema=False)
     def chat() -> HTMLResponse:
         # Same test/admin page and existing turn endpoint; only safe labels.
@@ -244,3 +292,4 @@ def create_chat_app(
         )
 
     return app
+
