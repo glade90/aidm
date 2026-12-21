@@ -97,11 +97,12 @@ The real-browser tests need `python -m pip install playwright` and `python -m pl
 ## Known limitations and open decisions
 
 - **Placeholder positions.** The default live fixture places everyone in one column with authored pair distances (Alho to every orc reads "5 ft" though they are drawn 15 to 25 ft apart). The caption says so. The computed scene (demo launcher) is the meaningful geometry check.
-- **Hostile selection** is distance-only, grey-ink lines. BON to confirm.
+- **Hostile selection** is distance-only, dark-ink lines (no weapon colours, no statistics). Confirmed by the owner on 21 Dec 2026.
 - **Melee in reach with blocked line of sight** is drawn red like a blocked missile. BON to confirm.
 - **No orc counter art** exists; the fallback disc is used.
 - **Close-range minimums, ammunition and cover** are not shown; Combat owns them.
-- **Lighting** (DES-018.2.3) is not implemented and not required. The requirement record lists it as a hard predecessor; the owner's brief overrides this and BON is to revise it formally with ALEK.
+- **Lighting** (DES-018.2.3) is not implemented and is not a blocker. Owner decision, 21 Dec 2026: lighting is not a hard blocker for this story and will be worked in Iteration 4.7. The requirement record still lists it as a hard predecessor (AC12), so BON and ALEK align the record. Until then the scene reports illumination as unavailable and nothing is shown as lit or dark.
 - **Inspector prototype.** The brief refers to an existing rotatable 3D inspector (DAVOS prototype, PR 79). No such code is on `main` (PR 79 is the bounded computed geometry); the viewer was built new. The private trace sidebar's 2D position graph (DES-041.7) is unchanged.
+- **Reuse, no parallel copies** (owner direction, 21 Dec 2026: no code ownership, no duplicate code, edit shared code in place and resolve conflicts at merge). Counter art comes from the existing `aidm/counter_assets.py` registry through one added reader, `counter_image`, which serves only manifest-verified entries. The roster and statistics come from `player_view()` and `player_query_actors()`, and the selected-weapon rule is now one method, `CombatEngine._selected_weapon_ref`, shared with them. Race, class and level come from `class_level_parts` (`aidm/combat/rules_reference.py`), the one parser of the class-level reference, which the rules snapshot (`pequod_rules._actor_class`) also uses, so the player sees what the rules resolve. The private trace graph and the viewer read the same spatial snapshot but share no rendering: the trace shows the operator everything, the viewer only what the player may see.
 - **Scale.** Encounters of 120 combatants render responsively on software WebGL; real-GPU timing is unmeasured.
 - **Browser rendering on Windows** is not exercised by CI (the Windows job runs the Python and Node suites only); BON's UAT on the target machine is the first real-GPU observation.
