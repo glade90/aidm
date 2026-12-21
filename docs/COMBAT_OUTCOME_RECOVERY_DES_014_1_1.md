@@ -25,3 +25,7 @@ The client stores the original speaker ID with the pending correlation and
 encounter; receipt reads omit any speaker claim. A mismatched returned speaker
 fails closed without advancing the verified view or enabling replay. Automatic
 and manual receipt recovery render the actual NPC reply label when present.
+
+The original trace continues to show its actual HTTP timeout (not NPC
+dialogue); the late worker NPC identity is separately labelled on that same
+comment, and receipt checks create no extra trace comments.

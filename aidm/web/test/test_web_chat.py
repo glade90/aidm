@@ -792,4 +792,6 @@ def test_transport_timeout_receipt_preserves_selected_speaker_and_confirmed_retr
         original = next(c for c in summary if c["correlation_id"] == "late-npc")
         html = (archive.session(trace_key).path / original["file"]).read_text(encoding="utf-8")
         assert "Player input / operation — Alho (alho)" in html
-        assert "NPC response — Evro (evro)" in html
+        assert "Late worker NPC response — Evro (evro)" in html
+        assert "<h3>DM response to player</h3>" in html and "HTTP 504" in html
+        assert "<h3>NPC response — Evro (evro)</h3>" not in html
