@@ -32,7 +32,7 @@ Per combatant: `actor_id`, `name`, `role` (`PLAYER_CHARACTER`, `ALLIED_NPC`, `HO
 - Hidden or withdrawn opponents are not in the scene at all (no node, no line, no name).
 - Opponent `details` are always `null`: no HP, AC, equipment or conditions. There is no tooltip for an opponent.
 - Lines from a selected opponent show distance only (`NOT_DISCLOSED`).
-- A fallen enemy has no line; a fallen party member is labelled "(down)".
+- Fallen combatants stay on the field labelled "(down)". No line is drawn to a fallen enemy, and a fallen combatant has no lines of its own.
 - Every server string is rendered with `textContent`.
 
 ## Relation states and colours
@@ -75,9 +75,9 @@ Subdued stone and parchment, restrained colour, readable name labels on parchmen
 
 The renderer is deliberately modular: `scene.mjs` can later replace the flat counters or table with 3D models without touching the contract, the model or the interaction code.
 
-**Illumination (DES-018.2.3).** The scene carries `illumination: {status: "UNAVAILABLE", source: "DES-018.2.3"}` and the viewer says "Illumination: unavailable. Nothing is shown as lit or dark." A future lighting provider adds an optional layer with `viewer.layers.register("illumination", {draw({scene, camera, viewport, project, svg, documentRef})})`; a layer that throws is dropped and cannot break the viewer. Nothing in v1 depends on lighting.
+**Illumination (DES-018.2.3).** The scene carries `illumination: {status: "UNAVAILABLE", source: "DES-018.2.3"}` and the viewer says "Illumination: unavailable (DES-018.2.3). Nothing is shown as lit or dark." A future lighting provider adds an optional layer with `viewer.layers.register("illumination", {draw({scene, camera, viewport, project, svg, documentRef})})`; a layer that throws is dropped and cannot break the viewer. Nothing in v1 depends on lighting.
 
-**Three.js** r170 is vendored at `aidm/web/static/vendor/three/` (no CDN, because the Content-Security-Policy is `script-src 'self'`). The file hash, licence, upgrade steps and why r170 are recorded in `vendor/three/README.md`; a test compares the bytes against the recorded SHA-256, and `.gitattributes` stops line-ending conversion from altering the file. It is imported dynamically, so the chat works if it fails to load.
+**Three.js** r170 is vendored at `aidm/web/static/vendor/three/` (no CDN, because the Content-Security-Policy is `script-src 'self'`). The file hash, licence, upgrade steps and why r170 are recorded in `vendor/three/README.md`; a test compares the bytes against the recorded SHA-256, and `.gitattributes` stops line-ending conversion from altering the file. `app.py` pins the `.js` and `.mjs` types to `text/javascript`, so module loading never depends on the host's MIME registry (the Windows CI runner reported `application/javascript`; some desktops map `.js` to `text/plain`, which browsers refuse for module scripts). The module is imported dynamically, so the chat works if it fails to load.
 
 **Failure behaviour.** No WebGL, a lost graphics context or a failed module load shows a banner and flat stand-in counters; selection, lines, tooltips and the combatant list keep working. An unavailable or invalid scene shows a message; combat continues.
 
@@ -104,4 +104,4 @@ The real-browser tests need `python -m pip install playwright` and `python -m pl
 - **Lighting** (DES-018.2.3) is not implemented and not required. The requirement record lists it as a hard predecessor; the owner's brief overrides this and BON is to revise it formally with ALEK.
 - **Inspector prototype.** The brief refers to an existing rotatable 3D inspector (DAVOS prototype, PR 79). No such code is on `main` (PR 79 is the bounded computed geometry); the viewer was built new. The private trace sidebar's 2D position graph (DES-041.7) is unchanged.
 - **Scale.** Encounters of 120 combatants render responsively on software WebGL; real-GPU timing is unmeasured.
-- **Windows rendering** is not exercised by CI; BON's UAT on the target machine is the first real-GPU observation.
+- **Browser rendering on Windows** is not exercised by CI (the Windows job runs the Python and Node suites only); BON's UAT on the target machine is the first real-GPU observation.
