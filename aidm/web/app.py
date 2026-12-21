@@ -199,6 +199,9 @@ def create_chat_app(
     # Windows MIME registries may incorrectly classify ES modules as text/plain.
     # Browsers require a JavaScript MIME type for .mjs module scripts.
     mimetypes.add_type("text/javascript", ".mjs", strict=True)
+    # The vendored Three.js build keeps its upstream .js name (DES-018.2.2); pin it the same way so the type
+    # never depends on the host's registry (the Windows CI runner reports application/javascript).
+    mimetypes.add_type("text/javascript", ".js", strict=True)
     app.mount("/static", StaticFiles(directory=_STATIC), name="chat-static")
 
     @app.get("/", include_in_schema=False)

@@ -138,6 +138,20 @@ def test_modules_are_also_reachable_behind_the_aidm_prefix(client):
         assert client.get(path).status_code == 200, path
 
 
+def test_javascript_types_do_not_depend_on_the_host_mime_registry(monkeypatch):
+    """The Windows CI runner reported application/javascript for .js; some desktops map it to text/plain, which
+    browsers refuse for module scripts. The app pins both module extensions, whatever the host registry says."""
+    import mimetypes
+    mimetypes.init()
+    monkeypatch.setitem(mimetypes.types_map, ".js", "text/plain")
+    monkeypatch.setitem(mimetypes.types_map, ".mjs", "text/plain")
+    app, _service, _sources = make_app()
+    with TestClient(app) as hostile_host:
+        for path in ("/static/vendor/three/three.module.min.js", "/static/geoviewer/viewer.mjs"):
+            reply = hostile_host.get(path)
+            assert reply.status_code == 200 and reply.headers["content-type"].startswith("text/javascript"), (path, reply.headers["content-type"])
+
+
 def test_vendored_three_js_is_the_recorded_release_byte_for_byte(client):
     served = client.get("/static/vendor/three/three.module.min.js")
     assert served.status_code == 200 and served.headers["content-type"].startswith("text/javascript")
