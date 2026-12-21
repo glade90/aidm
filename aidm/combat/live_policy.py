@@ -77,13 +77,18 @@ class OpenAIResponsesPolicy:
 
     mode = "LIVE_LLM"
 
-    def __init__(self, *, api_key: str, model: str, timeout_seconds: float = 10,
+    def __init__(self, *, api_key: str, model: str, timeout_seconds: float | None = None,
                  transport: Callable[[bytes, str, float], dict[str, Any]] = _post_json,
                  trace_directory=None, trace_full_payload=False, request_guard: Callable[[bytes], None] | None = None) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Missing live model credential")
         if not isinstance(model, str) or not model.strip():
             raise ValueError("Missing selected live model")
+        # CB-06 returns evidence for every row in one response. Split the
+        # existing 30s maximum evenly unless the caller specified a timeout.
+        self._batch_timeout_seconds = 15 if timeout_seconds is None else timeout_seconds
+        if timeout_seconds is None:
+            timeout_seconds = 10
         if not callable(transport) or not 0 < timeout_seconds <= 30:
             raise ValueError("Invalid model adapter parameters")
         self._api_key = api_key
@@ -127,7 +132,8 @@ class OpenAIResponsesPolicy:
         # Bound transport retries independently of semantic validation.
         # Each physical call retains its audit receipt and the logical attempt
         # number. The real transport obeys the remaining socket timeout.
-        deadline = monotonic() + min(2 * self.timeout_seconds, 30)
+        timeout = self._batch_timeout_seconds if batch else self.timeout_seconds
+        deadline = monotonic() + min(2 * timeout, 30)
         logical_attempt = current_attempt()
         def parse(response):
             try:
@@ -148,7 +154,7 @@ class OpenAIResponsesPolicy:
             try:
                 value = self._audit.call(model=self.model, body=body, wire_body=payload,
                     send=lambda: self._transport(payload, self._api_key,
-                                                min(self.timeout_seconds, remaining)),
+                                                min(timeout, remaining)),
                     parse=parse, live=self._transport is _post_json and urlopen is _REAL_URLOPEN,
                     logical_attempt=logical_attempt, transport_attempt=transport_attempt)
                 if monotonic() > deadline:
