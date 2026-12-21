@@ -119,15 +119,19 @@ def test_html_trace_through_actual_session_dispatch_and_position_snapshots(tmp_p
     # Test-only injection of the same archive that the host startup flag creates.
     app.state.html_trace_archive=archive
     with TestClient(app) as client:
+        client.headers["X-AIDM-Trace-Session-Key"]="a"*32
         view=start(client,fixture)
-        assert archive.path is None
+        session=archive.session("a"*32)
+        assert session.summary()["comments"][0]["operation"]=="START"
+        assert (session.path/"comment-000001.html").is_file()
         engine=svc._sessions["s1"].engine
         before=engine.spatial_provider.snapshot()
         first=declare(client,view,"Advance and attack the nearest enemy.",ident="trace-first")
         after=engine.spatial_provider.snapshot()
         assert first["combat"]["current_round"]==2,first
-        report=archive.path.read_text(encoding="utf-8")
-        assert 'href="#comment-1"' in report
+        first_file=session.path/"comment-000002.html"
+        report=first_file.read_text(encoding="utf-8")
+        assert 'id="comment-2"' in report
         assert report.count('aria-label="Authoritative XY position graph"')==2
         # Graph versions belong to Geometry; fixtures need not start at zero.
         # Compare both ordered rendered graphs with the actual snapshots.
@@ -141,14 +145,16 @@ def test_html_trace_through_actual_session_dispatch_and_position_snapshots(tmp_p
             for n in snapshot.nodes:
                 assert f"({n.x_ft:.3f}, {n.y_ft:.3f}, {n.z_ft:.3f}) ft" in report
         assert "CombatSessionService._declare" in report and "LLM CB-01" in report
-        # New encounter control is not a player comment and does not clear the log.
-        # Repeated identical message with fresh declaration metadata is another tab.
+        # START and repeated identical declarations have their own immutable
+        # files, each numbered in admission order.
         second=declare(client,first["combat"],"Advance and attack the nearest enemy.",ident="trace-second")
         assert "combat" in second
-        assert len(list((tmp_path/"private").glob("*.html")))==1
-        report=archive.path.read_text(encoding="utf-8")
-        assert 'href="#comment-1"' in report and 'href="#comment-2"' in report
-        assert report.count('aria-label="Authoritative XY position graph"')==4
+        assert len(list(session.path.glob("comment-*.html")))==3
+        assert first_file.read_text(encoding="utf-8")==report
+        second_report=(session.path/"comment-000003.html").read_text(encoding="utf-8")
+        index=(session.path/"index.html").read_text(encoding="utf-8")
+        assert all(f'href="comment-{n:06d}.html"' in index for n in (1,2,3))
+        assert second_report.count('aria-label="Authoritative XY position graph"')==2
 
 
 def test_latest_explicit_stationary_attack_breaks_pending_withdrawal_loop():
