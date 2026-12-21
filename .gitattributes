@@ -1,1 +1,2 @@
 aidm/resources/** -text
+aidm/web/static/vendor/** -text

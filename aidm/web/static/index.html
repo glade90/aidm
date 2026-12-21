@@ -6,10 +6,11 @@
   <meta name="color-scheme" content="light">
   <title>AIDM — Local Chat Prototype</title>
   <link rel="stylesheet" href="./static/chat.css">
+  <link rel="stylesheet" href="./static/geoviewer.css">
   <script type="module" src="./static/chat.mjs"></script>
 </head>
 <body>
-  <div class="app-layout">
+  <div class="app-layout app-layout--battlefield">
   <aside id="trace-sidebar" hidden aria-label="Private operator diagnostics" class="trace-sidebar">
     <button id="trace-toggle" type="button" aria-expanded="true" aria-controls="trace-body">◀ Hide trace</button>
     <div id="trace-body" class="trace-body">
@@ -177,6 +178,19 @@
       <p id="input-help" class="help">Enter to send · Shift+Enter for a new line</p>
     </form>
   </main>
+  <aside id="geo-column" class="geo-column" aria-label="Battlefield and character information">
+    <section id="geoviewer" class="geo-panel geo-panel--viewer" data-state="empty" aria-labelledby="geo-title">
+      <header class="geo-header">
+        <h2 id="geo-title" class="geo-title">Battlefield</h2>
+        <p id="geo-status" class="geo-status">No encounter started</p>
+        <button id="geo-collapse" class="geo-collapse" type="button" aria-expanded="true" aria-controls="geo-body">Hide</button>
+      </header>
+      <div id="geo-body" class="geo-body"></div>
+    </section>
+    <section id="geo-reserved" class="geo-panel geo-panel--reserved" aria-label="Reserved for character statistics and information">
+      <p class="geo-reserved-label">Reserved · character statistics and information</p>
+    </section>
+  </aside>
   </div>
 </body>
 </html>

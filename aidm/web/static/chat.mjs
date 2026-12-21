@@ -5,6 +5,7 @@
 import { ChatApiClient } from "./client.mjs";
 import { monitorBuildIdentity } from "./build-identity.mjs";
 import { mountLiveTrace } from "./live-trace.mjs";
+import { mountGeoViewer } from "./geoviewer/viewer.mjs";
 
 // These symbols are presentation-only. The server supplies a validated cue
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
@@ -43,6 +44,7 @@ export function mountChat({
   confirmReset = (message) => (
     typeof globalThis.confirm === "function" ? globalThis.confirm(message) : true
   ),
+  geoViewer = null,   // AIDM-DES-018.2.2 battlefield view; read-only, optional, never part of combat flow
 } = {}) {
   const form = documentRef.getElementById("chat-form");
   const input = documentRef.getElementById("player-message");
@@ -183,6 +185,11 @@ export function mountChat({
     if (!view) return;
     showClock(view.clock);
     refreshSpeakers(view);
+    try {
+      geoViewer?.update(view);
+    } catch (error) {   // presentation only: a viewer fault must never hide the journal or block play
+      globalThis.console?.error?.("GeoViewer update failed", error);
+    }
     if (!combatBoard || !combatEvents) return;
     if (visibleEncounterId !== view.encounter_id) {
       shownEvents.clear();
@@ -448,7 +455,16 @@ export function mountChat({
 if (typeof document !== "undefined") {
   // Resolve relative to the actual same-origin module URL (bare or /aidm).
   const traceObserver = mountLiveTrace(document, new URL("../api/live-trace", import.meta.url).pathname);
-  mountChat({ client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname, traceObserver }) });
+  let geoViewer = null;
+  try {
+    geoViewer = mountGeoViewer(document);
+  } catch (error) {   // the chat must stay usable even if the battlefield cannot start
+    globalThis.console?.error?.("GeoViewer could not start", error);
+  }
+  mountChat({
+    client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname, traceObserver }),
+    geoViewer,
+  });
   monitorBuildIdentity(document.getElementById("build-identity"), {
     endpoint: new URL("../status", import.meta.url).pathname,
   });

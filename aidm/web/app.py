@@ -40,6 +40,7 @@ from aidm.combat import live_policy as _combat_live_policy_module
 from aidm.combat.round_agent import CombatRoundAgent
 from aidm.combat.modifiers import ModifierPolicy, ModelModifierAgent
 from aidm.config import Settings, load_config
+from aidm.counter_assets import counter_image
 from aidm.dm import DungeonMasterAgent
 from aidm.internal_messages import InternalRequest, InternalResult
 from aidm.meta.http import create_app
@@ -67,7 +68,8 @@ class AidmPrefix:
                 return await RedirectResponse("/aidm/chat", status_code=307)(scope, receive, send)
             if path.startswith("/aidm/"):
                 alias = path[len("/aidm"):]
-                if alias in ("/chat", "/api/turn", "/api/live-trace", "/api/trace-session", "/api/trace-export", "/status", "/health") or alias.startswith("/static/"):
+                if (alias in ("/chat", "/api/turn", "/api/live-trace", "/api/trace-session", "/api/trace-export", "/status", "/health")
+                        or alias.startswith(("/static/", "/assets/counters/"))):
                     raw = scope.get("raw_path", path.encode("utf-8"))
                     scope = dict(scope, path=alias, raw_path=raw[len(b"/aidm"):] if raw.startswith(b"/aidm/") else alias.encode("utf-8"))
         await self.app(scope, receive, send)
@@ -202,6 +204,19 @@ def create_chat_app(
     @app.get("/", include_in_schema=False)
     def entry() -> RedirectResponse:
         return RedirectResponse("/chat", status_code=307)
+
+    @app.get("/assets/counters/{name}", include_in_schema=False)
+    def counter_art(name: str, request: Request):
+        # DES-018.2.2: read-only presentation art, only manifest-verified bytes.
+        found = counter_image(name[:-5]) if name.endswith(".webp") else None
+        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
+        if found is None:
+            return Response(status_code=404, headers=headers)
+        raw, digest = found
+        headers["ETag"] = f'"{digest}"'
+        if request.headers.get("If-None-Match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=raw, media_type="image/webp", headers=headers)
 
     @app.get("/api/live-trace", include_in_schema=False)
     async def live_trace(request: Request, after: int = 0):

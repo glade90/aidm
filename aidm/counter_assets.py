@@ -1,5 +1,5 @@
 """Read-only presentation assets; no combat, DB or network authority."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from collections import defaultdict
 from functools import lru_cache
 from hashlib import sha256
@@ -100,3 +100,16 @@ def counter_metadata(members):
             for a,number in zip(actors,numbers,strict=True):
                 metadata[a.encounter_actor_id]["number"]=number
     return metadata
+
+
+def counter_image(key):
+    """Verified WebP bytes and SHA-256 for one manifest-listed counter, or None.
+
+    Serves only registry entries that already passed the manifest checks above
+    (hash, size, no symlink); any other key, including path-like text, is None.
+    """
+    uri = _load_registry()[0].get(key) if isinstance(key, str) else None
+    if uri is None:
+        return None
+    raw = b64decode(uri.split(",", 1)[1])
+    return raw, sha256(raw).hexdigest()
