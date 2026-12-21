@@ -11,7 +11,8 @@ import hashlib
 from aidm.prompt_registry import instructions_for
 from aidm.provider_audit import provider_task, begin_attempt, domain_validation
 from aidm.turn_trace import traced
-from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, validate_modifier_decision, duplicates_applied_baseline
+from .modifiers import ModifierContext, ModifierContribution, ModifierDecision, ModifierError, ModifierProviderUnavailable, ModifierRulingRequired, validate_modifier_decision, duplicates_applied_baseline
+from .live_policy import ModelResponseInvalid, ProviderResponseError
 from .simple_melee import _actor, _pairs
 
 OPS=("MELEE_TO_HIT","MELEE_DAMAGE")
@@ -126,7 +127,7 @@ def _row(raw,hit,damage,subject,scope):
             or not -5<=hit<=5 or not -5<=damage<=5):
         raise ModifierError("Invalid evaluation row, ID or signed integer totals")
     if raw["status"]=="NEEDS_RULING":
-        raise ModifierError("Source prerequisite requires a ruling" + (": "+raw["reason"][:160] if raw["reason"].strip() else ": missing reason"))
+        raise ModifierError("Source prerequisite requires a ruling")
     if type(raw["effects"]) is not list or len(raw["effects"])>8:
         raise ModifierError("Invalid evidence array")
     deps=raw["reassess_on"]
@@ -247,7 +248,7 @@ class BatchModifierAgent:
         accepted={}
         failures={}
         for attempt in range(1,self.max_attempts+1):
-            request=packet(scope,pending,failures,profile,round_index,assessment_reason if attempt==1 else "REPAIR")
+            request=packet(scope,pending,failures,profile,round_index,"REPAIR" if failures else assessment_reason)
             begin_attempt(attempt)
             with provider_task("EVALUATE_BATCH_MODIFIERS"):
                 try:
@@ -255,15 +256,30 @@ class BatchModifierAgent:
                         input_text=json.dumps(request,separators=(",",":")),
                         response_schema=batch_schema(len(pending)),response_schema_name="batch_melee_modifiers",
                         max_output_tokens=4096,max_text_chars=32000)
-                    good,failures=parse_batch(raw,pending,scope)
+                except (ProviderResponseError, ModelResponseInvalid):
+                    # No row was decoded. Keep the actual outstanding feedback
+                    # and accepted rows. An unusable envelope consumes a bounded
+                    # output attempt, but cannot create or replace a game ruling.
+                    domain_validation("REJECTED", "MODIFIER")
+                    if attempt == self.max_attempts:
+                        raise ModifierError("Invalid provider response envelope") from None
+                    continue
                 except Exception:
-                    good={}
-                    failures={s.evaluation_id:"Model or structured transport unavailable" for s in pending}
-                domain_validation("REJECTED" if failures else "PASSED","MODIFIER")
+                    # No model proposal: do not create a rule-repair packet,
+                    # accepted zero, or model-supplied ruling from this error.
+                    domain_validation("ERROR", "MODIFIER")
+                    raise ModifierProviderUnavailable() from None
+                else:
+                    good,failures=parse_batch(raw,pending,scope)
+                domain_validation(("NEEDS_RULING" if all(
+                    reason == "Source prerequisite requires a ruling" for reason in failures.values())
+                    else "REJECTED") if failures else "PASSED", "MODIFIER")
             accepted.update(good)
             if not failures:
                 return tuple(accepted[s.evaluation_id] for s in subjects)
             pending=tuple(s for s in pending if s.evaluation_id in failures)
+        if failures and all(reason == "Source prerequisite requires a ruling" for reason in failures.values()):
+            raise ModifierRulingRequired("Source prerequisite requires a ruling")
         raise ModifierError("Batch modifier assessment unresolved")
 
 
@@ -458,3 +474,4 @@ class BatchModifierLedger:
         decision=ModifierDecision(ctx,"APPLY" if contributions else "NO_MODIFIER",
             "Validated standing plus current round assessment",contributions,contract="batch-v1")
         return validate_modifier_decision(decision)
+

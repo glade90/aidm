@@ -14,7 +14,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
+from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelRuntime, ModelTarget, ModelTransportUnavailable
 from .condition_runtime import ConditionIntent
 from .live_policy import OpenAIResponsesPolicy
 from aidm.provider_audit import provider_task, domain_validation
@@ -158,6 +158,8 @@ class CombatRoundAgent(Braider):
             layer = {"INTENT":"INTENT", "CONDITION_PROPOSAL":"CONDITION", "NARRATE":"NARRATION"}.get(task.get("task"))
             if layer:
                 domain_validation("ERROR", layer)
+            if result.error_code is BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE:
+                raise ModelTransportUnavailable()
             # Provider reasons, API keys and raw output never reach the player.
             raise RuntimeError("Specialist model unavailable")
         return result.text.strip()

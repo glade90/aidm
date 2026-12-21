@@ -16,7 +16,7 @@ import logging
 import re
 from typing import Any, Callable, Protocol
 
-from braider import Braider, ContextItem, ModelChoice, ModelRuntime, ModelTarget
+from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelRuntime, ModelTarget
 
 from aidm.config import load_config
 
@@ -37,6 +37,17 @@ _INSTRUCTIONS = instructions_for("CB-07")
 
 class ModifierError(ValueError):
     """Fail-closed rules-adjudication error; no dice or HP should be consumed."""
+
+
+class ModifierProviderUnavailable(ModifierError):
+    """Technical provider failure, not a game ruling or accepted zero."""
+
+    def __init__(self):
+        super().__init__("Modifier provider unavailable")
+
+
+class ModifierRulingRequired(ModifierError):
+    """A real model/source prerequisite requires adjudication, not provider recovery."""
 
 
 class ModifierReviewError(ModifierError):
@@ -526,6 +537,8 @@ class LegacyModelModifierAgent(Braider):
                     request, approved_context=approved,
                     trace_id=f"{context.event_id}.modifier-attempt-{attempt}",
                     _instructions=instructions_for("CB-07" if attempt==1 else "CB-08"))
+                if response.error_code is BraiderErrorCode.MODEL_TRANSPORT_UNAVAILABLE:
+                    raise ModifierProviderUnavailable()
                 if response.error_code is not None or not isinstance(response.text,str):
                     raise ModifierError("Combat modifier model unavailable")
                 last_response = response.text
@@ -538,6 +551,9 @@ class LegacyModelModifierAgent(Braider):
                     # are checked. Semantic truth still needs live UAT.
                     domain_validation("PASSED", "MODIFIER")
                     return decision
+            except ModifierProviderUnavailable:
+                domain_validation("ERROR", "MODIFIER")
+                raise
             except ModifierReviewError as exc:
                 failure_code = "INCOMPLETE_MODIFIER_REVIEW"
                 last_failure_reason = str(exc)[:180]
@@ -598,3 +614,4 @@ class ModelModifierAgent(LegacyModelModifierAgent):
             return super().interpret(context,on_failed_attempt=on_failed_attempt)
         from .simple_melee import interpret_melee
         return interpret_melee(self._melee,context,self._max_attempts,on_failed_attempt)
+

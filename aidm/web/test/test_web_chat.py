@@ -780,3 +780,156 @@ def test_late_selected_speaker_receipt_preserves_npc_identity_and_next_round(tmp
         assert "Late worker NPC response — Evro (evro)" in html
         assert "<h3>DM response to player</h3>" in html and "HTTP 504" in html
         assert "<h3>NPC response — Evro (evro)</h3>" not in html
+
+
+def test_transport_timeout_receipt_preserves_selected_speaker_and_confirmed_retry(tmp_path):
+    """Integrated 014.1.1/.2/.3: actual HTTP, model adapter and combat engine."""
+    import json
+    from threading import Event
+    from time import monotonic, sleep
+    from aidm.combat.dice import FixedRollSource
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    from aidm.combat.round_agent import CombatRoundAgent
+    from aidm.combat.session import CombatSessionService
+    from aidm.turn_trace import TraceArchive
+
+    entered, release = Event(), Event()
+    transport_calls = []
+    fail_declaration = True
+
+    def transport(body, key, timeout):
+        nonlocal fail_declaration
+        wire = json.loads(body)
+        ctx = json.loads(wire["input"])
+        transport_calls.append((body, ctx))
+        if "facts" in ctx:
+            text = ctx["request"]["utterance"]
+            speaker = ctx["facts"]["active_speaker"]
+            assert "reply_actor_id" in wire["text"]["format"]["schema"]["required"]
+            if text == "Evro, are you ready?":
+                assert speaker == {"actor_id": "alho", "name": "Alho"}
+                if len(transport_calls) == 1:
+                    entered.set()
+                    assert release.wait(10), "controlled transport not released"
+                    raise TimeoutError("injected transient timeout")
+                reply = {"route": "INFORMATION", "answer": "I am ready.",
+                         "evidence": [], "statistic_refs": [], "intent_updates": [],
+                         "reply_actor_id": "evro"}
+            else:
+                assert text == "I hold"
+                if fail_declaration:
+                    raise TimeoutError("injected persistent timeout")
+                reply = {"route": "ACTION", "answer": None, "evidence": [],
+                         "statistic_refs": [], "reply_actor_id": None,
+                         "intent_updates": [{"actor_id": speaker["actor_id"], "quote": text,
+                             "weapon_ref": None, "weapon_quote": None, "ordinary_attack": False,
+                             "target_id": None, "target_alternatives": []}]}
+            raw = json.dumps(reply)
+        elif ctx.get("request", {}).get("operation") == "HUMAN":
+            raw = json.dumps({"status": "PLAN", "orders": [
+                {"actor_id": actor["actor_id"], "action": "HOLD", "weapon_ref": None,
+                 "target_id": None, "provenance": "EXPLICIT", "inherit_round": None,
+                 "delay_source": None} for actor in ctx["actors"]],
+                "clarify_actor": None, "message": None})
+        else:
+            raw = "The combatants trade blows."
+        return {"status": "completed", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": raw}]}]}
+
+    dice = FixedRollSource((6, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
+    specialist = CombatRoundAgent.from_live_policy(OpenAIResponsesPolicy(
+        api_key="offline-integrated-transport", model="fixture-model", transport=transport))
+    service = CombatSessionService(whole_party=True, intent_policy=specialist,
+                                   roll_source_factory=lambda: dice)
+    instance = create_chat_app(settings=load_config(environ={
+        "AIDM_MODE": "test", "AIDM_REQUEST_TIMEOUT_SECONDS": "0.5"}),
+        logger=FakeLogger(), combat_session_handler=service)
+    archive = instance.state.html_trace_archive = TraceArchive(tmp_path / "private")
+    trace_key = "a" * 32
+
+    def submit(client, view, text, speaker, correlation, action):
+        decision = view["next_decision"]
+        return client.post("/api/turn", json={"session_id": "s1",
+            "correlation_id": correlation, "speaker_actor_id": speaker, "message": text,
+            "combat": {"kind": "DECLARE", "encounter_id": view["encounter_id"],
+                "actor_id": decision["actor_id"], "decision_token": decision["decision_token"],
+                "expected_encounter_version": view["state_version"], "client_action_id": action,
+                "log_since_sequence": view["log_next_cursor"]}})
+
+    def recover(client, view, original, correlation):
+        return client.post("/api/turn", json={"session_id": "s1", "correlation_id": correlation,
+            "combat": {"kind": "VIEW_LOG", "encounter_id": view["encounter_id"],
+                       "reconcile_correlation_id": original, "log_since_sequence": 0}}).json()
+
+    with TestClient(instance) as client:
+        client.headers["X-AIDM-Trace-Session-Key"] = trace_key
+        first = client.post("/api/turn", json={"session_id": "s1", "correlation_id": "start",
+            "combat": {"kind": "START"}}).json()["combat"]
+        active = service._sessions["s1"]
+        engine = active.engine
+
+        def authority():
+            return (engine.snapshot(), engine.journal(), dice.cursor, tuple(active.round_draft),
+                    active.round_token, tuple(active.round_history), dict(active.round_weapon_choices),
+                    frozenset(active.seen_actions))
+
+        before = authority()
+        try:
+            timed = submit(client, first, "Evro, are you ready?", "alho", "late-npc", "late-action")
+            assert timed.status_code == 504 and timed.json()["error"]["code"] == "TIMEOUT"
+            assert entered.is_set() and len(transport_calls) == 1
+            pending = recover(client, first, "late-npc", "poll-pending")
+            assert pending["recovery"]["state"] == "PENDING" and pending["player_speaker"] is None
+            assert submit(client, first, "I hold", "sho-rembo", "blocked", "other-action").json()["status"] == "BLOCKED"
+            assert authority() == before and len(transport_calls) == 1
+        finally:
+            release.set()
+
+        deadline = monotonic() + 10
+        while True:
+            result = recover(client, first, "late-npc", "poll-result")
+            if result["recovery"]["state"] != "PENDING":
+                break
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert result["recovery"] == {"correlation_id": "late-npc", "state": "RESOLVED"}, result
+        assert result["correlation_id"] == "poll-result"
+        assert result["player_speaker"] == {"actor_id": "alho", "name": "Alho"}
+        assert result["response_speaker"] == {"actor_id": "evro", "name": "Evro"}
+        assert result["message"] == "I am ready."
+        assert len(transport_calls) == 2 and transport_calls[0][0] == transport_calls[1][0]
+        assert authority() == before
+        reread = recover(client, first, "late-npc", "poll-again")
+        assert reread["response_speaker"] == result["response_speaker"]
+        assert reread["combat"] == result["combat"] and len(transport_calls) == 2
+        assert authority() == before
+
+        # Exhaustion gives a confirmed non-commit, not an unknown outcome or
+        # a semantic repair. Same action ID/token can be submitted again.
+        blocked = submit(client, first, "I hold", "alho", "failed", "retry-action").json()
+        assert blocked["status"] == "BLOCKED" and blocked["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+        assert blocked["player_speaker"]["actor_id"] == "alho"
+        assert blocked["combat"]["next_decision"] == first["next_decision"]
+        assert len(transport_calls) == 4 and transport_calls[2][0] == transport_calls[3][0]
+        assert authority() == before
+        confirmed = recover(client, first, "failed", "poll-failed")
+        assert confirmed["recovery"]["state"] == "RESOLVED"
+        assert confirmed["error"]["code"] == "DEPENDENCY_UNAVAILABLE" and authority() == before
+        assert recover(client, first, "late-npc", "stale")["recovery"]["state"] == "UNAVAILABLE"
+        fail_declaration = False
+        accepted = submit(client, first, "I hold", "alho", "retry", "retry-action").json()
+        assert accepted["status"] == "NEEDS_PLAYER_INPUT", accepted
+        assert len(active.round_draft) == 1 and active.round_draft[0].actor_id == "alho"
+        assert dice.cursor == before[2]
+        follow = submit(client, accepted["combat"], "I hold", "sho-rembo", "finish", "finish-action").json()
+        assert follow["combat"]["current_round"] == 2, follow
+        assert follow["player_speaker"]["actor_id"] == "sho-rembo"
+        assert len(active.round_history) == 1 and dice.cursor > before[2]
+        summary = archive.session(trace_key).summary()["comments"]
+        assert not any(c["correlation_id"].startswith("poll-") for c in summary)
+        original = next(c for c in summary if c["correlation_id"] == "late-npc")
+        html = (archive.session(trace_key).path / original["file"]).read_text(encoding="utf-8")
+        assert "Player input / operation — Alho (alho)" in html
+        assert "Late worker NPC response — Evro (evro)" in html
+        assert "<h3>DM response to player</h3>" in html and "HTTP 504" in html
+        assert "<h3>NPC response — Evro (evro)</h3>" not in html

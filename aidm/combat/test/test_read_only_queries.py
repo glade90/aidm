@@ -125,9 +125,16 @@ def test_invalid_model_never_falls_into_action_and_has_three_attempt_limit(propo
         v = start(client)["combat"]
         before = snapshot(service, sources[0])
         result = act(client, v, "unknown ambiguous message", action_id="invalid")
-        assert "no action was taken" in result["message"]
-        assert result["status"] == "NEEDS_PLAYER_INPUT"
-        assert len(t.calls) == 3 and snapshot(service, sources[0]) == before
+        if isinstance(proposals[0], RuntimeError):
+            # Unknown provider failures are technical, never a semantic repair.
+            assert result["status"] == "BLOCKED"
+            assert "no action was committed" in result["message"].lower()
+            assert len(t.calls) == 1
+        else:
+            assert "no action was taken" in result["message"]
+            assert result["status"] == "NEEDS_PLAYER_INPUT"
+            assert len(t.calls) == 3
+        assert snapshot(service, sources[0]) == before
         assert "credential" not in result["message"]
 
 
@@ -252,10 +259,28 @@ def test_uncertain_interpretation_cannot_be_repaired_into_action(proposals):
         v = start(client)["combat"]
         before = snapshot(service, sources[0])
         result = act(client, v, "Can we do something about that orc?", action_id="uncertain")
-        assert result["status"] == "NEEDS_PLAYER_INPUT"
-        assert "no action was taken" in result["message"]
+        if isinstance(proposals[0], RuntimeError):
+            assert result["status"] == "BLOCKED"
+            assert "no action was committed" in result["message"].lower()
+            assert len(t.calls) == 1  # no technical error enters a DM repair
+        else:
+            assert result["status"] == "NEEDS_PLAYER_INPUT"
+            assert "no action was taken" in result["message"]
+            assert len(t.calls) == len(proposals)
         assert snapshot(service, sources[0]) == before
-        assert len(t.calls) == len(proposals)
+
+
+def test_timeout_clean_retry_is_not_semantic_repair():
+    t = Transport([TimeoutError("private"), reply("INFORMATION", "Three party members.", ("party",))])
+    app, service, sources = make_app(conversation_agent=t.agent())
+    with TestClient(app) as client:
+        v = start(client)["combat"]
+        before = snapshot(service, sources[0])
+        result = act(client, v, "How many are in my party?", action_id="timeout-read")
+        assert "Three party members." in result["message"]
+        assert result["status"] == "NEEDS_PLAYER_INPUT"
+        assert len(t.calls) == 2 and t.calls[0] == t.calls[1]
+        assert snapshot(service, sources[0]) == before
 
 
 def test_actual_default_web_factory_uses_configured_dm_transport(monkeypatch, caplog):
@@ -380,3 +405,4 @@ def test_advisory_keys_do_not_grant_access_or_authorise_action():
     assert action.route == "ACTION" and action.answer == "" and action.evidence == ()
     mixed = validate_decision(json.dumps(reply("ACTION", "Ambiguous answer", ("unknown",))), facts)
     assert mixed.route == "ACTION" and mixed.answer == "" and mixed.evidence == ()
+
