@@ -114,6 +114,18 @@ class MoraleEvent:
     details: dict[str, Any]
 
 
+def format_morale_roll(event: MoraleEvent) -> str:
+    """Format an authoritative MORALE_CHECK receipt for the simulator log only."""
+    first, second = event.details["dice"]
+    raw = event.details["raw_total"]
+    adjusted = event.details["adjusted_total"]
+    display = f"2d6 = {first['face']} + {second['face']} = {raw}"
+    if adjusted != raw:
+        delta = adjusted - raw
+        display += f" {'+' if delta > 0 else '-'} {abs(delta)} = {adjusted}"
+    return f"{display} vs morale {event.details['morale_score']}"
+
+
 def evaluate_retainer_order_danger() -> tuple[bool, str]:
     """DES-001.5.4 owns real order/danger interpretation; NEVER guess here."""
     return False, "MOCKED_FALSE"

@@ -139,6 +139,10 @@ def test_verified_leader_death_source_changes_orc_morale_before_normal_check():
     checks=[x for x in e.journal() if x.kind=="MORALE_CHECK"]
     assert len(checks)==1 and checks[0].details["morale_score"]==6
     assert checks[0].details["raw_total"]==7 and not checks[0].details["passed"]
+    from aidm.combat.session import CombatSessionService
+    public, _ = CombatSessionService._public_events(e, 0)
+    display = next(row["text"] for row in public if row["kind"] == "MORALE_CHECK")
+    assert "2d6 = 3 + 4 = 7 vs morale 6 — failed" in display
     assert e.outcome=="PARTY_VICTORY" and dice.cursor==6
     assert len(model.calls)==2
     second=e.reconcile_verified_morale_conditions("leader-death-verified")
