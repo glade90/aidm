@@ -254,20 +254,25 @@ The model is cached by (ledger version, game time, graph version, ambient light)
 
 ```bash
 python -m aidm.test_runner                       # canonical Python regression, 90 % line-coverage gate
-python -m pytest aidm/illumination -q            # this story's 272 tests
+python -m pytest aidm/illumination aidm/bookkeeper -q   # this story's 399 tests
 node --test <the list in .github/workflows/windows-regression.yml>   # includes geoviewer_illumination and lighting_lab
-AIDM_TEST_BROWSER=/usr/bin/google-chrome python -m pytest aidm/web/test/test_lighting_lab_browser.py   # real browser, optional
+AIDM_TEST_BROWSER=/usr/bin/google-chrome python -m pytest aidm/web/test/test_lighting_lab_browser.py aidm/web/test/test_geoviewer_browser.py   # real browser, optional, not in CI
 python scripts/update_doc_indices.py --check
 ```
 
 | Area | Tests |
 | --- | --- |
-| `aidm/illumination/test` | reference 59, engine 52, ledger 49, geometry 48, lab 29, privacy 21, demo 9, awareness 5 |
-| Touched shared suites | catalogue 49, config 20, GeoViewer scene 76 |
-| Node | 190 tests in the 9 CI files, all passing (illumination layer 29, lab 19) |
-| Real browser (optional) | this story 4 (lab scenes, exact rim, drop and extinguish, daylight, leak audit, a carried lantern moving with its bearer and the camera unchanged); the 22 existing GeoViewer browser tests also pass against a system Chrome |
+| `aidm/bookkeeper/test` (93) | service 28, light commands in live play 27, typed tools 16, mode policy 14, continuity across combat 8 |
+| `aidm/illumination/test` (306) | reference 59, engine 52, geometry 48, ledger 46, lab 37, scenes 28, privacy 21, demo 10, awareness 5 |
+| Touched shared suites | catalogue 49, config 20, GeoViewer scene 76, local runtime 24, target reassessment 48 |
+| Node | 192 tests in the 9 CI files, all passing (illumination layer 29, lab panel 21) |
+| Real browser (optional, not in CI) | 27 of 27 against a system Chrome: this story's 5 (lab scenes and the exact rim, magical light and daylight, the leak audit with a cheap layer, the tall panel never clipped in the multi-column layout with the mode control on screen, a scripted round carrying the lit lantern across the floor) and the 22 existing GeoViewer tests |
 
-Fourteen deliberate faults were each applied alone and caught by the suite: rim exclusive, melee ignores sight, missile ignores sight, the player filter ignores sight, hands rule removed, infravision working in light, unknown line of sight treated as clear, infravision range exclusive, Light spell seeded at 30 ft, torch seeded at 4,200 s, an unseen foe's light shown, an opponent's burn budget disclosed, a ground light known without `known_to_sides`, and light removed from `actor_observes`. One survived at first (the missile execution checkpoint) and two tests were added to close it.
+**What the new tests pin down.** The Bookkeeper suites prove the mode policy (what each mode permits, costs and refuses, and that no mode moves the clock), atomic validated transitions (a refusal changes nothing, not even a version; an exact replay returns the original receipt), the leak fix, state continuity across combat start and end through the real combat engine, and that the engine only asks and never mutates the ledger. The live suites prove the natural-language path (grounded quotes, role limits, the first refusal stopping the declaration, the same character unable to light and attack, unseen foes dropping out of the offered targets, an exact resend doing nothing). The scene suites prove the bearer is chosen by free hands and not roster order, that an assumption never overrides an established value, that every offline battle starts through the real session service with its light, and the fail-closed matrix (no geometry, unknown species or race, already lit, refused by the Bookkeeper, a reference that cannot be read).
+
+**Deliberate faults.** Each was applied alone and caught by the suite. First increment (14): rim exclusive, melee ignores sight, missile ignores sight, the player filter ignores sight, hands rule removed, infravision working in light, unknown line of sight treated as clear, infravision range exclusive, Light spell seeded at 30 ft, torch seeded at 4,200 s, an unseen foe's light shown, an opponent's burn budget disclosed, a ground light known without `known_to_sides`, and light removed from `actor_observes` (one survived at first, the missile execution checkpoint, and two tests closed it). Scene builder and hands (17): the bearer ignores free hands, the reviewed hands assumption not applied, daylight ignored, no foe torch, the foe torch known to the party, trial admission skipped, an unknown species guessed human, a scene attached without geometry, an existing scene replaced, the startup step's failure handling narrowed, the runtime not attaching, the launcher not attaching, the engine ignoring the assumed hands in attacks (this one survived at first and the flail, shield and lantern test closed it), the engine ignoring them in the ledger, the assumption overriding an established value, Lab 5 without the flail's hands, and Lab 5's oil changed.
+
+**Evidence for an exact head** (the canonical run, CI on the exact SHA, the Node and browser runs) is recorded in the pull request and in the Airtable Test Results entry for that SHA, because a number written here could not name the commit that contains it. Verified on the tree before the evidence commit: the canonical `python -m aidm.test_runner` passes on a clean tree (3,002 passed, 0 failed, 27 skipped which are the optional real-browser tests, 33 subtests passed; JUnit including subtests 3,035 passed, 0 errors) with line coverage 92.01 % (18,485 of 20,090) against the 90 % gate.
 
 ## Known limitations and dependencies
 
