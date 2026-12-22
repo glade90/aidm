@@ -249,4 +249,5 @@ def test_the_combat_engine_only_asks_and_never_mutates_light_state():
     for forbidden in (r"ledger\.execute\(", r"ledger\.preview\(", r"\.advance_to\(", r"\.add_source\(", r"\.add_fuel\(",
                       r"runtime\.set_ambient\(", r"\._actions\b", r"action_used\(\w+,\s*self\._round\)"):
         assert re.search(forbidden, source) is None, forbidden
-    assert source.count("self._bookkeeper.light(") == 1 and source.count("self._bookkeeper.preview_light(") == 2
+    assert source.count("self._bookkeeper.light(") == 1 and source.count("self._bookkeeper.preview_light(") == 1
+    assert source.count("self._bookkeeper.legal_actions(") == 1, "the menu of legal commands is the Bookkeeper's"

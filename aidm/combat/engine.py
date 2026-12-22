@@ -496,39 +496,13 @@ class CombatEngine:
                 "bearer_id": bearer if bearer in self._actors else None, "grounded": source.grounded}
 
     def _legal_light_actions(self, actor) -> list[dict[str, Any]]:
-        """Commands this actor could legally issue now (dry runs on a scratch ledger; nothing changes)."""
-        from math import dist
-        from aidm.illumination.ledger import CommandKind, LightCommand
-        runtime = self._lighting
+        """Commands this actor could legally issue now: the Bookkeeper's own dry runs, offered at the boundary only."""
         ident = actor.encounter_actor_id
         if not self.awaiting_round_declaration() or not self.can_declare(ident):
             return []
-        ledger = runtime.ledger
-        facts, combat = self._light_facts(actor), self._combat_facts()
-        here = facts.positions.get(ident)
-        found: list[dict[str, Any]] = []
-
-        def consider(kind, source, to_actor=None):
-            command = LightCommand(kind, f"preview-{kind.value}-{source.source_id}-{to_actor or 'self'}", ident,
-                                   source.source_id, to_actor)
-            result = self._bookkeeper.preview_light(command, facts, combat=combat)
-            if result.accepted:
-                found.append({"command": kind.value, "source_id": source.source_id, "label": source.label,
-                              "consumes_action": result.consumed_action,
-                              **({"to_actor_id": to_actor} if to_actor else {})})
-        for source in ledger.sources():
-            near = source.holder_id == ident or (source.grounded and here is not None
-                                                 and dist(here, source.position) <= runtime.reach_ft())
-            if not near:
-                continue
-            for kind in (CommandKind.IGNITE, CommandKind.EXTINGUISH, CommandKind.DROP, CommandKind.PICK_UP,
-                         CommandKind.REFUEL):
-                consider(kind, source)
-            if source.holder_id == ident:
-                for other in self.definition.members:
-                    if other.encounter_actor_id != ident and other.side_id == actor.side_id:
-                        consider(CommandKind.TRANSFER, source, other.encounter_actor_id)
-        return found[:12]
+        allies = [m.encounter_actor_id for m in self.definition.members if m.side_id == actor.side_id]
+        return self._bookkeeper.legal_actions(ident, self._light_facts(actor), combat=self._combat_facts(),
+                                              allies=allies)
 
     def lighting_actor_context(self, actor_id: str) -> dict[str, Any]:
         """Authoritative lighting facts for ONE combatant's planning context: its own vision, hands and lights.
@@ -553,6 +527,7 @@ class CombatEngine:
                              "remaining_seconds": ledger.remaining_at(source)})
             infravision = vision.infravision_range if vision is not None else None
             return {
+                "mode": self._bookkeeper.mode.value,
                 "own_vision": {"profile": vision.profile_code if vision is not None else None,
                                "infravision_ft": infravision,
                                "standing_in_light": None if standing is None else standing.lit,
@@ -566,6 +541,14 @@ class CombatEngine:
                 "legal_light_actions": self._legal_light_actions(actor),
                 "light_actions_orderable_in_round_plan": False,
             }
+
+    def lighting_equipment(self, actor_id: str) -> list[dict[str, str]]:
+        """What this combatant has equipped (read only), so a typed lighting tool can see what occupies its hands.
+
+        Nothing here, and no lighting tool, can wield, drop or stow equipment: a full hand refuses the light command.
+        """
+        with self._lock:
+            return [{"item_ref": item.item_ref, "label": item.label} for item in self._actors[actor_id].equipped_items]
 
     def lighting_context(self, required, *, human: bool) -> dict[str, Any]:
         """Side-level lighting facts for a planning packet: what this side knows of the light, no more."""

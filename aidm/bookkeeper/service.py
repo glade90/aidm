@@ -30,9 +30,11 @@ Boundaries (owner-approved 22 Dec 2026; see docs/ILLUMINATION_018_2_3.md):
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from math import dist
 from threading import RLock
+from typing import Any
 
 from aidm.illumination.geometry import AMBIENTS
 from aidm.illumination.ledger import (
@@ -430,6 +432,50 @@ class Bookkeeper:
             if result.accepted and not preview:
                 self._receipts[command.command_id] = (command, receipt)
             return receipt
+
+    def legal_actions(self, actor_id: str, facts: LightFacts | None = None, *, combat: CombatFacts | None = None,
+                      allies: Iterable[str] | None = None, limit: int = 12) -> list[dict[str, Any]]:
+        """Light commands this actor could legally issue right now: dry runs through the same rules, nothing changes.
+
+        This is the menu a typed tool or a model prompt is offered, so it can never disagree with what light() accepts.
+        Only lights the actor holds or that lie within reach are considered, and a hand-over is offered to the
+        actor's own side. `allies` fixes the receivers and their order (the combat engine passes its roster order).
+        """
+        if type(limit) is not int or limit < 1:
+            raise BookkeeperError("Invalid limit")
+        with self._lock:
+            runtime = self.runtime
+            sides = runtime.actor_sides
+            if actor_id not in sides:
+                raise BookkeeperError("Unknown actor")
+            ledger = runtime.ledger
+            positions = facts.positions if facts is not None and facts.positions is not None else self._placements
+            here = positions.get(actor_id)
+            receivers = tuple(allies) if allies is not None else tuple(
+                sorted(a for a, side in sides.items() if side == sides[actor_id]))
+            found: list[dict[str, Any]] = []
+
+            def consider(kind: CommandKind, source, to_actor: str | None = None) -> None:
+                command = LightCommand(kind, f"preview-{kind.value}-{source.source_id}-{to_actor or 'self'}",
+                                       actor_id, source.source_id, to_actor)
+                result = self.preview_light(command, facts, combat=combat)
+                if result.accepted:
+                    found.append({"command": kind.value, "source_id": source.source_id, "label": source.label,
+                                  "consumes_action": result.consumed_action,
+                                  **({"to_actor_id": to_actor} if to_actor else {})})
+            for source in ledger.sources():
+                near = source.holder_id == actor_id or (source.grounded and here is not None
+                                                        and dist(here, source.position) <= runtime.reach_ft())
+                if not near:
+                    continue
+                for kind in (CommandKind.IGNITE, CommandKind.EXTINGUISH, CommandKind.DROP, CommandKind.PICK_UP,
+                             CommandKind.REFUEL):
+                    consider(kind, source)
+                if source.holder_id == actor_id:
+                    for other in receivers:
+                        if other != actor_id and sides.get(other) == sides[actor_id]:
+                            consider(CommandKind.TRANSFER, source, other)
+            return found[:limit]
 
     def refuse(self, command: LightCommand, code: str, message: str, *, preview: bool = False) -> LightReceipt:
         """A refusal the HOST decided (for example the actor cannot act): a typed receipt, and nothing changes."""
