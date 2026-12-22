@@ -512,6 +512,23 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 return self._action(request, current, body)
 
+    @property
+    def has_lighting_lab(self) -> bool:
+        """True when a trusted UAT lighting fixture is selectable, so the lab controls may be mounted (DES-018.2.3)."""
+        return not self._require_authoritative_rules and any(
+            getattr(getattr(f.lighting, "scene", None), "provenance", None) == "UAT_FIXTURE"
+            for f in self._battle_fixtures.values())
+
+    def lighting_lab_engine(self, session_id: str):
+        """This session's engine ONLY while its active encounter runs a UAT lighting fixture; otherwise None."""
+        if not self.has_lighting_lab:
+            return None
+        with self._lock:
+            active = self._sessions.get(session_id)
+            fixture = self._battle_fixtures.get(active.fixture_id) if active is not None else None
+            scene = getattr(getattr(fixture, "lighting", None), "scene", None)
+            return active.engine if getattr(scene, "provenance", None) == "UAT_FIXTURE" else None
+
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
         """Only explicitly configured test IDs and safe labels; no source data."""
         return tuple((f.fixture_id, f.label, f.status) for f in self._battle_fixtures.values())
@@ -577,11 +594,14 @@ class CombatSessionService:
             definition, surprise=surprise,
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
             managed_rounds=self._whole_party,
-            movement_allowances=(self._movement_allowance_factory(definition)
+            movement_allowances=(selected.movement_allowances(definition)
+                                 if selected is not None and selected.movement_allowances is not None
+                                 else self._movement_allowance_factory(definition)
                                  if fixture_id in self._synthetic_movement_ids else None),
             fixture_target_immobile=(self._fixture_target_immobile
                                      if fixture_id in self._synthetic_movement_ids else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
+            lighting=selected.lighting if selected is not None else None,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
@@ -1464,7 +1484,7 @@ class CombatSessionService:
                         # Derive a display-only group label from the public
                         # numbered names, never a species constant or hidden
                         # side metadata. Fall back for mixed/unknown rosters.
-                        if all(actor.publicly_visible for actor in side.members):
+                        if all(engine.player_can_see(actor.encounter_actor_id) for actor in side.members):
                             names = [re.fullmatch(r"(.+?)\s+[0-9]+", actor.display_name)
                                      for actor in side.members]
                             if all(names):

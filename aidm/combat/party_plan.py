@@ -500,6 +500,25 @@ def _reposition_options(engine, ident, grant, grants, snapshot, here):
     return options
 
 
+def _label_sightings(engine, ident, visible):
+    """DES-018.2.3: an opposing actor is DIRECT only when THIS actor itself sees it (light, daylight or infravision).
+
+    A target seen only by a side-mate stays in the packet as OWN_SIDE, so a combatant is never told it sees what
+    it cannot. Allies are untouched: allied awareness is a separate rule.
+    """
+    mine=engine._actors[ident].side_id
+    for row in visible:
+        if engine._actors[row["actor_id"]].side_id==mine:
+            continue
+        sight=engine.sight_of(ident,row["actor_id"])
+        seen=sight is not None and sight.visible is True
+        row["observation"]="DIRECT" if seen else "OWN_SIDE"
+        if seen and sight.basis is not None:
+            row["sight_basis"]=sight.basis
+        elif not seen:
+            row.pop("apparent_wielded_weapon",None)   # what it wields cannot be made out by this actor
+
+
 @traced("required","history","draft","human")
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True, collective=False):
     movement=engine._movement_enabled
@@ -517,7 +536,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 continue
             if a.side_id==side:
                 names[ident]=a.display_name
-            elif any(engine.side_observes(i,ident) for i in required):
+            elif any(engine.side_observes(i,ident) and engine._side_sees(i,ident) for i in required):
                 names[ident]="Observed opponent"
     else:
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
@@ -538,6 +557,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
+        if engine.lighting_enabled:
+            row["lighting"]=engine.lighting_actor_context(ident)
         if movement and not human:
             for option in row["options"]:
                 option["targets"]=[t for t in option["targets"] if t in names]
@@ -596,6 +617,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     if item is not None and direct:
                         observation["apparent_wielded_weapon"]=item.label
                 visible.append(observation)
+            if engine.lighting_enabled:
+                _label_sightings(engine,ident,visible)
             approaches=[]
             # Only observed targets and actual offered melee options. The
             # read-only Geometry tool computes a bounded straight path.
@@ -663,6 +686,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(t for option in row["options"] for t in option["targets"])
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
+    if engine.lighting_enabled:
+        result["lighting"]=engine.lighting_context(required,human=human)
     if collective:
         from aidm.combat.collective import collective_context
         result.update(collective_context(engine,required,result,grants))
@@ -1265,6 +1290,11 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
         candidates = [o for o in options_for(engine, ident)
                       if o["weapon_ref"] == engine._wielded_refs[ident] and o["targets"]]
         if not candidates:
+            # DES-018.2.3: with lighting modelled, "no legal attack" is the normal answer for a combatant that cannot
+            # see anyone it could strike. It holds; it is never forced into an attack on an unseen target.
+            if getattr(engine, "_lighting", None) is not None:
+                result.append(Order(ident, "HOLD", None, None, "AGENT", None, None))
+                continue
             raise PlanError("INDEPENDENT_ACTION_UNAVAILABLE")
         opt = candidates[0]
         result.append(Order(ident, opt["action"], opt["weapon_ref"], None, "AGENT", None, None))

@@ -37,7 +37,8 @@ from .rules_reference import (
     ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon, effective_ability_score,
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
-from .initiative import AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE
+from .initiative import (AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE,
+                         SHIELD_REFS)
 from .missile import MissileScene, missile_intent, declared_actor, dexterity, shot_facts, SOURCE
 
 
@@ -193,6 +194,11 @@ class CombatEngine:
             c.code=="DEAD" for c in self._condition_state.get_active(actor_id).active))
 
     def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
+        """Contact AND sight: an attacker cannot strike what it cannot see (DES-018.2.3)."""
+        return self._melee_contact(actor_id, target_id) and self._observer_sees(actor_id, target_id)
+
+    def _melee_contact(self, actor_id: str, target_id: str) -> bool:
+        """Geometric melee contact with line of sight; the pre-illumination eligibility, unchanged."""
         if self._is_dead(actor_id) or self._is_dead(target_id):
             return False
         try:
@@ -202,6 +208,505 @@ class CombatEngine:
             return self.spatial_provider.get_relation(actor_id, target_id).melee_eligible
         except SpatialError:
             return False
+
+    # ------------------------------------------------------------------------------------------------------------
+    # DES-018.2.3 illumination and visibility.
+    # SQL owns the lighting definitions, the Bookkeeper ledger owns each light source, the GameClock owns elapsed
+    # time and Geometry owns who can see what. The engine only ASKS them, at its existing declaration and execution
+    # checkpoints; it never decides visibility itself. An engine built without a lighting setup behaves exactly as
+    # before: every helper below answers "visible" when no lighting is modelled.
+    # ------------------------------------------------------------------------------------------------------------
+    def _init_lighting(self, setup) -> None:
+        from aidm.illumination.runtime import IlluminationRuntime, LightingSetup
+        if not isinstance(setup, LightingSetup):
+            raise CombatError("Typed lighting setup required")
+        if self.definition.battleground.computed_scene is None:
+            raise CombatError("Illumination requires computed spatial facts")
+        if self.clock_runtime is None:
+            raise CombatError("Illumination requires the GameClock composition")
+        clock = self.clock_runtime.clock
+        try:
+            setup.reference.check_clock(clock.profile.dungeon_turn_seconds)
+            nodes = {n.entity_id for n in self.spatial_provider.snapshot().nodes}
+            for seed in setup.scene.sources:
+                if seed.holder_id is not None and seed.holder_id not in self._actors:
+                    raise ValueError("Light holder is not an encounter actor")
+                if seed.anchor_id is not None and seed.anchor_id not in nodes:
+                    raise ValueError("Light anchor is not in the spatial graph")
+                scene = self.definition.battleground.computed_scene
+                if seed.position is not None and not all(
+                        lo <= v <= hi for lo, v, hi in zip(scene.lower, seed.position, scene.upper)):
+                    raise ValueError("Light position is outside the authored bounds")
+            runtime = IlluminationRuntime(
+                setup.scene, setup.reference, now=clock.read_clock().elapsed_game_seconds,
+                actor_sides={a.encounter_actor_id: a.side_id for a in self.definition.members},
+                party_side=self._party)
+        except ValueError as exc:  # LightingError and LightingReferenceError are ValueErrors
+            raise CombatError(f"Invalid lighting setup: {exc}") from None
+        self._lighting = runtime
+        self._append(Phase.PRE_INITIATIVE, "ILLUMINATION_ENABLED", None, None,
+                     {"scene_ref": setup.scene.scene_ref, "provenance": setup.scene.provenance,
+                      "reference_identity": setup.reference.identity, "ambient": runtime.ambient,
+                      "source_count": len(setup.scene.sources), "player_visible": False})
+
+    @property
+    def lighting_enabled(self) -> bool:
+        return self._lighting is not None
+
+    def _can_observe(self, actor_id: str) -> bool:
+        """A combatant that is dead, withdrawn, asleep or unknown observes nothing."""
+        if actor_id not in self._actors:
+            return False
+        fled = self._morale.escaped_actor_ids if self._morale else ()
+        return not (self._is_dead(actor_id) or actor_id in fled or self._verified_unable_to_observe(actor_id))
+
+    def _lighting_model(self):
+        """The immutable visibility model for the current ledger, clock, graph and ambient state (None: unmodelled)."""
+        runtime = self._lighting
+        if runtime is None:
+            return None
+        provider = self.spatial_provider
+
+        def positions():
+            return {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in provider.snapshot().nodes
+                    if n.kind != "area_origin"}
+
+        def line_of_sight(a, b):
+            try:
+                return provider.get_facts(a, b).has_line_of_sight
+            except SpatialError:
+                return None
+        return runtime.model(graph_version=provider.snapshot().graph_snapshot_version, positions=positions,
+                             los=line_of_sight, able=self._can_observe)
+
+    def _observer_sees(self, observer_id: str, target_id: str) -> bool:
+        """This observer, by its own sight, can see the target now. Unmodelled lighting never restricts."""
+        model = self._lighting_model()
+        return True if model is None else model.sees(observer_id, target_id)
+
+    def _side_has_sight(self, side_id: str, target_id: str) -> bool:
+        model = self._lighting_model()
+        if model is None:
+            return True
+        return any(a.side_id == side_id and a.encounter_actor_id != target_id
+                   and model.sees(a.encounter_actor_id, target_id) for a in self.definition.members)
+
+    def _side_sees(self, actor_id: str, target_id: str) -> bool:
+        """The actor's side, collectively, sees an OPPOSING target. Same-side targets are never gated here."""
+        if self._lighting is None:
+            return True
+        actor, target = self._actors[actor_id], self._actors[target_id]
+        return target.side_id == actor.side_id or self._side_has_sight(actor.side_id, target_id)
+
+    def _party_sees(self, target_id: str) -> bool:
+        if self._lighting is None or self._actors[target_id].side_id == self._party:
+            return True
+        return self._side_has_sight(self._party, target_id)
+
+    def _player_visible(self, actor) -> bool:
+        """What the player may be told about: the party always, an opponent only when discovered AND currently seen."""
+        if actor.side_id == self._party:
+            return True
+        return actor.publicly_visible and self._party_sees(actor.encounter_actor_id)
+
+    def player_can_see(self, actor_id: str) -> bool:
+        with self._lock:
+            return self._player_visible(self._actors[actor_id])
+
+    def _geometry_allows(self, actor_id, target_id, melee) -> bool:
+        """Contact (melee) or a legal shot (missile) before sight is considered."""
+        if melee:
+            return self._melee_contact(actor_id, target_id)
+        intent = self._declared.get(actor_id)
+        if intent is None or self._missile_scene is None:
+            return False
+        try:
+            self._current_shot_facts(actor_id, target_id, intent.weapon_ref)
+            return True
+        except UnsupportedRule:
+            return False
+
+    def _shield_hands(self, actor) -> int:
+        is_shield = getattr(self.provider, "is_shield", None) or SHIELD_REFS.__contains__
+        return 1 if any(is_shield(item.item_ref) for item in actor.equipped_items) else 0
+
+    def _equipment_hands(self, actor) -> int | None:
+        """Hands taken by the wielded weapon and an equipped shield; None when they cannot be established."""
+        hands = 0
+        ref = self._wielded_refs.get(actor.encounter_actor_id)
+        if ref is not None:
+            try:
+                weapon = self.provider.weapon(ref, self.profile)
+            except UnsupportedRule:
+                return None
+            if weapon.hands_required not in (1, 2):
+                return None
+            hands += weapon.hands_required
+        return hands + self._shield_hands(actor)
+
+    def _check_light_declaration(self, actor, intent) -> None:
+        """A declared attack must fit the hands left by carried lights, and cannot follow a light action."""
+        runtime = self._lighting
+        if runtime is None or intent.action == "HOLD":
+            return
+        ident = actor.encounter_actor_id
+        if runtime.ledger.action_used(ident, self._round) is not None:
+            raise UnsupportedRule("Combatant used its action this round to handle a light and cannot also attack")
+        lights = runtime.ledger.hands_used_by_lights(ident)
+        if lights == 0:
+            return
+        available = runtime.hands_available(ident)
+        if available is None:
+            raise UnsupportedRule("Hands available are not established for a combatant carrying a light")
+        weapon_hands, shield_hands = intent.hands_required or 0, self._shield_hands(actor)
+        if weapon_hands + shield_hands + lights > available:
+            raise UnsupportedRule(f"Hand occupancy: the attack needs {weapon_hands} hand(s), an equipped shield "
+                                  f"{shield_hands} and carried light(s) {lights}, of {available} hands")
+
+    def lighting_environment_facts(self) -> tuple[tuple[str, bool], ...]:
+        """Environment facts for the modifier layer. Torches and magic never produce FULL_DAYLIGHT."""
+        runtime = self._lighting
+        return () if runtime is None else tuple(sorted(runtime.environment_facts().items()))
+
+    def sync_lighting(self) -> int:
+        """Bring the ledger up to the GameClock (for example after an exploration turn). Returns sources burnt out."""
+        with self._lock:
+            return self._sync_lighting()
+
+    def _sync_lighting(self) -> int:
+        runtime = self._lighting
+        if runtime is None or self.clock_runtime is None:
+            return 0
+        try:
+            now = self.clock_runtime.clock.read_clock().elapsed_game_seconds
+            if now == runtime.ledger.now:
+                return 0
+            shown = {s.source_id for s in runtime.player_sources(party_actor_sees=self._party_sees)}
+            receipts = runtime.ledger.advance_to(now)
+        except Exception:
+            self._blocked_reason = "Illumination could not be synchronised with the GameClock"
+            self._append(Phase.DM_END, "ILLUMINATION_SYNC_FAILED", None, None, {"player_visible": False})
+            return 0
+        if not receipts:
+            return 0
+        before = self._version
+        self._version += 1
+        for receipt in receipts:
+            holder = self._actors.get(receipt.holder_id) if receipt.holder_id else None
+            visible = receipt.source_id in shown
+            text = None
+            if visible:
+                text = (f"{holder.display_name}'s {receipt.label} burns out" if holder is not None
+                        else f"{receipt.label} burns out")
+            self._append(Phase.DM_END, "LIGHT_SOURCE_EXPIRED", holder.side_id if holder is not None else None,
+                         receipt.holder_id, {"source_id": receipt.source_id, "expired_at": receipt.expired_at,
+                                             "clock_seconds": now, "player_visible": visible},
+                         text, before=before)
+        return len(receipts)
+
+    def _light_context(self, actor):
+        """Everything the ledger needs from the engine for one actor's command: positions, hands, sides, timing."""
+        from aidm.illumination.ledger import HandsContext, LightContext
+        runtime = self._lighting
+        positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
+                     if n.kind != "area_origin"}
+        hands = {}
+        for member in self.definition.members:
+            available = runtime.hands_available(member.encounter_actor_id)
+            if available is not None:
+                hands[member.encounter_actor_id] = HandsContext(available, self._equipment_hands(member))
+        witnesses = frozenset(side for side in self._side_ids
+                              if side == actor.side_id or self._side_has_sight(side, actor.encounter_actor_id))
+        return LightContext(runtime.ledger.now, self._round, self.awaiting_round_declaration(), positions,
+                            runtime.reach_ft(), hands,
+                            {m.encounter_actor_id: m.side_id for m in self.definition.members}, witnesses)
+
+    def sight_of(self, observer_id: str, target_id: str):
+        """The observer's sighting of the target (basis and reason), or None when lighting is not modelled."""
+        model = self._lighting_model()
+        return None if model is None else model.sight(observer_id, target_id)
+
+    def _source_row(self, source, positions) -> dict[str, Any] | None:
+        runtime = self._lighting
+        profile = runtime.reference.light(source.profile_code)
+        point = runtime.source_point(source, positions)
+        if point is None:
+            return None
+        bearer = source.holder_id if source.holder_id is not None else source.anchor_id
+        return {"source_id": source.source_id, "label": source.label, "emission": profile.emission,
+                "radius_ft": profile.radius_ft, "point_ft": [point[0], point[1], point[2]],
+                "bearer_id": bearer if bearer in self._actors else None, "grounded": source.grounded}
+
+    def _legal_light_actions(self, actor) -> list[dict[str, Any]]:
+        """Commands this actor could legally issue now (dry runs on a scratch ledger; nothing changes)."""
+        from math import dist
+        from aidm.illumination.ledger import CommandKind, LightCommand
+        runtime = self._lighting
+        ident = actor.encounter_actor_id
+        if not self.awaiting_round_declaration() or not self.can_declare(ident):
+            return []
+        ledger = runtime.ledger
+        context = self._light_context(actor)
+        here = context.positions.get(ident)
+        found: list[dict[str, Any]] = []
+
+        def consider(kind, source, to_actor=None):
+            command = LightCommand(kind, f"preview-{kind.value}-{source.source_id}-{to_actor or 'self'}", ident,
+                                   source.source_id, to_actor)
+            result = ledger.preview(context, command)
+            if result.accepted:
+                found.append({"command": kind.value, "source_id": source.source_id, "label": source.label,
+                              "consumes_action": result.consumed_action,
+                              **({"to_actor_id": to_actor} if to_actor else {})})
+        for source in ledger.sources():
+            near = source.holder_id == ident or (source.grounded and here is not None
+                                                 and dist(here, source.position) <= runtime.reach_ft())
+            if not near:
+                continue
+            for kind in (CommandKind.IGNITE, CommandKind.EXTINGUISH, CommandKind.DROP, CommandKind.PICK_UP,
+                         CommandKind.REFUEL):
+                consider(kind, source)
+            if source.holder_id == ident:
+                for other in self.definition.members:
+                    if other.encounter_actor_id != ident and other.side_id == actor.side_id:
+                        consider(CommandKind.TRANSFER, source, other.encounter_actor_id)
+        return found[:12]
+
+    def lighting_actor_context(self, actor_id: str) -> dict[str, Any]:
+        """Authoritative lighting facts for ONE combatant's planning context: its own vision, hands and lights.
+
+        Own-side knowledge only. Nothing here names an opponent the side cannot see.
+        """
+        with self._lock:
+            runtime = self._lighting
+            ledger = runtime.ledger
+            actor = self._actors[actor_id]
+            vision = runtime.vision_for(actor_id)
+            standing = self._lighting_model().point_lit(actor_id)
+            used = ledger.hands_used_by_lights(actor_id)
+            equipment = self._equipment_hands(actor)
+            available = runtime.hands_available(actor_id)
+            held = []
+            for source in ledger.held_by(actor_id):
+                profile = runtime.reference.light(source.profile_code)
+                held.append({"source_id": source.source_id, "label": source.label, "state": source.state.value,
+                             "emission": profile.emission, "radius_ft": profile.radius_ft,
+                             "remaining_seconds": ledger.remaining_at(source)})
+            infravision = vision.infravision_range if vision is not None else None
+            return {
+                "own_vision": {"profile": vision.profile_code if vision is not None else None,
+                               "infravision_ft": infravision,
+                               "standing_in_light": None if standing is None else standing.lit,
+                               "infravision_usable_now": bool(infravision and standing is not None
+                                                              and not standing.lit and not standing.unknown)},
+                "hands": {"available": available, "taken_by_equipment": equipment, "taken_by_carried_lights": used,
+                          "free": (None if available is None or equipment is None
+                                   else max(0, available - equipment - used))},
+                "carried_lights": held,
+                "light_action_used_this_round": ledger.action_used(actor_id, self._round) is not None,
+                "legal_light_actions": self._legal_light_actions(actor),
+                "light_actions_orderable_in_round_plan": False,
+            }
+
+    def lighting_context(self, required, *, human: bool) -> dict[str, Any]:
+        """Side-level lighting facts for a planning packet: what this side knows of the light, no more."""
+        with self._lock:
+            runtime = self._lighting
+            side = self._party if human else self._actors[required[0]].side_id
+            positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
+                         if n.kind != "area_origin"}
+            shown = runtime.sources_for_side(side, side_sees_actor=lambda a: self._side_has_sight(side, a))
+            rows = []
+            for source in shown:
+                row = self._source_row(source, positions)
+                if row is not None:
+                    bearer = row["bearer_id"]
+                    row["own_side"] = bool(bearer in self._actors and self._actors[bearer].side_id == side)
+                    rows.append(row)
+            return {"ambient": runtime.ambient, "clock_seconds": runtime.ledger.now,
+                    "ledger_version": runtime.ledger.version,
+                    "light_sources_known_to_your_side": rows,
+                    "constraints": [
+                        "A combatant can only attack an opponent it currently sees; opponents your side does not "
+                        "see are not listed and cannot be targeted.",
+                        "Light radii are exact rule distances: a point farther than the radius from every active "
+                        "light is dark unless it is daylight.",
+                        "Infravision works only for a viewer standing in the dark, within its range, on a warm target; "
+                        "it never works in lit space."]}
+
+    _LIGHT_EVENTS = {"IGNITE": ("LIGHT_SOURCE_IGNITED", "lights"),
+                     "EXTINGUISH": ("LIGHT_SOURCE_EXTINGUISHED", "puts out"),
+                     "DROP": ("LIGHT_SOURCE_DROPPED", "puts down"),
+                     "PICK_UP": ("LIGHT_SOURCE_PICKED_UP", "picks up"),
+                     "TRANSFER": ("LIGHT_SOURCE_TRANSFERRED", "hands over"),
+                     "REFUEL": ("LIGHT_SOURCE_REFUELLED", "refuels")}
+
+    def preview_light_command(self, command):
+        """Dry run of light_command for a referee or UAT control: the same rules and refusal codes, nothing changes."""
+        from aidm.illumination.ledger import LightCommand
+        with self._lock:
+            runtime = self._lighting
+            if runtime is None:
+                raise CombatError("Illumination is not enabled for this encounter")
+            if not isinstance(command, LightCommand):
+                raise CombatError("Typed light command required")
+            ledger = runtime.ledger
+            if self._outcome is not None or self._blocked_reason:
+                return ledger.rejection(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions")
+            actor = self._actors.get(command.actor_id)
+            if actor is None or not self.can_declare(command.actor_id):
+                return ledger.rejection(command, "ACTOR_CANNOT_ACT", "That combatant cannot act")
+            if command.to_actor_id is not None and command.to_actor_id not in self._actors:
+                return ledger.rejection(command, "RECEIVER_INVALID", "No such receiving combatant")
+            return ledger.preview(self._light_context(actor), command)
+
+    def light_command(self, command):
+        """Run one Bookkeeper light command at the pre-initiative declaration boundary.
+
+        The ledger owns the rules (access, hands, one action per round, fuel). The engine supplies facts it owns:
+        who can act, positions, hands taken by equipment and who can see the actor. A rejection changes nothing.
+        """
+        from aidm.illumination.ledger import LightCommand
+        with self._lock:
+            runtime = self._lighting
+            if runtime is None:
+                raise CombatError("Illumination is not enabled for this encounter")
+            if not isinstance(command, LightCommand):
+                raise CombatError("Typed light command required")
+            ledger = runtime.ledger
+            if self._outcome is not None or self._blocked_reason:
+                return ledger.rejection(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions")
+            self._sync_lighting()
+            actor = self._actors.get(command.actor_id)
+            if actor is None or not self.can_declare(command.actor_id):
+                return ledger.rejection(command, "ACTOR_CANNOT_ACT", "That combatant cannot act")
+            if command.to_actor_id is not None and command.to_actor_id not in self._actors:
+                return ledger.rejection(command, "RECEIVER_INVALID", "No such receiving combatant")
+            context = self._light_context(actor)
+            # Witnessed as it happened: whether the party sees the actor is judged BEFORE the light changes.
+            visible = self._player_visible(actor)
+            receiver_visible = (command.to_actor_id is not None
+                                and self._player_visible(self._actors[command.to_actor_id]))
+            result = ledger.execute(context, command)
+            if not result.accepted:
+                return result
+            before = self._version
+            self._version += 1
+            kind, verb = self._LIGHT_EVENTS[command.kind.value]
+            source = ledger.get(command.source_id)
+            text = None
+            if visible:
+                text = f"{actor.display_name} {verb} {source.label}"
+                if receiver_visible:
+                    text += f" to {self._actors[command.to_actor_id].display_name}"
+            self._append(Phase.PRE_INITIATIVE, kind, actor.side_id, actor.encounter_actor_id,
+                         {"command_id": command.command_id, "source_id": command.source_id,
+                          "profile_code": source.profile_code, "kind": command.kind.value,
+                          "round_index": self._round, "consumed_action": result.consumed_action,
+                          "ledger_version": result.version, "detail": deepcopy(dict(result.detail)),
+                          "receiver_id": command.to_actor_id, "player_visible": visible},
+                         text, before=before)
+            return result
+
+    def lighting_state(self, *, scope: str = "player") -> dict[str, Any] | None:
+        """Authoritative lighting facts, or None when lighting is not modelled.
+
+        scope="player" is the player-safe projection: only sources the party carries, sees or learned of, and no
+        burn budgets. scope="authority" is the full UAT diagnostic view and must never reach a player route.
+        """
+        if scope not in ("player", "authority"):
+            raise CombatError("Unknown lighting scope")
+        with self._lock:
+            runtime = self._lighting
+            if runtime is None:
+                return None
+            ledger = runtime.ledger
+            positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
+                         if n.kind != "area_origin"}
+
+            def row(source) -> dict[str, Any] | None:
+                return self._source_row(source, positions)
+            if scope == "player":
+                shown = runtime.player_sources(party_actor_sees=self._party_sees)
+                rows = []
+                for source in shown:
+                    entry = row(source)
+                    if entry is None:
+                        continue
+                    mine = (entry["bearer_id"] in self._actors
+                            and self._actors[entry["bearer_id"]].side_id == self._party)
+                    # A party member knows how long its own light has left; nobody learns an opponent's.
+                    entry["own_side"] = mine
+                    entry["remaining_seconds"] = ledger.remaining_at(source) if mine else None
+                    rows.append(entry)
+                return {"enabled": True, "ambient": runtime.ambient, "clock_seconds": ledger.now,
+                        "ledger_version": ledger.version, "sources": rows}
+            model = self._lighting_model()
+            sources = []
+            for source in ledger.sources():
+                entry = row(source) or {"source_id": source.source_id, "label": source.label}
+                entry.update({"profile_code": source.profile_code, "state": source.state.value,
+                              "remaining_seconds": ledger.remaining_at(source),
+                              "expires_at": source.expires_at, "holder_id": source.holder_id,
+                              "anchor_id": source.anchor_id,
+                              "position_ft": None if source.position is None else list(source.position),
+                              "known_to_sides": sorted(source.known_to_sides),
+                              "ever_extinguished": source.ever_extinguished})
+                sources.append(entry)
+            sight = []
+            for observer in self.definition.members:
+                for target in self.definition.members:
+                    if observer.side_id != target.side_id:
+                        found = model.sight(observer.encounter_actor_id, target.encounter_actor_id)
+                        sight.append({"observer_id": found.observer_id, "target_id": found.target_id,
+                                      "visible": found.visible, "basis": found.basis, "reason": found.reason,
+                                      "light_source_ids": list(found.light_source_ids)})
+            return {"enabled": True, "ambient": runtime.ambient, "clock_seconds": ledger.now,
+                    "ledger_version": ledger.version, "ambient_version": runtime.ambient_version,
+                    "scene_ref": runtime.scene.scene_ref, "scene_provenance": runtime.scene.provenance,
+                    "reference_identity": runtime.reference.identity,
+                    "reach_ft": runtime.reach_ft(), "sources": sources, "sight": sight,
+                    "fuel_flasks": {m.encounter_actor_id: ledger.fuel_flasks(m.encounter_actor_id)
+                                    for m in self.definition.members},
+                    "actions_used": {m.encounter_actor_id: ledger.action_used(m.encounter_actor_id, self._round)
+                                     for m in self.definition.members
+                                     if ledger.action_used(m.encounter_actor_id, self._round) is not None},
+                    "actors": [{"actor_id": m.encounter_actor_id, "side_id": m.side_id,
+                                "vision_profile": (runtime.vision_for(m.encounter_actor_id).profile_code
+                                                   if runtime.vision_for(m.encounter_actor_id) else None),
+                                "infravision_ft": (runtime.vision_for(m.encounter_actor_id).infravision_range
+                                                   if runtime.vision_for(m.encounter_actor_id) else None),
+                                "hands_available": runtime.hands_available(m.encounter_actor_id),
+                                "equipment_hands": self._equipment_hands(m),
+                                "carried_light_hands": ledger.hands_used_by_lights(m.encounter_actor_id)}
+                               for m in self.definition.members],
+                    "metrics": {"model_builds": runtime.metrics.model_builds,
+                                "build_ns_total": runtime.metrics.build_ns_total,
+                                "build_ns_max": runtime.metrics.build_ns_max,
+                                "cache_hits": runtime.metrics.cache_hits}}
+
+    def set_ambient_light(self, ambient: str) -> bool:
+        """Trusted environment change (UAT lab or reviewed fixture), never player or model input.
+
+        Bumps the engine version so every reader sees the new lighting. Only legal at a declaration boundary.
+        """
+        with self._lock:
+            runtime = self._lighting
+            if runtime is None:
+                raise CombatError("Illumination is not enabled for this encounter")
+            if not self.awaiting_round_declaration() or self._outcome is not None:
+                raise CombatError("Ambient light can only change at a declaration boundary")
+            before = self._version
+            try:
+                changed = runtime.set_ambient(ambient)
+            except ValueError as exc:
+                raise CombatError(str(exc)) from None
+            if changed:
+                self._version += 1
+                self._append(Phase.PRE_INITIATIVE, "AMBIENT_LIGHT_CHANGED", None, None,
+                             {"ambient": runtime.ambient, "ambient_version": runtime.ambient_version,
+                              "player_visible": False}, None, before=before)
+            return changed
 
     def __init__(self, definition: EncounterDefinition | FixtureDefinition, *,
                  surprise: SurpriseResult, roller: DiceRoller, dice: DiceKit,
@@ -216,7 +721,8 @@ class CombatEngine:
                  missile_scene: MissileScene | None = None,
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
-                 fixture_target_immobile=None, reviewed_movement=None) -> None:
+                 fixture_target_immobile=None, reviewed_movement=None,
+                 lighting=None) -> None:
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -269,6 +775,7 @@ class CombatEngine:
         self._party = definition.party.side.side_id
         self._hp = {a.encounter_actor_id: a.hp_current for a in definition.members}
         self._version = 0
+        self._lighting = None
         self._round = 1
         self._events: list[CombatEvent] = []
         self._pending: Decision | None = None
@@ -431,6 +938,8 @@ class CombatEngine:
                       "house_rule_overlays": list(profile.house_rule_overlays)})
         if self._morale is not None:
             self._record_morale_events(self._morale.journal(), initial=True)
+        if lighting is not None:
+            self._init_lighting(lighting)
 
     @property
     def version(self) -> int:
@@ -610,7 +1119,7 @@ class CombatEngine:
             return False
         try:
             self._current_shot_facts(actor_id,target_id,intent.weapon_ref)
-            return True
+            return self._observer_sees(actor_id,target_id)
         except UnsupportedRule:
             return False
 
@@ -674,6 +1183,7 @@ class CombatEngine:
                     raise UnsupportedRule("Selected damage die does not match declared weapon")
             if verified != intent:
                 raise UnsupportedRule("Declared attack does not match verified actor/equipment")
+            self._check_light_declaration(actor, verified)
             declared[intent.actor_id] = verified
         return declared
 
@@ -763,6 +1273,7 @@ class CombatEngine:
             self.provider.strength_modifier(actor, "MELEE_DAMAGE")
         else:
             raise UnsupportedRule("Unsupported declared action")
+        self._check_light_declaration(actor, intent)
         return replace(intent, provenance=provenance)
 
     def side_observes(self, actor_id, target_id):
@@ -794,11 +1305,13 @@ class CombatEngine:
             if (target.side_id == actor.side_id or self._is_dead(ident)
                     or (self._morale and ident in self._morale.escaped_actor_ids)
                     or ((actor.controller is Controller.HUMAN or
-                         (self._movement_enabled and actor.side_id==self._party)) and not target.publicly_visible)):
+                         (self._movement_enabled and actor.side_id==self._party)) and not self._player_visible(target))):
                 continue
             try:
                 if prospective and self._movement_enabled and actor.controller is Controller.AGENT:
                     if not self.side_observes(intent.actor_id,ident):
+                        continue
+                    if not self._side_sees(intent.actor_id,ident):
                         continue
                 if not (prospective and self._movement_enabled):
                     if intent.action == "ATTACK_MELEE":
@@ -806,6 +1319,8 @@ class CombatEngine:
                             continue
                     else:
                         self._current_shot_facts(intent.actor_id,ident,intent.weapon_ref)
+                        if not self._observer_sees(intent.actor_id,ident):
+                            continue
                 ac, _ = self.provider.effective_ac(target, self.profile)
                 self.provider.attack_target(actor, ac)
             except UnsupportedRule:
@@ -844,6 +1359,8 @@ class CombatEngine:
                 t=a.encounter_actor_id
                 if (t in eligible and a.side_id!=self._actors[actor_id].side_id and not self._is_dead(t)
                         and not (self._morale and t in self._morale.escaped_actor_ids)):
+                    if not self._side_sees(actor_id,t):
+                        continue
                     fact=read(actor_id,t,expected_version=version)
                     if fact.has_line_of_sight is True or (not require_los and self.side_observes(actor_id,t)):
                         ranked.append((fact.distance_ft,t))
@@ -887,11 +1404,14 @@ class CombatEngine:
         with self._lock:
             return self._replacement
 
-    def _unavailable_reason(self, target_id, fled, melee):
+    def _unavailable_reason(self, target_id, fled, melee, actor_id=None):
         if self._is_dead(target_id):
             return "TARGET_DEFEATED"
         if target_id in fled:
             return "TARGET_WITHDRAWN"
+        if (actor_id is not None and self._lighting is not None and self._geometry_allows(actor_id, target_id, melee)
+                and not self._observer_sees(actor_id, target_id)):
+            return "TARGET_NOT_VISIBLE"
         return "TARGET_NOT_IN_CONTACT" if melee else "TARGET_NOT_IN_RANGE_OR_SIGHT"
 
     def _ranked_alternatives(self, actor_id, candidates):
@@ -913,13 +1433,14 @@ class CombatEngine:
             return None
 
     def _attack_visible(self, *ids):
-        return all(self._actors[i].side_id==self._party or self._actors[i].publicly_visible for i in ids)
+        return all(self._player_visible(self._actors[i]) for i in ids)
 
     @staticmethod
     def _unavailable_text(reason):
         return {"TARGET_DEFEATED":"has fallen","TARGET_WITHDRAWN":"has withdrawn",
                 "TARGET_NOT_IN_CONTACT":"is no longer in reach",
-                "TARGET_NOT_IN_RANGE_OR_SIGHT":"can no longer be targeted"}[reason]
+                "TARGET_NOT_IN_RANGE_OR_SIGHT":"can no longer be targeted",
+                "TARGET_NOT_VISIBLE":"can no longer be seen"}[reason]
 
     def _missile_checks(self, actor_id):
         """Why each living opponent cannot be shot now (private diagnostics only).
@@ -951,7 +1472,7 @@ class CombatEngine:
         consumers (planner outcome, public log, UAT) are unchanged.
         """
         actor=self._actors[actor_id]
-        visible=actor.side_id==self._party or actor.publicly_visible
+        visible=self._player_visible(actor)
         fallback=self._fallen_target_fallback(actor_id)
         if not melee:
             self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
@@ -1027,7 +1548,7 @@ class CombatEngine:
             if unknown:
                 self._blocked_reason="Unknown post-movement melee eligibility"
                 return "PAUSE",eligible,None
-        reason=self._unavailable_reason(named,fled,melee)
+        reason=self._unavailable_reason(named,fled,melee,actor_id)
         if actor_id in self._target_only:
             return self._lose_attack(actor_id,named,melee,reason,"TARGET_ONLY_FORFEIT")
         legal=set(self.legal_intent_targets(self._declared[actor_id]))
@@ -1128,7 +1649,7 @@ class CombatEngine:
         fled=self._morale.escaped_actor_ids if self._morale else ()
         return any(t.side_id!=actor.side_id and not self._is_dead(t.encounter_actor_id)
                    and t.encounter_actor_id not in fled
-                   and self._melee_eligible(actor_id,t.encounter_actor_id)
+                   and self._melee_contact(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)
 
     @traced("move","intent","grants")
@@ -1532,7 +2053,7 @@ class CombatEngine:
                 if receipt.actual_feet>0:
                     moved.add(receipt.actor_id)
                 actor=self._actors[receipt.actor_id]
-                if actor.side_id==self._party or actor.publicly_visible:
+                if self._player_visible(actor):
                     self._append(Phase.MOVEMENT,"MOVEMENT_RESOLVED",actor.side_id,receipt.actor_id,
                         {"actual_feet":receipt.actual_feet,"maneuver":receipt.maneuver,
                          "origin":receipt.origin,"destination":receipt.destination,
@@ -1647,7 +2168,7 @@ class CombatEngine:
         snapshot; the existing reference provider validates the exact ID.
         Original public_message remains the existing model input.
         """
-        if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
+        if not all(self._player_visible(a) for a in (actor, target)):
             return None
         forms = pronouns(actor.sex) if actor.side_id == self._party and actor.sex_source_ref else None
         subject, possessive = forms if forms is not None else (None, None)
@@ -1749,6 +2270,8 @@ class CombatEngine:
                     self._append(Phase.DM_END, "CONDITION_EXPIRED_PUBLIC", None, None, {}, message)
         except Exception:
             self._condition_failure(event)
+        if self._lighting is not None and not self._blocked_reason:
+            self._sync_lighting()
 
     def _next_round(self) -> None:
         self._append(Phase.DM_END, "ROUND_COMPLETED", None, None,
@@ -1910,13 +2433,13 @@ class CombatEngine:
                                      {"reason": reason,
                                       "verified_conditions": list(verified_incap)},
                                      (f"{self._actors[actor_id].display_name} cannot act" if self._movement_enabled
-                                      and (self._actors[actor_id].side_id==self._party or self._actors[actor_id].publicly_visible) else None))
+                                      and self._player_visible(self._actors[actor_id]) else None))
                         continue
                     actor = self._actors[actor_id]
                     eligible = tuple(target.encounter_actor_id for target in self.definition.members
                                      if target.side_id != actor.side_id and not self._is_dead(target.encounter_actor_id)
                                      and target.encounter_actor_id not in fled
-                                     and (actor.controller is not Controller.HUMAN or target.publicly_visible)
+                                     and (actor.controller is not Controller.HUMAN or self._player_visible(target))
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)
                                           if self._active_phase is Phase.MISSILE else self._melee_eligible(actor_id, target.encounter_actor_id)))
                     if self._fallen_target_fallback(actor_id):
@@ -1928,7 +2451,7 @@ class CombatEngine:
                         if preferred is not None:
                             eligible=tuple(t for t in eligible if t==preferred)
                         if not eligible:
-                            visible=actor.side_id==self._party or actor.publicly_visible
+                            visible=self._player_visible(actor)
                             self._append(Phase.MELEE,"DEFENCE_EXPIRED",actor.side_id,actor_id,
                                          {"dice_consumed":False,"player_visible":visible},
                                          f"{actor.display_name}'s reserved defence expires without an eligible attack" if visible else None)
@@ -1966,14 +2489,14 @@ class CombatEngine:
                             self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
                                 {"dice_consumed":False,"ammo_spent":False,"reason":"FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT"},
                                 f"{actor.display_name} has no legal missile target (no eligible replacement)"
-                                if actor.side_id==self._party or actor.publicly_visible else None)
+                                if self._player_visible(actor) else None)
                             continue
                         if self._managed_rounds:
                             self.pause_managed_round("NO_VERIFIED_MISSILE_TARGET", actor_id)
                             return None
                         self._append(Phase.MISSILE, "NO_LEGAL_MISSILE_TARGET", actor.side_id, actor_id,
                                      {"dice_consumed": False, "ammo_spent": False},
-                                     f"{actor.display_name} has no legal missile target" if actor.side_id == self._party or actor.publicly_visible else None)
+                                     f"{actor.display_name} has no legal missile target" if self._player_visible(actor) else None)
                         continue
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
                               else CombatStatus.NEEDS_AGENT_INPUT)
@@ -2018,8 +2541,7 @@ class CombatEngine:
             # escape members, not the original morale-check roster.
             display_ids = (event.details["escaped_actor_ids"]
                            if event.kind in ("ESCAPED", "MORALE_NO_FIGHT") else subject.actor_ids)
-            visible = all(self._actors[actor_id].side_id == self._party
-                          or self._actors[actor_id].publicly_visible
+            visible = all(self._player_visible(self._actors[actor_id])
                           for actor_id in subject.actor_ids)
             msg = None
             display = None
@@ -2388,9 +2910,7 @@ class CombatEngine:
             # An undiscovered opponent's identity/action is private until the
             # encounter knowledge owner reveals it; no public backdoor through
             # the otherwise complete trusted controller journal.
-            if actor.side_id != self._party and not actor.publicly_visible:
-                msg = None
-            if target.side_id != self._party and not target.publicly_visible:
+            if not self._player_visible(actor) or not self._player_visible(target):
                 msg = None
             if msg is not None:
                 display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon_ref)
@@ -2498,7 +3018,7 @@ class CombatEngine:
         msg = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name} with {weapon.weapon_id}"
         if hit:
             msg += f" for {damage} damage"
-        if any(a.side_id != self._party and not a.publicly_visible for a in (actor, target)):
+        if not all(self._player_visible(a) for a in (actor, target)):
             msg = None
         if msg is not None:
             display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id, missile=True)
@@ -2535,7 +3055,7 @@ class CombatEngine:
         with self._lock:
             shown = []
             for actor in self.definition.members:
-                if actor.side_id != self._party and not actor.publicly_visible:
+                if not self._player_visible(actor):
                     continue
                 obj = {"actor_id": actor.encounter_actor_id,
                        "name": actor.display_name, "side_id": actor.side_id}

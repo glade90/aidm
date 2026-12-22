@@ -1,0 +1,54 @@
+/* AIDM-DES-018.2.3 — Lighting lab panel (referee view for functional UAT). Presentation only.
+ *
+ * Purpose: Make the authoritative lighting state readable beside the battlefield: compact tables, a clear pass/fail
+ *          for each sight cell, and a loud leak audit. It is shown only when the host enabled the lab, and it never
+ *          changes the player's view. Colours reuse the GeoGraph palette; nothing here carries a rule.
+ * Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial styles.
+ */
+.geo-panel--lab { border-style: dashed; border-color: #b59a4a; background: #fffdf5; }
+.geo-panel--lab .geo-collapse { display: inline-block; }
+.geo-panel--lab[data-stale="true"] { opacity: .72; }
+.geo-panel--lab[data-stale="true"] .geo-status { color: #8a2d26; font-weight: 700; }
+.lab-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; min-width: 0; font-size: .78rem; color: var(--geo-ink, #2d2a26); }
+.lab-body[hidden] { display: none; }
+.lab-intro p, .lab-env p { margin: 0 0 4px; line-height: 1.35; }
+.lab-meta { color: var(--geo-muted, #5f5645); font-size: .72rem; }
+.lab-line { font-weight: 600; }
+.lab-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.lab-btn {
+  min-height: 30px; padding: 3px 9px; font-size: .74rem; font-weight: 600; border-radius: 5px; cursor: pointer;
+  color: #f1e9d6; background: #4a4238; border: 1px solid #2b251e;
+}
+.lab-btn:hover:not(:disabled) { background: #5d5345; }
+.lab-btn:disabled { opacity: .5; cursor: not-allowed; }
+.lab-btn[aria-pressed="true"], .lab-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--geo-gold, #e0b030); color: #2d2a26; border-color: #7a5a10;
+}
+.lab-legal { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.lab-legal .lab-line { flex: 1 0 100%; margin: 0; }
+.lab-table { width: 100%; border-collapse: collapse; font-size: .72rem; display: block; overflow-x: auto; }
+.lab-table caption { text-align: left; font-weight: 700; padding: 2px 0 3px; color: var(--geo-muted, #5f5645); }
+.lab-table th, .lab-table td { padding: 2px 6px; border: 1px solid #d8cfb6; text-align: left; vertical-align: top; }
+.lab-table th { background: #f1ead7; font-weight: 700; }
+.lab-state--lit { color: #8a5a00; font-weight: 700; }
+.lab-state--exhausted { color: #8a2d26; font-weight: 700; }
+.lab-state--unlit { color: #5f5645; }
+.lab-hidden { color: #8a2d26; font-weight: 700; }
+.lab-cell { text-align: center; font-weight: 700; white-space: nowrap; cursor: help; }
+.lab-cell--yes { background: #e4f1e1; color: #1f5f2b; }
+.lab-cell--no { background: #f6e3e0; color: #8a2d26; }
+.lab-cell--unknown { background: #eceae4; color: #5f5645; }
+.lab-form { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; }
+.lab-field { display: flex; flex-direction: column; gap: 2px; font-size: .7rem; font-weight: 600; }
+.lab-field select { min-height: 28px; font-size: .74rem; max-width: 170px; }
+.lab-field--check { flex-direction: row; align-items: center; gap: 5px; font-weight: 500; }
+.lab-result { margin: 0; padding: 4px 8px; border-radius: 5px; background: #eceae4; min-height: 1.6em; }
+.lab-result--ok { background: #e4f1e1; color: #1f5f2b; }
+.lab-result--no { background: #f6e3e0; color: #8a2d26; }
+.lab-audit { margin: 0; padding: 4px 8px; border-radius: 5px; font-weight: 600; }
+.lab-audit--clean { background: #e4f1e1; color: #1f5f2b; }
+.lab-audit--leak { background: #8a2d26; color: #fff; }
+.lab-deferred { color: var(--geo-muted, #5f5645); font-size: .72rem; }
+.lab-deferred summary { cursor: pointer; font-weight: 600; }
+.lab-deferred ul { margin: 4px 0 0 18px; padding: 0; }
+@media (pointer: coarse) { .lab-btn { min-height: 38px; } .lab-field select { min-height: 36px; } }

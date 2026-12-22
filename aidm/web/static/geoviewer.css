@@ -187,6 +187,20 @@
 .geo-legend-item { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .geo-legend-item .geo-swatch { width: 20px; }
 .geo-legend-text { white-space: nowrap; }
+/* AIDM-DES-018.2.3 lighting key: only shown while the scene carries a lighting block. */
+.geo-light-key[hidden] { display: none; }
+.geo-light-key { padding-top: 3px; padding-bottom: 3px; }
+.geo-light-swatch { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid #5b4a32; }
+/* Lighting is drawn under the lines and hit areas and never takes a pointer event. */
+.geo-illumination, .geo-illumination * { pointer-events: none; }
+.geo-light-flame { filter: drop-shadow(0 0 2px rgba(255, 170, 60, .85)); }
+.geo-light-flame[data-emission="MAGICAL"] { filter: drop-shadow(0 0 3px rgba(190, 225, 255, .95)); }
+@media (prefers-reduced-motion: no-preference) {
+  .geo-light-flame .geo-flame-shape { animation: geo-flicker 1.6s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: 50% 90%; }
+  .geo-light-flame[data-emission="MAGICAL"] .geo-flame-shape { animation: geo-glimmer 2.4s ease-in-out infinite alternate; }
+}
+@keyframes geo-flicker { from { transform: scale(1, 1); } to { transform: scale(.94, 1.07); } }
+@keyframes geo-glimmer { from { opacity: .82; } to { opacity: 1; } }
 .geo-caption {
   flex: none; margin: 0; padding: 3px 10px 5px; max-height: 4.2em; overflow: auto;
   background: var(--geo-paper-2); border-top: 1px solid var(--geo-rule); color: var(--geo-muted); font-size: 10.5px; line-height: 1.35;

@@ -7,6 +7,7 @@
  *          the newest coherent scene, and maps a STATE to a colour and wording.
  * Usage:   import { parseScene, acceptScene, linesFor, tooltipFor } from "./model.mjs";
  * Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 initial model.
+ *             2026-12-22 COSTA — AIDM-DES-018.2.3 illumination block, NOT_SEEN / UNKNOWN_SIGHT, sight basis.
  *
  * Rules kept here on purpose:
  *   - Allowlist: unknown fields are dropped, so a future server addition can
@@ -48,7 +49,15 @@ export const LINE_STYLES = Object.freeze({
     legend: "Not established (unknown)", short: "Unknown", words: "weapon unknown" },
   NOT_DISCLOSED: { key: "distance", color: "#4a3f35", dash: "", width: 1.5,
     legend: "Distance only (opponent equipment is private)", short: "Distance only", words: "distance only" },
+  // DES-018.2.3: the server says this attacker cannot see the target, so it has no legal attack on it.
+  NOT_SEEN: { key: "not-seen", color: "#3b4a8a", dash: "12 3 3 3", width: 2.5,
+    legend: "Opponent this combatant cannot see (no attack possible)", short: "Not seen", words: "not seen by this combatant" },
+  UNKNOWN_SIGHT: { key: "unknown", color: "#7a5aa6", dash: "10 4 2 4", width: 2,
+    legend: "Not established (unknown)", short: "Unknown", words: "sight unknown" },
 });
+export const SIGHT_BASES = Object.freeze(["LIGHT", "DAYLIGHT", "INFRAVISION"]);
+const SIGHT_WORDS = Object.freeze({ LIGHT: "by light", DAYLIGHT: "by daylight", INFRAVISION: "by infravision" });
+export const MAX_LIGHTS = 64;
 export const STATE_CODES = Object.freeze(Object.keys(LINE_STYLES));
 const LOS_VALUES = new Set(["CLEAR", "BLOCKED", "UNKNOWN"]);
 const COUNTER_KEY = /^[a-z0-9][a-z0-9-]*$/;
@@ -66,6 +75,9 @@ const BASIS_TEXT = Object.freeze({
   COMPUTED_GEOMETRY: "Distances are computed from the drawn positions.",
 });
 export const ILLUMINATION_TEXT = "Illumination: unavailable (DES-018.2.3). Nothing is shown as lit or dark.";
+export const UNAVAILABLE_ILLUMINATION = Object.freeze({ status: "UNAVAILABLE", source: "DES-018.2.3" });
+const EMISSIONS = new Set(["PHYSICAL", "MAGICAL"]);
+const AMBIENTS = new Set(["DARKNESS", "DAYLIGHT"]);
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -91,6 +103,39 @@ function parseDetails(raw) {
     weaponMode: modes.has(raw.weapon_mode) ? raw.weapon_mode : null,
     conditions: Object.freeze(Array.isArray(raw.conditions)
       ? raw.conditions.filter((c) => typeof c === "string" && c).slice(0, 32).map((c) => c.slice(0, 60)) : []),
+  });
+}
+
+/**
+ * The lighting block. Absent or UNAVAILABLE means nothing is ever shown as lit or dark. An AVAILABLE block that
+ * is malformed makes the whole scene unverifiable (undefined), so a half-understood lighting state is never drawn.
+ */
+function parseIllumination(raw) {
+  if (raw === undefined || raw === null) return UNAVAILABLE_ILLUMINATION;
+  if (!isObject(raw)) return undefined;
+  if (raw.status === "UNAVAILABLE") return UNAVAILABLE_ILLUMINATION;
+  if (raw.status !== "AVAILABLE" || !AMBIENTS.has(raw.ambient) || !finite(raw.clock_seconds) || raw.clock_seconds < 0
+      || !isCount(raw.ledger_version) || !Array.isArray(raw.sources) || raw.sources.length > MAX_LIGHTS) return undefined;
+  const sources = [];
+  const ids = new Set();
+  for (const s of raw.sources) {
+    const point = isObject(s) ? parsePosition(s.position) : undefined;
+    if (!isObject(s) || typeof s.source_id !== "string" || !s.source_id || ids.has(s.source_id)
+        || !text(s.label, 80) || !EMISSIONS.has(s.emission) || !finite(s.radius_ft) || s.radius_ft <= 0
+        || s.radius_ft > 10000 || !point || typeof s.grounded !== "boolean" || typeof s.own_side !== "boolean"
+        || !(s.bearer_id === null || s.bearer_id === undefined || typeof s.bearer_id === "string")
+        || !(s.remaining_seconds === null || s.remaining_seconds === undefined
+             || (finite(s.remaining_seconds) && s.remaining_seconds >= 0))) return undefined;
+    ids.add(s.source_id);
+    sources.push(Object.freeze({
+      id: s.source_id, label: text(s.label, 80), emission: s.emission, radiusFt: s.radius_ft, point,
+      bearerId: s.bearer_id ?? null, grounded: s.grounded, ownSide: s.own_side,
+      remainingSeconds: s.remaining_seconds ?? null,
+    }));
+  }
+  return Object.freeze({
+    status: "AVAILABLE", source: text(raw.source, 40) || "DES-018.2.3", ambient: raw.ambient,
+    clockSeconds: raw.clock_seconds, ledgerVersion: raw.ledger_version, sources: Object.freeze(sources),
   });
 }
 
@@ -141,14 +186,17 @@ export function parseScene(raw) {
       if (!isObject(t) || !seen.has(t.actor_id) || !Object.hasOwn(LINE_STYLES, t.state)
           || !(t.distance_ft === null || t.distance_ft === undefined
                || (finite(t.distance_ft) && t.distance_ft >= 0))
-          || !(t.los === null || t.los === undefined || LOS_VALUES.has(t.los))) {
+          || !(t.los === null || t.los === undefined || LOS_VALUES.has(t.los))
+          || !(t.sight === null || t.sight === undefined || SIGHT_BASES.includes(t.sight))) {
         return { ok: false, reason: "MALFORMED_SCENE" };
       }
       row.push(Object.freeze({ id: t.actor_id, distanceFt: t.distance_ft ?? null,
-        los: t.los ?? null, state: t.state }));
+        los: t.los ?? null, state: t.state, sight: t.sight ?? null }));
     }
     relations.set(r.actor_id, Object.freeze(row));
   }
+  const illumination = parseIllumination(raw.illumination);
+  if (illumination === undefined) return { ok: false, reason: "MALFORMED_SCENE" };
   const byId = new Map(combatants.map((c) => [c.id, c]));
   return { ok: true, scene: Object.freeze({
     ...base, status: "AVAILABLE", graphVersion: raw.graph_snapshot_version,
@@ -157,7 +205,7 @@ export function parseScene(raw) {
     distanceBasis: raw.distance_basis === "AUTHORED_RELATION" || raw.distance_basis === "COMPUTED_GEOMETRY"
       ? raw.distance_basis : null,
     combatants: Object.freeze(combatants), byId, relations,
-    illumination: Object.freeze({ status: "UNAVAILABLE", source: "DES-018.2.3" }),
+    illumination,
   }) };
 }
 
@@ -205,7 +253,7 @@ export function lineLabel(target) {
   switch (target.state) {
     case "MELEE_IN_REACH": case "MISSILE_CLEAR": case "MISSILE_BLOCKED": case "MELEE_BLOCKED":
     case "OUT_OF_RANGE": case "NOT_DISCLOSED":
-      return dist;
+      return target.sight === "INFRAVISION" ? `${dist} · seen ${SIGHT_WORDS.INFRAVISION}` : dist;
     case "UNKNOWN_LOS": return `${dist} · LOS unknown`;
     default: return `${dist} · ${styleFor(target.state).words}`;
   }
@@ -219,7 +267,7 @@ export function linesFor(scene, selectedId) {
   for (const t of scene.relations.get(selectedId) ?? []) {
     const to = scene.byId.get(t.id);
     out.push(Object.freeze({
-      id: t.id, name: to.name, fromId: selectedId, state: t.state, los: t.los,
+      id: t.id, name: to.name, fromId: selectedId, state: t.state, los: t.los, sight: t.sight ?? null,
       distanceFt: t.distanceFt, style: styleFor(t.state), label: lineLabel(t),
       drawable: Boolean(from.position && to.position),
       from: from.position, to: to.position,
@@ -280,8 +328,18 @@ export function captionFor(scene) {
   const out = [];
   if (scene.provenance) out.push(PROVENANCE_TEXT[scene.provenance] ?? `Geometry source: ${scene.provenance}.`);
   if (scene.distanceBasis) out.push(BASIS_TEXT[scene.distanceBasis]);
-  out.push(ILLUMINATION_TEXT);
+  out.push(illuminationCaption(scene.illumination));
   return out;
+}
+
+/** One plain sentence on lighting, in the same words whether it is shown or read aloud. */
+export function illuminationCaption(illumination) {
+  if (!illumination || illumination.status !== "AVAILABLE") return ILLUMINATION_TEXT;
+  const n = illumination.sources.length;
+  const lights = `${n} active light source${n === 1 ? "" : "s"}`;
+  return illumination.ambient === "DAYLIGHT"
+    ? `Illumination: daylight; ${lights}. No darkness is drawn.`
+    : `Illumination: darkness; ${lights}. Lit areas use the exact rule radius; the glow is decoration only.`;
 }
 
 /** One legend entry per colour/pattern, in the order they are explained to players. */
