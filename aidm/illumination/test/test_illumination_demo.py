@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "illumination_demo.py"
 RIM = "lighting-lab-torch-rim-and-hands"
 TIME = "lighting-lab-time-fuel-and-sources"
+S25 = "lighting-lab-s25-lantern-and-movement"
 
 
 def demo_module():
@@ -63,13 +64,13 @@ def test_the_scripted_dice_give_the_party_the_first_move_and_miss_every_attack()
     assert dice.roll_sequence((6, 6))[0].face == 6, "the same initiative every round"
 
 
-def test_the_demo_offers_all_four_labs_and_each_one_starts_with_its_referee_panel():
+def test_the_demo_offers_all_five_labs_and_each_one_starts_with_its_referee_panel():
     app = demo_module().create_demo_app()
     with TestClient(app) as client:
         page = client.get("/chat").text
-        assert 'id="lighting-lab"' in page and page.count('value="lighting-lab-') == 4
+        assert 'id="lighting-lab"' in page and page.count('value="lighting-lab-') == 5
         for index, fixture_id in enumerate(("lighting-lab-torch-rim-and-hands", "lighting-lab-magic-and-daylight",
-                                            TIME, "lighting-lab-infravision")):
+                                            TIME, "lighting-lab-infravision", S25)):
             view = start(client, Fixture(fixture_id), session=f"lab-{index}")
             assert view["fixture_id"] == fixture_id and view["state_version"] == 0
             lab = lab_state(client, f"lab-{index}")
@@ -110,6 +111,27 @@ def test_a_scripted_round_in_lab_3_carries_the_lit_lantern_with_its_bearer():
         assert lantern["remaining_seconds"] == 14390
         assert next(s for s in after["sources"] if s["source_id"] == "ground-torch")["point_ft"] == [10.0, 60.0], \
             "a torch lying on the ground stays exactly where it was"
+        assert after["audit"]["clean"] is True
+
+
+def test_a_scripted_round_in_lab_5_carries_the_lantern_forward_and_more_goblins_come_into_view():
+    app = demo_module().create_demo_app()
+    with TestClient(app) as client:
+        view = start(client, Fixture(S25))
+        before = lab_state(client)
+        seen = lambda lab: [t for t in (f"goblin-{n}" for n in range(1, 7)) if any(
+            r["visible"] and r["target_id"] == t and r["observer_id"] in ("alho", "evro", "sho-rembo") for r in lab["sight"])]
+        assert seen(before) == ["goblin-1", "goblin-2"], "only two goblins stand inside the lantern's 30 ft"
+        lantern = next(s for s in before["sources"] if s["source_id"] == "alho-lantern")
+        assert (lantern["where"], lantern["point_ft"], lantern["remaining_seconds"]) == ("carried by Alho", [4.0, 0.0], 7200)
+        reply = declare(client, view, "Everyone fights what they can see.")
+        assert "Alho moves" in log_text(reply), "Alho is out of reach, so the scripted planner advances him with the lantern"
+        after = lab_state(client)
+        lantern = next(s for s in after["sources"] if s["source_id"] == "alho-lantern")
+        alho = next(c for c in after["combatants"] if c["actor_id"] == "alho")
+        assert lantern["state"] == "LIT" and lantern["point_ft"] == alho["position_ft"] != [4.0, 0.0]
+        assert lantern["remaining_seconds"] == 7190, "a round burns ten seconds of oil"
+        assert len(seen(after)) > len(seen(before)), "the light moved with its bearer and showed more of the room"
         assert after["audit"]["clean"] is True
 
 

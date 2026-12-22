@@ -16,14 +16,17 @@ Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial lab.
             2026-12-22 COSTA — AIDM-DES-018.2.3 integration: drives any lit encounter; the Bookkeeper's game mode is a
                                control; exploration time goes through the trusted stand-in, no private clock access;
                                after the fight the same controls keep working on the Bookkeeper's exploration state.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: Lab 5, an S25-shaped movement-enabled encounter with named
+                               characters, a lit lantern with a spare flask of oil and a reviewed flail-hands assumption.
 
 Scope and honesty notes
   * These are UAT FIXTURES, not content. Rosters are generic ("Explorer N", "Creature N"); positions are exact
     on purpose (30.0 ft, 30.0078 ft, 15.0 ft ...) so a boundary can be checked by eye and by number.
   * Light definitions come from the reviewed migration seed (origin TEST_ONLY) unless a reference read from SQL is
     passed in. Vision/infravision numbers are the owner-approved HOUSE ASSUMPTIONS recorded in that seed.
-  * Free-text in-combat light actions ("Explorer 1 puts out the torch") are DEFERRED until the prompt registry
-    release; the lab's command form is the reviewed capability for them and says so on screen.
+  * Free-text light actions in combat ("Explorer 1 puts out the torch") run through the live conversation as typed,
+    quoted Bookkeeper calls (needs a configured model; the offline demo has none). The lab's command form is the
+    deterministic way to drive the same operations, and Lab 5 is the S25-shaped encounter for that natural-language UAT.
   * The referee tables show authority-only facts (foe lights, every sight line). They are labelled "not shown to
     players" and never feed a player payload; the audit line proves the player surfaces stayed clean.
 """
@@ -38,7 +41,7 @@ from uuid import uuid4
 from aidm.battle_registry import BattleFixture
 from aidm.combat.dice import Die
 from aidm.combat.engine import DiceKit
-from aidm.combat.rules_reference import RuleProfile
+from aidm.combat.rules_reference import FLAIL_RULE, RuleProfile
 from aidm.combat.state import (AbilityValue, ActorPlacement, AreaRef, BattlegroundDefinition, Combatant, CombatSide,
                                Controller, EncounterDefinition, EncounterParty, EquipmentRef, MonsterGroup,
                                OpposingForce, Origin, PositionRef)
@@ -61,6 +64,7 @@ LAB_PREFIX = "lighting-lab-"
 PARTY_SIDE, FOE_SIDE = "expedition", "wild-force"
 MOBILE_FEET_PER_ROUND = 30          # provisional lab allowance for the one movement-capable scenario (not a rule source)
 
+FLAIL = EquipmentRef("flail", "Flail", "test.review")
 SWORD = EquipmentRef("longsword", "Longsword", "test.review")
 SHIELD = EquipmentRef("ordinary-shield", "Ordinary shield", "test.review")
 AXE = EquipmentRef("battleaxe", "Battleaxe", "test.review")
@@ -79,6 +83,18 @@ class LabScenario:
     fuel: tuple[tuple[str, int], ...] = ()
     ambient: str = AMBIENT_DARKNESS
     mobile: bool = False
+    # Optional naming and set-up (Labs 1-4 leave these empty and stay exactly as they were): ids and display names for
+    # the party and the foes, which party members are human-controlled, their class-level references, the game clock at
+    # the start, house-rule overlays and the lighting scene's reviewed hands for a weapon whose rules give none.
+    party_ids: tuple[str, ...] = ()
+    party_names: tuple[str, ...] = ()
+    foe_ids: tuple[str, ...] = ()
+    foe_names: tuple[str, ...] = ()
+    human: tuple[int, ...] = (0,)
+    class_refs: tuple[str, ...] = ()
+    clock_seconds: int | None = None
+    overlays: tuple[str, ...] = ()
+    weapon_hands: tuple[tuple[str, int], ...] = ()
 
     @property
     def label(self) -> str:
@@ -143,6 +159,25 @@ def _scenarios() -> tuple[LabScenario, ...]:
             party=(_party(75, 40, "DWARF"), _party(75, 25), _party(65, 32), _party(85, 15, "ELF")),
             foes=((80, 40), (80, 25), (15, 40), (75 - 36.0046875, 40 + 48.00625)),
             sources=(_seed("TORCH", "t1", "Torch", holder="exp-2", lit=False),)),
+        LabScenario(
+            "lighting-lab-s25-lantern-and-movement", "Lab 5 · S25 shape: three fighters, six goblins, one lantern",
+            "The S25 line-up in the dark, with the party's names and weapons: Alho (flail, one free hand) carries a lit "
+            "lantern with 2 hours of oil and one spare flask; Evro and Sho-Rembo hold a shield each, so neither can take "
+            "it. Goblins 1 and 2 stand inside the lantern's 30 ft; Goblins 3 to 6 stand outside it and cannot be seen or "
+            "attacked. Movement-capable (30 ft a round): carry the light forward and more goblins come into view. Use "
+            "this one for natural-language UAT: \"Alho puts out the lantern\", \"Alho fills the lantern and lights it\", "
+            "\"Alho drops the lantern\", \"Evro takes the lantern\", \"Alho attacks Goblin 4\". The flail takes one hand "
+            "here because the flail rule gives no hands requirement (a reviewed house assumption).",
+            (1, 2, 5, 6, 8, 9),
+            party=(_party(4, 0, "HUMAN", FLAIL), _party(-2, 14, "HUMAN", SWORD, SHIELD),
+                   _party(4, 28, "HALFLING", HANDAXE, SHIELD)),
+            foes=((29, 0), (27, 14), (29, 28), (40, 7), (44, 20), (40, 35)),
+            sources=(_seed("LANTERN", "alho-lantern", "Lantern", holder="alho", remaining=7200),),
+            fuel=(("alho", 1),), mobile=True,
+            party_ids=("alho", "evro", "sho-rembo"), party_names=("Alho", "Evro", "Sho-Rembo"),
+            foe_ids=tuple(f"goblin-{n}" for n in range(1, 7)), foe_names=tuple(f"Goblin {n}" for n in range(1, 7)),
+            human=(0, 2), class_refs=("human.fighter.1", "human.fighter.1", "halfling.1"), clock_seconds=12600,
+            overlays=(FLAIL_RULE,), weapon_hands=(("flail", 1),)),
     )
 
 
@@ -173,22 +208,26 @@ def is_lab_fixture_id(fixture_id: object) -> bool:
 
 
 def _build(scenario: LabScenario, reference: LightingReference) -> BattleFixture:
-    profile = RuleProfile(stationary_fixture=not scenario.mobile, fixture_loadout_confirmed=True)
+    profile = RuleProfile(stationary_fixture=not scenario.mobile, fixture_loadout_confirmed=True,
+                          house_rule_overlays=scenario.overlays)
     abilities = tuple(AbilityValue(k, 12) for k in ("STR", "INT", "WIS", "CON", "DEX", "CHA"))
     party, vision = [], {}
     for i, (x, y, kind, *items) in enumerate(scenario.party):
-        ident = f"exp-{i}"
+        ident = scenario.party_ids[i] if scenario.party_ids else f"exp-{i}"
+        name = scenario.party_names[i] if scenario.party_names else f"Explorer {i}"
         wielded = next(item.item_ref for item in items if item is not SHIELD)
-        party.append(Combatant(ident, f"Explorer {i}", PARTY_SIDE, Origin.CHARACTER, f"character.reference.{i}",
-                               Controller.HUMAN if i == 0 else Controller.AGENT, 8, 8, class_level_ref="human.fighter.1",
+        party.append(Combatant(ident, name, PARTY_SIDE, Origin.CHARACTER, f"character.reference.{i}",
+                               Controller.HUMAN if i in scenario.human else Controller.AGENT, 8, 8,
+                               class_level_ref=scenario.class_refs[i] if scenario.class_refs else "human.fighter.1",
                                armor_class_source=4, ability_scores=abilities, equipped_items=tuple(items),
                                wielded_weapon_ref=wielded))
         vision[ident] = kind
     group, creature = "independent-group", "synthetic.reference.beast"
     foes = []
     for i, _ in enumerate(scenario.foes):
-        ident = f"wild-{i}"
-        foes.append(Combatant(ident, f"Creature {i}", FOE_SIDE, Origin.CREATURE, creature, Controller.AGENT, 6, 6,
+        ident = scenario.foe_ids[i] if scenario.foe_ids else f"wild-{i}"
+        name = scenario.foe_names[i] if scenario.foe_names else f"Creature {i}"
+        foes.append(Combatant(ident, name, FOE_SIDE, Origin.CREATURE, creature, Controller.AGENT, 6, 6,
                               group_id=group, armor_class_source=6, monster_hd_ref="owner.HD1",
                               save_profile_ref="owner.SaveF1", equipped_items=(HANDAXE,), publicly_visible=True))
         vision[ident] = "GOBLIN"
@@ -212,14 +251,16 @@ def _build(scenario: LabScenario, reference: LightingReference) -> BattleFixture
                    {a.encounter_actor_id: Die(a.encounter_actor_id + "-damage", 8 if a.origin is Origin.CHARACTER else 6, "red")
                     for a in members})
     facts = tuple(ActorLightFacts(a.encounter_actor_id, vision[a.encounter_actor_id], 2) for a in members)
-    scene = LightingScene(scenario.fixture_id, scenario.ambient, scenario.sources, scenario.fuel, facts, "UAT_FIXTURE")
+    scene = LightingScene(scenario.fixture_id, scenario.ambient, scenario.sources, scenario.fuel, facts, "UAT_FIXTURE",
+                          weapon_hands_assumed=scenario.weapon_hands)
 
     def allowance(definition):
         return lambda r: tuple(MovementAllowance(a.encounter_actor_id, r, MOBILE_FEET_PER_ROUND, "lab.allowance",
                                                  profile.profile_id) for a in definition.members)
 
     return BattleFixture(scenario.fixture_id, definition, dice, profile, lighting=LightingSetup(scene, reference),
-                         movement_allowances=allowance if scenario.mobile else None, display_label=scenario.label)
+                         movement_allowances=allowance if scenario.mobile else None, display_label=scenario.label,
+                         **({"initial_game_seconds": scenario.clock_seconds} if scenario.clock_seconds else {}))
 
 
 def lighting_lab_fixtures(reference: LightingReference | None = None) -> tuple[BattleFixture, ...]:

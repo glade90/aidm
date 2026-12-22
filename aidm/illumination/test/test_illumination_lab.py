@@ -1,6 +1,6 @@
 """AIDM-DES-018.2.3 — the lighting UAT lab: selectable fixtures, referee state, controls and the leak audit.
 
-Purpose: Prove that BON can exercise every lighting UAT item from four short, deterministic lab battles: the exact
+Purpose: Prove that BON can exercise every lighting UAT item from five short, deterministic lab battles: the exact
          rim figures are present, the referee view shows the authoritative facts behind them, each control goes through
          the same engine entry point the game uses and is refused with the engine's own code, and the lab can never be
          used outside a reviewed UAT setup or to leak a hidden opponent into a player-facing payload.
@@ -28,8 +28,9 @@ from aidm.illumination.test.lighting_support import lit_engine, lit_fixture, tor
 from aidm.web.app import create_chat_app
 
 FIXTURES = {f.fixture_id: f for f in lighting_lab_fixtures()}
-RIM, MAGIC, TIME, INFRA = (FIXTURES[i] for i in ("lighting-lab-torch-rim-and-hands", "lighting-lab-magic-and-daylight",
-                                                 "lighting-lab-time-fuel-and-sources", "lighting-lab-infravision"))
+RIM, MAGIC, TIME, INFRA, S25 = (FIXTURES[i] for i in ("lighting-lab-torch-rim-and-hands", "lighting-lab-magic-and-daylight",
+                                                      "lighting-lab-time-fuel-and-sources", "lighting-lab-infravision",
+                                                      "lighting-lab-s25-lantern-and-movement"))
 DICE = (*PARTY_FIRST, *([MISS] * 60))
 
 
@@ -101,7 +102,8 @@ def combatant(lab, actor_id):
 
 
 def seen_by_party(lab, target):
-    return any(r["visible"] for r in lab["sight"] if r["target_id"] == target and r["observer_id"].startswith("exp"))
+    party = {c["actor_id"] for c in lab["combatants"] if c["side"] == "party"}
+    return any(r["visible"] for r in lab["sight"] if r["target_id"] == target and r["observer_id"] in party)
 
 
 def resync(session):
@@ -119,18 +121,21 @@ def view_log(session):
 
 # ── The fixtures themselves ──────────────────────────────────────────────────
 
-def test_four_selectable_labs_cover_every_uat_item_and_use_only_generic_names():
+def test_five_selectable_labs_cover_every_uat_item_and_only_the_s25_lab_uses_the_campaign_names():
     fixtures = lighting_lab_fixtures()
-    assert len(fixtures) == 4 and len({f.fixture_id for f in fixtures}) == 4
+    assert len(fixtures) == 5 and len({f.fixture_id for f in fixtures}) == 5
     for fixture in fixtures:
         assert fixture.fixture_id.startswith("lighting-lab-") and not fixture.fixture_id.startswith("b1")
         assert "lighting lab, UAT only" in fixture.label and fixture.status == "TEST_ONLY"
         assert fixture.lighting.scene.provenance == "UAT_FIXTURE"
         assert fixture.lighting.reference.origin == "MIGRATION_SEED_TEST_ONLY"
         names = [m.display_name for m in fixture.definition.members]
-        assert all(re.fullmatch(r"(Explorer|Creature) \d+", n) for n in names), names
+        if fixture.fixture_id == S25.fixture_id:
+            assert names == ["Alho", "Evro", "Sho-Rembo", *(f"Goblin {n}" for n in range(1, 7))], names
+        else:
+            assert all(re.fullmatch(r"(Explorer|Creature) \d+", n) for n in names), names
     assert sorted({i for s in LAB_SCENARIOS for i in s.uat_items}) == list(range(1, 10))
-    assert [bool(f.movement_allowances) for f in fixtures] == [False, False, True, False]
+    assert [bool(f.movement_allowances) for f in fixtures] == [False, False, True, False, True]
 
 
 def ordinary_lit_battle():
@@ -206,7 +211,7 @@ def test_the_host_decides_whether_the_app_offers_the_lab(flag, expected):
     app = create_chat_app(settings=load_config(environ=environ), logger=FakeLogger(), intent_policy=managed)
     with TestClient(app) as client:
         page = client.get("/chat").text
-        assert all((f'value="{fixture_id}"' in page) is expected for fixture_id in FIXTURES), "all four, or none"
+        assert all((f'value="{fixture_id}"' in page) is expected for fixture_id in FIXTURES), "all five, or none"
         assert ('id="lighting-lab"' in page) is expected
         reply = client.get("/api/lighting-lab/state", params={"session_id": "s1"})
         assert reply.status_code == 404
@@ -284,6 +289,97 @@ def test_lab_4_shows_infravision_by_observer_with_the_range_decided_at_sixty_fee
         assert sight(lab, "exp-0", "wild-3")["reason"] == "INFRAVISION_OUT_OF_RANGE", "60.0078 ft is not"
         assert sight(lab, "exp-3", "wild-2")["reason"] == "INFRAVISION_OUT_OF_RANGE", "range is per observer"
         assert lab["audit"]["hidden_foes"] == ["wild-3"]
+
+
+def test_lab_5_starts_like_s25_with_two_goblins_inside_the_lantern_and_four_in_the_dark():
+    with lab_play(S25) as session:
+        lab = state(session)
+        lantern = source(lab, "alho-lantern")
+        assert (lantern["state"], lantern["remaining_seconds"], lantern["remaining_turns"], lantern["where"]) == (
+            "LIT", 7200, 12.0, "carried by Alho")
+        assert lantern["known_to_party"] and lab["fuel_flasks"] == {"alho": 1}
+        assert lab["clock"]["seconds"] == 12600 and lab["mode"]["current"] == "COMBAT"
+        assert [seen_by_party(lab, f"goblin-{n}") for n in range(1, 7)] == [True, True, False, False, False, False]
+        assert lab["audit"]["hidden_foes"] == [f"goblin-{n}" for n in range(3, 7)] and lab["audit"]["clean"]
+        assert {sight(lab, o, "goblin-1")["light_source_ids"][0] for o in ("alho", "evro", "sho-rembo")} == {"alho-lantern"}
+        alho, evro, sho = (combatant(lab, i) for i in ("alho", "evro", "sho-rembo"))
+        assert alho["hands"] == {"available": 2, "taken_by_equipment": 1, "taken_by_carried_lights": 1, "free": 0}
+        assert (evro["hands"]["free"], sho["hands"]["free"]) == (0, 0), "a sword and a shield leave no hand for a light"
+        assert (alho["equipment"], evro["equipment"], sho["equipment"]) == (
+            ["Flail"], ["Longsword", "Ordinary shield"], ["Handaxe", "Ordinary shield"])
+        assert (alho["vision_profile"], sho["vision_profile"], combatant(lab, "goblin-1")["vision_profile"]) == (
+            "HUMAN", "HALFLING", "GOBLIN")
+        assert [c["actor_id"] for c in lab["combatants"] if c["name"] in ("Alho", "Evro", "Sho-Rembo")] == [
+            "alho", "evro", "sho-rembo"]
+
+
+def without_the_flail_assumption(fixture):
+    """The same Lab 5 battle with the scene's reviewed weapon-hands assumption removed."""
+    scene = fixture.lighting.scene
+    bare = type(scene)(scene.scene_ref, scene.ambient, scene.sources, scene.fuel_flasks, scene.actors, scene.provenance)
+    return type(fixture)(fixture.fixture_id, fixture.definition, fixture.dice, fixture.profile,
+                         initial_game_seconds=fixture.initial_game_seconds,
+                         lighting=type(fixture.lighting)(bare, fixture.lighting.reference),
+                         movement_allowances=fixture.movement_allowances)
+
+
+def test_lab_5_the_flail_takes_one_hand_only_by_the_reviewed_assumption_and_the_scene_says_so():
+    scene = S25.lighting.scene
+    assert scene.weapon_hands_assumed == (("flail", 1),) and scene.provenance == "UAT_FIXTURE"
+    assert "reviewed house assumption" in LAB_SCENARIOS[-1].purpose
+    with lab_play(S25) as session:
+        dropped, lab = light(session, "DROP", "alho", "alho-lantern")
+        assert dropped["accepted"] and combatant(lab, "alho")["hands"]["free"] == 1
+        taken, lab = light(session, "PICK_UP", "alho", "alho-lantern")
+        assert (taken["accepted"], taken["code"]) == (True, "OK"), "with the assumption the free hand is established"
+    with lab_play(without_the_flail_assumption(S25)) as session:
+        lab = state(session)
+        assert combatant(lab, "alho")["hands"] == {"available": 2, "taken_by_equipment": None,
+                                                   "taken_by_carried_lights": 1, "free": None}
+        dropped, lab = light(session, "DROP", "alho", "alho-lantern")
+        assert dropped["accepted"], "putting a light down needs no free hand"
+        taken, lab = light(session, "PICK_UP", "alho", "alho-lantern")
+        assert (taken["accepted"], taken["code"]) == (False, "HANDS_UNKNOWN"), "unknown hands fail closed"
+        assert source(lab, "alho-lantern")["where"] == "on the ground"
+
+
+def test_lab_5_refuelling_the_half_burnt_lantern_spends_the_one_flask_and_not_a_drop_more():
+    with lab_play(S25) as session:
+        result, _ = command(session, {"op": "MODE", "mode": "EXPLORATION"})
+        assert (result["accepted"], result["code"]) == (True, "OK")
+        lit, _ = light(session, "REFUEL", "alho", "alho-lantern")
+        assert (lit["accepted"], lit["code"]) == (False, "SOURCE_LIT"), "put it out before filling it"
+        out, lab = light(session, "EXTINGUISH", "alho", "alho-lantern")
+        assert (out["accepted"], out["consumed_action"]) == (True, False), "exploration spends no combat action"
+        assert source(lab, "alho-lantern")["remaining_seconds"] == 7200, "putting it out pauses the oil"
+        assert lab["audit"]["hidden_foes"] == [f"goblin-{n}" for n in range(1, 7)], "no light, no sight of any goblin"
+        filled, lab = light(session, "REFUEL", "alho", "alho-lantern")
+        assert (filled["accepted"], filled["code"]) == (True, "OK")
+        assert source(lab, "alho-lantern")["remaining_seconds"] == 14400 and source(lab, "alho-lantern")["remaining_turns"] == 24.0
+        assert lab["fuel_flasks"] == {}, "exactly one flask was spent: the stock row is gone"
+        again, lab = light(session, "REFUEL", "alho", "alho-lantern")
+        assert (again["accepted"], again["code"]) == (False, "ALREADY_FULL"), "a full lantern wastes no fuel"
+        assert lab["fuel_flasks"] == {} and source(lab, "alho-lantern")["remaining_seconds"] == 14400
+        relit, lab = light(session, "IGNITE", "alho", "alho-lantern")
+        assert (relit["accepted"], relit["code"]) == (True, "OK") and source(lab, "alho-lantern")["state"] == "LIT"
+        assert [seen_by_party(lab, f"goblin-{n}") for n in range(1, 7)] == [True, True, False, False, False, False]
+        assert lab["audit"]["clean"]
+
+
+def test_lab_5_in_combat_every_light_action_spends_the_round_action_and_a_dropped_lantern_stays_where_it_fell():
+    with lab_play(S25) as session:
+        dropped, lab = light(session, "DROP", "alho", "alho-lantern")
+        assert (dropped["accepted"], dropped["consumed_action"]) == (True, False), "dropping is free at the round boundary"
+        assert source(lab, "alho-lantern")["where"] == "on the ground" and source(lab, "alho-lantern")["point_ft"] == [4.0, 0.0]
+        assert [seen_by_party(lab, f"goblin-{n}") for n in range(1, 7)] == [True, True, False, False, False, False], \
+            "a lit lantern on the floor lights the same ring"
+        out, lab = light(session, "EXTINGUISH", "alho", "alho-lantern")
+        assert (out["accepted"], out["consumed_action"]) == (True, True), "putting it out costs the round action"
+        taken, lab = light(session, "PICK_UP", "alho", "alho-lantern")
+        assert (taken["accepted"], taken["code"]) == (False, "ACTION_ALREADY_USED"), "one light action a round"
+        far, lab = light(session, "PICK_UP", "evro", "alho-lantern")
+        assert not far["accepted"] and far["code"] in ("NO_ACCESS", "HANDS_FULL"), "Evro has no hand and no reach"
+        assert lab["audit"]["clean"]
 
 
 # ── The controls ─────────────────────────────────────────────────────────────
