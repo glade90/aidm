@@ -122,6 +122,32 @@ class Decision:
     token: str
     allowed_targets: tuple[str, ...]
     status: CombatStatus
+    # DES-004.3.11: set only when the engine itself resolved the target at the
+    # attack checkpoint (an autonomous substitution or a player's replacement
+    # choice). None means the caller applies the ordinary declared/nearest rule.
+    resolved_target_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReplacementRequest:
+    """Pending player decision (DES-004.3.11), never a model proposal.
+
+    The declared target of a player character became unavailable at the attack
+    checkpoint and at least one eligible alternative exists for the SAME
+    declared attack and weapon. ``candidates`` is nearest-first, equal distances
+    in encounter order. Nothing here moves anyone or rolls anything.
+    """
+    session_id: str
+    encounter_id: str
+    actor_id: str
+    side_id: str
+    round_index: int
+    version: int
+    token: str
+    phase: str
+    original_target_id: str
+    reason: str
+    candidates: tuple[tuple[str, float], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +326,10 @@ class CombatEngine:
         self._accepted_intentions: tuple[AttackIntent, ...] | None = None
         self._accepted_targets: dict[str, str | None] = {}
         self._target_only: frozenset[str] = frozenset()
+        # DES-004.3.11 pending player replacement decision and its answers,
+        # keyed by (round, actor, phase). Cleared at every round boundary.
+        self._replacement: ReplacementRequest | None = None
+        self._replacement_choices: dict[tuple[int, str, str], tuple[str, str | None]] = {}
         self._accepted_tactics = {}
         self._accepted_text: str | None = None
         self._accepted_correlation: str | None = None
@@ -535,6 +565,8 @@ class CombatEngine:
             return CombatStatus.NEEDS_RULING
         if self._outcome is not None:
             return CombatStatus.TERMINAL
+        if self._replacement is not None:
+            return CombatStatus.NEEDS_PLAYER_INPUT
         if self._pending is not None:
             return self._pending.status
         # An initial caller must drive next_decision(); no automatic writes.
@@ -828,20 +860,268 @@ class CombatEngine:
             self.spatial_provider.refresh_nonblocking(dead,expected_version=version)
 
     def _fallen_target_fallback(self, actor_id):
+        # DES-004.3.11: a named target that is dead OR has withdrawn from the
+        # fight is released for an ordinary (not target-only) order.
         preferred=self._accepted_targets.get(actor_id)
         return (self._movement_enabled and preferred in self._actors
-                and actor_id not in self._target_only and self._is_dead(preferred))
+                and actor_id not in self._target_only
+                and (self._is_dead(preferred)
+                     or bool(self._morale and preferred in self._morale.escaped_actor_ids)))
 
     def _strict_melee_target(self, actor_id, fled):
         preferred=self._accepted_targets.get(actor_id)
-        # A living named target remains binding, even if out of reach.
-        # Only authoritative death releases an ordinary named preference.
-        # The model can explicitly keep a target-only order binding.
+        # Movement approach and reserved defenders only (DES-004.3.11): a
+        # named target that is still in the fight remains the approach/defence
+        # preference. At the ATTACK checkpoint it is no longer binding once
+        # unavailable (see _reassess_named_attack); only target-only is.
         if preferred in self._actors:
             if self._fallen_target_fallback(actor_id):
                 return None
             return preferred
         return None
+
+    # ------------------------------------------------------------------
+    # DES-004.3.11 — intra-round target reassessment (attack checkpoint)
+    # ------------------------------------------------------------------
+    def pending_replacement(self) -> ReplacementRequest | None:
+        with self._lock:
+            return self._replacement
+
+    def _unavailable_reason(self, target_id, fled, melee):
+        if self._is_dead(target_id):
+            return "TARGET_DEFEATED"
+        if target_id in fled:
+            return "TARGET_WITHDRAWN"
+        return "TARGET_NOT_IN_CONTACT" if melee else "TARGET_NOT_IN_RANGE_OR_SIGHT"
+
+    def _ranked_alternatives(self, actor_id, candidates):
+        """Nearest first by current-graph centre distance; equal distance by
+        encounter order (ADR-004-03A). None when a fact cannot be read."""
+        try:
+            version=self.spatial_provider.snapshot().graph_snapshot_version
+            read=(self.spatial_provider.get_facts if self.definition.battleground.computed_scene is not None
+                  else self.spatial_provider.get_relation)
+            order={a.encounter_actor_id:i for i,a in enumerate(self.definition.members)}
+            ranked=[]
+            for t in candidates:
+                fact=read(actor_id,t,expected_version=version)
+                if fact.has_line_of_sight is True:
+                    ranked.append((fact.distance_ft,order[t],t))
+            ranked.sort()
+            return tuple((t,d) for d,_,t in ranked)
+        except SpatialError:
+            return None
+
+    def _attack_visible(self, *ids):
+        return all(self._actors[i].side_id==self._party or self._actors[i].publicly_visible for i in ids)
+
+    @staticmethod
+    def _unavailable_text(reason):
+        return {"TARGET_DEFEATED":"has fallen","TARGET_WITHDRAWN":"has withdrawn",
+                "TARGET_NOT_IN_CONTACT":"is no longer in reach",
+                "TARGET_NOT_IN_RANGE_OR_SIGHT":"can no longer be targeted"}[reason]
+
+    def _missile_checks(self, actor_id):
+        """Why each living opponent cannot be shot now (private diagnostics only).
+
+        A shot that cannot be verified is simply not eligible, exactly as in the
+        eligibility test; this records the engine's stated reason for a reviewer.
+        """
+        weapon=self._declared[actor_id].weapon_ref
+        rows=[]
+        for target in self.definition.members:
+            ident=target.encounter_actor_id
+            if target.side_id==self._actors[actor_id].side_id or self._is_dead(ident):
+                continue
+            if self._ammo.get((actor_id,weapon),0)<=0:
+                why="OUT_OF_AMMUNITION"
+            else:
+                try:
+                    self._current_shot_facts(actor_id,ident,weapon)
+                    why="ELIGIBLE"
+                except UnsupportedRule as exc:
+                    why=str(exc)[:120]
+            rows.append({"target":ident,"why":why})
+        return rows
+
+    def _lose_attack(self, actor_id, named, melee, reason, policy):
+        """The declared attack is lost: logged, never prompted, never moved.
+
+        Event kinds and reason codes are the established ones, so existing
+        consumers (planner outcome, public log, UAT) are unchanged.
+        """
+        actor=self._actors[actor_id]
+        visible=actor.side_id==self._party or actor.publicly_visible
+        fallback=self._fallen_target_fallback(actor_id)
+        if not melee:
+            self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
+                {"dice_consumed":False,"ammo_spent":False,
+                 "reason":"FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT" if fallback else "DECLARED_TARGET_UNAVAILABLE",
+                 "policy":policy,"private_unavailable_reason":reason,"private_target_preference":named,
+                 "private_candidate_checks":self._missile_checks(actor_id)},
+                (f"{actor.display_name} has no legal missile target"
+                 + (" (no eligible replacement)" if fallback else " (declared target unavailable)"))
+                if visible else None)
+            return "SKIP",(),None
+        candidates=self.legal_intent_targets(self._declared[actor_id],prospective=True)
+        if named in candidates:
+            candidates=(named,)
+        facts=tuple(self.spatial_provider.get_facts(actor_id,t) for t in candidates)
+        if any(f.melee_eligible is None or (f.melee_eligible and f.has_line_of_sight is None) for f in facts):
+            self._blocked_reason="Unknown post-movement melee eligibility"
+            return "PAUSE",(),None
+        code=("NO_CURRENT_ELIGIBLE_CONTACT" if named is None else
+              "FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT" if fallback else "DECLARED_TARGET_NOT_IN_CONTACT")
+        self._append(Phase.MELEE,"NO_LEGAL_MELEE_TARGET",actor.side_id,actor_id,
+            {"dice_consumed":False,"reason":code,
+             "policy":policy,"private_unavailable_reason":reason,
+             "private_target_preference":named,
+             "private_graph_version":self.spatial_provider.snapshot().graph_snapshot_version,
+             "private_candidate_facts":[{"target":t,"distance_ft":f.distance_ft,
+                 "contact":f.melee_eligible,"los":f.has_line_of_sight}
+                 for t,f in zip(candidates,facts)]},
+            (f"{actor.display_name} has no legal melee target"
+             + (" (declared target unavailable)" if named is not None and not fallback
+                else " (no eligible contact)"))
+            if visible else None)
+        return "SKIP",(),None
+
+    def _request_replacement(self, actor_id, named, reason, ranked):
+        actor=self._actors[actor_id]
+        phase=self._active_phase
+        token=f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:replace:{actor_id}"
+        self._replacement=ReplacementRequest(self.session_id,self.definition.encounter_id,actor_id,
+            actor.side_id,self._round,self._version,token,phase.value,named,reason,tuple(ranked))
+        # The same actor is revisited, at the same cursor, once answered.
+        self._queue_index-=1
+        names=", ".join(f"{self._actors[t].display_name} ({round(d,1):g} ft)" for t,d in ranked)
+        self._append(phase,"REPLACEMENT_TARGET_REQUIRED",actor.side_id,actor_id,
+            {"phase":phase.value,"original_target_id":named,"reason":reason,
+             "candidates":[{"target_id":t,"distance_ft":d} for t,d in ranked],
+             "decision_token":token,"dice_consumed":False,"ammo_spent":False,
+             "paused_at":{"round":self._round,"phase":phase.value,"actor_id":actor_id,
+                          "queue_index":self._queue_index}},
+            f"{actor.display_name}'s target {self._actors[named].display_name} {self._unavailable_text(reason)}. "
+            f"Replacement targets: {names}" if self._attack_visible(actor_id,named,*(t for t,_ in ranked)) else None)
+
+    def _reassess_named_attack(self, actor_id, named, eligible, fled):
+        """Shared melee/missile policy at the attack checkpoint.
+
+        Returns (verdict, eligible, resolved): verdict PROCEED, SKIP (attack
+        lost, already logged) or PAUSE. Pure geometry/eligibility: no dice, no
+        movement, no model call, no change of weapon/initiative/declaration.
+        """
+        actor=self._actors[actor_id]
+        phase=self._active_phase
+        melee=phase is Phase.MELEE
+        if named in eligible:
+            return "PROCEED",(named,),None            # original intention preserved
+        if melee and not (self._is_dead(named) or named in fled):
+            # The named target is still in the fight but its contact cannot be
+            # read: that is unknown, not "unavailable". Fail closed as before.
+            try:
+                fact=self.spatial_provider.get_facts(actor_id,named)
+                unknown=fact.melee_eligible is None or (fact.melee_eligible and fact.has_line_of_sight is None)
+            except SpatialError:
+                unknown=True
+            if unknown:
+                self._blocked_reason="Unknown post-movement melee eligibility"
+                return "PAUSE",eligible,None
+        reason=self._unavailable_reason(named,fled,melee)
+        if actor_id in self._target_only:
+            return self._lose_attack(actor_id,named,melee,reason,"TARGET_ONLY_FORFEIT")
+        legal=set(self.legal_intent_targets(self._declared[actor_id]))
+        candidates=tuple(t for t in eligible if t in legal)
+        if not candidates:
+            if eligible:
+                # Opponents are reachable but none has a verified attack
+                # reference: a rules problem, not a lost attack. Fail closed.
+                self.pause_managed_round("NO_VERIFIED_CURRENT_TARGET",actor_id)
+                return "PAUSE",eligible,None
+            return self._lose_attack(actor_id,named,melee,reason,"NO_ELIGIBLE_ALTERNATIVE")
+        ranked=self._ranked_alternatives(actor_id,candidates)
+        if ranked is None:
+            self.pause_managed_round("NO_VERIFIED_CURRENT_TARGET",actor_id)
+            return "PAUSE",eligible,None
+        if not ranked:
+            return self._lose_attack(actor_id,named,melee,reason,"NO_ELIGIBLE_ALTERNATIVE")
+        if actor.controller is Controller.HUMAN:
+            key=(self._round,actor_id,phase.value)
+            chosen=self._replacement_choices.pop(key,None)
+            if chosen is not None:
+                kind,target=chosen
+                if kind=="FORFEIT":
+                    visible=self._attack_visible(actor_id)
+                    self._append(phase,"ATTACK_FORFEITED",actor.side_id,actor_id,
+                        {"reason":"PLAYER_CHOSE_FORFEIT","original_target_id":named,
+                         "candidates":[t for t,_ in ranked],"dice_consumed":False,"ammo_spent":False},
+                        f"{actor.display_name} forfeits the attack" if visible else None)
+                    return "SKIP",(),None
+                if target in {t for t,_ in ranked}:
+                    return "PROCEED",(target,),target
+            self._request_replacement(actor_id,named,reason,ranked)
+            return "PAUSE",eligible,None
+        replacement=ranked[0][0]
+        self._append(phase,"TARGET_REASSESSED",actor.side_id,actor_id,
+            {"phase":phase.value,"policy":"NEAREST_ELIGIBLE_LIVING_OPPONENT",
+             "tie_break":"ENCOUNTER_ORDER","original_target_id":named,
+             "replacement_target_id":replacement,"reason":reason,"target_only":False,
+             "candidates":[{"target_id":t,"distance_ft":d} for t,d in ranked],
+             "graph_version":self.spatial_provider.snapshot().graph_snapshot_version,
+             "dice_consumed":False,"ammo_spent":False,"model_call":False},
+            f"{actor.display_name}'s target {self._actors[named].display_name} {self._unavailable_text(reason)}; "
+            f"{actor.display_name} turns on {self._actors[replacement].display_name}"
+            if self._attack_visible(actor_id,named,replacement) else None)
+        return "PROCEED",(replacement,),replacement
+
+    def resolve_replacement(self, *, command_id, token, actor_id, choice, target_id=None,
+                            original_player_text="", correlation_id=None):
+        """Apply the player's answer to the pending replacement decision.
+
+        choice: TARGET (with target_id), NEAREST or FORFEIT. Validated against
+        the candidates the engine itself offered; consumes no dice and changes
+        no HP. A repeat (same command id, stale token, no pending decision) is
+        rejected without any effect.
+        """
+        with self._lock:
+            request=self._replacement
+            if request is None or self._blocked_reason or self._outcome:
+                raise CombatError("No pending replacement-target decision")
+            if not isinstance(command_id,str) or re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,127}",command_id) is None:
+                raise CombatError("Invalid command identifier")
+            if command_id in self._processed_ids:
+                raise CombatError("Duplicate command")
+            if token!=request.token or actor_id!=request.actor_id:
+                raise CombatError("Wrong actor or stale replacement token")
+            ids=tuple(t for t,_ in request.candidates)
+            if choice=="NEAREST":
+                selected=ids[0]
+            elif choice=="TARGET":
+                if target_id not in ids:
+                    raise CombatError("Not an eligible replacement target")
+                selected=target_id
+            elif choice=="FORFEIT":
+                selected=None
+            else:
+                raise CombatError("Unsupported replacement choice")
+            actor=self._actors[request.actor_id]
+            before=self._version
+            self._version+=1
+            self._processed_ids.add(command_id)
+            self._replacement=None
+            self._replacement_choices[(request.round_index,request.actor_id,request.phase)]=(
+                ("FORFEIT",None) if selected is None else ("TARGET",selected))
+            self._append(Phase(request.phase),"REPLACEMENT_TARGET_RESOLVED",actor.side_id,actor.encounter_actor_id,
+                {"command_id":command_id,"choice":choice,"selected_target_id":selected,
+                 "original_target_id":request.original_target_id,"candidates":list(ids),
+                 "decision_token":request.token,"dice_consumed":False,
+                 "private_original_player_text":original_player_text,
+                 "private_correlation_id":correlation_id or command_id},
+                (f"{actor.display_name} chooses {self._actors[selected].display_name} instead of "
+                 f"{self._actors[request.original_target_id].display_name}"
+                 if selected is not None and self._attack_visible(actor.encounter_actor_id,selected,request.original_target_id)
+                 else None),before=before)
+            return {"kind":"REPLACEMENT_RESOLVED","choice":choice,"target_id":selected,"version":self._version}
 
     def _engaged(self, actor_id):
         actor=self._actors[actor_id]
@@ -1493,6 +1773,8 @@ class CombatEngine:
         self._accepted_intentions = None
         self._accepted_targets = {}
         self._target_only = frozenset()
+        self._replacement = None
+        self._replacement_choices = {}
         self._accepted_tactics = {}
         self._accepted_moves = ()
         self._accepted_grants = ()
@@ -1581,6 +1863,9 @@ class CombatEngine:
                 return None
             if self._pending:
                 return self._pending
+            if self._replacement is not None:
+                # DES-004.3.11: waiting for the player's replacement choice.
+                return None
             self._refresh_dead_occupancy()
             self._check_outcome()
             if self._outcome:
@@ -1648,46 +1933,33 @@ class CombatEngine:
                                          {"dice_consumed":False,"player_visible":visible},
                                          f"{actor.display_name}'s reserved defence expires without an eligible attack" if visible else None)
                             continue
+                    resolved=None
                     if (self._movement_enabled and self._active_phase is Phase.MELEE
                             and self._declared[actor_id].action=="ATTACK_MELEE"
                             and actor_id not in self._reserved_defenders):
-                        # An explicit live target is not silently replaced by a
-                        # different target merely because a move stopped short.
-                        preferred=self._strict_melee_target(actor_id,fled)
-                        if preferred is not None:
-                            eligible=tuple(t for t in eligible if t==preferred)
-                        if not eligible:
-                            candidates=self.legal_intent_targets(self._declared[actor_id],prospective=True)
-                            if preferred in candidates:
-                                candidates=(preferred,)
-                            facts=tuple(self.spatial_provider.get_facts(actor_id,t) for t in candidates)
-                            if any(f.melee_eligible is None or (f.melee_eligible and f.has_line_of_sight is None)
-                                   for f in facts):
-                                self._blocked_reason="Unknown post-movement melee eligibility"
+                        named=self._accepted_targets.get(actor_id)
+                        if named in self._actors:
+                            # DES-004.3.11: at the attack checkpoint a named
+                            # target is a preference, binding only when the
+                            # order is target-only. Current geometry decides.
+                            verdict,eligible,resolved=self._reassess_named_attack(actor_id,named,eligible,fled)
+                            if verdict=="PAUSE":
                                 return None
-                            reason=("DECLARED_TARGET_NOT_IN_CONTACT" if preferred is not None else
-                                    "FALLEN_TARGET_NO_ELIGIBLE_REPLACEMENT" if self._fallen_target_fallback(actor_id)
-                                    else "NO_CURRENT_ELIGIBLE_CONTACT")
-                            self._append(Phase.MELEE,"NO_LEGAL_MELEE_TARGET",actor.side_id,actor_id,
-                                {"dice_consumed":False,"reason":reason,
-                                 "private_target_preference":self._accepted_targets.get(actor_id),
-                                 "private_graph_version":self.spatial_provider.snapshot().graph_snapshot_version,
-                                 "private_candidate_facts":[{"target":t,"distance_ft":f.distance_ft,
-                                     "contact":f.melee_eligible,"los":f.has_line_of_sight}
-                                     for t,f in zip(candidates,facts)]},
-                                (f"{actor.display_name} has no legal melee target"
-                                 + (" (declared target unavailable)" if preferred is not None else " (no eligible contact)"))
-                                if actor.side_id==self._party or actor.publicly_visible else None)
+                            if verdict=="SKIP":
+                                continue
+                        elif not eligible:
+                            verdict,_,_=self._lose_attack(actor_id,None,True,None,"NO_ELIGIBLE_CONTACT")
+                            if verdict=="PAUSE":
+                                return None
                             continue
-                    if self._movement_enabled and self._managed_rounds and self._active_phase is Phase.MISSILE:
-                        preferred=self._strict_melee_target(actor_id,fled)
-                        if preferred is not None:
-                            eligible=tuple(t for t in eligible if t==preferred)
-                            if not eligible and (self._is_dead(preferred) or preferred in fled):
-                                self._append(Phase.MISSILE,"NO_LEGAL_MISSILE_TARGET",actor.side_id,actor_id,
-                                    {"dice_consumed":False,"ammo_spent":False,"reason":"DECLARED_TARGET_UNAVAILABLE"},
-                                    f"{actor.display_name} has no legal missile target (declared target unavailable)"
-                                    if actor.side_id==self._party or actor.publicly_visible else None)
+                    if (self._movement_enabled and self._managed_rounds and self._active_phase is Phase.MISSILE
+                            and self._declared[actor_id].action=="ATTACK_MISSILE"):
+                        named=self._accepted_targets.get(actor_id)
+                        if named in self._actors:
+                            verdict,eligible,resolved=self._reassess_named_attack(actor_id,named,eligible,fled)
+                            if verdict=="PAUSE":
+                                return None
+                            if verdict=="SKIP":
                                 continue
                     if self._active_phase is Phase.MISSILE and not eligible:
                         if self._fallen_target_fallback(actor_id):
@@ -1708,7 +1980,7 @@ class CombatEngine:
                     token = f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:{actor_id}"
                     self._pending = Decision(self.session_id, self.definition.encounter_id,
                                              actor_id, actor.side_id, self._round, self._version,
-                                             token, eligible, status)
+                                             token, eligible, status, resolved)
                     self._append(self._active_phase, "INTENT_REQUIRED", actor.side_id, actor_id,
                                  {"controller": actor.controller.value, "status": status.value,
                                   "target_ids": eligible})

@@ -158,7 +158,8 @@ export class ChatApiClient {
         combat: this.combatState, simulated: false,
       };
     }
-    const declaration = ["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION"].includes(decision.input_kind);
+    const declaration = ["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION",
+      "REPLACEMENT_TARGET"].includes(decision.input_kind);
     const result = await this._send(message, {
       kind: declaration ? "DECLARE" : "ACTION",
       encounter_id: this.combatState.encounter_id,

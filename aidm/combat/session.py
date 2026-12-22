@@ -99,6 +99,47 @@ _COMBAT_CUE_EMOJI = {
 }
 
 
+_REPLACEMENT_FORFEIT = re.compile(
+    r"(?:i\s+)?(?:forfeit|skip|pass|hold|cancel|abandon)(?:\s+(?:the|this|my))?(?:\s+attack)?"
+    r"|no\s+attack|do\s+nothing|(?:don'?t|do\s+not)\s+attack|none|nobody")
+_REPLACEMENT_NEAREST = re.compile(
+    r"(?:(?:attack|hit|strike|target|take)\s+)?(?:the\s+)?(?:nearest|closest)"
+    r"(?:\s+(?:one|enemy|foe|opponent|target|creature|monster))?"
+    r"|(?:whoever|whichever)(?:\s+one)?(?:\s+is)?\s+(?:nearest|closest)")
+_REPLACEMENT_VERB = re.compile(
+    r"(?:(?:i\s+)?(?:will\s+)?(?:attack|hit|strike|target|switch\s+to|go\s+for|choose|pick|take|fight|shoot)\s+)?"
+    r"(?:the\s+)?(?P<name>.+?)(?:\s+instead)?")
+
+
+def parse_replacement_reply(text, candidates, labels, others=()):
+    """Deterministic reading of a player's replacement-target reply.
+
+    Returns (choice, value): ("FORFEIT", None), ("NEAREST", None) or
+    ("TARGET", target_id). Anything else is (None, reason) with reason one of
+    EMPTY, AMBIGUOUS, UNRECOGNISED or NOT_ELIGIBLE:<id> (a visible opponent
+    that is not an offered candidate). No model call: a looser phrasing is
+    invalid and the SAME pending decision is asked again.
+    """
+    cleaned = re.sub(r"\b(?:please|thanks|thank you)\b", " ", str(text).casefold())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .!?,;:")
+    if not cleaned:
+        return None, "EMPTY"
+    if _REPLACEMENT_FORFEIT.fullmatch(cleaned):
+        return "FORFEIT", None
+    if _REPLACEMENT_NEAREST.fullmatch(cleaned):
+        return "NEAREST", None
+    name = _REPLACEMENT_VERB.fullmatch(cleaned).group("name").strip()
+    matches = _matching_targets(name, tuple(candidates), labels)
+    if len(matches) == 1:
+        return "TARGET", matches[0]
+    if matches:
+        return None, "AMBIGUOUS"
+    elsewhere = _matching_targets(name, tuple(others), labels) if others else ()
+    if len(elsewhere) == 1:
+        return None, "NOT_ELIGIBLE:" + elsewhere[0]
+    return None, "UNRECOGNISED"
+
+
 class IntentPolicy(Protocol):
     """Untrusted intention proposal boundary; never mutates a CombatEngine."""
 
@@ -663,8 +704,26 @@ class CombatSessionService:
                     )
 
     @staticmethod
+    def _replacement_prompt(engine, request):
+        """DM notice plus pending replacement-target decision (DES-004.3.11)."""
+        actor = engine._actors[request.actor_id]
+        shown = request.candidates[:20]
+        names = ", ".join(f"{engine._actors[t].display_name} ({round(d, 1):g} ft)" for t, d in shown)
+        original = engine._actors[request.original_target_id].display_name
+        why = engine._unavailable_text(request.reason)
+        attack = "missile" if request.phase == "MISSILE" else "melee"
+        prompt = (f"{actor.display_name}: {original} {why}. Choose a replacement for this {attack} attack "
+                  f"({names}) by name or number, say NEAREST, or FORFEIT the attack.")
+        return {"actor_id": request.actor_id, "prompt": prompt[:1000], "decision_token": request.token,
+                "allowed_targets": [t for t, _ in request.candidates],
+                "input_kind": "REPLACEMENT_TARGET", "input_label": f"{actor.display_name}:"}
+
+    @staticmethod
     def _round_prompt(active):
         engine = active.engine
+        replacement = engine.pending_replacement()
+        if replacement is not None:
+            return CombatSessionService._replacement_prompt(engine, replacement)
         if not engine.awaiting_round_declaration() or not required_ids(engine, human=True):
             return None
         if active.round_token_index != engine.round_index or active.round_token is None:
@@ -697,6 +756,8 @@ class CombatSessionService:
                 or action_id in active.seen_actions):
             return self._result(request, active, body, error_code=ErrorCode.STATE_VERSION_CONFLICT,
                                 status=ResultStatus.BLOCKED, read_only=True)
+        if prompt["input_kind"] == "REPLACEMENT_TARGET":
+            return self._replace_target(request, active, body, prompt, text, action_id)
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             return self._result(request, active, body, message="Enter a party declaration.",
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
@@ -883,6 +944,45 @@ class CombatSessionService:
         self._advance(active)
         return self._result(request, active, body, message="Combat action accepted.")
 
+    def _replace_target(self, request, active, body, prompt, text, action_id):
+        """Answer the pending replacement-target decision (DES-004.3.11).
+
+        Deterministic: nearest, an explicit candidate, or forfeit. An invalid
+        reply changes nothing and the same decision stays pending. A valid one
+        resumes the same round at the same phase, actor and action cursor; no
+        new movement, weapon, attack, initiative or declaration is possible.
+        """
+        engine = active.engine
+        pending = engine.pending_replacement()
+        speaker = self._party_identity(engine, request.payload.get("speaker_actor_id"), human=True)
+        if speaker is not None and speaker["actor_id"] != pending.actor_id:
+            return self._result(request, active, body,
+                message=f"That choice belongs to {engine._actors[pending.actor_id].display_name}.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        ids = tuple(t for t, _ in pending.candidates)
+        shown = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]
+                 if a["side_id"] != engine.definition.party.side.side_id}
+        choice, value = parse_replacement_reply(text if isinstance(text, str) and len(text) <= 4000 else "",
+                                                ids, shown, tuple(t for t in shown if t not in ids))
+        if choice is None:
+            if value.startswith("NOT_ELIGIBLE:"):
+                message = (f"{shown[value.partition(':')[2]]} is not an eligible replacement right now. "
+                           "No attack was resolved.")
+            else:
+                message = "I couldn't match that to one replacement target. No attack was resolved."
+            return self._result(request, active, body, message=message,
+                                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        try:
+            engine.resolve_replacement(command_id="replace-" + uuid4().hex, token=prompt["decision_token"],
+                actor_id=pending.actor_id, choice=choice, target_id=value if choice == "TARGET" else None,
+                original_player_text=text, correlation_id=request.correlation_id)
+        except CombatError:
+            return self._result(request, active, body, error_code=ErrorCode.STATE_VERSION_CONFLICT,
+                                status=ResultStatus.BLOCKED, read_only=True)
+        active.seen_actions.add(action_id)
+        self._advance(active)
+        return self._result(request, active, body, message="Combat action accepted.")
+
     def _provider_before_commit(self, request, active, body):
         # No accepted command or initiative. Keep the current decision token,
         # draft, and authoritative state; a fresh submission is safe.
@@ -1023,7 +1123,11 @@ class CombatSessionService:
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
-                if engine._movement_enabled and kind in ("ATTACK_MELEE","ATTACK_MISSILE"):
+                if decision.resolved_target_id is not None:
+                    # DES-004.3.11: substitution or the player's own choice,
+                    # already decided and traced by the engine.
+                    target = decision.resolved_target_id if decision.resolved_target_id in eligible else None
+                elif engine._movement_enabled and kind in ("ATTACK_MELEE","ATTACK_MISSILE"):
                     strict=engine._strict_melee_target(decision.actor_id,engine._morale.escaped_actor_ids if engine._morale else ())
                     target=(strict if strict in eligible else
                             engine.nearest_target(decision.actor_id,eligible) if strict is None else None)
@@ -1524,8 +1628,10 @@ class CombatSessionService:
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = self._round_prompt(active) if self._whole_party and not (active.modifier_initialization_blocked or active.modifier_reassessment_blocked or active.provider_execution_blocked) else None
-        if next_prompt is not None:
+        if next_prompt is not None and next_prompt.get("input_kind") != "REPLACEMENT_TARGET":
             phase = "PRE_INITIATIVE"
+        elif next_prompt is not None:
+            phase = engine._active_phase.value
         if (not active.provider_execution_blocked and not self._whole_party and pending is not None and pending.actor_id in humans and not engine.outcome
                 and engine.status() is not CombatStatus.NEEDS_RULING):
             visible = {a["actor_id"]: a["name"] for a in engine.player_view()["actors"]}
@@ -1661,6 +1767,7 @@ class CombatSessionService:
                 if event["kind"] in (
                     "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
+                    "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
                     "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
@@ -1703,6 +1810,7 @@ class CombatSessionService:
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
                                            "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
+                                           "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
                                             "CONDITION_EXPIRED_PUBLIC",

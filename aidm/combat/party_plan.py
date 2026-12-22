@@ -456,7 +456,7 @@ def _own_previous_round(engine, required):
                     rows[receipt["actor_id"]]["actual_movement_ft"]+=receipt["actual_feet"]
         elif event.actor_id in rows and event.kind in (
                 "MELEE_RESOLVED","MISSILE_RESOLVED","ACTION_HELD",
-                "NO_LEGAL_MELEE_TARGET","NO_LEGAL_MISSILE_TARGET","INCAPACITATED_SKIP"):
+                "NO_LEGAL_MELEE_TARGET","NO_LEGAL_MISSILE_TARGET","ATTACK_FORFEITED","INCAPACITATED_SKIP"):
             rows[event.actor_id]["attack_outcome"]=event.kind
     return rows
 
