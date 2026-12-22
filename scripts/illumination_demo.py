@@ -118,7 +118,8 @@ def create_demo_app():
     dice = DemoDice()
     service = CombatSessionService(
         whole_party=True, party_plan_agent=PartyPlanAgent.from_specialist(specialist),
-        intent_policy=OfflineNarration(), roll_source_factory=lambda: dice, battle_fixtures=lighting_lab_fixtures())
+        intent_policy=OfflineNarration(), roll_source_factory=lambda: dice, battle_fixtures=lighting_lab_fixtures(),
+        lighting_lab=True)
     return create_chat_app(combat_session_handler=service)
 
 

@@ -261,6 +261,7 @@ class CombatEngine:
         self._lighting = runtime
         self._expiry_cursor = bookkeeper.expiry_cursor
         shown = scene if scene is not None else runtime.scene
+        self._lighting_scene = shown
         self._append(Phase.PRE_INITIATIVE, "ILLUMINATION_ENABLED", None, None,
                      {"scene_ref": shown.scene_ref, "provenance": shown.provenance,
                       "reference_identity": reference.identity, "ambient": runtime.ambient,
@@ -724,8 +725,8 @@ class CombatEngine:
                                       "light_source_ids": list(found.light_source_ids)})
             return {"enabled": True, "ambient": runtime.ambient, "clock_seconds": ledger.now,
                     "ledger_version": ledger.version, "ambient_version": runtime.ambient_version,
-                    "scene_ref": runtime.scene.scene_ref, "scene_provenance": runtime.scene.provenance,
-                    "reference_identity": runtime.reference.identity,
+                    "scene_ref": self._lighting_scene.scene_ref, "scene_provenance": self._lighting_scene.provenance,
+                    "reference_identity": runtime.reference.identity, "reference_origin": runtime.reference.origin,
                     "reach_ft": runtime.reach_ft(), "sources": sources, "sight": sight,
                     "fuel_flasks": {m.encounter_actor_id: ledger.fuel_flasks(m.encounter_actor_id)
                                     for m in self.definition.members},
@@ -843,6 +844,7 @@ class CombatEngine:
         self._version = 0
         self._lighting = None
         self._bookkeeper = None
+        self._lighting_scene = None
         self._expiry_cursor = 0
         self._round = 1
         self._events: list[CombatEvent] = []

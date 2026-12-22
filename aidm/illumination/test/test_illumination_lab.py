@@ -20,7 +20,8 @@ from aidm.combat.party_plan import MovementOrder, order_dict
 from aidm.combat.session import CombatSessionService
 from aidm.combat.test.test_combat_session import FakeLogger
 from aidm.combat.test.test_party_plan import NarrationPolicy
-from aidm.combat.test.test_target_reassessment import MISS, NamedOrders, OfferedOptionsTransport, PARTY_FIRST, play
+from aidm.combat.test.test_target_reassessment import (MISS, NamedOrders, OfferedOptionsTransport, PARTY_FIRST,
+                                                       melee_scene, play)
 from aidm.config import load_config
 from aidm.illumination.lab import LAB_SCENARIOS, LabError, LightingLab, lighting_lab_fixtures
 from aidm.illumination.test.lighting_support import lit_engine, lit_fixture, torch
@@ -132,15 +133,40 @@ def test_four_selectable_labs_cover_every_uat_item_and_use_only_generic_names():
     assert [bool(f.movement_allowances) for f in fixtures] == [False, False, True, False]
 
 
-def test_the_lab_is_off_for_an_ordinary_lit_fixture_and_cannot_drive_one():
+def ordinary_lit_battle():
     fixture, allowance = lit_fixture({"exp-0": (0.0, 0.0), "wild-0": (5.0, 0.0)}, sources=(torch("t1", holder="exp-0"),),
                                      party=1, foes=1)
-    with play(fixture, allowance, NamedOrders({"exp-0": None, "wild-0": None}), DICE) as session:
+    return fixture, allowance, NamedOrders({"exp-0": None, "wild-0": None})
+
+
+def test_the_lab_is_off_for_an_ordinary_lit_fixture_unless_the_host_opted_in():
+    fixture, allowance, plan = ordinary_lit_battle()
+    with play(fixture, allowance, plan, DICE) as session:
         assert session.svc.has_lighting_lab is False
-        assert session.svc.lighting_lab_engine("s1") is None
+        assert session.svc.lighting_lab_engine("s1") is None and session.svc.lighting_lab_encounter("s1") is None
         reply = session.client.get("/api/lighting-lab/state", params={"session_id": "s1"})
         assert reply.status_code == 404 and "NO_LIGHTING_LAB_ENCOUNTER" not in reply.text, "the route does not exist"
         assert 'id="lighting-lab"' not in session.client.get("/chat").text
+
+
+def test_when_the_host_opts_in_the_lab_drives_any_lit_battle_not_only_the_lab_fixtures():
+    fixture, allowance, plan = ordinary_lit_battle()
+    with play(fixture, allowance, plan, DICE, lighting_lab=True) as session:
+        assert session.svc.has_lighting_lab is True
+        assert session.svc.lighting_lab_engine("s1") is session.engine
+        assert 'id="lighting-lab"' in session.client.get("/chat").text
+        lab = state(session)
+        assert lab["scenario"] is None and [s["source_id"] for s in lab["sources"]] == ["t1"], "no lab scenario text"
+        assert lab["mode"]["current"] == "COMBAT" and lab["audit"]["clean"]
+        result, lab = light(session, "EXTINGUISH", "exp-0", "t1")
+        assert (result["accepted"], result["consumed_action"]) == (True, True)
+
+
+def test_a_lab_cannot_drive_an_encounter_that_does_not_model_lighting():
+    unlit, allowance = melee_scene(1, 1, {"exp-0": (0, 0), "wild-0": (4, 3)})
+    with play(unlit, allowance, NamedOrders({"exp-0": None, "wild-0": None}), DICE, lighting_lab=True) as session:
+        assert session.svc.has_lighting_lab is False, "no battle here models lighting"
+        assert session.svc.lighting_lab_encounter("s1") is None
         with pytest.raises(LabError):
             LightingLab(session.engine)
 
@@ -380,6 +406,10 @@ def test_daylight_is_an_environment_fact_apart_from_every_light_and_comes_and_go
 def test_exploration_turns_burn_the_lights_by_game_time_and_the_lantern_outlasts_the_torch():
     with lab_play(TIME) as session:
         start = state(session)["clock"]["seconds"]
+        refused, _ = command(session, {"op": "EXPLORATION_TURN"})
+        assert (refused["accepted"], refused["code"]) == (False, "TIME_NOT_ALLOWED_IN_MODE"), "combat rules rule time out"
+        result, _ = command(session, {"op": "MODE", "mode": "EXPLORATION"})
+        assert (result["accepted"], result["code"]) == (True, "OK")
         result, lab = command(session, {"op": "EXPLORATION_TURN"})
         assert (result["accepted"], result["code"]) == (True, "OK") and "1 light source(s) burnt out" in result["message"]
         assert lab["clock"]["seconds"] == start + 600, "ten minutes on the GameClock, never the wall clock"
@@ -439,10 +469,53 @@ def test_time_and_light_commands_follow_the_declaration_boundary_through_a_real_
         assert source(lab, "short")["remaining_seconds"] == 15, "a combat round burns ten seconds"
         assert lab["actions_used_this_round"] == {}, "the one-action allowance is per round"
         result, lab = command(session, {"op": "EXPLORATION_TURN"})
-        assert (result["accepted"], result["code"]) == (False, "NOT_BEFORE_COMBAT")
+        assert (result["accepted"], result["code"]) == (False, "TIME_NOT_ALLOWED_IN_MODE"), "the fight is on: combat rules"
+        assert lab["mode"]["current"] == "COMBAT" and lab["mode"]["choosable"] is False
         result, lab = light(session, "EXTINGUISH", "exp-0", "short")
         assert (result["accepted"], result["consumed_action"]) == (True, True)
         assert source(lab, "short")["remaining_seconds"] == 15, "putting it out pauses the budget"
+
+
+def test_the_referee_chooses_the_game_mode_only_before_the_first_round_and_the_panel_says_so():
+    with lab_play(TIME) as session:
+        lab = state(session)
+        assert lab["mode"]["current"] == "COMBAT" and lab["mode"]["choosable"] is True
+        assert lab["mode"]["modes"] == ["EXPLORATION", "ENCOUNTER", "COMBAT"] and lab["mode"]["basis"] == "HOUSE_ASSUMPTION"
+        previewed, after = command(session, {"op": "MODE", "mode": "EXPLORATION"}, preview=True)
+        assert previewed["accepted"] is True and after == lab, "a preview changes nothing"
+        for bad in ({"op": "MODE", "mode": "SIEGE"}, {"op": "MODE"}):
+            refused, after = command(session, bad)
+            assert (refused["accepted"], refused["code"]) == (False, "INVALID_CONTROL") and after == lab
+        result, lab = command(session, {"op": "MODE", "mode": "ENCOUNTER"})
+        assert (result["accepted"], result["code"], lab["mode"]["current"]) == (True, "OK", "ENCOUNTER")
+        resync(session)
+        session.say("Everyone holds position.")
+        lab = state(session)
+        assert lab["mode"]["current"] == "COMBAT" and lab["mode"]["choosable"] is False, "round one is always combat"
+        result, lab = command(session, {"op": "MODE", "mode": "EXPLORATION"})
+        assert (result["accepted"], result["code"]) == (False, "MODE_REFUSED") and lab["mode"]["current"] == "COMBAT"
+
+
+def test_light_time_and_mode_changes_in_the_lab_never_leave_a_combat_restriction_behind():
+    """BON's UAT defect: a light action spent at the boundary, exploration time passed, then ACTION_ALREADY_USED."""
+    with lab_play(TIME) as session:
+        spent, lab = light(session, "EXTINGUISH", "exp-1", "lantern")
+        assert (spent["accepted"], spent["consumed_action"]) == (True, True)
+        assert lab["actions_used_this_round"] == {"exp-1": "EXTINGUISH"}
+        blocked, _ = light(session, "IGNITE", "exp-1", "lantern")
+        assert (blocked["accepted"], blocked["code"]) == (False, "ACTION_ALREADY_USED"), "combat: one action a round"
+        command(session, {"op": "MODE", "mode": "EXPLORATION"})
+        turn, lab = command(session, {"op": "EXPLORATION_TURN"})
+        assert turn["accepted"] is True and lab["actions_used_this_round"] == {}, "time passed: no allowance survives"
+        relit, lab = light(session, "IGNITE", "exp-1", "lantern")
+        assert (relit["accepted"], relit["code"], relit["consumed_action"]) == (True, "OK", False)
+        out, lab = light(session, "EXTINGUISH", "exp-1", "lantern")
+        assert (out["accepted"], out["consumed_action"]) == (True, False), "exploration has no action budget at all"
+        command(session, {"op": "MODE", "mode": "COMBAT"})
+        back, lab = light(session, "IGNITE", "exp-1", "lantern")
+        assert (back["accepted"], back["consumed_action"]) == (True, True), "a fresh combat allowance at the new second"
+        again, _ = light(session, "EXTINGUISH", "exp-1", "lantern")
+        assert (again["accepted"], again["code"]) == (False, "ACTION_ALREADY_USED")
 
 
 def test_lighting_the_torch_switches_the_dwarfs_infravision_off_and_putting_it_out_restores_it():

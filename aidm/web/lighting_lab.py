@@ -6,10 +6,11 @@ Usage:   install(app, service)            # only when service.has_lighting_lab; 
          GET  /api/lighting-lab/state?session_id=...      → {"lab": {...}}
          POST /api/lighting-lab/command {session_id, op, preview?} → {"result": {...}, "lab": {...}}
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial lab endpoints.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: any lit encounter, a MODE control, time through the host.
 
 Not a player route. The state carries authority-only facts (every foe's light and sight lines) for the referee, so the
-routes exist only when the host enabled AIDM_LIGHTING_LAB outside production AND the session's active encounter runs
-a reviewed UAT lighting fixture. Anything else answers 404 and reveals nothing. The controls call the same engine entry
+routes exist only when the host enabled AIDM_LIGHTING_LAB outside production AND the session's active encounter models
+lighting (a lab fixture or a reviewed battle). Anything else answers 404 and reveals nothing. The controls call the same engine entry
 points the game uses; this module decides no rule.
 """
 from __future__ import annotations
@@ -26,13 +27,13 @@ from aidm.illumination.lab import LabError, LightingLab
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 _MAX_BODY = 4096
-_FIELDS = {"op", "kind", "actor_id", "source_id", "to_actor_id", "ambient"}
+_FIELDS = {"op", "kind", "actor_id", "source_id", "to_actor_id", "ambient", "mode"}
 
 # Served into /chat (after the reserved panel) only when the lab is enabled; the client fills it with textContent.
 PANEL_HTML = (
     '<section id="lighting-lab" class="geo-panel geo-panel--lab" aria-labelledby="lab-title" hidden>'
     '<header class="geo-header"><h2 id="lab-title" class="geo-title">Lighting lab · referee view</h2>'
-    '<p id="lab-status" class="geo-status" role="status">Start a lighting lab battle</p>'
+    '<p id="lab-status" class="geo-status" role="status">Start a battle that models lighting</p>'
     '<button id="lab-collapse" class="geo-collapse" type="button" aria-expanded="true" aria-controls="lab-body">'
     'Hide</button></header><div id="lab-body" class="lab-body"></div></section>')
 
@@ -44,11 +45,11 @@ def _deny(status: int, code: str) -> JSONResponse:
 def _lab_for(service: CombatSessionService, session_id: object) -> LightingLab | None:
     if not isinstance(session_id, str) or not _SESSION.fullmatch(session_id):
         return None
-    engine = service.lighting_lab_engine(session_id)
-    if engine is None:
+    found = service.lighting_lab_encounter(session_id)
+    if found is None:
         return None
     try:
-        return LightingLab(engine)
+        return LightingLab(*found)
     except LabError:
         return None
 

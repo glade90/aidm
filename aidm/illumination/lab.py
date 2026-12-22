@@ -1,16 +1,21 @@
 """AIDM-DES-018.2.3 — lighting UAT lab: reviewed fixtures and referee controls for BON's functional UAT.
 
 Purpose: Give functional UAT short, deterministic, selectable lighting scenarios (no long random battles) and a
-         referee view of the authoritative state behind them, driven ONLY through the same engine entry points the
-         game uses: Bookkeeper light commands, the ambient-light boundary event, and GameClock exploration turns.
+         referee view of the authoritative state behind ANY lighting-enabled encounter (the lab fixtures and the
+         reviewed battles alike), driven ONLY through the same entry points the game uses: Bookkeeper light
+         commands, the Bookkeeper's game mode, the ambient-light boundary and GameClock exploration turns.
          The lab decides nothing: every rule, refusal and number comes from the Bookkeeper, Geometry or the engine.
 Usage:   fixtures = lighting_lab_fixtures()                      # selectable BattleFixture snapshots (TEST_ONLY)
-         lab = LightingLab(engine)                               # engine of a lab encounter
+         lab = LightingLab(engine, exploration_host)             # engine of any lit encounter + its trusted time host
          lab.state()                                             # referee tables + player-payload audit
          lab.execute({"op": "LIGHT", "kind": "DROP", "actor_id": "exp-1", "source_id": "t1"})
          lab.execute({"op": "AMBIENT", "ambient": "DAYLIGHT"})
-         lab.execute({"op": "EXPLORATION_TURN"})                # before the first round only (the clock refuses later)
+         lab.execute({"op": "MODE", "mode": "EXPLORATION"})     # exploration / encounter / combat, before the first round
+         lab.execute({"op": "EXPLORATION_TURN"})                # exploration mode only (and again after the fight)
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial lab.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: drives any lit encounter; the Bookkeeper's game mode is a
+                               control; exploration time goes through the trusted stand-in, no private clock access;
+                               after the fight the same controls keep working on the Bookkeeper's exploration state.
 
 Scope and honesty notes
   * These are UAT FIXTURES, not content. Rosters are generic ("Explorer N", "Creature N"); positions are exact
@@ -40,11 +45,13 @@ from aidm.combat.state import (AbilityValue, ActorPlacement, AreaRef, Battlegrou
 from aidm.computed_geometry import PROVENANCE, ActorFootprint, ComputedScene
 from aidm.geometry import SpatialNode, SpatialSnapshot
 from aidm.movement import MovementAllowance
-from aidm.timekeeping.clock import ClockCommand, ClockExplorationTurnCompleted
+
+from aidm.bookkeeper.modes import MODE_RULES, GameMode
+from aidm.bookkeeper.service import LightFacts
 
 from .geometry import AMBIENT_DARKNESS, AMBIENT_DAYLIGHT, AMBIENTS
 from .ledger import CommandKind, LightCommand, LightSeed, LightState
-from .reference import LightingReference, migration_seed_reference
+from .reference import ORIGIN_SQL, LightingReference, migration_seed_reference
 from .runtime import ActorLightFacts, LightingScene, LightingSetup
 
 __all__ = ["LAB_PREFIX", "LAB_SCENARIOS", "LabError", "LabScenario", "LightingLab", "lighting_lab_fixtures",
@@ -237,17 +244,21 @@ def _clock_text(seconds: object) -> str:
 
 
 class LabError(ValueError):
-    """The lab was asked to drive something that is not a UAT lighting fixture."""
+    """The lab was asked to drive an encounter that does not model lighting."""
 
 
 class LightingLab:
-    """Whitelisted referee view and controls over ONE lab encounter's engine. Holds no state of its own."""
+    """Whitelisted referee view and controls over ONE lit encounter's engine. Holds no state of its own.
 
-    def __init__(self, engine: object) -> None:
-        state = engine.lighting_state(scope="authority") if hasattr(engine, "lighting_state") else None
-        if not state or state.get("scene_provenance") != "UAT_FIXTURE" or state.get("scene_ref") not in _BY_ID:
-            raise LabError("The lighting lab only drives reviewed UAT lighting fixtures")
+    `exploration` is the trusted host that can pass exploration time for this encounter's Bookkeeper (the session
+    builds it); without one, time controls are simply unavailable.
+    """
+
+    def __init__(self, engine: object, exploration: object | None = None) -> None:
+        if getattr(engine, "bookkeeper", None) is None or not getattr(engine, "lighting_enabled", False):
+            raise LabError("The lighting lab drives encounters that model lighting")
         self.engine = engine
+        self.exploration = exploration
         self._kinds = frozenset(k.value for k in CommandKind)
 
     # ---- the read-only referee state -------------------------------------------------------------------------
@@ -292,7 +303,11 @@ class LightingLab:
                   "basis": r["basis"], "reason": r["reason"], "explanation": REASON_TEXT.get(r["reason"], r["reason"]),
                   "light_source_ids": r["light_source_ids"]}
                  for r in auth["sight"]]
-        before_combat = clock["completed_combat_rounds"] == 0
+        bookkeeper = engine.bookkeeper
+        turn = (self.exploration.pass_turn(preview=True) if self.exploration is not None else None)
+        rules = MODE_RULES[bookkeeper.mode]
+        mode_choosable = (engine.outcome is None and engine.round_index == 1 and clock["completed_combat_rounds"] == 0
+                          and engine.awaiting_round_declaration())
         return {
             "contract": "DES-018.2.3-lighting-lab-v1",
             "scenario": None if scenario is None else {"fixture_id": scenario.fixture_id, "title": scenario.title,
@@ -302,16 +317,26 @@ class LightingLab:
                           "completed_rounds": clock["completed_combat_rounds"], "outcome": engine.outcome},
             "clock": {"seconds": auth["clock_seconds"], "text": _clock_text(auth["clock_seconds"]),
                       "round_seconds": 10, "exploration_turn_seconds": 600, "ledger_version": auth["ledger_version"]},
-            "reference": {"identity": auth["reference_identity"], "reach_ft": auth["reach_ft"],
-                          "note": "Light, vision and hand figures come from the reviewed migration seed (TEST_ONLY), "
-                                  "not from a live database read."},
+            "reference": {"identity": auth["reference_identity"], "origin": auth["reference_origin"],
+                          "reach_ft": auth["reach_ft"],
+                          "note": ("Light, vision and hand figures come from the reviewed migration seed (TEST_ONLY), "
+                                   "not from a live database read." if auth["reference_origin"] != ORIGIN_SQL else
+                                   "Light, vision and hand figures were read from the SQL reference tables.")},
+            "mode": {"current": bookkeeper.mode.value, "modes": [m.value for m in GameMode],
+                     "choosable": mode_choosable, "summary": rules.summary, "time_cost_seconds": rules.time_cost_seconds,
+                     "basis": rules.basis,
+                     "note": ("Choose how light handling is ruled before the first round; the first round is always combat."
+                              if mode_choosable else
+                              "The mode is combat while rounds run, and exploration again once the fight is over.")},
             "fuel_flasks": {k: v for k, v in auth["fuel_flasks"].items() if v},
             "actions_used_this_round": dict(auth["actions_used"]),
             "environment": {"ambient": auth["ambient"], "ambients": sorted(AMBIENTS),
                             "facts": dict(engine.lighting_environment_facts())},
-            "controls": {"commands": sorted(self._kinds), "exploration_turn_enabled": before_combat,
+            "controls": {"commands": sorted(self._kinds),
+                         "exploration_turn_enabled": bool(turn is not None and turn.accepted),
                          "exploration_turn_note": ("Advances the GameClock by one 10-minute exploration turn."
-                                                   if before_combat else "Only before the first combat round completes.")},
+                                                   if turn is not None and turn.accepted else
+                                                   "Exploration time is not available here." if turn is None else turn.message)},
             "sources": sources, "combatants": combatants, "sight": sight, "audit": self._audit(names, party_side),
             "deferred": ["Free-text in-combat light actions (prompt registry release)",
                          "Inventory persistence, tinderbox and flask carrying beyond the fixture",
@@ -340,17 +365,44 @@ class LightingLab:
         if kind == "LIGHT":
             return self._light(op, preview)
         if kind == "AMBIENT":
-            ambient = op.get("ambient")
-            if ambient not in AMBIENTS:
-                return self._result(False, "INVALID_CONTROL", "Unknown ambient light")
-            if preview:
-                return self._result(True, "OK", f"Ambient light would become {ambient}", preview=True)
-            changed = self.engine.set_ambient_light(ambient)
-            return self._result(True, "OK" if changed else "UNCHANGED",
-                                f"Ambient light is {ambient}" + ("" if changed else " (already)"))
+            return self._ambient(op, preview)
+        if kind == "MODE":
+            return self._mode(op, preview)
         if kind == "EXPLORATION_TURN":
             return self._exploration_turn(preview)
         return self._result(False, "INVALID_CONTROL", "Unknown control")
+
+    def _fighting(self) -> bool:
+        """True while the combat engine is the one taking light commands (before it ends)."""
+        return self.engine.outcome is None
+
+    def _ambient(self, op: Mapping, preview: bool) -> dict:
+        ambient = op.get("ambient")
+        if ambient not in AMBIENTS:
+            return self._result(False, "INVALID_CONTROL", "Unknown ambient light")
+        if preview:
+            return self._result(True, "OK", f"Ambient light would become {ambient}", preview=True)
+        try:
+            if self._fighting():
+                changed = self.engine.set_ambient_light(ambient)
+            else:
+                changed = self.engine.bookkeeper.set_ambient(ambient)       # the fight is over: exploration rules
+        except ValueError as exc:                                           # CombatError / BookkeeperError
+            return self._result(False, "AMBIENT_REFUSED", str(exc)[:160])
+        return self._result(True, "OK" if changed else "UNCHANGED",
+                            f"Ambient light is {ambient}" + ("" if changed else " (already)"))
+
+    def _mode(self, op: Mapping, preview: bool) -> dict:
+        mode = op.get("mode")
+        if mode not in {m.value for m in GameMode}:
+            return self._result(False, "INVALID_CONTROL", "Unknown game mode")
+        if preview:
+            return self._result(True, "OK", f"The mode would become {mode}", preview=True)
+        try:
+            self.engine.set_lighting_mode(mode)
+        except ValueError as exc:                                           # CombatError
+            return self._result(False, "MODE_REFUSED", str(exc)[:160])
+        return self._result(True, "OK", f"Light handling is now ruled as {mode.lower()}")
 
     def _light(self, op: Mapping, preview: bool) -> dict:
         try:
@@ -358,31 +410,24 @@ class LightingLab:
                                    op.get("source_id"), op.get("to_actor_id"))
         except ValueError as exc:
             return self._result(False, "INVALID_CONTROL", str(exc)[:160])
-        result = (self.engine.preview_light_command if preview else self.engine.light_command)(command)
+        if self._fighting():
+            result = (self.engine.preview_light_command if preview else self.engine.light_command)(command)
+        else:
+            # The fight is over: the same Bookkeeper keeps ruling light handling, now as exploration.
+            bookkeeper = self.engine.bookkeeper
+            result = (bookkeeper.preview_light if preview else bookkeeper.light)(command, LightFacts())
         return self._result(result.accepted, result.code, result.message, consumed_action=result.consumed_action,
                             preview=preview)
 
     def _exploration_turn(self, preview: bool) -> dict:
-        engine = self.engine
-        runtime = engine.clock_runtime
-        if runtime.player_clock()["completed_combat_rounds"] != 0:
-            return self._result(False, "NOT_BEFORE_COMBAT", "Exploration time can only pass before the first round completes")
-        if preview:
-            return self._result(True, "OK", "One exploration turn (10 minutes) would pass", preview=True)
-        clock = runtime.clock
-        # Trusted server-side stand-in for the Expedition orchestrator: it mints the same verified event the real one
-        # will, so the GameClock (not the lab) decides whether the turn may pass.
-        authority, turn = runtime._clock_authority, f"lab-turn-{uuid4().hex[:12]}"
-        event = f"lab-expedition:{turn}"
-        envelope = ClockCommand(clock.clock_id, "EXPEDITION", f"{event}:clock", event, clock.read_clock().version,
-                                clock.profile.ref, event)
-        try:
-            clock.complete_exploration_turn(ClockExplorationTurnCompleted(
-                envelope, "lab-expedition", turn, authority.completed_turn(clock.clock_id, event, "lab-expedition", turn)))
-        except Exception as exc:  # the GameClock's own refusal, shown as it is
-            return self._result(False, "CLOCK_REFUSED", str(exc)[:160])
-        expired = engine.sync_lighting()
-        return self._result(True, "OK", f"One exploration turn passed; {expired} light source(s) burnt out")
+        if self.exploration is None:
+            return self._result(False, "NO_TIME_HOST", "Exploration time is not available for this encounter")
+        # The trusted stand-in for the Expedition orchestrator mints the verified event; the GameClock (not the lab)
+        # decides whether the turn may pass, and the Bookkeeper's mode decides whether time may pass at all.
+        receipt = self.exploration.pass_turn(preview=preview)
+        if receipt.accepted and not preview and self._fighting():
+            self.engine.sync_lighting()                                      # the engine narrates what burnt out
+        return self._result(receipt.accepted, receipt.code, receipt.message, preview=preview)
 
     def _result(self, accepted: bool, code: str, message: str, *, consumed_action: bool = False, preview: bool = False) -> dict:
         return {"accepted": accepted, "code": code, "message": message, "consumed_action": consumed_action,

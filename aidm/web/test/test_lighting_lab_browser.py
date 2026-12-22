@@ -244,6 +244,30 @@ def test_the_lab_panel_reports_a_clean_leak_audit_and_the_lighting_layer_stays_c
     assert "CLEAN" in page.locator(".lab-audit").inner_text().upper()
 
 
+def test_the_tall_lab_panel_is_never_clipped_in_the_multi_column_layout_and_the_mode_control_is_on_screen(desktop, lab_url):
+    """BON's UAT defect: at desktop width the panel shrank to the column's height and its lower tables were cut off."""
+    session = start_lab(desktop, lab_url, TIME)
+    page = session.page
+    measured = page.evaluate("""() => {
+        const panel = document.querySelector('#lighting-lab'), column = panel.closest('.geo-column');
+        return { clipped: panel.scrollHeight > panel.clientHeight + 1, panelHeight: panel.clientHeight,
+                 bodyHeight: document.querySelector('#lab-body').scrollHeight, columnScrolls: column.scrollHeight > column.clientHeight,
+                 columns: getComputedStyle(document.querySelector('.app-layout')).flexDirection }; }""")
+    assert measured["columns"] == "row", "this test must run in the multi-column layout"
+    assert measured["clipped"] is False and measured["panelHeight"] >= measured["bodyHeight"], measured
+    assert measured["columnScrolls"] is True, "the column, not the panel, scrolls"
+    reach = page.evaluate("""() => {
+        const column = document.querySelector('#lighting-lab').closest('.geo-column');
+        const last = document.querySelector('#lab-body .lab-deferred');
+        last.scrollIntoView({ block: 'end' });
+        const c = column.getBoundingClientRect(), r = last.getBoundingClientRect();
+        return { top: r.top >= c.top - 1, bottom: r.bottom <= c.bottom + 1 }; }""")
+    assert reach == {"top": True, "bottom": True}, "the last element of the panel can be scrolled into view"
+    page.locator("#lab-body .lab-mode").scroll_into_view_if_needed()
+    assert [b.inner_text() for b in page.locator("#lab-body .lab-mode button").all()] == ["Exploration", "Encounter", "Combat"]
+    shot(session, "lab-panel-multicolumn")
+
+
 def positions(session: Session) -> dict:
     """On-screen centres (px) of every light's rim and every counter, from the page's own geometry."""
     return session.page.evaluate("""() => {

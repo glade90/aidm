@@ -21,6 +21,7 @@ from aidm.bookkeeper.modes import GameMode
 from aidm.bookkeeper.service import Bookkeeper
 from aidm.combat.engine import CombatError
 from aidm.combat.rules_reference import UnsupportedRule
+from aidm.illumination.lab import LightingLab
 from aidm.illumination.ledger import CommandKind, LightCommand, LightState
 from aidm.illumination.runtime import LightingScene, LightingSetup
 from aidm.illumination.test.lighting_support import (
@@ -198,6 +199,27 @@ def test_the_referee_chooses_the_mode_before_the_first_round_and_the_first_round
         engine.set_lighting_mode("EXPLORATION")
     with pytest.raises(CombatError):
         engine.set_lighting_mode("DAYDREAM")
+
+
+def test_the_referee_lab_keeps_driving_the_same_bookkeeper_after_the_fight():
+    fixture, service = battle()
+    active = service._fresh_encounter("lab-after", fixture.fixture_id)
+    lab, engine = LightingLab(active.engine, active.exploration), active.engine
+    assert lab.state()["mode"]["current"] == "COMBAT"
+    play_round(engine, {"exp-0": "wild-0"})
+    play_round(engine, {"exp-1": "wild-1"})
+    assert engine.outcome == "PARTY_VICTORY"
+    shown = lab.state()
+    assert shown["mode"]["current"] == "EXPLORATION" and shown["controls"]["exploration_turn_enabled"] is True
+    assert {s["source_id"]: s["where"] for s in shown["sources"]}["t-foe"] == "on the ground", "the foe's light stayed lit"
+    lit = lab.execute({"op": "LIGHT", "kind": "IGNITE", "actor_id": "exp-0", "source_id": "t-party"})
+    assert (lit["accepted"], lit["code"], lit["consumed_action"]) == (True, "OK", False), "exploration rules after the fight"
+    before = active.bookkeeper.clock_seconds
+    assert lab.execute({"op": "EXPLORATION_TURN"})["accepted"] is True
+    assert active.bookkeeper.clock_seconds == before + 600
+    assert lab.execute({"op": "AMBIENT", "ambient": "DAYLIGHT"})["accepted"] is True
+    assert lab.state()["environment"]["ambient"] == "DAYLIGHT"
+    assert lab.execute({"op": "MODE", "mode": "COMBAT"})["code"] == "MODE_REFUSED", "no fight is open any more"
 
 
 def test_the_session_hands_the_engine_its_own_bookkeeper_and_a_reset_opens_a_fresh_one():

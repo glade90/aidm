@@ -179,7 +179,8 @@ def create_chat_app(
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
                                        condition_runtime_factory=condition_runtime_factory,
                                        whole_party=managed, missile_context_factory=missile_context_factory,
-                                       require_authoritative_rules=require_authoritative_rules)
+                                       require_authoritative_rules=require_authoritative_rules,
+                                       lighting_lab=bool((settings if settings is not None else load_config()).lighting_lab))
         fixture_options = service.public_fixture_options()
         lab_service = service
         combat_session_handler = service.handle

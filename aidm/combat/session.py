@@ -284,6 +284,7 @@ class CombatSessionService:
         require_authoritative_rules: bool = False,
         movement_allowance_factory: Callable | None = None,
         fixture_target_immobile: Callable | None = None,
+        lighting_lab: bool = False,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -318,9 +319,10 @@ class CombatSessionService:
             f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
             for f in planned
         }
-        if type(require_authoritative_rules) is not bool:
+        if type(require_authoritative_rules) is not bool or type(lighting_lab) is not bool:
             raise ValueError("Invalid reference authority gate")
         self._require_authoritative_rules = require_authoritative_rules
+        self._lighting_lab = lighting_lab          # the host's AIDM_LIGHTING_LAB opt-in (never allowed in production)
         if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
             raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
@@ -534,20 +536,31 @@ class CombatSessionService:
 
     @property
     def has_lighting_lab(self) -> bool:
-        """True when a trusted UAT lighting fixture is selectable, so the lab controls may be mounted (DES-018.2.3)."""
-        return not self._require_authoritative_rules and any(
-            getattr(getattr(f.lighting, "scene", None), "provenance", None) == "UAT_FIXTURE"
-            for f in self._battle_fixtures.values())
+        """True when the referee lab may be mounted: some battle models lighting AND the host opted in (DES-018.2.3).
 
-    def lighting_lab_engine(self, session_id: str):
-        """This session's engine ONLY while its active encounter runs a UAT lighting fixture; otherwise None."""
+        The opt-in is the host's AIDM_LIGHTING_LAB setting (never allowed in production), passed in as `lighting_lab`.
+        A UAT lab fixture is test-only by construction, so a non-authoritative service that offers one counts as an
+        opt-in too. Once on, the lab drives any lit encounter: the lab fixtures and the reviewed battles alike.
+        """
+        fixtures = self._battle_fixtures.values()
+        uat_fixture = not self._require_authoritative_rules and any(
+            getattr(getattr(f.lighting, "scene", None), "provenance", None) == "UAT_FIXTURE" for f in fixtures)
+        return (self._lighting_lab or uat_fixture) and any(f.lighting is not None for f in fixtures)
+
+    def lighting_lab_encounter(self, session_id: str):
+        """(engine, exploration host) of this session's active encounter ONLY while it models lighting, else None."""
         if not self.has_lighting_lab:
             return None
         with self._lock:
             active = self._sessions.get(session_id)
-            fixture = self._battle_fixtures.get(active.fixture_id) if active is not None else None
-            scene = getattr(getattr(fixture, "lighting", None), "scene", None)
-            return active.engine if getattr(scene, "provenance", None) == "UAT_FIXTURE" else None
+            if active is None or active.engine.bookkeeper is None:
+                return None
+            return active.engine, active.exploration
+
+    def lighting_lab_engine(self, session_id: str):
+        """This session's engine ONLY while its active encounter models lighting and the lab is enabled."""
+        found = self.lighting_lab_encounter(session_id)
+        return None if found is None else found[0]
 
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
         """Only explicitly configured test IDs and safe labels; no source data."""

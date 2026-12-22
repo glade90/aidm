@@ -2,12 +2,14 @@
  *
  * Purpose: Show, beside the battlefield, the authoritative lighting state behind a lighting-lab battle (sources, who
  *          holds what, who sees whom and why, the player-surface leak audit) and offer the few reviewed controls:
- *          light commands (with a dry-run preview), ambient light, and exploration turns. The browser decides nothing:
- *          every figure, refusal and code is the server's, rendered with textContent only.
+ *          light commands (with a dry-run preview), ambient light, the game mode, and exploration turns. The browser
+ *          decides nothing: every figure, refusal and code is the server's, rendered with textContent only.
  * Usage:   const lab = mountLightingLab({ document, endpoint, sessionId: () => client.sessionId,
  *                                         refreshView: chat.refreshCombatView });
  *          lab.onView(combatView);          // called after every combat view; refetches only when the version moved
  * Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial panel.
+ *             2026-12-22 COSTA — AIDM-DES-018.2.3 integration: works for any lit battle (no scenario text needed),
+ *                                game-mode control, correct button name in the stale-view notice.
  *
  * The panel exists only when the host enabled AIDM_LIGHTING_LAB (the server writes its markup into the page). It is a
  * referee tool: it shows facts players must not see, so it is never part of the player view or the GeoGraph payload.
@@ -84,6 +86,7 @@ function table(document, caption, headings, rows, className) {
 }
 
 const SIDE_LABEL = { party: "Party", foes: "Opposition" };
+const MODE_LABEL = { EXPLORATION: "Exploration", ENCOUNTER: "Encounter", COMBAT: "Combat" };
 
 export function mountLightingLab({
   document, endpoint = "../api/lighting-lab/", sessionId, refreshView = async () => null,
@@ -137,7 +140,7 @@ export function mountLightingLab({
       lab = reply.lab;
       if (reply.result.accepted && !dryRun) {
         // The control moved the encounter's version: re-read the player's view before anything is declared.
-        try { await refreshView(); } catch { setStatus("Player view not refreshed — press Combat log", true); }
+        try { await refreshView(); } catch { setStatus("Player view not refreshed — press View full combat log", true); }
       }
       setStatus(lab?.scenario?.title ?? "Lighting lab", false);
     } catch {
@@ -159,7 +162,7 @@ export function mountLightingLab({
       if (response.status === 404) {
         lab = null;
         last = null;
-        setStatus("Start a lighting lab battle from Prepared test battles", false);
+        setStatus("Start a battle that models lighting (a lighting lab or a reviewed battle)", false);
         render();
         return null;
       }
@@ -201,9 +204,30 @@ export function mountLightingLab({
 
   function renderIntro() {
     const box = el(document, "div", { className: "lab-intro" });
-    box.append(el(document, "p", { text: lab.scenario.purpose }));
-    box.append(el(document, "p", { className: "lab-meta",
-      text: `BON UAT items: ${lab.scenario.uat_items.join(", ")} · ${lab.reference.note}` }));
+    if (lab.scenario) {
+      box.append(el(document, "p", { text: lab.scenario.purpose }));
+      box.append(el(document, "p", { className: "lab-meta",
+        text: `BON UAT items: ${lab.scenario.uat_items.join(", ")} · ${lab.reference.note}` }));
+    } else {
+      box.append(el(document, "p", { text: "Reviewed battle with lighting: this is the Bookkeeper's authoritative state " +
+        "behind the battle you are playing. Nothing here is shown to the player." }));
+      box.append(el(document, "p", { className: "lab-meta", text: lab.reference.note }));
+    }
+    return box;
+  }
+
+  function renderMode() {
+    const box = el(document, "div", { className: "lab-mode" });
+    box.append(el(document, "p", { className: "lab-line", text: `Game mode: ${lab.mode.current} — ${lab.mode.summary}` }));
+    const row = el(document, "div", { className: "lab-row", attrs: { role: "group", "aria-label": "Game mode" } });
+    for (const name of lab.mode.modes) {
+      const b = controlButton(MODE_LABEL[name] ?? name, { op: "MODE", mode: name },
+        { dryRun: false, title: lab.mode.note, disabled: !lab.mode.choosable });
+      b.setAttribute("aria-pressed", String(name === lab.mode.current));
+      row.append(b);
+    }
+    box.append(row);
+    box.append(el(document, "p", { className: "lab-meta", text: `${lab.mode.note} The mode rules are ${lab.mode.basis}.` }));
     return box;
   }
 
@@ -345,10 +369,10 @@ export function mountLightingLab({
   function render() {
     if (!lab) {
       body.replaceChildren(el(document, "p", { className: "lab-meta",
-        text: "Choose a lighting lab battle under Prepared test battles, start it, and the referee view appears here." }));
+        text: "Start a battle that models lighting (a lighting lab or a reviewed battle) and the referee view appears here." }));
       return;
     }
-    const parts = [renderIntro(), renderEnvironment(), renderSources(), renderCombatants(),
+    const parts = [renderIntro(), renderMode(), renderEnvironment(), renderSources(), renderCombatants(),
       renderMatrix("party", "Who in the party sees whom (Lit = in a lit area · IR = infravision · Day = daylight · – = no)"),
       renderMatrix("foes", "Who in the opposition sees whom (authority view; players never get this)"),
       renderLegal(), renderForm(), renderResult(), renderAudit()];
@@ -361,6 +385,6 @@ export function mountLightingLab({
   }
 
   render();
-  setStatus("Start a lighting lab battle", false);
+  setStatus("Start a battle that models lighting", false);
   return { onView, refresh, control, state: () => lab, last: () => last };
 }

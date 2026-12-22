@@ -18,7 +18,11 @@ function labState(overrides = {}) {
     contract: "DES-018.2.3-lighting-lab-v1",
     scenario: { fixture_id: "lighting-lab-torch-rim-and-hands", title: "Lab 1 · Torch rim", purpose: "A torch and three foes.",
       uat_items: [1, 5, 6, 8, 9] },
-    reference: { identity: "lighting-reference:x:MIGRATION_SEED_TEST_ONLY", reach_ft: 5, note: "Seed figures (TEST_ONLY)." },
+    reference: { identity: "lighting-reference:x:MIGRATION_SEED_TEST_ONLY", origin: "MIGRATION_SEED_TEST_ONLY", reach_ft: 5,
+      note: "Seed figures (TEST_ONLY)." },
+    mode: { current: "COMBAT", modes: ["EXPLORATION", "ENCOUNTER", "COMBAT"], choosable: true, time_cost_seconds: 0,
+      basis: "HOUSE_ASSUMPTION", summary: "One light action per actor per round, at the declaration boundary; dropping is free.",
+      note: "Choose how light handling is ruled before the first round; the first round is always combat." },
     encounter: { round_index: 1, state_version: 3, awaiting_declaration: true, completed_rounds: 0, outcome: null },
     clock: { seconds: 4500, text: "1:15:00", round_seconds: 10, exploration_turn_seconds: 600, ledger_version: 2 },
     environment: { ambient: "DARKNESS", ambients: ["DARKNESS", "DAYLIGHT"], facts: { FULL_DAYLIGHT: false } },
@@ -128,12 +132,12 @@ test("without the panel the module mounts nothing", () => {
   assert.equal(mountLightingLab({ document: doc, sessionId: () => "s1", fetcher: async () => { throw new Error("no"); } }), null);
 });
 
-test("it shows the panel, asks to start a lab battle, and fetches nothing until a combat view arrives", async () => {
+test("it shows the panel, asks to start a battle that models lighting, and fetches nothing until a combat view arrives", async () => {
   const r = rig();
   assert.equal(r.root.hidden, false);
-  assert.match(r.status.textContent, /Start a lighting lab battle/);
+  assert.match(r.status.textContent, /Start a battle that models lighting/);
   assert.equal(r.server.calls.length, 0);
-  assert.match(r.body.textContent, /Prepared test battles/);
+  assert.match(r.body.textContent, /a lighting lab or a reviewed battle/);
 });
 
 test("a combat view of a lab encounter fetches the referee state once and renders every table", async () => {
@@ -185,7 +189,7 @@ test("a 404 means this is not a lab battle: the panel says so, keeps no old tabl
   r.server.stateStatus = 404;
   await r.lab.onView({ encounter_id: "e2", state_version: 0 });
   assert.equal(r.all("table").length, 0, "no stale referee facts survive a different battle");
-  assert.match(r.status.textContent, /Start a lighting lab battle/);
+  assert.match(r.status.textContent, /Start a battle that models lighting/);
   assert.equal(r.lab.state(), null);
   assert.equal(r.lab.onView({ encounter_id: "e2", state_version: 1 }), null, "same non-lab encounter: no repeated fetch");
   assert.equal(r.server.calls.length, 2);
@@ -317,6 +321,33 @@ test("ambient and exploration controls send their own whitelisted bodies; the tu
   const turn = r.button("Pass one exploration turn");
   assert.equal(turn.disabled, true);
   assert.match(turn.title, /Only before the first combat round/);
+});
+
+test("the game mode shows what the Bookkeeper rules by and the buttons send only the whitelisted MODE controls", async () => {
+  const r = rig();
+  await r.lab.onView({ encounter_id: "e1", state_version: 3 });
+  assert.match(r.body.textContent, /Game mode: COMBAT — One light action per actor per round/);
+  assert.match(r.body.textContent, /The mode rules are HOUSE_ASSUMPTION/);
+  assert.equal(r.button("Combat").getAttribute("aria-pressed"), "true");
+  assert.equal(r.button("Exploration").getAttribute("aria-pressed"), "false");
+  r.button("Exploration").dispatch("click");
+  await settle();
+  assert.deepEqual(JSON.parse(r.server.calls.at(-1).options.body), { session_id: "s1", op: { op: "MODE", mode: "EXPLORATION" }, preview: false });
+  r.server.state = labState({ mode: { ...labState().mode, current: "COMBAT", choosable: false,
+    note: "The mode is combat while rounds run, and exploration again once the fight is over." } });
+  await r.lab.refresh();
+  for (const name of ["Exploration", "Encounter", "Combat"]) assert.equal(r.button(name).disabled, true, `${name} is locked once rounds run`);
+});
+
+test("a reviewed battle has no lab scenario text; the panel says whose state this is and keeps every table", async () => {
+  const server = makeServer();
+  server.state = labState({ scenario: null });
+  const r = rig({ server });
+  await r.lab.onView({ encounter_id: "e1", state_version: 3 });
+  assert.equal(r.status.textContent, "Lighting lab");
+  assert.match(r.body.textContent, /Reviewed battle with lighting: this is the Bookkeeper's authoritative state/);
+  assert.doesNotMatch(r.body.textContent, /BON UAT items/);
+  assert.ok(r.all("table").length >= 3, "the diagnostic tables stay");
 });
 
 test("a control that cannot reach the server says nothing is known to have changed and marks the view stale", async () => {
