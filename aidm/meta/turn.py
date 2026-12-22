@@ -153,7 +153,8 @@ class CombatDecisionView(BaseModel):
     prompt: str = Field(max_length=1000)
     decision_token: str
     allowed_targets: list[str]
-    input_kind: Literal["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION"] | None = None
+    input_kind: Literal["PARTY_DECLARATION", "PARTY_CLARIFICATION", "ACTOR_CLARIFICATION",
+                        "REPLACEMENT_TARGET"] | None = None
     input_label: str | None = Field(default=None, max_length=160)
 
 

@@ -231,7 +231,7 @@ class SemanticTransport(OfferedOptionsTransport):
             with self.lock: self.active-=1
 
 
-def run_semantic_round(fixture,allowance,transport,faces,text):
+def run_semantic_round(fixture,allowance,transport,faces,text,answer=None):
     source=FixedRollSource((*faces,*([1]*64)))
     policy=NarrationPolicy()
     svc=CombatSessionService(whole_party=True,party_plan_agent=transport.agent(),
@@ -243,6 +243,13 @@ def run_semantic_round(fixture,allowance,transport,faces,text):
         view=start(client,fixture)
         reply=declare(client,view,text)
         engine=svc._sessions["s1"].engine
+        if answer is not None:
+            # DES-004.3.11: a PC whose named target is no longer available is
+            # asked once; the round resumes at the same checkpoint when answered.
+            pending=reply["combat"]["next_decision"]
+            assert pending["input_kind"]=="REPLACEMENT_TARGET",reply
+            assert reply["combat"]["current_round"]==1 and not engine._blocked_reason
+            reply=declare(client,reply["combat"],answer,ident="replacement")
         assert not engine._blocked_reason,reply
         assert reply["combat"]["current_round"]==2,reply
         return engine,source,reply,policy
@@ -279,8 +286,10 @@ def test_named_target_loss_vs_relative_current_contact(faces,relative):
         battleground=replace(ground,spatial_snapshot=snapshot)))
     transport=SemanticTransport(human_target=None if relative else "wild-0",
         retreat_actor="wild-0",deliberately_hold=True)
+    asked=not relative and faces[0]<=faces[1]
     e,source,reply,policy=run_semantic_round(fixture,allowance,transport,faces,
-        "Explorer 0 attacks the nearest enemy." if relative else "Explorer 0 attacks Creature 0.")
+        "Explorer 0 attacks the nearest enemy." if relative else "Explorer 0 attacks Creature 0.",
+        answer="nearest" if asked else None)
     attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
     skips=[x for x in e.journal() if x.kind=="NO_LEGAL_MELEE_TARGET"]
     if faces[0]>faces[1]:
@@ -294,11 +303,19 @@ def test_named_target_loss_vs_relative_current_contact(faces,relative):
         assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("exp-0","wild-1")]
         assert source.cursor==3 and not skips
     else:
-        assert not attacks and source.cursor==2
-        assert len(skips)==1 and skips[0].actor_id=="exp-0"
-        assert skips[0].details["reason"]=="DECLARED_TARGET_NOT_IN_CONTACT"
-        assert "declared target unavailable" in skips[0].public_message
-        assert any("declared target unavailable" in text for texts in policy.calls for text in texts)
+        # DES-004.3.11 (owner, 17 Dec): the named target left reach while Creature 1
+        # is in contact, so the PC is asked instead of silently losing the attack.
+        # The answer resumes the same actor and phase; nothing is re-declared.
+        required=[x for x in e.journal() if x.kind=="REPLACEMENT_TARGET_REQUIRED"]
+        resolved=[x for x in e.journal() if x.kind=="REPLACEMENT_TARGET_RESOLVED"]
+        assert len(required)==1 and required[0].details["reason"]=="TARGET_NOT_IN_CONTACT"
+        assert [c["target_id"] for c in required[0].details["candidates"]]==["wild-1"]
+        assert len(resolved)==1 and resolved[0].details["selected_target_id"]=="wild-1"
+        assert [(x.actor_id,x.details["target_id"]) for x in attacks]==[("exp-0","wild-1")]
+        assert attacks[0].details.get("simultaneous",False)==(faces[0]==faces[1])
+        assert source.cursor==3 and not skips
+        assert any("Explorer 0 chooses Creature 1 instead of Creature 0" in text
+                   for texts in policy.calls for text in texts)
     assert len([x for x in e.journal() if x.kind=="ACTION_HELD"])==2
     assert e.clock_runtime.player_clock()["completed_combat_rounds"]==1
 
@@ -762,6 +779,14 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
         reply=declare(client,view,"Attack the named opponent only." if target_only else
                       "Attack the named opponent.",ident="named-death")
         e=svc._sessions["s1"].engine
+        if faces[0]>faces[1] and not target_only:
+            # DES-004.3.11: the PC follower (HUMAN) is asked, once, before its
+            # attack; the choice resumes the same phase without any extra roll.
+            pending=reply["combat"]["next_decision"]
+            assert pending["input_kind"]=="REPLACEMENT_TARGET" and pending["actor_id"]=="exp-1"
+            assert pending["allowed_targets"]==["wild-1"] and dice.cursor==4
+            assert reply["combat"]["current_round"]==1
+            reply=declare(client,reply["combat"],"nearest",ident="named-death-replace")
         assert reply["combat"]["current_round"]==2,reply
         assert not e._blocked_reason
         attacks=[x for x in e.journal() if x.kind=="MELEE_RESOLVED"]
@@ -779,6 +804,9 @@ def test_named_attack_reassesses_committed_casualty_without_extra_rolls(faces,ta
             assert e._is_dead(corpse)
             if target_only:
                 assert follower not in hits
+                lost=[x for x in e.journal() if x.kind=="NO_LEGAL_MELEE_TARGET" and x.actor_id==follower]
+                assert len(lost)==1 and lost[0].details["policy"]=="TARGET_ONLY_FORFEIT"
+                assert not [x for x in e.journal() if x.kind in ("REPLACEMENT_TARGET_REQUIRED","TARGET_REASSESSED")]
                 assert dice.cursor==5
             else:
                 assert hits[follower]==replacement

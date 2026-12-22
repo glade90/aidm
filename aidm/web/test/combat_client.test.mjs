@@ -662,6 +662,39 @@ test("round declaration sends no fake actor; focused clarification uses current 
 });
 
 
+test("a replacement-target decision is answered as DECLARE for the pending actor and its own token", async () => {
+  // DES-004.3.11: the server pauses mid-round and asks one PC to choose; the answer must
+  // carry that PC's id, the replacement token and the current version, never a party declaration.
+  const network = [];
+  const pending = {...view(), phase_label: "MELEE", next_decision: {
+    actor_id: "exp-1", prompt: "Explorer 1: Creature 0 has fallen. Choose a replacement for this melee attack (Creature 1 (5 ft)) by name or number, say NEAREST, or FORFEIT the attack.",
+    decision_token: "s1:r1:v3:s12:replace:exp-1", allowed_targets: ["wild-1"],
+    input_kind: "REPLACEMENT_TARGET", input_label: "Explorer 1:"
+  }};
+  const next = {...pending, state_version: 4, current_round: 2, phase_label: "PRE_INITIATIVE",
+    next_decision: {actor_id: null, prompt: "Declare round 2", decision_token: "declare-next",
+      allowed_targets: ["wild-1"], input_kind: "PARTY_DECLARATION", input_label: "Party:"}};
+  const dom = makeDom();
+  const client = new ChatApiClient({ idFactory: ids(), fetcher: async (_url, options) => {
+    const data = JSON.parse(options.body);
+    network.push(data);
+    return fakeReply(data, network.length === 1 ? pending : next, "NEEDS_PLAYER_INPUT");
+  }});
+  mountChat({documentRef:dom, client});
+  await dom.controls["combat-start"].listeners.click();
+  assert.equal(dom.controls["player-message-label"].textContent,"Explorer 1:");
+  dom.controls["player-message"].value="Creature 1";
+  await dom.controls["chat-form"].requestSubmit();
+  const sent = network[1].combat;
+  assert.equal(sent.kind,"DECLARE");
+  assert.equal(sent.actor_id,"exp-1");
+  assert.equal(sent.decision_token,"s1:r1:v3:s12:replace:exp-1");
+  assert.equal(sent.expected_encounter_version,pending.state_version);
+  assert.equal(network[1].message,"Creature 1");
+  assert.equal(dom.controls["player-message-label"].textContent,"Party:");
+});
+
+
 const clock = (elapsed, initial, rounds, version) => ({
   elapsed_game_seconds: elapsed, encounter_initial_game_seconds: initial,
   completed_combat_rounds: rounds, clock_version: version,
