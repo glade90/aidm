@@ -1,12 +1,14 @@
 # DES-018.2.3 — Illumination and visibility (torchlight, Light spell, daylight, infravision)
 
-**Developer:** COSTA · **Functional UAT:** BON (not yet performed) · **Merge/close:** ALEK only, after BON's functional acceptance. Nothing in this story is merged.
+**Developer:** COSTA · **Functional UAT:** BON (not yet performed on the integration increment) · **Merge/close:** ALEK only, after BON's functional acceptance. Nothing in this story is merged.
 
-**Status, stated precisely:** implemented and technically tested by the developer on a draft PR. Functional acceptance is **not** claimed. The SQL migration is **prepared and statically checked, never executed**: the development workspace has no SQL Server and no database was touched. Illumination is live today only for encounters that carry a reviewed lighting scene, which means the four UAT lighting labs and the tests. The live encounter builder does not supply one yet (see "Known limitations and dependencies"). Design authority is the Airtable Story AIDM-DES-018.2.3 and its design Story AIDM-DES-018.2.4 ("22 DEC 2026 controlling owner-approved design and build handoff"). Every value that handoff calls an assumption is a provisional house decision, not a Mentzer fact, and is stored as data labelled `HOUSE_ASSUMPTION`.
+**Status, stated precisely:** implemented and technically tested by the developer on a draft PR; functional acceptance is **not** claimed. The 22 Dec 2026 owner-approved integration increment is built: the **Bookkeeper** now owns all light state (sources, holders, fuel, burn budgets, ambient light, last-known placements and the game-mode rules for handling them) and combat, encounters and exploration all call it; the combat restriction no longer leaks into exploration; a language model can only *propose* typed light commands that Python validates and executes; natural-language light handling runs through the live combat conversation; and **every battle that has positions carries a reviewed starting light state**. The SQL migration is **prepared and statically checked, never executed**: the development workspace has no SQL Server and no database was touched. Real battles carry light only once the reviewed SQL reference is active (a read-only readback at startup; until then they play exactly as before and the console says so). **Lab 5** is an S25-shaped encounter for natural-language UAT that needs no database change. Design authority is the Airtable Story AIDM-DES-018.2.3 and its design Story AIDM-DES-018.2.4 ("22 DEC 2026 controlling owner-approved design and build handoff" and "22 DEC 2026 OWNER APPROVED NEXT INCREMENT"). Every value those records call an assumption is a provisional house decision, not a Mentzer fact, and is stored as data labelled `HOUSE_ASSUMPTION`.
 
 ## What it is
 
 Illumination as a game mechanic, end to end: **what a combatant can see decides what it can attack.** A torch (30 ft), a lantern (30 ft, 24 turns per flask), the Light spell (15 ft radius, which is the supplied 30 ft *diameter*), environmental daylight and infravision are modelled. Each combatant is evaluated on its own. An opponent it cannot see cannot be attacked, checked when the attack is declared and again when it executes. The model planner is told what the actor's side can see and nothing more, and the GeoGraph shows the party's collective view. Python decides; the model and the browser only consume what Python says.
+
+Lighting is relevant in **three game modes**, and one authority serves all of them: **exploration** (light is handled freely and exploration turns burn it), **encounter** (before initiative: nothing is a round yet) and **combat** (rounds, a declaration boundary and one action per round).
 
 ## Who owns what
 
@@ -15,26 +17,28 @@ No rule and no piece of state has two owners. The renderer and the model never d
 | Concern | Owner | Where |
 | --- | --- | --- |
 | Static definitions: torch, lantern, oil, Light spell (radius, burn time, fuel link, provenance), vision profiles, hands and reach parameters | **SQL Server** | `Rules.EquipmentDefinition` (extended), `Rules.LightSourceDefinition`, `Rules.LightVisionProfile`, `Rules.LightingRuleParameter`; read by `aidm/illumination/reference.py` |
-| Each light-source *instance*: holder or ground position, lit / unlit / exhausted, burn budget left, fuel, hands, action timing | **Bookkeeper** | `aidm/illumination/ledger.py` |
-| Elapsed game time | **GameClock** (unchanged) | the ledger only receives `advance_to(elapsed seconds)`; there is no wall clock |
+| Every light-source *instance* (holder or ground position, lit / unlit / exhausted, burn budget), fuel stock, ambient light, last-known placements, hands bookkeeping, and **which game mode permits what** | **Bookkeeper** | `aidm/bookkeeper/` (service, mode policy, typed tools, exploration host) over the mode-agnostic ledger `aidm/illumination/ledger.py` |
+| Elapsed game time | **GameClock** (unchanged) | the Bookkeeper *reads* it and never advances it; there is no wall clock |
 | Which points are lit, who sees whom, infravision, daylight | **Geometry** | `aidm/illumination/geometry.py` (pure rules). Positions and line of sight come from the existing spatial provider |
-| Legal actions: no attack on a target the attacker cannot see | **Combat Engine** | `aidm/combat/engine.py` |
-| Intentions, tactics, narration | **LLM** | receives an authoritative `lighting` packet; decides nothing mechanical |
+| Legal actions: no attack on a target the attacker cannot see | **Combat Engine** | `aidm/combat/engine.py`. It supplies combat facts (positions, equipment hands, round, boundary) and calls the Bookkeeper; a static test forbids it mutating the ledger directly |
+| Intentions, tactics, narration | **LLM** | receives an authoritative `lighting` packet and may *propose* typed light commands; decides nothing mechanical |
 | Authoritative state as the player sees it | **GeoGraph** | the existing Three.js viewer; draws what the server sends |
 
 ```
-SQL reference ──read──▶ LightingReference ┐
-Bookkeeper ledger (holder, burn budget) ──┤
-GameClock.advance_to(seconds) ────────────┼─▶ IlluminationRuntime ─▶ VisibilityModel (cached, immutable)
-Spatial provider (positions, line of sight)┘          key: ledger version, game time, graph version, ambient
-                                                              │
-                         ┌────────────────────────────────────┼───────────────────────────────────┐
-                         ▼                                    ▼                                   ▼
-        Combat Engine: declaration and          LLM planner packet:                 Party-safe scene block ─▶ GeoGraph layer
-        execution checkpoints, hands            what this side sees and holds       (hidden opponents absent from the data)
+player words ─▶ conversation model ─proposes─▶ typed light tools ─┐
+autonomous NPC plan ─proposes─▶ typed light tools ────────────────┤  (the six light commands; quoted; validated)
+exploration host / encounter / combat engine ─────────────────────┴─▶ BOOKKEEPER ─▶ mode policy ─▶ light ledger ─▶ receipt (refresh?)
+GameClock ─ read only: advance_to(elapsed seconds) ─────────────────────▲                      │
+SQL reference ──read──▶ LightingReference ──────────────────────────────┘                      ▼
+Spatial provider (positions, line of sight) ─▶ IlluminationRuntime ─▶ VisibilityModel (cached, immutable)
+                                                  key: ledger version, game time, graph version, ambient
+                        ┌─────────────────────────────────────┼─────────────────────────────────────┐
+                        ▼                                     ▼                                     ▼
+       Combat Engine: declaration and          LLM planner / conversation facts:      Party-safe scene block ─▶ GeoGraph layer
+       execution checkpoints, hands            what this side sees and holds          (hidden opponents absent from the data)
 ```
 
-`aidm/illumination/runtime.py` composes the first four boxes into one model, rebuilt whenever any of the four inputs change. Queries (`lighting_state`, `sight_of`, previews) never change the encounter.
+`aidm/illumination/runtime.py` composes the visibility model, rebuilt whenever any of its inputs change. Queries (`lighting_state`, `sight_of`, previews) never change the encounter.
 
 ## The rules, and where each number comes from
 
@@ -46,8 +50,10 @@ Spatial provider (positions, line of sight)┘          key: ledger version, gam
 | Magical light is not daylight | daylight is its own ambient fact; torches and magic never produce it | owner decision |
 | Boundary | a point is lit when its distance to a source is **at most** the radius (inclusive; 1e-9 ft tolerance for floating point only) | owner decision |
 | Exploration turn / combat round | 600 s / 10 s (GameClock profile `mentzer-basic-1983-v1`) | existing GameClock |
+| What light handling costs in each game mode | see section 2.2 | owner-approved first increment, flagged `HOUSE_ASSUMPTION` until the rules owner signs it off |
 | Hands | two one-handed items **or** one two-handed item; torch and lantern take one; worn armour is not a held item | house assumption |
 | Reach for handling a light | 5 ft between reference points | house assumption |
+| Flail hands (**lighting only**) | one hand | house assumption: the owner-approved flail rule (HR-002) gives damage and allowance and no hands requirement, so without a reviewed value nobody could carry a light beside it. An established value always wins. One line to reverse: `REVIEWED_WEAPON_HANDS` in `aidm/illumination/scenes.py` |
 | Infravision | 60 ft for dwarves, elves and non-human monsters (monster default heat is *unknown*); none for humans and halflings | house assumption |
 
 The reference is versioned: a source-backed override replaces a house assumption as a new dated row, and no radius, duration or range is hard-coded in Python.
@@ -65,21 +71,71 @@ Files: `Database/tables/migrations/LightingReference_20261222_v1_0_0.sql` (the m
 
 **Not run anywhere.** Validation so far is static: the T-SQL dialect parser (sqlfluff 4.6.1) reports 0 unparsable segments for both files, a deliberately broken file is flagged (so the check works), and the seed block is parsed back into the typed reference by the tests, so the Python tests and the reviewed file cannot drift apart.
 
-**Sequence for PEQUOD and the owner:** (1) run `Inspect_Lighting_Preflight.sql` read-only and send the full result set to COSTA and ALEK (it checks the live schema the migration extends, whether torch, lantern or oil identities already exist under any code, and the Cleric LIGHT row and the Dwarf and Elf infravision notes the lighting rows cite); (2) owner and ALEK review; (3) only then a separately authorised run on the approved target; (4) readback is the same four reviewed read-only SELECTs the engine would use (`aidm/catalogue.py`, allow-list now 27 reads) parsed by `read_lighting_reference`, which fails closed on a missing table, a pre-migration schema or any malformed row, so what is read back is exactly what play would consume. A receipt is not approval.
+### Activation procedure (nothing here is run by the application)
 
-## 2. Bookkeeper: the light-source ledger
+1. **Read-only preflight.** On PEQUOD run `Database/tables/queries/Inspect_Lighting_Preflight.sql` and send the full result set to COSTA and ALEK. It checks the live schema the migration extends, whether torch, lantern or oil identities already exist under any code, and the Cleric LIGHT row and the Dwarf and Elf infravision notes the lighting rows cite. It changes nothing.
+2. **Review.** The owner and ALEK read the preflight result and the migration. The house assumptions (section 8 and the table above) are confirmed or replaced as new dated rows.
+3. **Separately authorised run.** Only after that, a DBA runs the migration on the approved target with the SQLCMD variable `ApprovedTarget` set to the database name (`DnD` or `DnD_01823_Test`). The migration refuses any other target (error 58300), is idempotent and verifies itself (section above). COSTA never runs it and nothing in the application can: a test fails if the startup path mentions a migration or contains a SQL write verb.
+4. **Readback.** Start the normal launcher (`python -m aidm.b1_live check --review ...`, or the managed runtime). At startup it reads the four reviewed read-only SELECTs (`aidm/catalogue.py`, allow-list now 27 reads) through the same read-only reader as the other reference data, parses them with `read_lighting_reference` (which fails closed on a missing table, a pre-migration schema or any malformed row) and attaches a reviewed scene to every battle that has positions. The console (and the technical log) says what happened:
+   * `LIGHTING ACTIVE (lighting-reference:2026-12-22:SQL_READBACK): reviewed light attached to 6 of 6 battles`, followed by one line per battle naming the lantern or torch bearer and every assumption used;
+   * `LIGHTING NOT ACTIVE: the reviewed reference could not be read (…); battles play without light. Apply the reviewed migration after owner approval, then restart.` The battles then play exactly as they did before this story. This line is the expected state until step 3 is done.
+5. **Rollback** is a restart without the readback working (or this branch not deployed); the migration adds tables and rows only and nothing existing depends on them.
 
-Each light is an instance with a unique id, a state (`LIT`, `UNLIT`, `EXHAUSTED`), a holder **or** a ground position, the burn budget still unburnt, and its fuel. Expiry follows the GameClock only. Several sources burn at once, each on its own budget.
+A receipt is not approval. Real S25 light therefore needs steps 1 to 3 first; Lab 5 (section 9) gives the same encounter shape for UAT today.
 
-| Command | Cost (first increment, owner-approved) |
+## 2. Bookkeeper: one owner of light state
+
+### 2.1 What it owns
+
+`aidm/bookkeeper/service.py` is the single authority for the expedition's light, and it **outlives any one encounter**. It owns the light sources (holder or place, lit state, burn budget), fuel, ambient light, last-known placements and the equipment-hands facts the host reports, behind one lock and one version. Combat, encounters and exploration all call the **same typed operations**; the current game mode decides what is permitted and what it costs, and the ledger underneath is mode-agnostic. Every mutation is atomic and validated (mode policy, then the ledger's rules, then the commit); a refusal changes nothing, not even a version; an exact replay of an accepted command id returns the original receipt without a second effect. Receipts say when `changed` is true, which is exactly when Geometry and the GeoGraph must be refreshed.
+
+It reads the GameClock and **never advances it** (no time, dice or round advancement can come from a light action). Whoever advances the clock (the combat engine on round events, the exploration host on a verified exploration turn) tells the Bookkeeper to follow it; burn-outs are journaled once and read by cursor. Deterministic Python, in memory like the GameClock: no model call, no database, no wall clock.
+
+### 2.2 Game modes: what each permits and costs
+
+The rules live in one table (`aidm/bookkeeper/modes.py::MODE_RULES`) so the rules owner can change them in one place. All of it is `HOUSE_ASSUMPTION` until signed off, and every mode costs **0 seconds of its own**: the clock moves only on verified round, turn and settlement events.
+
+| Mode | When light may be handled | What it costs | Time |
+| --- | --- | --- | --- |
+| **Exploration** | at any time | no action budget | exploration turns (600 s) may pass; they burn every lit source |
+| **Encounter** | at any time before initiative (nothing is a round yet) | no action budget, no boundary | refused (`TIME_NOT_ALLOWED_IN_MODE`) |
+| **Combat** | only at the pre-initiative declaration boundary | lighting, putting out, picking up, handing over and refuelling consume the actor's single action for the round; a voluntary drop is free | only by the GameClock's round events |
+
+Transitions: a combat opens in combat mode (so a live battle behaves exactly as before). A referee may choose exploration or encounter before the first round (UAT lab control); the first accepted round makes it combat whatever was chosen; when the fight ends the Bookkeeper returns to exploration. **The leak this fixes:** the combat action latch used to live in the ledger, so advancing exploration time left a combat restriction active (`ACTION_ALREADY_USED`). The latch now exists only while a combat is open, is discarded when it ends, and every entry is stamped with the game second it was taken at, so an allowance can never outlive the moment it was granted.
+
+### 2.3 Continuity across combat
+
+State is **kept, not reset,** at both boundaries. When a combat starts, the Bookkeeper joins it with the scene's sources already seeded (a source seeded at expedition start is not seeded twice); when it ends, the party's lights stay with the party, burning on, and lights held by the opposition or by a fallen combatant are put down where that combatant stood (they keep burning there and the party knows of them: it was there; a fleeing opponent's light is left where it was last seen, flagged `HOUSE_ASSUMPTION`). The same GameClock is used throughout; it is never re-seeded at combat start or end. Controlled tests prove it: a torch and a lantern lit and burnt in exploration enter the fight burning with the same budgets (the oil already spent is not refilled and nothing is seeded twice), the combat clock starts where exploration left it, the burn of a light spans exploration, combat and exploration on one clock, and what the fight leaves behind is what exploration continues with.
+
+### 2.4 The light ledger
+
+The ledger (`aidm/illumination/ledger.py`) knows what a source is and what an actor can physically do; *when* an actor may act and *what it costs* is the mode policy above. Each light is an instance with a unique id, a state (`LIT`, `UNLIT`, `EXHAUSTED`), a holder **or** a ground position, the burn budget still unburnt, and its fuel. Expiry follows the GameClock only. Several sources burn at once, each on its own budget.
+
+| Command | Cost in combat (first increment, owner-approved; section 2.2 for the other modes) |
 | --- | --- |
 | `DROP` (put down, burning or not) | free, only at the pre-initiative declaration boundary; the source keeps burning where it lies |
 | `IGNITE`, `EXTINGUISH`, `PICK_UP`, `TRANSFER` (hand over), `REFUEL` | consumes the actor's single action for the round |
-| any command outside the declaration boundary | refused: no out-of-turn free actions |
+| any command outside the declaration boundary | refused in combat: no out-of-turn free actions |
 
 Rules the ledger enforces: an unlit source emits nothing; putting a source out pauses its budget and relighting resumes the remaining fuel; a spent torch cannot be relit; refilling a lantern consumes one flask and never duplicates fuel; hands are never freed silently (no unequipping to make room); a creature can act on a light it holds or one lying within 5 ft, and a light in another creature's hands is not accessible (no disarm rule is modelled); a hand-over goes to a member of the same side within reach. Refusals are results with a code, never exceptions: `ACTION_ALREADY_USED`, `ALREADY_FULL`, `ALREADY_LIT`, `CANNOT_RELIGHT`, `DUPLICATE_COMMAND`, `HANDS_FULL`, `HANDS_UNKNOWN`, `NOT_AT_DECLARATION_BOUNDARY`, `NOT_EXTINGUISHABLE`, `NOT_GROUNDED`, `NOT_HELD`, `NOT_IGNITABLE`, `NOT_LIT`, `NOT_PORTABLE`, `NOT_REFUELABLE`, `NO_ACCESS`, `NO_FUEL_STOCK`, `RECEIVER_INVALID`, `SOURCE_EXHAUSTED`, `SOURCE_LIT`, `STALE_TIME`, `UNKNOWN_ACTOR`, `UNKNOWN_POSITION`, `UNKNOWN_SOURCE`. A creature whose hands are not established (for example natural-attack monsters) cannot carry a light (`HANDS_UNKNOWN`). The ledger is in memory, like the GameClock; `snapshot()` and `restore()` exist, durable inventory persistence is a separate story.
 
-## 3. Geometry: what is lit and who sees what
+## 3. Typed lighting tools (the only way a model may touch light)
+
+A player speaks natural language and an autonomous NPC plans; **neither may change light state**. A model *proposes* a typed light command; Python validates it and executes it through the Bookkeeper, which applies the current game mode's permission, action cost, hands and fuel rules, and hands back an explicit typed receipt. `aidm/bookkeeper/light_tools.py` serves combat, encounters and exploration alike; only the host differs.
+
+| Tool | Command | Notes |
+| --- | --- | --- |
+| `get_lighting` (read) | none | the actor's lighting facts, equipment, hands and legal menu; changes nothing |
+| `ignite_light` · `extinguish_light` · `drop_light` · `pick_up_light` · `hand_over_light` · `refuel_lantern` | `IGNITE` · `EXTINGUISH` · `DROP` · `PICK_UP` · `TRANSFER` · `REFUEL` | the six light commands and nothing else |
+
+- **Strict contract.** Native function-calling definitions are strict JSON schemas (`tool_specs()`); the same commands also exist as one field of a structured model reply (`light_commands_schema()`). Proposals are parsed exactly: known tool, exact keys, at most 8, no command repeated for the same actor, source and receiver, a quote of 1 to 400 characters.
+- **No extra actions.** There is no tool that wields, drops, stows or switches a weapon. When hands are full the Bookkeeper refuses (`HANDS_FULL`) and the weapon stays where it is: equipped weapons are never changed silently.
+- **Roles.** A player may direct only the characters the host lists for that player; an autonomous NPC may direct only itself.
+- **Grounded.** Each proposal carries the words it comes from, and a run refuses any proposal whose words the player did not say.
+- **Fail closed.** The first refusal stops a run; nothing after it is attempted; what already happened is reported as it was.
+- **Receipts.** Every call returns `accepted`, a stable `code`, `message`, the actor and source, whether the round action was consumed, the mode, the clock reading and an explicit `refresh` flag (true exactly when the authoritative light state changed, i.e. when Geometry and the GeoGraph must be redrawn).
+
+## 4. Geometry: what is lit and who sees what
 
 - The lit area is the **union** of every active source's disc, evaluated at each combatant's reference point (the point the engine already uses for distance). A source follows its bearer, or stays where it was put down. First increment is **planar open space**: walls, doors and furniture do not block light yet; creatures and corpses never block light.
 - **Line of sight stays a separate fact** (`has_line_of_sight`) from being lit (`in_torchlight`). A target must have clear line of sight **and** be lit (or be seen by infravision) to be seen. The existing line-of-sight rule is unchanged.
@@ -87,23 +143,28 @@ Rules the ledger enforces: an unlit source emits nothing; putting a source out p
 - **Infravision** works only when the observer is **not** standing in normal, magical or day light, the target's heat is known to be warm, and the target is within the observer's range. Cold or unknown heat is never revealed. Infravision never allows reading. Vision is per creature: humans have none, dwarves and elves 60 ft, and so on.
 - **Unknown fails closed.** An unknown position, line of sight, light state or vision profile means "not established", never "visible". Every answer carries a reason code: `VISIBLE_LIT`, `VISIBLE_DAYLIGHT`, `VISIBLE_INFRAVISION`, `NO_LINE_OF_SIGHT`, `LOS_UNKNOWN`, `POSITION_UNKNOWN`, `OBSERVER_UNABLE`, `DARK`, `NO_INFRAVISION`, `INFRAVISION_OUT_OF_RANGE`, `INFRAVISION_BLOCKED_BY_LIGHT`, `TARGET_COLD`, `TARGET_HEAT_UNKNOWN`, `LIGHT_STATE_UNKNOWN`.
 
-## 4. Combat integration
+## 5. Combat integration
+
 
 - **Declaration.** Melee needs footprint contact **and** sight; a missile shot needs its existing shot facts **and** sight. `legal_intent_targets` therefore never offers an unseen opponent. An attack must also fit the hands left by carried lights (`Hand occupancy: …`), and a combatant who used its action on a light cannot also attack that round.
 - **Execution checkpoint.** At the attack the engine asks again with the *current* light and positions. A target that is no longer visible is unavailable with the new reason `TARGET_NOT_VISIBLE` ("can no longer be seen"), and the **existing** DES-004.3.11 target reassessment decides what follows (see `docs/TARGET_REASSESSMENT_DES_004_3_11.md`). A missile whose target leaves the light before the shot is lost and no arrow is spent. Initiative and declaration order are unchanged.
 - **Allied awareness (DES-004.3.13, PR #115).** DAVOS's `actor_observes` is *the* single-observer perception rule, and its docstring says lighting must be composed there. It now requires clear line of sight **and** the observer's own sight. The party still shares what any member observes (`side_observes`), so a foe seen only by a dwarf's infravision stays known to the party but is labelled `OWN_SIDE` for everyone else, and an ally standing in the dark is `UNOBSERVED`. His `_party_awareness` is unchanged and nothing is duplicated.
 - **Autonomous combatants** that have no attack they may legally make in a lit encounter **hold** instead of failing the plan (`independent_orders`).
 - **A foe's unseen attack** still resolves (damage is real and recorded in the private record); it is not narrated to the player. Whether that is the right presentation is an open question for BON and the owner.
+- **Natural-language light handling in a live battle.** In an encounter that models light, the conversation model's reply may carry `light_commands`, each with a quote of the player's own words (a battle without light keeps exactly the same schema and facts as before). At the declaration boundary Python validates every command (a known source, a character the speaker may direct, a receiver on the party's side, the words really said; an ungrounded quote goes through the ordinary repair attempts), runs them in order through the typed tools **before the round plan is asked for**, and the plan is then built on the new light state: a character that spent its round action on a light cannot also attack that round (the round is not accepted and the player is told why), and foes the party can no longer see drop out of the offered targets (a character with nobody in sight is offered only a hold). The first refusal stops the declaration with the Bookkeeper's reason ("Alho could not do that: … The round has not started and no initiative was rolled."); what already happened is kept and reported. A resent identical declaration is refused as stale (`STATE_VERSION_CONFLICT`) and never executed twice. If the plan then names an attack that is no longer legal, it is rejected with a hint that the light change used that character's action and that unseen foes cannot be attacked.
+- **Refresh.** A receipt with `changed` makes the engine re-evaluate Geometry and the party's view before the next question, so the GeoGraph, the model's facts and the legal targets always follow the committed light and movement state.
+- **Autonomous (NPC) light handling** is supported by the toolbox (role `NPC`) but is **not yet wired into the live NPC planning round**: that needs a change to a hash-pinned planning prompt, which needs an owner decision (see Known limitations).
 
-## 5. What the model is told
+## 6. What the model is told
 
 The planning packet gains a `lighting` block (top level and per combatant). It is built from the same engine answers, never from its own rules.
 
 - **Top level:** `ambient` (`DARKNESS` or `DAYLIGHT`), `clock_seconds`, `ledger_version`, `light_sources_known_to_your_side` (id, label, `PHYSICAL` or `MAGICAL`, `radius_ft`, `point_ft`, `bearer_id`, `grounded`, `own_side`) and three plain-language constraints (attack only what you see; radii are exact; infravision never works in light).
 - **Per combatant:** `own_vision` (profile, `infravision_ft`, `standing_in_light`, `infravision_usable_now`), `hands` (available, taken by equipment, taken by carried lights, free), `carried_lights`, `light_action_used_this_round`, `legal_light_actions`, and `light_actions_orderable_in_round_plan` (currently `false`).
 - **No omniscience:** opponents the side cannot see are not listed and cannot be targeted; their own lights appear only while their bearer is seen; burn time is told only for lights the side carries; a light lying where the side does not know of it is absent. A sighting is labelled `DIRECT` (with its `sight_basis`) only for the actor that makes it, otherwise `OWN_SIDE`.
+- **In a lit battle the conversation model also gets a `lighting` block of facts** (and the lit reply schema): the mode, the ambient light, which characters it may direct, the party's characters and their names, the ids of the lights the party knows, per character the hands, carried lights, whether its light action is used this round and the light actions legal now, the lights burning that the party knows of (id, label, radius, bearer's name), and what already happened this round. It never contains a burn budget, a foe's id or a light the party has not seen. The prompt text itself is unchanged; the additions are facts and schema only.
 
-## 6. GeoGraph
+## 7. GeoGraph
 
 The existing Three.js viewer gets a built-in `illumination` layer; there is no second viewer. The scene contract `aidm.geoviewer.v1` gains an **additive** `illumination` block: `{"status": "UNAVAILABLE", "source": "DES-018.2.3"}` for an encounter that models no light (the viewer then shows nothing as lit or dark, as before), or `{"status": "AVAILABLE", "source", "ambient", "clock_seconds", "ledger_version", "sources": [...]}` with, per source, `source_id`, `label`, `emission`, `radius_ft`, `position`, `bearer_id`, `grounded`, `own_side` and `remaining_seconds` (only for lights the party carries). Relation lines gain two states: `NOT_SEEN` (the selected attacker cannot see that opponent; its own colour, dash and words) and `UNKNOWN_SIGHT` (fails closed), and a `sight_basis`.
 
@@ -112,9 +173,36 @@ The existing Three.js viewer gets a built-in `illumination` layer; there is no s
 - **Look:** unlit ground is dark (`#04070f` at 66 % opacity); physical light is warm amber (glow `#ffb347`, rim `#ffd27f`, flame `#ff8f1f`); magical light is pale blue-white (`#bfe0ff`, `#e8f4ff`) with a different mark. The glow *falls off* visually (four stacked rings), but the lit area is a hard disc whose rim is the exact rule radius, drawn from the server's centre and radius (a test checks every rim vertex against the radius at any camera angle). Daylight draws no darkness and no glow; a burning torch keeps its flame mark. Every counter keeps a soft halo so it stays readable in the dark; the halo is not a light. The layer takes no pointer events and never touches the camera or selection.
 - **Always the newest truth:** the layer repaints on every accepted scene, an older reply never repaints over a newer one, a scene without lighting clears it, and a different encounter starts from its own.
 
-## 7. UAT lighting lab and offline demo
+## 8. Lighting in every battle
 
-Four selectable fixtures (generic "Explorer N" and "Creature N" rosters, exact positions such as 30.0 ft and 30.0078 ft so a boundary can be checked by eye and by number). The mapping to BON's nine UAT items (numbered as in the Story's UAT Plan):
+`aidm/illumination/scenes.py` gives every battle that has positions a **reviewed starting light state**, built from that battle's own roster, equipment and reviewed environment facts, and proven admissible by the Bookkeeper before it is attached. It decides no rule: SQL owns the definitions, the Bookkeeper owns the sources once combat opens, Geometry decides who sees what. The party's lantern bearer is chosen by the same hands arithmetic the engine applies to every attack and light command (`equipment_hands`), not by roster order.
+
+**Reviewed choices** (each `HOUSE_ASSUMPTION` until the owner or BON replaces it with a sourced value; one place to change them, `aidm/illumination/scenes.py`):
+
+- The battle is underground: ambient darkness, unless its own reviewed environment facts say `FULL_DAYLIGHT` (then ambient daylight and nobody needs a light; the modifier layer keeps reading those facts unchanged, and a torch or lantern never produces daylight).
+- The party carries **one lit lantern** with 7,200 s (12 turns) of oil left and its bearer has **one spare flask**: enough to try a refuel in words and see exactly one flask spent, with no free refill. The bearer is the first party member, in roster order, with a free hand beside the wielded weapon and any shield.
+- A foe kind **without infravision** (the bandits) carries one lit torch in its first free hand, unknown to the party until it sees the bearer. Foes that see in the dark carry no light.
+- Vision comes from the party's class-level reference (human, halfling, dwarf, elf) and the foe's source species. A class or species with no reviewed vision profile makes the whole battle fall back to its exact unlit behaviour, and the reason is recorded: nothing is guessed.
+- Every combatant has two hands. A flail takes one hand for the hands rule (row in the rules table).
+
+| Battle | Foes | Foe vision | Foe light | Party light |
+| --- | --- | --- | --- | --- |
+| `b1.stock.12` (S12) | gnolls | `NONHUMAN_MONSTER` (60 ft, heat unknown) | none | Alho's lantern |
+| `b1.stock.15` (S15) | hobgoblins | `NONHUMAN_MONSTER` | none | Alho's lantern |
+| `b1.stock.16` (S16) | goblins | `GOBLIN` (60 ft, warm) | none | Alho's lantern |
+| `b1.stock.20` (S20) | bandits | `HUMAN` (none) | one lit torch, first foe with a free hand | Alho's lantern |
+| `b1.stock.25` (S25) | goblins | `GOBLIN` | none | Alho's lantern |
+| `reviewed-movement-v1` | goblins | `GOBLIN` | none | Alho's lantern |
+
+The party is Alho (human, flail, **no shield: one free hand**), Evro (human, longsword and shield) and Sho-Rembo (halfling, handaxe and shield): the two shield bearers cannot hold a light (`HANDS_FULL`), which is a useful negative case in UAT. In Lab 5's S25-shaped layout (party at (4,0), (−2,14), (4,28); goblins at (29,0), (27,14), (29,28), (40,7), (44,20), (40,35)) the lantern on Alho lights Goblins 1 and 2 (25.0 ft and 26.9 ft away) and leaves Goblins 3 to 6 unseen, so they cannot be attacked until the light moves forward; the offline S25-shaped battle (`reviewed-movement-v1`) starts the same way. The real S25 positions come from the private review file at runtime.
+
+**Fail closed.** A battle with no computed geometry (the stationary selectors and the canonical 3 v 3) has no positions, so distance-based light and sight cannot be modelled: it plays exactly as before. So does a battle whose foes or party have no reviewed vision profile, whose party has no free hand for a light, or whose scene the Bookkeeper refuses. Each case is reported by name on the console, never raised.
+
+**How it is attached.** `attach_reviewed_lighting(reader, fixtures)` runs once at startup in the managed runtime (`aidm/local_runtime.py`) and the B1 launcher (`python -m aidm.b1_live check|serve`), after the battles are prepared. It uses the read-only reader, never requests or runs the migration, never raises, and returns the fixtures unchanged with one explanatory line when the reference is not active (section 1, step 4). Attaching never edits the roster, equipment or positions of a battle.
+
+## 9. UAT lighting lab and offline demo
+
+Five selectable fixtures (generic "Explorer N" and "Creature N" rosters for Labs 1 to 4, exact positions such as 30.0 ft and 30.0078 ft so a boundary can be checked by eye and by number; Lab 5 uses the S25 names). The mapping to BON's nine UAT items (numbered as in the Story's UAT Plan):
 
 | Fixture | Use it for | UAT items |
 | --- | --- | --- |
@@ -122,12 +210,15 @@ Four selectable fixtures (generic "Explorer N" and "Creature N" rosters, exact p
 | **Lab 2** `lighting-lab-magic-and-daylight` | Light spell 15.0 ft against torch 30 ft; switch daylight on and off | 3, 4, 8, 9 |
 | **Lab 3** `lighting-lab-time-fuel-and-sources` | burn time and fuel (a torch with 25 s left, a full lantern, an empty lantern and a flask), a burning torch on the ground, overlapping lights, a lit lantern carried across the floor by a round | 2, 4, 9 |
 | **Lab 4** `lighting-lab-infravision` | infravision at 60.0 ft and 60.0078 ft; lighting a torch beside the dwarf switches its infravision off | 7, 6, 8, 9 |
+| **Lab 5** `lighting-lab-s25-lantern-and-movement` | the S25 shape for **natural-language UAT**: Alho (flail, one free hand), Evro and Sho-Rembo (shields), six goblins 25 to 50 ft away, a lit lantern with 2 hours of oil and one spare flask, movement-capable (30 ft a round), game clock at 3:30:00. Goblins 1 and 2 are inside the lantern, 3 to 6 are not. Try "Alho puts out the lantern", "Alho fills the lantern and lights it", "Alho drops the lantern", "Evro takes the lantern", "Alho attacks Goblin 4" | 1, 2, 5, 6, 8, 9 |
 
-The **referee panel** under the battlefield lists every light (state, holder or position, time left), hands per combatant, and an observer-by-target table of sight: visible or not, the basis, the engine's reason code with a plain-words explanation (so `DARK` is told apart from `NO_LINE_OF_SIGHT`), and which lights reach the target. Its controls call the same entry points the game uses: Bookkeeper light commands (with refusals shown by code), ambient Darkness or Daylight, and one exploration turn (600 s, only before the first round, as the clock requires). A **player-payload audit** serialises what the player would receive and reports CLEAN or names any leak. The panel shows facts a player must never see (hidden opponents, every sight line) and says so.
+The **referee panel** under the battlefield lists every light (state, holder or position, time left), hands per combatant, the **game mode** and its rules, and an observer-by-target table of sight: visible or not, the basis, the engine's reason code with a plain-words explanation (so `DARK` is told apart from `NO_LINE_OF_SIGHT`), and which lights reach the target. Its controls call the same entry points the game uses: Bookkeeper light commands (with refusals shown by code), the Bookkeeper's game mode (exploration, encounter or combat, before the first round), ambient Darkness or Daylight, and exploration turns (600 s, only in exploration mode, which includes after the fight). A **player-payload audit** serialises what the player would receive and reports CLEAN or names any leak. The panel shows facts a player must never see (hidden opponents, every sight line) and says so. The panel is kept for testing; it is opt-in by the host and never available in production.
 
-Switches: the host sets `AIDM_LIGHTING_LAB=1` in the **process environment** (a `.env` file cannot turn it on; it is a configuration error in production mode). It adds the four fixtures to "Select Battle" in the managed whole-party chat app and mounts the panel and two routes, `GET /api/lighting-lab/state` and `POST /api/lighting-lab/command`. In authoritative-rules mode the labs never appear. The fixtures take their light values from the reviewed migration's seed block and say `TEST_ONLY`.
+**The panel drives any battle that models light**, not only the labs: with the host switch on, the same panel and routes work over the reviewed battles (S12 to S25 and the reference battle) once the SQL reference is active, and show their real state (no lab text). The five lab *fixtures* are test-only and are refused by authoritative-rules mode, so they appear only in the managed non-authoritative chat app (and in the offline demo).
 
-Free-text in-combat light actions ("Explorer 1 puts out the torch") are **deferred** until the prompt-registry release; the panel's command form is the reviewed capability for them and says so.
+Switches: the host sets `AIDM_LIGHTING_LAB=1` in the **process environment** (a `.env` file cannot turn it on; it is a configuration error in production mode). It adds the five fixtures to "Select Battle" in the managed whole-party chat app and mounts the panel and two routes, `GET /api/lighting-lab/state` and `POST /api/lighting-lab/command`, whenever some battle models light. The fixtures take their light values from the reviewed migration's seed block and say `TEST_ONLY`.
+
+**Natural-language UAT needs a model.** Free-text light handling in combat ("Alho puts out the lantern") runs through the live conversation as described in section 5, so it needs the configured live model (the offline demo has none; there its scripted planner ignores the words). Use Lab 5 for it without any database change, or the real S25 once the reference is active.
 
 **Offline demo (no model, no key, no database, loopback only):**
 
@@ -135,11 +226,16 @@ Free-text in-combat light actions ("Explorer 1 puts out the torch") are **deferr
 python scripts/illumination_demo.py            # then open http://127.0.0.1:8000/chat  (--port to change)
 ```
 
-Press "Select Battle", choose a "Lab" fixture, "Start selected battle", and use the panel. Type any words and send them to play a round: the party wins initiative, every attack misses, and a scripted planner has each combatant attack the first opponent it is allowed to see, or advance toward one (Lab 3), or hold. Nobody dies, so a lab can be replayed.
+Press "Select Battle", choose a "Lab" fixture, "Start selected battle", and use the panel. Type any words and send them to play a round: the party wins initiative, every attack misses, and a scripted planner has each combatant attack the first opponent it is allowed to see, or advance toward one (Labs 3 and 5), or hold. Nobody dies, so a lab can be replayed.
 
-**On the UAT server (PEQUOD):** (1) deploy the exact candidate SHA (in the PR and the Airtable Test Results entry) from a clean checkout through the usual controller; (2) add `AIDM_LIGHTING_LAB=1` to the server process environment, never to `.env`, and start the normal chat app in its managed whole-party mode (the configured live Combat specialist), not authoritative-rules mode; (3) the four labs appear in "Select Battle"; the panel's controls and the sight table are deterministic, while rounds use whatever planner the server is configured with, so use the offline demo when identical rounds matter; (4) **no database change is needed for the labs**; (5) remove the flag afterwards. The migration is a separate, separately authorised step (section 1).
+**On the UAT server (PEQUOD):**
 
-## 8. Performance
+1. Deploy the exact candidate SHA (in the PR and the Airtable Test Results entry) from a clean checkout through the usual controller.
+2. *Labs and natural language (no database change):* add `AIDM_LIGHTING_LAB=1` to the server process environment, never to `.env`, and start the normal chat app in its managed whole-party mode with the configured live model, not authoritative-rules mode. Lab 1 to 5 appear in "Select Battle". The panel's controls and the sight table are deterministic; rounds use whatever planner the server is configured with, so use the offline demo when identical rounds matter.
+3. *Real S25:* start the B1 launcher (`python -m aidm.b1_live check --review ...`, then `serve`). Read the `LIGHTING ...` lines it prints. `LIGHTING NOT ACTIVE` is correct until the migration has been separately authorised and run (section 1). With `AIDM_LIGHTING_LAB=1` also set, the panel appears over the real battles.
+4. Remove the flag afterwards. The migration is a separate, separately authorised step.
+
+## 10. Performance
 
 Measured on the development workspace (2 CPU cores, Linux, Python 3.12.3, software WebGL); real-GPU timing is unmeasured.
 
@@ -154,7 +250,7 @@ Measured on the development workspace (2 CPU cores, Linux, Python 3.12.3, softwa
 
 The model is cached by (ledger version, game time, graph version, ambient light), so a read costs a lookup and a rebuild costs microseconds at current encounter sizes.
 
-## 9. Tests and evidence
+## 11. Tests and evidence
 
 ```bash
 python -m aidm.test_runner                       # canonical Python regression, 90 % line-coverage gate
@@ -175,15 +271,17 @@ Fourteen deliberate faults were each applied alone and caught by the suite: rim 
 
 ## Known limitations and dependencies
 
-- **Not wired to live play.** Only fixtures that carry a `LightingSetup` model light. The four labs and the tests do; the live encounter builder, and the database-backed `read_lighting_reference`, are not connected to a running encounter yet. Wiring them needs the migration applied and an owner decision on where the starting lights and ambient light of a real encounter come from.
+- **Real battles need the SQL reference.** Until the reviewed migration is separately authorised and run (section 1), the five reviewed battles and the reference battle play without light and the console says `LIGHTING NOT ACTIVE`. Lab 5 is the S25-shaped UAT meanwhile. Battles with no computed geometry (the stationary selectors, the canonical 3 v 3) are never lit.
 - **Migration not executed**; static validation only. Cost and encumbrance of gear stay NULL (source pending).
-- **House assumptions, not facts:** 60 ft infravision, which creatures have it, the monster default heat signature, 5 ft handling reach, 2 hands. Edition, page and spell class of the Mentzer excerpts are pending.
-- **Planar first increment:** no wall, door or furniture occlusion of light, no shadow casting, no full dungeon mapping.
-- **Light handling only at the declaration boundary**; free-text in-combat light actions and ordering light actions in a round plan are deferred (the panel form is the reviewed capability). No tinderbox is modelled: lighting is assumed possible.
+- **Autonomous NPC light handling is not wired into the live NPC planning round.** The typed toolbox supports the `NPC` role and is tested for it, but the live NPC planner (a hash-pinned prompt) cannot be changed without an owner decision; until then NPCs only hold or fight with the light they have. Player natural language is wired.
+- **House assumptions, not facts:** 60 ft infravision, which creatures have it, the monster default heat signature, 5 ft handling reach, 2 hands, **a flail takes one hand** (the flail rule gives none), the party's 7,200 s lantern with one spare flask, ambient darkness for underground battles, the bandits' torch, and every game-mode cost in section 2.2. Edition, page and spell class of the Mentzer excerpts are pending.
+- **Planar first increment:** no wall, door or furniture occlusion of light, no shadow casting, no full dungeon mapping (out of scope, as is a full exploration engine: exploration time is passed by a trusted stand-in host that mints the same verified event the future orchestrator will).
+- **Light handling in combat only at the declaration boundary.** Ordering a light action inside a round plan is not offered (`light_actions_orderable_in_round_plan` is `false`); the action is taken from the player's words before the plan. No tinderbox is modelled: lighting is assumed possible.
 - **Magical sources** cannot be put out, carried or lit by a creature. The Light spell's casting, saving throw and blinding attack are out of scope; an already-active spell is supported.
-- **No durable persistence** of light state (in memory, like the GameClock).
+- **No durable persistence** of light state (in memory, like the GameClock); durable adventure saves are out of scope.
 - **An unseen foe's attacks are not narrated** (damage is real). Open question for BON and the owner.
 - **Natural-attack creatures** have no established hands and cannot carry a light.
+- **Starting arrangements are admitted as given.** The engine and Bookkeeper admit a starting loadout that is over-full (for example a sword, a shield and a lit torch), because earlier UAT relies on it; the reviewed scenes never create one (their bearer is chosen by the hands rule) and any *new* light action is checked against the hands rule.
 - **Coordination with DAVOS (PR #115):** merged to `main` (4b09e06) during this work. `main` was merged into the story branch (merge commit 0db9971), with one textual conflict in `aidm/combat/party_plan.py` where both sides had added a new function (both kept); the lighting composition in `actor_observes` is a separate commit (0f8156b) so it can be reviewed alone. His branch was not touched.
 - **Real-GPU rendering and Windows browser rendering** are unobserved by the developer; CI does not run the browser tests. BON's UAT is the first real-GPU observation.
 - **Requirements records:** the Airtable requirement text is the authority and is unchanged; BON's UAT Plan field was not edited.
