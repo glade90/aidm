@@ -32,7 +32,8 @@ from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
                                     independent_orders, validate_order, options_for, order_dict, ground_intent_updates)
-from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, facts_for
+from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
+from aidm.prompt_registry import fragment_for
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -385,6 +386,21 @@ class CombatSessionService:
                 "declaration_scope": "Only active_speaker may declare or revise an order. For a broader order ask the player to use Party mode.",
                 "npc_dialogue": "For a genuine read-only in-character conversation with an available allied NPC, return INFORMATION, answer as that NPC, statistic_refs=[], and its exact reply_actor_id. Otherwise use reply_actor_id=null. Do not claim an NPC command was accepted or change standing orders. Requests directing NPC actions are UNSUPPORTED pending the dedicated command route; explain that no order was changed. Never convert such a request into an action for the active speaker."
             }
+            if engine.awaiting_round_declaration():
+                commander = engine._actors[ident["actor_id"]]
+                commandable = []
+                for npc_id in facts["available_npc_speakers"]:
+                    actor = engine._actors[npc_id["actor_id"]]
+                    if (actor.controller is Controller.AGENT
+                            and actor.commanding_pc_ref == commander.source_ref
+                            and engine.can_declare(ident["actor_id"])
+                            and engine.can_declare(actor.encounter_actor_id)):
+                        commandable.append({**npc_id, "standing_order":engine.standing_order_for(actor.encounter_actor_id)})
+                facts["npc_order_context"] = {
+                    "commandable_npcs": commandable,
+                    "known_actor_ids": [a["actor_id"] for a in engine.player_query_actors()],
+                }
+                facts["scope"]["speaker_contract"]["npc_dialogue"] = fragment_for("DM-01", "npc_order_contract")
         return ident
 
     @staticmethod
@@ -665,6 +681,55 @@ class CombatSessionService:
                 "allowed_targets": targets, "input_kind": kind,
                 "input_label": f"{name}:" if name else "Party:"}
 
+    def _npc_order(self, request, active, body, text, action_id, speaker, decision, history):
+        """Apply only a grounded proposal through the existing engine authority."""
+        engine = active.engine
+        order = decision.npc_order
+        reply = None
+        accepted = False
+        if (speaker is not None and engine.awaiting_round_declaration()
+                and isinstance(order, NpcOrderUpdate) and isinstance(order.npc_actor_id, str)
+                and decision.reply_actor_id == order.npc_actor_id
+                and not decision.intent_updates and isinstance(order.quote, str)
+                and order.quote.strip() and order.quote in text
+                and isinstance(order.referenced_actor_ids, tuple)
+                and len(order.referenced_actor_ids) <= 16):
+            reply = self._party_identity(engine, order.npc_actor_id, human=False)
+            known = {a["actor_id"]:a["name"] for a in engine.player_query_actors()}
+            refs = order.referenced_actor_ids
+            if (reply is not None and all(isinstance(a, str) and a in known for a in refs)
+                    and len(set(refs)) == len(refs)):
+                if order.operation == "SET" and isinstance(order.orders, str) and order.orders.strip() and len(order.orders) <= 800:
+                    mandate = order.orders.strip()
+                    if refs:
+                        mandate += " [Actors: " + "; ".join(f"{known[a]} ({a})" for a in refs) + "]"
+                    valid = len(mandate) <= 1000
+                else:
+                    mandate = None
+                    valid = order.operation == "CLEAR" and order.orders is None and not refs
+                if valid:
+                    try:
+                        engine.set_standing_orders(commander_actor_id=speaker["actor_id"],
+                            npc_actor_id=order.npc_actor_id, orders=mandate)
+                    except CombatError:
+                        pass
+                    else:
+                        accepted = True
+        if not accepted:
+            return self._result(request, active, body,
+                message="I couldn't verify or authorise that standing order. No standing order was changed.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        # Acknowledgement is emitted only after the ledger setter succeeds.
+        # No player draft, clock, initiative, or action resource is spent.
+        answer = ("Understood. My standing order is: " + mandate if mandate is not None
+                  else "Understood. I will no longer follow that standing order.")
+        active.seen_actions.add(action_id)
+        active.conversation_token = active.round_token
+        active.conversation = [*history, self._conversation_entry(text, answer, speaker, reply)][-4:]
+        # read_only here selects the dialogue renderer, not a rules transaction.
+        return self._result(request, active, body, message=answer,
+            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False, response_speaker=reply)
+
     @traced("request","body")
     def _declare(self, request, active, body):
         engine = active.engine
@@ -741,9 +806,11 @@ class CombatSessionService:
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
+                reply_routes = ("INFORMATION", "NPC_ORDER", "UNSUPPORTED", "CLARIFY") if "npc_order_context" in facts else ("INFORMATION",)
                 if (not isinstance(decision, ConversationDecision) or decision.route not in (
-                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY")
-                    or (getattr(decision, "reply_actor_id", None) is not None and decision.route != "INFORMATION")):
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER")
+                    or (decision.reply_actor_id is not None and decision.route not in reply_routes)
+                    or (decision.route != "NPC_ORDER" and decision.npc_order is not None)):
                     raise ValueError("Invalid DM route")
             except ModelTransportUnavailable:
                 return self._provider_before_commit(request, active, body)
@@ -751,10 +818,12 @@ class CombatSessionService:
                 return self._result(request, active, body,
                     message="I couldn't interpret that reliably. No action was taken.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+            if decision.route == "NPC_ORDER":
+                return self._npc_order(request, active, body, text, action_id, speaker, decision, history)
             if decision.route in ("INFORMATION","UNKNOWN") or (speaker and decision.route in ("UNSUPPORTED","CLARIFY")):
                 reply = self._party_identity(engine, getattr(decision, "reply_actor_id", None), human=False)
                 if getattr(decision, "reply_actor_id", None) is not None and (
-                        speaker is None or reply is None or decision.route != "INFORMATION"):
+                        speaker is None or reply is None or decision.route not in reply_routes):
                     return self._result(request, active, body, message="I couldn't verify that speaker. No action was taken.",
                                         status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
                 active.conversation_token = active.round_token

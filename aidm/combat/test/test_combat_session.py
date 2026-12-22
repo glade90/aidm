@@ -1139,12 +1139,35 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
             if speaker is not None:
                 assert "reply_actor_id" in wire["text"]["format"]["schema"]["required"]
                 reply["reply_actor_id"]=None
+                assert "npc_order" in wire["text"]["format"]["schema"]["required"]
+                reply["npc_order"]=None
             if text=="Evro, are you ready?":
                 assert speaker == {"actor_id":"alho","name":"Alho"}
                 assert {"actor_id":"evro","name":"Evro"} in facts["available_npc_speakers"]
                 reply.update(route="INFORMATION",answer="I am ready.",reply_actor_id="evro")
-            elif text=="Evro, protect me":
-                reply.update(route="UNSUPPORTED",answer="No standing order was changed.")
+            elif text in ("Evro, protect me", "Evro, stay close to Sho-Rembo and keep her safe",
+                          "Evro, cancel your standing order", "Evro, protect our flank"):
+                assert speaker is not None
+                commandable=facts["npc_order_context"]["commandable_npcs"]
+                if speaker["actor_id"] != "alho":
+                    assert commandable == []
+                    reply.update(route="UNSUPPORTED",answer="I take my standing orders from Alho.",
+                                 reply_actor_id="evro")
+                else:
+                    assert commandable[0]["actor_id"]=="evro"
+                    clear=text=="Evro, cancel your standing order"
+                    refs=[] if clear or text=="Evro, protect our flank" else [
+                        "alho" if text=="Evro, protect me" else "sho-rembo"]
+                    order=(None if clear else "Protect Alho." if text=="Evro, protect me"
+                           else "Protect the party flank." if not refs else "Stay close to and protect Sho-Rembo.")
+                    reply.update(route="NPC_ORDER",answer="Understood.",reply_actor_id="evro",
+                        npc_order={"npc_actor_id":"evro","operation":"CLEAR" if clear else "SET",
+                                   "quote":text,"orders":order,"referenced_actor_ids":refs})
+            elif text=="Evro, help me just this once":
+                reply.update(route="UNSUPPORTED",answer="I cannot take a separate action now.",
+                             reply_actor_id="evro")
+            elif text=="Evro, protect them":
+                reply.update(route="CLARIFY",answer="Who should I protect?",reply_actor_id="evro")
             elif text=="How am I doing?":
                 assert speaker["actor_id"]=="sho-rembo"
                 reply.update(route="INFORMATION",answer="You are still in the fight.")
@@ -1164,6 +1187,14 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
                     rows.append({"actor_id":a["actor_id"],"action":"HOLD","weapon_ref":None,
                                  "target_id":None,"provenance":"EXPLICIT","inherit_round":None,"delay_source":None})
             raw=json.dumps({"status":"PLAN","orders":rows,"clarify_actor":None,"message":None})
+        elif ctx.get("request",{}).get("operation")=="INDEPENDENT":
+            rows=[]
+            for a in ctx["actors"]:
+                assert a["actor_id"]=="evro"
+                assert a["standing_orders"]["status"] in ("RECORDED","MISSING")
+                rows.append({"actor_id":a["actor_id"],"action":"HOLD","weapon_ref":None,
+                             "target_id":None,"provenance":"AGENT","inherit_round":None,"delay_source":None})
+            raw=json.dumps({"status":"PLAN","orders":rows,"clarify_actor":None,"message":None})
         else:
             raw="The combatants trade blows."
         return {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":raw}]}]}
@@ -1177,13 +1208,13 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
     archive=instance.state.html_trace_archive=TraceArchive(tmp_path/"private")
     trace_key="a"*32
 
-    def send(client,view,text,ident,sequence):
+    def send(client,view,text,ident,sequence,action_sequence=None):
         d=view["next_decision"]
         return client.post("/api/turn",json={"session_id":"s1","correlation_id":f"speaker-{sequence}",
             "message":text, **({"speaker_actor_id":ident} if ident is not None else {}),
             "combat":{"kind":"DECLARE","encounter_id":view["encounter_id"],
                        "actor_id":d["actor_id"],"decision_token":d["decision_token"],
-                       "expected_encounter_version":view["state_version"],"client_action_id":f"action-{sequence}",
+                       "expected_encounter_version":view["state_version"],"client_action_id":f"action-{sequence if action_sequence is None else action_sequence}",
                        "log_since_sequence":view["log_next_cursor"]}}).json()
 
     with TestClient(instance) as client:
@@ -1192,7 +1223,8 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
         assert view["available_speakers"]==[{"actor_id":"alho","name":"Alho"},{"actor_id":"sho-rembo","name":"Sho-Rembo"}]
         active=svc._sessions["s1"];engine=active.engine
         def authoritative():
-            return (engine.snapshot(),engine.journal(),dice.cursor,
+            return ({k:v for k,v in engine.snapshot().items() if k!="standing_orders"},
+                    engine.journal(),dice.cursor,
                     engine.clock_runtime.player_clock() if engine.clock_runtime else None)
         before=authoritative()
         for n,actor in enumerate(("evro","orc-01","another-session"),1):
@@ -1204,8 +1236,31 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
         assert npc["player_speaker"]=={"actor_id":"alho","name":"Alho"}
         assert npc["response_speaker"]=={"actor_id":"evro","name":"Evro"}
         assert npc["combat"]["next_decision"]==view["next_decision"]
-        unsupported=send(client,view,"Evro, protect me","alho",5)
-        assert unsupported["message"]=="No standing order was changed." and unsupported["response_speaker"] is None
+        initial=engine.standing_order_for("evro")
+        ordered=send(client,view,"Evro, protect me","alho",5)
+        assert ordered["response_speaker"]=={"actor_id":"evro","name":"Evro"}
+        assert ordered["message"]=="Understood. My standing order is: Protect Alho. [Actors: Alho (alho)]"
+        assert engine.standing_order_for("evro")=="Protect Alho. [Actors: Alho (alho)]"
+        assert engine.standing_order_for("evro")!=initial
+        assert ordered["combat"]["next_decision"]==view["next_decision"]
+        assert authoritative()==before and not active.round_draft
+        replay=send(client,view,"Evro, protect me","alho",50,action_sequence=5)
+        assert replay["status"]=="BLOCKED"
+        for sequence,utterance,actor in ((51,"Evro, protect me","sho-rembo"),
+            (52,"Evro, help me just this once","alho"),(53,"Evro, protect them","alho")):
+            rejected=send(client,view,utterance,actor,sequence)
+            assert rejected["status"]=="NEEDS_PLAYER_INPUT"
+            assert engine.standing_order_for("evro")=="Protect Alho. [Actors: Alho (alho)]"
+            assert authoritative()==before and not active.round_draft
+        changed=send(client,view,"Evro, stay close to Sho-Rembo and keep her safe","alho",54)
+        assert changed["response_speaker"]["actor_id"]=="evro"
+        assert engine.standing_order_for("evro")=="Stay close to and protect Sho-Rembo. [Actors: Sho-Rembo (sho-rembo)]"
+        cleared=send(client,view,"Evro, cancel your standing order","alho",55)
+        assert cleared["response_speaker"]["actor_id"]=="evro"
+        assert engine.standing_order_for("evro") is None
+        assert authoritative()==before and not active.round_draft
+        send(client,view,"Evro, protect me","alho",56)
+        assert engine.standing_order_for("evro")=="Protect Alho. [Actors: Alho (alho)]"
         assert authoritative()==before and not active.round_draft
         bad=send(client,view,"Sho attacks Orc 1","alho",6)
         assert bad["status"]=="NEEDS_PLAYER_INPUT" and "UNGROUNDED_PLAYER_INTENT" in bad["message"]
@@ -1229,6 +1284,9 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
         assert active.round_history[-1][1][1].actor_id=="sho-rembo"
         assert active.round_history[-1][1][1].action=="HOLD"
         assert not active.round_draft
+        assert engine.standing_order_for("evro")=="Protect Alho. [Actors: Alho (alho)]"
+        independent=[c for _,c in calls if c.get("request",{}).get("operation")=="INDEPENDENT"]
+        assert independent and independent[-1]["actors"][0]["standing_orders"]["orders"]==engine.standing_order_for("evro")
         contexts=[c for _,c in calls if c.get("request",{}).get("operation")=="HUMAN"]
         assert [[a["actor_id"] for a in c["actors"]] for c in contexts]==[["alho"],["sho-rembo"]]
         assert contexts[0]["active_speaker"]["name"]=="Alho"

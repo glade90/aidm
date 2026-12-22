@@ -1,6 +1,6 @@
 {
   "task_id": "DM-01",
-  "revision": "1.11.0",
+  "revision": "1.12.0",
   "prompt": "TASK-DM-01@1.11.0",
   "persona": "PER-01@1.1.0",
   "skills": [
@@ -19,7 +19,9 @@
     "ROUTE_ACTION"
   ],
   "composition": "DECOMPOSED_EXACT",
-  "compatibility_fragments": {},
+  "compatibility_fragments": {
+    "npc_order_contract": "FRAG-NPC-ORDER-CONTRACT@1.0.0"
+  },
   "components": {
     "PERSONA": "PAUSED-COMBAT-DM",
     "SK-03": "DM-UTTERANCE",

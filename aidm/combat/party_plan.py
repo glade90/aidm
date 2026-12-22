@@ -566,6 +566,15 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             elif actor.origin is Origin.CREATURE and actor.tactical_source_ref is not None:
                 row["own_monster_tactics"]={"source_ref":actor.tactical_source_ref,
                     "alignment":actor.tactical_alignment,"description":actor.tactical_description}
+        if not movement and not human:
+            # Preserve the historical stationary wire for unchanged mandates,
+            # while passing any actual replacement or clearance to CB-02.
+            actor = engine._actors[ident]
+            if actor.commanding_pc_ref is not None:
+                mandate = engine.standing_order_for(ident)
+                if mandate != actor.standing_orders:
+                    row["standing_orders"] = {"status":"RECORDED" if mandate else "MISSING",
+                        "orders":mandate,"commanding_pc_ref":actor.commanding_pc_ref}
         if human:
             from aidm.character_identity import public_identity
             row.update(public_identity(engine._actors[ident]))
@@ -1219,7 +1228,11 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
     # Combat specialist, with only that actor's approved source packet.
     if hasattr(engine,"_pending_collective_assessments"):
         engine._pending_collective_assessments.clear()
-    guided = tuple(i for i in required if engine._movement_enabled or any(source_guidance(engine, bundles, i).values()))
+    def changed_mandate(i):
+        actor = engine._actors[i]
+        return actor.commanding_pc_ref is not None and engine.standing_order_for(i) != actor.standing_orders
+    guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i)
+                   or any(source_guidance(engine, bundles, i).values()))
     result = []
     if guided:
         groups=(guided,)

@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.34.0",
+  "revision": "1.35.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -230,12 +230,12 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.11.0",
+      "revision": "1.12.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "97ad43e03d4aa7fe9af2a654320adb96e17a6abe879017e29fe7c928525e7766",
+      "sha256": "100f24b43161857bb2788f15f6709da991d576c8d4734fc199d36c43e41d994a",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.12 sensible natural-language combat intentions",
+      "purpose": "DES-004.3.13 scoped NPC standing-order proposals",
       "allowed_tasks": [
         "DM-01"
       ],
@@ -245,9 +245,10 @@
         "PER-01@1.1.0",
         "SK-03@1.2.0",
         "SK-04@1.1.0",
-        "SK-05@1.2.0"
+        "SK-05@1.2.0",
+        "FRAG-NPC-ORDER-CONTRACT@1.0.0"
       ],
-      "approval": "Owner directive 17 Dec / DES-004.3.12"
+      "approval": "Owner directive 22 Dec / DES-004.3.13"
     },
     {
       "id": "TASK-CB-01",
@@ -741,6 +742,22 @@
       "role": "PER-02",
       "dependencies": [],
       "approval": "Owner-directed DES-004.3.9/.10 build candidate"
+    },
+    {
+      "id": "FRAG-NPC-ORDER-CONTRACT",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/dm/fragments/npc_order_contract.md",
+      "sha256": "5fabba6b6a5ecfa61ab1b82d27b447888b768ba8ffee37d14fa0a661ea60b9ec",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-004.3.13 scoped NPC standing-order proposals",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "Owner directive 22 Dec / DES-004.3.13"
     }
   ]
 }

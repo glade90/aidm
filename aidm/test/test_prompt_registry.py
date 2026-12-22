@@ -35,7 +35,8 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.11.0" and b.prompt.revision == "1.11.0"
+            assert b.revision == "1.12.0" and b.prompt.revision == "1.11.0"
+            assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
             assert b.revision == "1.16.0" and b.prompt.revision == "1.10.0"
