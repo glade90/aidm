@@ -21,7 +21,7 @@ PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
 DM_CONVERSATION_HASH = "6fad56f6c5fe78793d7be5486954c4b1ea232020cfe54894db7834e89e1976c2"
 DM_LEGACY_SCHEMA_HASH = "e962a88037167ae41c40664aea1bc6d5fcb3f1b43f12ae2272a2989ac007cbc6"
 DM_STATISTIC_SELECTION_SCHEMA_HASH = "80d1f485acf5b0be3651e32661e5151ceb24b50731289505bb2c65fbf5b754a1"
-CB_INDEPENDENT_PLAN_HASH = "4751a4434d236ce90e5acd734a84738ded9f73b1c25a8f6b4a6f961a03798e2b"
+CB_INDEPENDENT_PLAN_HASH = "e069e19f190cf1c76f50fdb71e7af2beaf00bd43e6b4b85f065342807e65f649"
 CB_HUMAN_PLAN_HASH = "7d84e93df849f4388ff25fdd15b56e8d454380c6ccb3d8cc502d7c6191b7aea0"
 CB_MODIFIER_BATCH_HASH = "4d23cfc01949508d2ac966c0a2a6f9a6c9d1c70e2654d9934838551d931b00cf"
 
@@ -35,7 +35,8 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.11.0" and b.prompt.revision == "1.11.0"
+            assert b.revision == "1.13.0" and b.prompt.revision == "1.11.0"
+            assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
             assert b.revision == "1.16.0" and b.prompt.revision == "1.10.0"
@@ -47,11 +48,12 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
-            assert b.revision == "1.16.0" and b.prompt.revision == "1.9.0"
+            assert b.revision == "1.17.0" and b.prompt.revision == "1.10.0"
             expected = CB_INDEPENDENT_PLAN_HASH
             assert "attack_eligible_pre_move_ids" in text
             assert not b.fragments and not b.repair_skills
             assert "Chaotic alignment alone" in text
+            assert "primary tactical objective" in text and "observed_melee_contacts" in text
             assert "own_previous_round" in text
             assert "reposition_options" in text
             assert "attack_in_range" in text
