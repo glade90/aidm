@@ -280,3 +280,117 @@ def test_offensive_projection_distinguishes_stationary_attack_from_partial_advan
     distinct["actors"][1]["own_monster_tactics"]={**source,"description":"Different approved behaviour."}
     projected=tactical_projection(distinct)
     assert len(projected["shared_actor_facts"]["monster_source"])==2
+
+
+def _awareness_battle():
+    """Generic open space: an intervening body, two different allied contacts."""
+    fixture, allowance = general_battle(3,4,18,(4,2),(30,9))
+    definition=fixture.definition
+    commander,npc,protected=definition.party.members
+    npc=replace(npc,commanding_pc_ref=commander.source_ref,standing_orders="Watch the vanguard.")
+    protected=replace(protected,controller=Controller.HUMAN)
+    party=replace(definition.party,side=replace(definition.party.side,members=(commander,npc,protected)))
+    force=definition.opposing_forces[0]
+    foes=(*force.side.members[:-1], replace(force.side.members[-1],publicly_visible=False))
+    force=replace(force,side=replace(force.side,members=foes))
+    points={"exp-0":(10,-4),"exp-1":(0,0),"exp-2":(0,20),
+            "wild-0":(10,-7),"wild-1":(3,20),"wild-2":(0,10),"wild-3":(45,45)}
+    ground=definition.battleground
+    snapshot=replace(ground.spatial_snapshot,nodes=tuple(
+        replace(n,x_ft=points[n.entity_id][0],y_ft=points[n.entity_id][1])
+        for n in ground.spatial_snapshot.nodes))
+    fixture=replace(fixture,definition=replace(definition,party=party,opposing_forces=(force,),
+        battleground=replace(ground,spatial_snapshot=snapshot)))
+    svc=CombatSessionService(whole_party=True,party_plan_agent=ContextTransport().agent(),
+        intent_policy=NarrationPolicy(),battle_fixtures=(fixture,),movement_allowance_factory=allowance)
+    engine=svc._fresh_encounter("awareness",fixture.fixture_id).engine
+    engine.set_standing_orders(commander_actor_id="exp-0",npc_actor_id="exp-1",
+        orders="Protect Explorer 2. [Actors: Explorer 2 (exp-2)]")
+    return engine,fixture
+
+
+def test_shared_ally_awareness_contact_and_stale_receipt_no_omniscience():
+    engine,fixture=_awareness_battle()
+    graph=engine.spatial_provider
+    assert graph.get_facts("exp-1","exp-2").has_line_of_sight is False
+    assert graph.get_facts("exp-0","exp-2").has_line_of_sight is True
+    assert not engine.actor_observes("exp-1","exp-2")
+    assert engine.side_observes("exp-1","exp-2")
+    before=engine.snapshot(),engine.journal(),engine.clock_runtime.player_clock()
+    context=plan_context(engine,("exp-1",),human=False)
+    row=context["actors"][0]
+    visible={v["actor_id"]:v for v in row["movement"]["visible_actor_positions"]}
+    assert visible["exp-2"]["observation"]=="OWN_SIDE"
+    assert visible["exp-2"]["position_ft"]==[0,20,0]
+    assert visible["exp-0"]["observation"]=="DIRECT"
+    assert visible["exp-2"]["apparent_status"]=="NOT_DOWN"
+    assert row["allied_awareness"]["observed_melee_contacts"]==[
+        {"ally_actor_id":"exp-0","opponent_actor_id":"wild-0"},
+        {"ally_actor_id":"exp-2","opponent_actor_id":"wild-1"}]
+    assert context["target_names"]["exp-2"]=="Explorer 2"
+    assert "wild-3" not in visible and "wild-3" not in context["target_names"]
+    assert (engine.snapshot(),engine.journal(),engine.clock_runtime.player_clock())==before
+    # Actual new geometry changes: commander and NPC are both occluded.
+    previous=graph.snapshot()
+    nodes=tuple(replace(n,x_ft=0,y_ft=-8) if n.entity_id=="exp-0"
+                else replace(n,y_ft=24) if n.entity_id=="exp-2" else n for n in previous.nodes)
+    graph.replace_scene(replace(previous,nodes=nodes,graph_snapshot_version=previous.graph_snapshot_version+1),
+        fixture.definition.battleground.computed_scene,expected_version=previous.graph_snapshot_version)
+    assert not engine.side_observes("exp-1","exp-2")
+    assert not engine.actor_observes("exp-2","exp-2")
+    current=plan_context(engine,("exp-1",),human=False)
+    row=current["actors"][0]
+    sight=next(a for a in row["allied_awareness"]["known_allies"] if a["actor_id"]=="exp-2")
+    assert sight=={"actor_id":"exp-2","name":"Explorer 2","observation":"UNOBSERVED",
+        "last_known_position_ft":[0,20,0],"last_seen_round":engine.round_index,
+        "last_seen_graph_version":previous.graph_snapshot_version}
+    assert "exp-2" not in {v["actor_id"] for v in row["movement"]["visible_actor_positions"]}
+    assert all(c["ally_actor_id"]!="exp-2" for c in row["allied_awareness"]["observed_melee_contacts"])
+    assert current["target_names"]["exp-2"]=="Explorer 2"
+    # A fresh encounter has no last-known receipt.
+    fresh,_=_awareness_battle()
+    fresh.spatial_provider.replace_scene(replace(previous,nodes=nodes,graph_snapshot_version=previous.graph_snapshot_version+1),
+        fixture.definition.battleground.computed_scene,expected_version=previous.graph_snapshot_version)
+    row=plan_context(fresh,("exp-1",),human=False)["actors"][0]
+    sight=next(a for a in row["allied_awareness"]["known_allies"] if a["actor_id"]=="exp-2")
+    assert sight=={"actor_id":"exp-2","name":"Explorer 2","observation":"UNOBSERVED"}
+
+
+@pytest.mark.parametrize("deviation",[False,True])
+def test_mandate_reason_repair_model_selects_observed_protective_target(deviation):
+    class TacticalOracle(OfferedOptionsTransport):
+        def __call__(self,body,key,timeout):
+            wire=json.loads(body)
+            ctx=json.loads(wire["input"])
+            self.contexts.append(ctx)
+            assert "primary tactical objective" in wire["instructions"]
+            row=ctx["actors"][0]
+            assert row["standing_orders"]["orders"].startswith("Protect Explorer 2")
+            # The short approach is to a different ally; the model has both
+            # legal choices AND the observed contact relationship.
+            approaches={x["target_id"]:x for x in row["movement"]["approach_options"]}
+            assert approaches["wild-0"]["distance_ft"]<approaches["wild-1"]["distance_ft"]
+            assert approaches["wild-1"]["reaches_footprint_contact"]
+            assert {"ally_actor_id":"exp-2","opponent_actor_id":"wild-1"} in row["allied_awareness"]["observed_melee_contacts"]
+            if len(self.contexts)==1:
+                chosen,reason="wild-0",None  # Reproduce missing rationale.
+            else:
+                assert ctx["request"]["repair_reason"]["code"]=="NPC_MANDATE_REASON_REQUIRED"
+                chosen,reason=(("wild-0","Intervene against wild-0 in contact with exp-0 before returning to protect exp-2.")
+                               if deviation else ("wild-1","Reach wild-1, which is in melee contact with exp-2."))
+            order=MovementOrder("exp-1","ATTACK_MELEE","longsword",chosen,"AGENT",None,None,
+                approach=True,tactical_reason=reason)
+            return {"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps({"status":"PLAN","orders":[order_dict(order,movement_enabled=True)],
+                    "clarify_actor":None,"message":None})}]}]}
+
+    engine,_=_awareness_battle()
+    transport=TacticalOracle()
+    before=engine.snapshot(),engine.journal(),engine.clock_runtime.player_clock()
+    proposal=ask_plan(transport.agent(),engine,text="",required=("exp-1",),human=False,active_combat=True)
+    assert len(transport.contexts)==2
+    assert proposal.orders[0].target_id==("wild-0" if deviation else "wild-1")
+    assert proposal.orders[0].movement is not None
+    assert proposal.orders[0].tactical_reason==("Intervene against wild-0 in contact with exp-0 before returning to protect exp-2."
+        if deviation else "Reach wild-1, which is in melee contact with exp-2.")
+    assert (engine.snapshot(),engine.journal(),engine.clock_runtime.player_clock())==before

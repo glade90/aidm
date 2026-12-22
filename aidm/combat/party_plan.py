@@ -79,6 +79,10 @@ _independent_row["movement"]["description"] = (
 _independent_row["approach"]["description"] = (
     "True for ordinary melee advance to the selected target; movement must be null. "
     "False for an attack already in range or a deliberately different tactical maneuver.")
+_independent_row["tactical_reason"]["description"] = (
+    "Concise specific battlefield rationale for following or deviating from a recorded allied "
+    "standing order, or for purposeful HOLD or alternate movement. Cite actual observed actors, "
+    "contacts, legal options or constraints; do not invent facts. Null only for routine unmandated engagement.")
 # CB-02 collective contract, scoped to hostile movement-enabled encounters.
 # Keep legacy/CB-01 contracts intact for historical replay.
 ASSESSMENT_FIELDS=("intelligence","cooperation","awareness","objectives","sophistication","source_basis")
@@ -500,6 +504,47 @@ def _reposition_options(engine, ident, grant, grants, snapshot, here):
     return options
 
 
+def _party_awareness(engine, ident, visible, snapshot):
+    """Read-only tactical projection plus bounded receipts of actual sightings.
+
+    The NPC knows party identities, not hidden current positions. Current
+    contacts require both endpoints in the admitted observation set. A stale
+    sighting is never added to the visible actor list or legal target menu.
+    """
+    observed = {v["actor_id"]: v for v in visible}
+    allies = []
+    contacts = []
+    for ally in engine.definition.party.members:
+        aid = ally.encounter_actor_id
+        if aid == ident:
+            continue
+        known = {"actor_id":aid, "name":ally.display_name, "observation":"UNOBSERVED"}
+        key = (ident, aid)
+        if aid in observed:
+            sight = observed[aid]
+            known["observation"] = sight["observation"]
+            # No private HP, ability, inventory, or unobservable condition facts.
+            known["apparent_status"] = ("DOWN" if engine._is_dead(aid) else
+                "INCAPACITATED" if engine._verified_unable_to_observe(aid) else "NOT_DOWN")
+            sight["apparent_status"] = known["apparent_status"]
+            engine._npc_ally_observations[key] = (
+                tuple(sight["position_ft"]), engine.round_index, snapshot.graph_snapshot_version)
+            if known["apparent_status"] != "DOWN":
+                for oid, other in observed.items():
+                    if other["relationship"] != "OPPONENT":
+                        continue
+                    fact = engine.spatial_provider.get_facts(aid,oid,
+                        expected_version=snapshot.graph_snapshot_version)
+                    if fact.melee_eligible is True and fact.has_line_of_sight is True:
+                        contacts.append({"ally_actor_id":aid,"opponent_actor_id":oid})
+        elif key in engine._npc_ally_observations:
+            point, round_index, version = engine._npc_ally_observations[key]
+            known.update(last_known_position_ft=list(point),last_seen_round=round_index,
+                         last_seen_graph_version=version)
+        allies.append(known)
+    return {"known_allies":allies,"observed_melee_contacts":contacts}
+
+
 @traced("required","history","draft","human")
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True, collective=False):
     movement=engine._movement_enabled
@@ -513,7 +558,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         names={}
         for a in engine.definition.members:
             ident=a.encounter_actor_id
-            if engine._is_dead(ident):
+            # A party member is a known identity, even when out of sight or
+            # down. Only actual sightings may reveal its current position/state.
+            if engine._is_dead(ident) and not (side==engine._party and a.side_id==side):
                 continue
             if a.side_id==side:
                 names[ident]=a.display_name
@@ -589,7 +636,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             visible=[]
             for target in names:
                 if target==ident or target not in nodes: continue
-                direct=graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).has_line_of_sight is True
+                direct=(engine.actor_observes(ident,target) if not human and engine._actors[ident].side_id==engine._party
+                        else graph.get_facts(ident,target,expected_version=snapshot.graph_snapshot_version).has_line_of_sight is True)
                 if not direct and (human or not engine.side_observes(ident,target)):
                     continue
                 n=nodes[target]
@@ -647,6 +695,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 "allowance_ft":None if grant is None else grant.feet,
                 "visible_actor_positions":visible,
                 "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
+            if not human and engine._actors[ident].side_id==engine._party:
+                row["allied_awareness"] = _party_awareness(engine,ident,visible,snapshot)
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity
@@ -671,6 +721,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             for row in actors:
                 admitted.update(t for option in row["options"] for t in option["targets"])
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
+                admitted.update(a["actor_id"] for a in row.get("allied_awareness",{}).get("known_allies",()))
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
     if collective:
         from aidm.combat.collective import collective_context
@@ -1123,6 +1174,17 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         # Retry against the host-approved weapon, never grant
                         # the proposal its own authority.
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
+                if not human and engine._movement_enabled:
+                    actor = engine._actors[raw.actor_id]
+                    # The model evaluates relevance and competing priorities.
+                    # The host requires a rationale for a live replacement,
+                    # never judges a verb, chooses a target or forces a tactic.
+                    if actor.commanding_pc_ref is not None:
+                        mandate = engine.standing_order_for(raw.actor_id)
+                        reason_text = getattr(raw,"tactical_reason",None)
+                        if (mandate and mandate != actor.standing_orders and
+                                (not isinstance(reason_text,str) or not 0<len(reason_text.strip())<=240)):
+                            raise PlanError("NPC_MANDATE_REASON_REQUIRED",raw.actor_id)
                 o=raw if collective else bind_movement_order(engine,raw,human=human)
                 if o.actor_id in existing and o != existing[o.actor_id] and (
                         not human or o.provenance!="EXPLICIT" or repair_choices is not None

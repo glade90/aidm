@@ -690,6 +690,7 @@ class CombatSessionService:
         if (speaker is not None and engine.awaiting_round_declaration()
                 and isinstance(order, NpcOrderUpdate) and isinstance(order.npc_actor_id, str)
                 and decision.reply_actor_id == order.npc_actor_id
+                and isinstance(decision.answer,str) and 0<len(decision.answer.strip())<=1600
                 and not decision.intent_updates and isinstance(order.quote, str)
                 and order.quote.strip() and order.quote in text
                 and isinstance(order.referenced_actor_ids, tuple)
@@ -721,8 +722,7 @@ class CombatSessionService:
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
         # Acknowledgement is emitted only after the ledger setter succeeds.
         # No player draft, clock, initiative, or action resource is spent.
-        answer = ("Understood. My standing order is: " + mandate if mandate is not None
-                  else "Understood. I will no longer follow that standing order.")
+        answer = decision.answer.strip()  # Validated proposal, released only after ledger acceptance.
         active.seen_actions.add(action_id)
         active.conversation_token = active.round_token
         active.conversation = [*history, self._conversation_entry(text, answer, speaker, reply)][-4:]

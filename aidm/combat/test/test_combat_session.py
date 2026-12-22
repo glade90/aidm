@@ -1160,7 +1160,10 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
                         "alho" if text=="Evro, protect me" else "sho-rembo"]
                     order=(None if clear else "Protect Alho." if text=="Evro, protect me"
                            else "Protect the party flank." if not refs else "Stay close to and protect Sho-Rembo.")
-                    reply.update(route="NPC_ORDER",answer="Understood.",reply_actor_id="evro",
+                    answer=("I'll stand down from that duty." if clear else "I'll keep Alho safe."
+                            if text=="Evro, protect me" else "I'll watch our flank." if not refs
+                            else "I'll stay close to Sho-Rembo and keep her safe.")
+                    reply.update(route="NPC_ORDER",answer=answer,reply_actor_id="evro",
                         npc_order={"npc_actor_id":"evro","operation":"CLEAR" if clear else "SET",
                                    "quote":text,"orders":order,"referenced_actor_ids":refs})
             elif text=="Evro, help me just this once":
@@ -1239,7 +1242,7 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
         initial=engine.standing_order_for("evro")
         ordered=send(client,view,"Evro, protect me","alho",5)
         assert ordered["response_speaker"]=={"actor_id":"evro","name":"Evro"}
-        assert ordered["message"]=="Understood. My standing order is: Protect Alho. [Actors: Alho (alho)]"
+        assert ordered["message"]=="I'll keep Alho safe."
         assert engine.standing_order_for("evro")=="Protect Alho. [Actors: Alho (alho)]"
         assert engine.standing_order_for("evro")!=initial
         assert ordered["combat"]["next_decision"]==view["next_decision"]
@@ -1254,9 +1257,11 @@ def test_selected_speaker_real_http_model_contract_and_scoped_round(tmp_path):
             assert authoritative()==before and not active.round_draft
         changed=send(client,view,"Evro, stay close to Sho-Rembo and keep her safe","alho",54)
         assert changed["response_speaker"]["actor_id"]=="evro"
+        assert changed["message"]=="I'll stay close to Sho-Rembo and keep her safe."
         assert engine.standing_order_for("evro")=="Stay close to and protect Sho-Rembo. [Actors: Sho-Rembo (sho-rembo)]"
         cleared=send(client,view,"Evro, cancel your standing order","alho",55)
         assert cleared["response_speaker"]["actor_id"]=="evro"
+        assert cleared["message"]=="I'll stand down from that duty."
         assert engine.standing_order_for("evro") is None
         assert authoritative()==before and not active.round_draft
         send(client,view,"Evro, protect me","alho",56)

@@ -26,7 +26,12 @@ player changes only part of a mandate, retain the unaffected portions. No
 permanent recruitment, character control, free actions, changes in abilities,
 dice, outcomes or unsupported movement mechanics may be proposed.
 For NPC_ORDER, reply_actor_id equals npc_actor_id, answer is a concise proposed
-in-character acknowledgement (host confirms only after acceptance),
+in-character acknowledgement, spoken naturally as the NPC (host releases only
+after the trusted ledger accepts). Use available character identity, established
+dialogue and current circumstances for voice and brevity. Do not restate the
+internal ledger or echo actor IDs, use a formal template, invent personality
+traits or claim a combat action already occurred. Acknowledge the future intent
+or cancellation faithfully; no extra promise of success or action.
 intent_updates=[], statistic_refs=[], evidence=[]. For all other routes set
 npc_order=null. For genuine NPC conversation, refusal or clarification, you
 may give its available exact reply_actor_id, with no statistic selection; do
