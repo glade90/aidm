@@ -137,6 +137,14 @@ def _compose_app(settings, logger, review, driver, identity):
                 fixtures=prepare_playable_fixtures(reader,config,fixtures)
             except (ValueError,TypeError,KeyError):
                 raise RuntimeBlocked("REVIEWED_MOVEMENT_NOT_READY") from None
+        # DES-018.2.3: reviewed light for every battle that has positions. Reads the lighting reference through the
+        # same read-only reader and fails closed: until the reviewed migration is applied and approved, battles play
+        # exactly as before. This never runs or requests the migration.
+        from aidm.illumination.scenes import attach_reviewed_lighting
+        fixtures, lighting_lines = attach_reviewed_lighting(reader, fixtures)
+        technical = logging.getLogger("aidm.technical")
+        for line in lighting_lines:
+            technical.info(line)
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
                            logger=logger, require_authoritative_rules=authoritative, **options)
