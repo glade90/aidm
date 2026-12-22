@@ -30,6 +30,7 @@ from .modifier_lifecycle import ModifierLedger, ModifierPlan
 from .condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from .morale import (
     MoraleActor, MoraleError, MoraleProcessor, MoraleSubject, MoraleSubjectType,
+    format_morale_roll,
 )
 from .rules_reference import (
     FLAIL_RULE, ModifierContribution, PrototypeReferenceProvider,
@@ -1759,7 +1760,9 @@ class CombatEngine:
                     msg = f"Morale check: {names} — {verdict}"
                     # Decision and actual conduct are separate committed
                     # events. Do not describe withdrawal at the check itself.
-                    display = f"Morale check: {names} — {'passed; stands firm' if event.details['passed'] else 'failed; morale breaks'}"
+                    roll = format_morale_roll(event)
+                    display = (f"Morale check: {names} — {roll} — "
+                               f"{'passed; stands firm' if event.details['passed'] else 'failed; morale breaks'}")
                 elif event.kind == "MORALE_AUTO_STEADFAST":
                     msg = f"Morale: {names} — stands firm (no roll)"
                     display = msg

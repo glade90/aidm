@@ -9,7 +9,7 @@ import pytest
 from aidm.combat.dice import Die, DiceRoller, FixedRollSource, FixedRollsExhausted
 from aidm.combat.morale import (
     MoraleActor, MoraleSubject, MoraleSubjectType, MoraleTrigger,
-    MoraleProcessor, MoraleError, evaluate_retainer_order_danger,
+    MoraleProcessor, MoraleError, evaluate_retainer_order_danger, format_morale_roll,
 )
 
 
@@ -113,6 +113,7 @@ def test_morale_first_group_death_can_be_verified_pc_death_with_minus_two():
         "source":"MENTZER_BASIC_1983_DMRB_P19",
         "reason":"PC_DEAD_NO_MONSTERS_KILLED","amount":-2}]
     assert c.details["adjusted_total"]==10
+    assert format_morale_roll(c) == "2d6 = 6 + 6 = 12 - 2 = 10 vs morale 11"
     assert c.details["passed"] is True
     assert p.check_count("group")==1
 
@@ -124,6 +125,7 @@ def test_group_first_death_with_both_pc_and_monster_killed_is_minus_one():
     c=checks(result)[0]
     assert c.details["modifiers"][0]["reason"]=="PC_DEAD_AND_MONSTERS_KILLED"
     assert c.details["adjusted_total"]==11
+    assert format_morale_roll(c) == "2d6 = 6 + 6 = 12 - 1 = 11 vs morale 11"
     assert c.details["passed"] is True
 
 

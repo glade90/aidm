@@ -67,6 +67,12 @@ def test_combined_chat_morale_and_weapon_event_order(ml,morale_faces,expected):
         assert check["cue"]=="MORALE" and check["seq"]>attack["seq"]
         assert ("stands firm" if expected!="failed" else "morale breaks") in check["text"]
         assert check["text"] in response["message"]
+        if morale_faces:
+            expected_roll = (f"2d6 = {morale_faces[0]} + {morale_faces[1]} = "
+                             f"{sum(morale_faces)} vs morale {ml}")
+            assert expected_roll in check["text"]
+        else:
+            assert "2d6" not in check["text"] and "no roll" in check["text"]
         # The public journal already has a MORALE cue, but chat has no
         # dedicated emoji. Do not introduce a new icon for this story.
         assert "MORALE" not in _COMBAT_CUE_EMOJI
@@ -81,6 +87,7 @@ def test_combined_chat_morale_and_weapon_event_order(ml,morale_faces,expected):
         assert original.public_message=="Alho hits Orc 1 for 1 damage"
         assert original.details["weapon_id"]=="flail"
         assert not any("with her Flail" in line or "morale breaks" in line
+                       or "2d6 =" in line or "vs morale" in line
                        for call in policy.calls for line in call)
         before=(engine.snapshot(),engine.journal(),source.cursor,len(policy.calls))
         audit=log(client,view)["combat"]["new_log_entries"]

@@ -824,8 +824,8 @@ def test_hr002_flail_accepts_upper_d8_faces_in_real_combat(face):
 
 
 @pytest.mark.parametrize("morale_faces,passed,hidden", [
-    ((2,2),True,False), ((6,6),False,False), ((2,2),True,True),
-    ((6,6),False,True),
+    ((2,2),True,False), ((6,6),False,False), ((3,5),True,False),
+    ((2,2),True,True), ((6,6),False,True),
 ])
 def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces, passed, hidden):
     from aidm.combat.session import CombatSessionService
@@ -858,6 +858,10 @@ def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces,
         assert entry["seq"] == authoritative[0].seq
         assert entry["cue"] == "MORALE"
         assert ("passed" if passed else "failed") in entry["text"]
+        receipt = authoritative[0].details
+        first, second = (die["face"] for die in receipt["dice"])
+        assert (f"2d6 = {first} + {second} = {receipt['raw_total']} "
+                f"vs morale {receipt['morale_score']}") in entry["text"]
         assert set(entry) == {"seq", "round", "phase", "kind", "text", "cue"}
         assert ("stands firm" if passed else "morale breaks") in entry["text"]
         assert "withdraw" not in entry["text"]
@@ -868,7 +872,9 @@ def test_public_morale_outcome_is_exactly_once_and_visibility_safe(morale_faces,
             assert "withdrawal resolved" in withdrawals[0]["text"]
             assert "cue" not in withdrawals[0]  # existing cue semantics
         original,_=CombatSessionService._public_events(e,0,deterministic_display=False)
-        assert next(x for x in original if x["kind"]=="MORALE_CHECK")["text"]==authoritative[0].public_message
+        narrative = next(x for x in original if x["kind"]=="MORALE_CHECK")["text"]
+        assert narrative == authoritative[0].public_message
+        assert "2d6" not in narrative and "vs morale" not in narrative
     if hidden:
         assert not any(x["kind"] == "ESCAPED" for x in full)
     assert same_end == end
