@@ -29,6 +29,7 @@ from aidm.internal_messages import (
     ErrorCode, InternalRequest, InternalResult, ResultStatus, make_request,
     safe_call, safe_failure, make_result,
 )
+from aidm.meta.geoviewer_view import GeoViewerView
 from aidm.meta.runtime import MissingServiceError
 from aidm.turn_trace import TraceCompletion, trace_turn
 
@@ -208,6 +209,7 @@ class PlayerCombatView(BaseModel):
     log_next_cursor: int = Field(ge=0)
     party_status: list[PartyMemberView] = Field(default_factory=list)
     available_speakers: list[SpeakerView] = Field(default_factory=list)
+    geoviewer: GeoViewerView | None = None  # DES-018.2.2 allowlisted battlefield scene
     surviving_party_summary: list[PartyMemberView] | None = None
     deferred_labels: list[str]
 

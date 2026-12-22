@@ -99,6 +99,26 @@ def effective_ability_score(actor: Combatant, ability: str) -> tuple[int, str]:
     return value, ("SCENARIO_OVERRIDE" if ability in overrides else actor.source_ref)
 
 
+def class_level_parts(class_level_ref: str | None) -> tuple[str, str, int]:
+    """(race, class, level) from a class_level_ref such as "human.fighter.1" or "halfling.1".
+
+    The one parser of this convention, used once for rules and reads: the rules
+    snapshot builds its class-level key from it and the read-only GeoViewer
+    (DES-018.2.2) shows the same race, class and level. A demi-human reference
+    names the race-class twice (Halfling, Halfling). Anything else is rejected
+    with the messages the rules snapshot has always given, never guessed.
+    """
+    parts = (class_level_ref or "").split(".")
+    if len(parts) not in (2, 3) or (len(parts) == 3 and parts[0] != "human"):
+        raise UnsupportedRule("Missing supported class-level identity")
+    try:
+        if not parts[-1].isdigit():
+            raise ValueError()
+        return parts[0].title(), parts[-2].title(), int(parts[-1])
+    except ValueError:
+        raise UnsupportedRule("Unsupported class-level identity") from None
+
+
 def resolve_wielded_weapon(provider: ReferenceProvider, actor: Combatant,
                            profile: RuleProfile) -> WeaponRule:
     weapon_ref = actor.selected_weapon_ref

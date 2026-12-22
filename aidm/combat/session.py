@@ -351,6 +351,24 @@ class CombatSessionService:
             _TIMING_LOG.info("combat_turn_wall_ms=%.3f",(perf_counter()-started)*1000)
 
     @staticmethod
+    def _geoviewer_scene(engine):
+        """DES-018.2.2 battlefield facts; a presentation fault never fails combat.
+
+        On failure the browser is told explicitly (status UNAVAILABLE) so it can
+        never keep presenting a previous version as current.
+        """
+        try:
+            from aidm.meta.geoviewer_view import GeoViewerView
+            scene = engine.geoviewer_scene()
+            GeoViewerView.model_validate(scene)  # Reject here, never fail the whole combat view.
+            return scene
+        except Exception:
+            _TIMING_LOG.exception("geoviewer_scene_failed")
+            from aidm.combat.geoviewer import CONTRACT
+            return {"contract": CONTRACT, "status": "UNAVAILABLE", "reason": "SCENE_BUILD_FAILED",
+                    "encounter_id": engine.definition.encounter_id, "state_version": engine._version}
+
+    @staticmethod
     def _party_identity(engine, actor_id, *, human, available=True):
         """Authority is the current encounter's party membership and controller."""
         actor = next((a for a in engine.definition.party.members
@@ -1547,6 +1565,7 @@ class CombatSessionService:
             "log_next_cursor": last_seq,
             "party_status": party,  # Owner-visible HP during the encounter.
             "available_speakers": self._speaker_options(engine) if not engine.outcome else [],
+            "geoviewer": self._geoviewer_scene(engine),
             "surviving_party_summary": party if engine.outcome else None,
             "deferred_labels": ["Magic not resolved" if engine._missile_scene else "Missile and magic not resolved",
                                 "Movement limited to stationary scenario",

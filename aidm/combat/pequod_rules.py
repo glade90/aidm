@@ -14,18 +14,15 @@ from aidm.combat_reference_repository import AbilityHitSnapshot, ClassLevelKey
 from aidm.equipment_reference_repository import EquipmentSnapshot, die_sides
 from aidm.rule_profiles import RuleProfileSnapshot
 from .hit_chart import MonsterHitChart, HitChartError
-from .rules_reference import WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule, effective_ability_score
+from .rules_reference import (
+    WeaponRule, ModifierContribution, RuleProfile, UnsupportedRule, class_level_parts, effective_ability_score)
 from .state import Origin
 
 
 def _actor_class(actor, version):
-    parts = (actor.class_level_ref or "").split(".")
-    if len(parts) not in (2, 3) or (len(parts) == 3 and parts[0] != "human"):
-        raise UnsupportedRule("Missing supported class-level identity")
+    _race, klass, level = class_level_parts(actor.class_level_ref)
     try:
-        if not parts[-1].isdigit():
-            raise ValueError()
-        return ClassLevelKey(version, parts[-2].title(), int(parts[-1]))
+        return ClassLevelKey(version, klass, level)
     except (CatalogueError, ValueError):
         raise UnsupportedRule("Unsupported class-level identity") from None
 
@@ -183,6 +180,16 @@ class CombatRulesSnapshot:
             raise UnsupportedRule("Missile target outside range")
         i = 0 if distance <= short else 1 if distance <= medium else 2
         return ("SHORT", "MEDIUM", "LONG")[i], p.range_hits[i]
+
+    def missile_ranges(self, weapon_ref):
+        """Pinned (short, medium, long) feet for read-only presentation.
+
+        The same recorded row as missile_range(); no rule decision is made here.
+        """
+        row = self._equipment(weapon_ref)
+        if not row.missile or row.ranges is None:
+            raise UnsupportedRule("Equipment has no recorded missile ranges")
+        return tuple(row.ranges)
 
     def validate_cover(self, penalty):
         p = self.equipment.parameters
