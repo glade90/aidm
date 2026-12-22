@@ -56,7 +56,7 @@ def capture():
     for cid in ("EV-DM-01","EV-PLAN-01","EV-PLAN-02","EV-MOD-01","EV-MORALE-01"):
         run(cid+"-repair",["not-json",expected_reply(cid)],
             lambda p,c=CASES[cid]:execute(c,p,correlation="parity-"+c.id,modifier_attempts=3))
-    run("EV-MORALE-01-retry",[RuntimeError("offline synthetic failure"),expected_reply("EV-MORALE-01")],
+    run("EV-MORALE-01-retry",[TimeoutError("offline synthetic timeout"),expected_reply("EV-MORALE-01")],
         lambda p:execute(CASES["EV-MORALE-01"],p,correlation="parity-legacy-transport",modifier_attempts=3))
     intent={"kind":"ATTACK_MELEE","target_id":"orc-01"}
     run("CB-03",[intent],lambda p:CombatRoundAgent.from_live_policy(p).propose_scoped(
@@ -94,3 +94,4 @@ if __name__ == "__main__":
     # Explicit trusted checkout path passed by the regression harness.
     sys.path.insert(0,str(Path(sys.argv[1]).resolve()))
     print(json.dumps(capture(),sort_keys=True,separators=(",",":")))
+
