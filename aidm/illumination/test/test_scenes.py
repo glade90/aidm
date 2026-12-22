@@ -48,11 +48,11 @@ def s25_shaped():
     return offline_reviewed_battle(protected=True, uat=True, missile=True)
 
 
-def service_for(*fixtures):
+def service_for(*fixtures, **options):
     return CombatSessionService(
-        whole_party=True, party_plan_agent=Transport([]).agent(), intent_policy=NarrationPolicy(),
-        roll_source_factory=lambda: FixedRollSource((6, 3, 1)), battle_fixtures=tuple(fixtures),
-        require_authoritative_rules=True, fixture_modifier_policy=OrdinaryModifierDouble())
+        **{"whole_party": True, "party_plan_agent": Transport([]).agent(), "intent_policy": NarrationPolicy(),
+           "roll_source_factory": lambda: FixedRollSource((6, 3, 1)), "battle_fixtures": tuple(fixtures),
+           "require_authoritative_rules": True, "fixture_modifier_policy": OrdinaryModifierDouble(), **options})
 
 
 def start(fixture):
@@ -298,6 +298,33 @@ def test_the_unlit_originals_are_untouched_so_dropping_the_attachment_restores_t
     svc = service_for(*battles)
     engine = svc._fresh_encounter("plain", battles[4].fixture_id).engine
     assert engine.lighting_enabled is False and engine.lighting_state() is None and engine.bookkeeper is None
+
+
+def test_the_referee_panel_works_over_the_real_s25_battle_when_the_host_opts_in():
+    from fastapi.testclient import TestClient
+    from aidm.combat.test.test_combat_session import FakeLogger
+    from aidm.combat.test.test_party_plan import start as start_in_browser
+    from aidm.config import load_config
+    from aidm.web.app import create_chat_app
+    lit = attach_lighting((s25_shaped(),), REFERENCE).fixtures[0]
+    svc = service_for(lit, lighting_lab=True)
+    assert svc.has_lighting_lab, "the host opted in and a battle models lighting"
+    app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test", "AIDM_LIGHTING_LAB": "1"}),
+                          logger=FakeLogger(), combat_session_handler=svc)
+    with TestClient(app) as client:
+        start_in_browser(client, lit)
+        assert 'id="lighting-lab"' in client.get("/chat").text
+        lab = client.get("/api/lighting-lab/state", params={"session_id": "s1"}).json()["lab"]
+        assert lab["scenario"] is None, "a reviewed battle has no lab scenario text; the panel shows its real state"
+        assert [(x["source_id"], x["state"], x["remaining_seconds"]) for x in lab["sources"]] == [("alho-lantern", "LIT", 7200)]
+        assert lab["audit"]["hidden_foes"] == list(S25_FOES[2:]) and lab["audit"]["clean"]
+        reply = client.post("/api/lighting-lab/command", json={"session_id": "s1", "preview": False, "op": {
+            "op": "LIGHT", "kind": "EXTINGUISH", "actor_id": "alho", "source_id": "alho-lantern"}})
+        assert reply.status_code == 200, reply.text
+        body = reply.json()
+        assert (body["result"]["accepted"], body["result"]["code"]) == (True, "OK")
+        assert body["lab"]["audit"]["hidden_foes"] == list(S25_FOES), "no light, no sight of any goblin"
+        assert body["lab"]["audit"]["clean"] is True
 
 
 # ── The startup step: read-only, fail closed ─────────────────────────────────
