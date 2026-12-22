@@ -97,6 +97,36 @@ def _with_reply_speaker(schema):
 SPEAKER_SCHEMA = _with_reply_speaker(SCHEMA)
 SPEAKER_ROUND_SCHEMA = _with_reply_speaker(ROUND_SCHEMA)
 
+# Only the managed, selected-PC route can propose a lasting NPC mandate.
+NPC_COMMAND_ROUND_SCHEMA = deepcopy(SPEAKER_ROUND_SCHEMA)
+NPC_COMMAND_ROUND_SCHEMA["properties"]["route"]["enum"].append("NPC_ORDER")
+NPC_COMMAND_ROUND_SCHEMA["properties"]["reply_actor_id"]["description"] = (
+    "Exact available allied NPC ID for in-character INFORMATION, NPC_ORDER or refusal/clarification. "
+    "Otherwise null.")
+NPC_COMMAND_ROUND_SCHEMA["required"].append("npc_order")
+NPC_COMMAND_ROUND_SCHEMA["properties"]["npc_order"] = {"anyOf": [
+    {"type": "null"},
+    {"type": "object", "additionalProperties": False,
+     "required": ["npc_actor_id", "operation", "quote", "orders", "referenced_actor_ids"],
+     "properties": {
+         "npc_actor_id": {"type": "string"},
+         "operation": {"type": "string", "enum": ["SET", "CLEAR"]},
+         "quote": {"type": "string"},
+         "orders": {"type": ["string", "null"]},
+         "referenced_actor_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+     }},
+]}
+
+
+@dataclass(frozen=True, slots=True)
+class NpcOrderUpdate:
+    npc_actor_id: str
+    operation: str
+    quote: str
+    orders: str | None
+    referenced_actor_ids: tuple[str, ...]
+
+
 
 @dataclass(frozen=True, slots=True)
 class IntentUpdate:
@@ -116,7 +146,7 @@ class ContinuationUpdate:
     inherit_round: int
 
 
-ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY"))
+ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER"))
 INSTRUCTIONS = instructions_for("DM-01")
 
 
@@ -127,6 +157,7 @@ class ConversationDecision:
     evidence: tuple[str, ...] = ()
     intent_updates: tuple[IntentUpdate | ContinuationUpdate, ...] | None = None
     reply_actor_id: str | None = None
+    npc_order: NpcOrderUpdate | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -234,7 +265,7 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_JSON") from None
     base_keys = {"route", "answer", "evidence"}
     if (not isinstance(obj, dict) or not base_keys <= set(obj)
-            or set(obj) - base_keys - {"intent_updates", "statistic_refs", "reply_actor_id"}):
+            or set(obj) - base_keys - {"intent_updates", "statistic_refs", "reply_actor_id", "npc_order"}):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -251,12 +282,40 @@ def validate_decision(raw: str, facts: dict):
             or len(set(selected)) != len(selected)):
         raise DecisionError("INVALID_STATISTIC_SELECTION")
     reply_actor = obj.get("reply_actor_id")
+    command_scope = facts.get("npc_order_context")
+    reply_routes = ("INFORMATION", "NPC_ORDER", "UNSUPPORTED", "CLARIFY") if command_scope is not None else ("INFORMATION",)
     if reply_actor is not None and (
-            not isinstance(reply_actor, str) or route != "INFORMATION"
+            not isinstance(reply_actor, str) or route not in reply_routes
             or facts.get("active_speaker") is None or selected
             or reply_actor not in {a["actor_id"] for a in facts.get("available_npc_speakers", ())}):
         raise DecisionError("INVALID_REPLY_SPEAKER")
     answer = (answer or "").strip()
+    order = obj.get("npc_order")
+    if route == "NPC_ORDER":
+        if (command_scope is None or not isinstance(order, dict)
+                or set(order) != set(NpcOrderUpdate.__dataclass_fields__)
+                or not isinstance(order["npc_actor_id"], str)
+                or order["npc_actor_id"] != reply_actor
+                or reply_actor not in {a["actor_id"] for a in command_scope["commandable_npcs"]}
+                or order["operation"] not in ("SET", "CLEAR")
+                or not isinstance(order["quote"], str) or not order["quote"].strip()
+                or len(order["quote"]) > 4000
+                or not isinstance(order["referenced_actor_ids"], list)
+                or len(order["referenced_actor_ids"]) > 16
+                or any(not isinstance(a, str) or a not in command_scope["known_actor_ids"]
+                       for a in order["referenced_actor_ids"])
+                or len(set(order["referenced_actor_ids"])) != len(order["referenced_actor_ids"])
+                or selected or obj.get("intent_updates") != [] or not answer):
+            raise DecisionError("INVALID_NPC_ORDER")
+        if order["operation"] == "SET":
+            if not isinstance(order["orders"], str) or not order["orders"].strip() or len(order["orders"]) > 800:
+                raise DecisionError("INVALID_NPC_ORDER")
+        elif order["orders"] is not None or order["referenced_actor_ids"]:
+            raise DecisionError("INVALID_NPC_ORDER")
+        return ConversationDecision(route, answer, reply_actor_id=reply_actor,
+            npc_order=NpcOrderUpdate(**{**order, "referenced_actor_ids":tuple(order["referenced_actor_ids"])}))
+    if order is not None:
+        raise DecisionError("INVALID_NPC_ORDER")
     if route == "ACTION":
         # Independent semantic observations for whole-party declarations.
         # These are not mechanical orders or permission on their own: the
@@ -403,6 +462,8 @@ class CombatConversationAgent(Braider):
             else:
                 try:
                     decision = validate_decision(result.text, facts)
+                    if decision.npc_order is not None and decision.npc_order.quote not in text:
+                        raise DecisionError("UNGROUNDED_NPC_ORDER")
                 except DecisionError as exc:
                     reason = exc.code
                 else:

@@ -771,6 +771,9 @@ class CombatEngine:
         self._actors = {a.encounter_actor_id: a for a in definition.members}
         self._standing_orders = {a.source_ref:a.standing_orders for a in definition.party.members
                                  if a.commanding_pc_ref is not None}
+        # Bounded encounter-local observation receipts, not authoritative actor
+        # positions or continuity. Keyed by observer and known party member.
+        self._npc_ally_observations = {}
         self._side_ids = side_ids
         self._party = definition.party.side.side_id
         self._hp = {a.encounter_actor_id: a.hp_current for a in definition.members}
@@ -1276,19 +1279,35 @@ class CombatEngine:
         self._check_light_declaration(actor, intent)
         return replace(intent, provenance=provenance)
 
-    def side_observes(self, actor_id, target_id):
-        """Shared current observations of the actor's own side, no plans."""
-        actor=self._actors[actor_id]
-        target=self._actors[target_id]
-        if actor.side_id==self._party and not target.publicly_visible and target.side_id!=actor.side_id:
+    def actor_observes(self, actor_id, target_id):
+        """Single observer's current verified perception, never its own location.
+
+        DES-018.2.3 lighting integration must compose effective observer
+        visibility here (LOS alone is the current pre-lighting authority).
+        Unknown or blocked observations are never admitted.
+        """
+        if actor_id == target_id:
             return False
-        if actor.side_id==target.side_id:
-            return self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True
-        fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(a.side_id==actor.side_id and not self._is_dead(a.encounter_actor_id)
-            and a.encounter_actor_id not in fled and not self._verified_unable_to_observe(a.encounter_actor_id)
-            and self.spatial_provider.get_facts(a.encounter_actor_id,target_id).has_line_of_sight is True
-            for a in self.definition.members)
+        actor, target = self._actors[actor_id], self._actors[target_id]
+        if actor.side_id == self._party and target.side_id != actor.side_id and not target.publicly_visible:
+            return False
+        fled = self._morale.escaped_actor_ids if self._morale else ()
+        return (not self._is_dead(actor_id) and actor_id not in fled
+                and not self._verified_unable_to_observe(actor_id)
+                and self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True)
+
+    def side_observes(self, actor_id, target_id):
+        """Shared current observations of the actor's own side, no plans.
+
+        The party shares *observations* of allies as well as opponents.
+        A target may not report its own position by merely being on the roster.
+        Keep the existing hostile own-side scope pending collective awareness.
+        """
+        actor, target = self._actors[actor_id], self._actors[target_id]
+        if actor.side_id == target.side_id and actor.side_id != self._party:
+            return self.actor_observes(actor_id,target_id)
+        return any(a.side_id == actor.side_id and self.actor_observes(a.encounter_actor_id,target_id)
+                   for a in self.definition.members)
 
     def _verified_unable_to_observe(self, actor_id):
         return bool(self._condition_state is not None and any(c.code in ("ASLEEP","DEAD")
