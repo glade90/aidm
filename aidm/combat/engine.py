@@ -181,6 +181,33 @@ class CombatEvent:
     public_message: str | None
 
 
+def shield_hands(provider, actor) -> int:
+    """One hand when the combatant has a shield equipped, else none (a shield is held, worn armour is not)."""
+    is_shield = getattr(provider, "is_shield", None) or SHIELD_REFS.__contains__
+    return 1 if any(is_shield(item.item_ref) for item in actor.equipped_items) else 0
+
+
+def equipment_hands(provider, profile, actor, wielded_ref, assumed=None) -> int | None:
+    """Hands taken by the wielded weapon and an equipped shield; None when they cannot be established.
+
+    The one arithmetic behind the hands rule (DES-018.2.3). The engine applies it to every declared attack and every
+    light command, and the reviewed lighting scenes use it to place a light only in a hand that is really free.
+    `assumed` is the lighting scene's reviewed {weapon ref: hands} for a weapon whose rules leave the hands
+    unestablished (a HOUSE_ASSUMPTION); an established value always wins.
+    """
+    hands = 0
+    if wielded_ref is not None:
+        try:
+            weapon = provider.weapon(wielded_ref, profile)
+        except UnsupportedRule:
+            return None
+        taken = weapon.hands_required if weapon.hands_required in (1, 2) else (assumed or {}).get(wielded_ref)
+        if taken not in (1, 2):
+            return None
+        hands += taken
+    return hands + shield_hands(provider, actor)
+
+
 class CombatEngine:
     """Single in-memory working state, synchronous test-harness command boundary.
 
@@ -228,6 +255,7 @@ class CombatEngine:
             shared, scene, reference = lighting.bookkeeper, lighting.scene, lighting.bookkeeper.runtime.reference
         else:
             raise CombatError("Typed lighting setup required")
+        self._weapon_hands_assumed = dict(scene.weapon_hands_assumed) if scene is not None else {}
         if self.definition.battleground.computed_scene is None:
             raise CombatError("Illumination requires computed spatial facts")
         if self.clock_runtime is None:
@@ -389,22 +417,12 @@ class CombatEngine:
             return False
 
     def _shield_hands(self, actor) -> int:
-        is_shield = getattr(self.provider, "is_shield", None) or SHIELD_REFS.__contains__
-        return 1 if any(is_shield(item.item_ref) for item in actor.equipped_items) else 0
+        return shield_hands(self.provider, actor)
 
     def _equipment_hands(self, actor) -> int | None:
         """Hands taken by the wielded weapon and an equipped shield; None when they cannot be established."""
-        hands = 0
-        ref = self._wielded_refs.get(actor.encounter_actor_id)
-        if ref is not None:
-            try:
-                weapon = self.provider.weapon(ref, self.profile)
-            except UnsupportedRule:
-                return None
-            if weapon.hands_required not in (1, 2):
-                return None
-            hands += weapon.hands_required
-        return hands + self._shield_hands(actor)
+        return equipment_hands(self.provider, self.profile, actor, self._wielded_refs.get(actor.encounter_actor_id),
+                               self._weapon_hands_assumed)
 
     def _check_light_declaration(self, actor, intent) -> None:
         """A declared attack must fit the hands left by carried lights, and cannot follow a light action."""
@@ -420,7 +438,8 @@ class CombatEngine:
         available = runtime.hands_available(ident)
         if available is None:
             raise UnsupportedRule("Hands available are not established for a combatant carrying a light")
-        weapon_hands, shield_hands = intent.hands_required or 0, self._shield_hands(actor)
+        weapon_hands = intent.hands_required or self._weapon_hands_assumed.get(intent.weapon_ref, 0)
+        shield_hands = self._shield_hands(actor)
         if weapon_hands + shield_hands + lights > available:
             raise UnsupportedRule(f"Hand occupancy: the attack needs {weapon_hands} hand(s), an equipped shield "
                                   f"{shield_hands} and carried light(s) {lights}, of {available} hands")
@@ -841,6 +860,7 @@ class CombatEngine:
         self._lighting = None
         self._bookkeeper = None
         self._lighting_scene = None
+        self._weapon_hands_assumed: dict[str, int] = {}    # the lit scene's reviewed hands for undefined weapons
         self._expiry_cursor = 0
         self._round = 1
         self._events: list[CombatEvent] = []

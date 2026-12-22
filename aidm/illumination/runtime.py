@@ -55,6 +55,9 @@ class LightingScene:
     fuel_flasks: tuple[tuple[str, int], ...] = ()
     actors: tuple[ActorLightFacts, ...] = ()
     provenance: str = "REVIEWED_FIXTURE"
+    # HOUSE_ASSUMPTION, reviewed per scene: hands a weapon takes (1 or 2) ONLY where the rules reference leaves them
+    # unestablished (the owner-approved flail rule gives damage and allowance only). Never overrides an established value.
+    weapon_hands_assumed: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scene_ref, str) or not self.scene_ref.strip():
@@ -73,6 +76,11 @@ class LightingScene:
             raise LightingError("Unique fuel stock rows required")
         if self.provenance not in ("REVIEWED_FIXTURE", "UAT_FIXTURE", "TEST_FIXTURE"):
             raise LightingError("Unknown lighting scene provenance")
+        if (not isinstance(self.weapon_hands_assumed, tuple)
+                or any(not (isinstance(row, tuple) and len(row) == 2 and isinstance(row[0], str) and row[0]
+                            and type(row[1]) is int and row[1] in (1, 2)) for row in self.weapon_hands_assumed)
+                or len({row[0] for row in self.weapon_hands_assumed}) != len(self.weapon_hands_assumed)):
+            raise LightingError("Unique weapon hand assumptions of 1 or 2 hands required")
 
 
 @dataclass(frozen=True, slots=True)
