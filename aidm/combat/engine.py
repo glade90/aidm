@@ -211,14 +211,22 @@ class CombatEngine:
 
     # ------------------------------------------------------------------------------------------------------------
     # DES-018.2.3 illumination and visibility.
-    # SQL owns the lighting definitions, the Bookkeeper ledger owns each light source, the GameClock owns elapsed
-    # time and Geometry owns who can see what. The engine only ASKS them, at its existing declaration and execution
-    # checkpoints; it never decides visibility itself. An engine built without a lighting setup behaves exactly as
-    # before: every helper below answers "visible" when no lighting is modelled.
+    # SQL owns the lighting definitions, the Bookkeeper owns every light source, fuel and the game-mode rules for
+    # handling them, the GameClock owns elapsed time and Geometry owns who can see what. The engine only ASKS them,
+    # at its existing declaration and execution checkpoints; it never decides visibility itself and it never mutates
+    # light state: it supplies the combat facts only it knows (positions, equipment hands, round and boundary) and
+    # calls the Bookkeeper. An engine built without a lighting setup behaves exactly as before: every helper below
+    # answers "visible" when no lighting is modelled.
     # ------------------------------------------------------------------------------------------------------------
-    def _init_lighting(self, setup) -> None:
-        from aidm.illumination.runtime import IlluminationRuntime, LightingSetup
-        if not isinstance(setup, LightingSetup):
+    def _init_lighting(self, lighting) -> None:
+        """Join the expedition's Bookkeeper (or open a private one from a reviewed setup) and begin this combat in it."""
+        from aidm.bookkeeper.service import Bookkeeper, CombatLighting
+        from aidm.illumination.runtime import LightingSetup
+        if isinstance(lighting, LightingSetup):
+            shared, scene, reference = None, lighting.scene, lighting.reference
+        elif isinstance(lighting, CombatLighting):
+            shared, scene, reference = lighting.bookkeeper, lighting.scene, lighting.bookkeeper.runtime.reference
+        else:
             raise CombatError("Typed lighting setup required")
         if self.definition.battleground.computed_scene is None:
             raise CombatError("Illumination requires computed spatial facts")
@@ -226,28 +234,82 @@ class CombatEngine:
             raise CombatError("Illumination requires the GameClock composition")
         clock = self.clock_runtime.clock
         try:
-            setup.reference.check_clock(clock.profile.dungeon_turn_seconds)
+            reference.check_clock(clock.profile.dungeon_turn_seconds)
             nodes = {n.entity_id for n in self.spatial_provider.snapshot().nodes}
-            for seed in setup.scene.sources:
+            for seed in (scene.sources if scene is not None else ()):
                 if seed.holder_id is not None and seed.holder_id not in self._actors:
                     raise ValueError("Light holder is not an encounter actor")
                 if seed.anchor_id is not None and seed.anchor_id not in nodes:
                     raise ValueError("Light anchor is not in the spatial graph")
-                scene = self.definition.battleground.computed_scene
+                bounds = self.definition.battleground.computed_scene
                 if seed.position is not None and not all(
-                        lo <= v <= hi for lo, v, hi in zip(scene.lower, seed.position, scene.upper)):
+                        lo <= v <= hi for lo, v, hi in zip(bounds.lower, seed.position, bounds.upper)):
                     raise ValueError("Light position is outside the authored bounds")
-            runtime = IlluminationRuntime(
-                setup.scene, setup.reference, now=clock.read_clock().elapsed_game_seconds,
-                actor_sides={a.encounter_actor_id: a.side_id for a in self.definition.members},
-                party_side=self._party)
-        except ValueError as exc:  # LightingError and LightingReferenceError are ValueErrors
+            sides = {a.encounter_actor_id: a.side_id for a in self.definition.members}
+            bookkeeper = shared if shared is not None else Bookkeeper.open(
+                lighting, clock=clock, actor_sides=sides, party_side=self._party)
+            if bookkeeper.clock is not clock:
+                raise ValueError("The Bookkeeper and the combat must share one GameClock")
+            bookkeeper.begin_combat(
+                self.definition.encounter_id, sides=sides, scene=scene,
+                equipment_hands={a.encounter_actor_id: self._equipment_hands(a) for a in self.definition.members},
+                positions=self._light_positions())
+        except ValueError as exc:  # LightingError, LightingReferenceError and BookkeeperError are ValueErrors
             raise CombatError(f"Invalid lighting setup: {exc}") from None
+        runtime = bookkeeper.runtime
+        self._bookkeeper = bookkeeper
         self._lighting = runtime
+        self._expiry_cursor = bookkeeper.expiry_cursor
+        shown = scene if scene is not None else runtime.scene
         self._append(Phase.PRE_INITIATIVE, "ILLUMINATION_ENABLED", None, None,
-                     {"scene_ref": setup.scene.scene_ref, "provenance": setup.scene.provenance,
-                      "reference_identity": setup.reference.identity, "ambient": runtime.ambient,
-                      "source_count": len(setup.scene.sources), "player_visible": False})
+                     {"scene_ref": shown.scene_ref, "provenance": shown.provenance,
+                      "reference_identity": reference.identity, "ambient": runtime.ambient,
+                      "source_count": len(shown.sources), "shared_bookkeeper": shared is not None,
+                      "player_visible": False})
+
+    @property
+    def bookkeeper(self):
+        """The Bookkeeper this combat calls for every light operation (None when lighting is not modelled)."""
+        return self._bookkeeper
+
+    def set_lighting_mode(self, mode: str) -> str:
+        """Referee control (UAT lab): which game mode's light rules apply BEFORE the first round is accepted.
+
+        Exploration and encounter let light be handled without an action budget (and exploration lets time pass);
+        combat applies the declaration boundary and the one-action-per-round budget. Once the first round is accepted
+        the encounter is combat, whatever was selected, and the mode can no longer be changed.
+        """
+        from aidm.bookkeeper.modes import GameMode
+        with self._lock:
+            if self._bookkeeper is None:
+                raise CombatError("Illumination is not enabled for this encounter")
+            if (self._round != 1 or self._round_started or self._accepted_intentions is not None
+                    or self._outcome is not None or self._blocked_reason):
+                raise CombatError("The game mode can only be chosen before the first round is accepted")
+            try:
+                target = GameMode(mode)
+                if target is self._bookkeeper.mode:
+                    return target.value
+                self._bookkeeper.switch_mode(target, encounter_id=self.definition.encounter_id)
+            except ValueError as exc:
+                raise CombatError(str(exc)) from None
+            before = self._version
+            self._version += 1
+            self._append(Phase.PRE_INITIATIVE, "LIGHTING_MODE_CHANGED", None, None,
+                         {"mode": target.value, "player_visible": False}, None, before=before)
+            return target.value
+
+    def _lighting_begin_rounds(self) -> None:
+        """The first accepted round makes this combat: whatever mode a referee chose, combat rules apply from here."""
+        from aidm.bookkeeper.modes import GameMode
+        bookkeeper = self._bookkeeper
+        if bookkeeper is not None and bookkeeper.encounter_id == self.definition.encounter_id \
+                and bookkeeper.mode is not GameMode.COMBAT:
+            bookkeeper.switch_mode(GameMode.COMBAT, encounter_id=self.definition.encounter_id)
+
+    def _light_positions(self) -> dict[str, tuple[float, float, float]]:
+        return {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
+                if n.kind != "area_origin"}
 
     @property
     def lighting_enabled(self) -> bool:
@@ -268,8 +330,7 @@ class CombatEngine:
         provider = self.spatial_provider
 
         def positions():
-            return {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in provider.snapshot().nodes
-                    if n.kind != "area_origin"}
+            return self._light_positions()
 
         def line_of_sight(a, b):
             try:
@@ -350,7 +411,7 @@ class CombatEngine:
         if runtime is None or intent.action == "HOLD":
             return
         ident = actor.encounter_actor_id
-        if runtime.ledger.action_used(ident, self._round) is not None:
+        if self._bookkeeper.action_used(self._round, ident) is not None:
             raise UnsupportedRule("Combatant used its action this round to handle a light and cannot also attack")
         lights = runtime.ledger.hands_used_by_lights(ident)
         if lights == 0:
@@ -369,29 +430,29 @@ class CombatEngine:
         return () if runtime is None else tuple(sorted(runtime.environment_facts().items()))
 
     def sync_lighting(self) -> int:
-        """Bring the ledger up to the GameClock (for example after an exploration turn). Returns sources burnt out."""
+        """Bring light state up to the GameClock (after a round or exploration time). Returns sources burnt out."""
         with self._lock:
             return self._sync_lighting()
 
     def _sync_lighting(self) -> int:
-        runtime = self._lighting
-        if runtime is None or self.clock_runtime is None:
+        bookkeeper, runtime = self._bookkeeper, self._lighting
+        if bookkeeper is None:
             return 0
         try:
-            now = self.clock_runtime.clock.read_clock().elapsed_game_seconds
-            if now == runtime.ledger.now:
-                return 0
             shown = {s.source_id for s in runtime.player_sources(party_actor_sees=self._party_sees)}
-            receipts = runtime.ledger.advance_to(now)
+            bookkeeper.sync()
+            entries = bookkeeper.expiries_since(self._expiry_cursor)
+            self._expiry_cursor = bookkeeper.expiry_cursor
         except Exception:
             self._blocked_reason = "Illumination could not be synchronised with the GameClock"
             self._append(Phase.DM_END, "ILLUMINATION_SYNC_FAILED", None, None, {"player_visible": False})
             return 0
-        if not receipts:
+        if not entries:
             return 0
         before = self._version
         self._version += 1
-        for receipt in receipts:
+        for entry in entries:
+            receipt = entry.receipt
             holder = self._actors.get(receipt.holder_id) if receipt.holder_id else None
             visible = receipt.source_id in shown
             text = None
@@ -400,26 +461,22 @@ class CombatEngine:
                         else f"{receipt.label} burns out")
             self._append(Phase.DM_END, "LIGHT_SOURCE_EXPIRED", holder.side_id if holder is not None else None,
                          receipt.holder_id, {"source_id": receipt.source_id, "expired_at": receipt.expired_at,
-                                             "clock_seconds": now, "player_visible": visible},
+                                             "clock_seconds": entry.clock_seconds, "player_visible": visible},
                          text, before=before)
-        return len(receipts)
+        return len(entries)
 
-    def _light_context(self, actor):
-        """Everything the ledger needs from the engine for one actor's command: positions, hands, sides, timing."""
-        from aidm.illumination.ledger import HandsContext, LightContext
-        runtime = self._lighting
-        positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
-                     if n.kind != "area_origin"}
-        hands = {}
-        for member in self.definition.members:
-            available = runtime.hands_available(member.encounter_actor_id)
-            if available is not None:
-                hands[member.encounter_actor_id] = HandsContext(available, self._equipment_hands(member))
+    def _combat_facts(self):
+        from aidm.bookkeeper.modes import CombatFacts
+        return CombatFacts(self.definition.encounter_id, self._round, bool(self.awaiting_round_declaration()))
+
+    def _light_facts(self, actor):
+        """What only the combat engine knows about this moment: Geometry positions, equipment hands, witnesses."""
+        from aidm.bookkeeper.service import LightFacts
         witnesses = frozenset(side for side in self._side_ids
                               if side == actor.side_id or self._side_has_sight(side, actor.encounter_actor_id))
-        return LightContext(runtime.ledger.now, self._round, self.awaiting_round_declaration(), positions,
-                            runtime.reach_ft(), hands,
-                            {m.encounter_actor_id: m.side_id for m in self.definition.members}, witnesses)
+        return LightFacts(self._light_positions(),
+                          {m.encounter_actor_id: self._equipment_hands(m) for m in self.definition.members},
+                          witnesses)
 
     def sight_of(self, observer_id: str, target_id: str):
         """The observer's sighting of the target (basis and reason), or None when lighting is not modelled."""
@@ -446,14 +503,14 @@ class CombatEngine:
         if not self.awaiting_round_declaration() or not self.can_declare(ident):
             return []
         ledger = runtime.ledger
-        context = self._light_context(actor)
-        here = context.positions.get(ident)
+        facts, combat = self._light_facts(actor), self._combat_facts()
+        here = facts.positions.get(ident)
         found: list[dict[str, Any]] = []
 
         def consider(kind, source, to_actor=None):
             command = LightCommand(kind, f"preview-{kind.value}-{source.source_id}-{to_actor or 'self'}", ident,
                                    source.source_id, to_actor)
-            result = ledger.preview(context, command)
+            result = self._bookkeeper.preview_light(command, facts, combat=combat)
             if result.accepted:
                 found.append({"command": kind.value, "source_id": source.source_id, "label": source.label,
                               "consumes_action": result.consumed_action,
@@ -479,6 +536,7 @@ class CombatEngine:
         """
         with self._lock:
             runtime = self._lighting
+            self._sync_lighting()
             ledger = runtime.ledger
             actor = self._actors[actor_id]
             vision = runtime.vision_for(actor_id)
@@ -503,7 +561,7 @@ class CombatEngine:
                           "free": (None if available is None or equipment is None
                                    else max(0, available - equipment - used))},
                 "carried_lights": held,
-                "light_action_used_this_round": ledger.action_used(actor_id, self._round) is not None,
+                "light_action_used_this_round": self._bookkeeper.action_used(self._round, actor_id) is not None,
                 "legal_light_actions": self._legal_light_actions(actor),
                 "light_actions_orderable_in_round_plan": False,
             }
@@ -513,8 +571,8 @@ class CombatEngine:
         with self._lock:
             runtime = self._lighting
             side = self._party if human else self._actors[required[0]].side_id
-            positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
-                         if n.kind != "area_origin"}
+            self._sync_lighting()
+            positions = self._light_positions()
             shown = runtime.sources_for_side(side, side_sees_actor=lambda a: self._side_has_sight(side, a))
             rows = []
             for source in shown:
@@ -541,59 +599,61 @@ class CombatEngine:
                      "TRANSFER": ("LIGHT_SOURCE_TRANSFERRED", "hands over"),
                      "REFUEL": ("LIGHT_SOURCE_REFUELLED", "refuels")}
 
+    def _light_gate(self, command, *, preview: bool):
+        """The combat-side checks only the engine can make; None when the Bookkeeper may be asked."""
+        from aidm.illumination.ledger import LightCommand
+        bookkeeper = self._bookkeeper
+        if bookkeeper is None:
+            raise CombatError("Illumination is not enabled for this encounter")
+        if not isinstance(command, LightCommand):
+            raise CombatError("Typed light command required")
+        if self._outcome is not None or self._blocked_reason:
+            return bookkeeper.refuse(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions",
+                                     preview=preview)
+        self._sync_lighting()
+        if self._blocked_reason:
+            return bookkeeper.refuse(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions",
+                                     preview=preview)
+        actor = self._actors.get(command.actor_id)
+        if actor is None or not self.can_declare(command.actor_id):
+            return bookkeeper.refuse(command, "ACTOR_CANNOT_ACT", "That combatant cannot act", preview=preview)
+        if command.to_actor_id is not None and command.to_actor_id not in self._actors:
+            return bookkeeper.refuse(command, "RECEIVER_INVALID", "No such receiving combatant", preview=preview)
+        return None
+
     def preview_light_command(self, command):
         """Dry run of light_command for a referee or UAT control: the same rules and refusal codes, nothing changes."""
-        from aidm.illumination.ledger import LightCommand
         with self._lock:
-            runtime = self._lighting
-            if runtime is None:
-                raise CombatError("Illumination is not enabled for this encounter")
-            if not isinstance(command, LightCommand):
-                raise CombatError("Typed light command required")
-            ledger = runtime.ledger
-            if self._outcome is not None or self._blocked_reason:
-                return ledger.rejection(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions")
-            actor = self._actors.get(command.actor_id)
-            if actor is None or not self.can_declare(command.actor_id):
-                return ledger.rejection(command, "ACTOR_CANNOT_ACT", "That combatant cannot act")
-            if command.to_actor_id is not None and command.to_actor_id not in self._actors:
-                return ledger.rejection(command, "RECEIVER_INVALID", "No such receiving combatant")
-            return ledger.preview(self._light_context(actor), command)
+            refusal = self._light_gate(command, preview=True)
+            if refusal is not None:
+                return refusal
+            actor = self._actors[command.actor_id]
+            return self._bookkeeper.preview_light(command, self._light_facts(actor), combat=self._combat_facts())
 
     def light_command(self, command):
-        """Run one Bookkeeper light command at the pre-initiative declaration boundary.
+        """Run one light command through the Bookkeeper at the pre-initiative declaration boundary.
 
-        The ledger owns the rules (access, hands, one action per round, fuel). The engine supplies facts it owns:
-        who can act, positions, hands taken by equipment and who can see the actor. A rejection changes nothing.
+        The Bookkeeper owns the rules (game-mode permission and cost, access, hands, fuel). The engine supplies the
+        facts only it knows (who can act, Geometry positions, hands taken by equipment, who sees the actor) and
+        records the committed result. A rejection changes nothing.
         """
-        from aidm.illumination.ledger import LightCommand
         with self._lock:
-            runtime = self._lighting
-            if runtime is None:
-                raise CombatError("Illumination is not enabled for this encounter")
-            if not isinstance(command, LightCommand):
-                raise CombatError("Typed light command required")
-            ledger = runtime.ledger
-            if self._outcome is not None or self._blocked_reason:
-                return ledger.rejection(command, "ENCOUNTER_NOT_ACTIVE", "The encounter is not accepting actions")
-            self._sync_lighting()
-            actor = self._actors.get(command.actor_id)
-            if actor is None or not self.can_declare(command.actor_id):
-                return ledger.rejection(command, "ACTOR_CANNOT_ACT", "That combatant cannot act")
-            if command.to_actor_id is not None and command.to_actor_id not in self._actors:
-                return ledger.rejection(command, "RECEIVER_INVALID", "No such receiving combatant")
-            context = self._light_context(actor)
+            refusal = self._light_gate(command, preview=False)
+            if refusal is not None:
+                return refusal
+            actor = self._actors[command.actor_id]
+            facts, combat = self._light_facts(actor), self._combat_facts()
             # Witnessed as it happened: whether the party sees the actor is judged BEFORE the light changes.
             visible = self._player_visible(actor)
             receiver_visible = (command.to_actor_id is not None
                                 and self._player_visible(self._actors[command.to_actor_id]))
-            result = ledger.execute(context, command)
-            if not result.accepted:
-                return result
+            receipt = self._bookkeeper.light(command, facts, combat=combat)
+            if not receipt.changed:
+                return receipt
             before = self._version
             self._version += 1
             kind, verb = self._LIGHT_EVENTS[command.kind.value]
-            source = ledger.get(command.source_id)
+            source = self._lighting.ledger.get(command.source_id)
             text = None
             if visible:
                 text = f"{actor.display_name} {verb} {source.label}"
@@ -602,11 +662,12 @@ class CombatEngine:
             self._append(Phase.PRE_INITIATIVE, kind, actor.side_id, actor.encounter_actor_id,
                          {"command_id": command.command_id, "source_id": command.source_id,
                           "profile_code": source.profile_code, "kind": command.kind.value,
-                          "round_index": self._round, "consumed_action": result.consumed_action,
-                          "ledger_version": result.version, "detail": deepcopy(dict(result.detail)),
+                          "round_index": self._round, "consumed_action": receipt.consumed_action,
+                          "mode": receipt.mode, "time_cost_seconds": receipt.time_cost_seconds,
+                          "ledger_version": receipt.ledger_version, "detail": deepcopy(dict(receipt.detail)),
                           "receiver_id": command.to_actor_id, "player_visible": visible},
                          text, before=before)
-            return result
+            return receipt
 
     def lighting_state(self, *, scope: str = "player") -> dict[str, Any] | None:
         """Authoritative lighting facts, or None when lighting is not modelled.
@@ -620,9 +681,9 @@ class CombatEngine:
             runtime = self._lighting
             if runtime is None:
                 return None
+            self._sync_lighting()
             ledger = runtime.ledger
-            positions = {n.entity_id: (n.x_ft, n.y_ft, n.z_ft) for n in self.spatial_provider.snapshot().nodes
-                         if n.kind != "area_origin"}
+            positions = self._light_positions()
 
             def row(source) -> dict[str, Any] | None:
                 return self._source_row(source, positions)
@@ -668,9 +729,11 @@ class CombatEngine:
                     "reach_ft": runtime.reach_ft(), "sources": sources, "sight": sight,
                     "fuel_flasks": {m.encounter_actor_id: ledger.fuel_flasks(m.encounter_actor_id)
                                     for m in self.definition.members},
-                    "actions_used": {m.encounter_actor_id: ledger.action_used(m.encounter_actor_id, self._round)
-                                     for m in self.definition.members
-                                     if ledger.action_used(m.encounter_actor_id, self._round) is not None},
+                    "actions_used": self._bookkeeper.actions_used(self._round),
+                    "mode": self._bookkeeper.mode.value,
+                    "mode_rules": {"summary": self._bookkeeper.rules.summary,
+                                   "time_cost_seconds": self._bookkeeper.rules.time_cost_seconds,
+                                   "basis": self._bookkeeper.rules.basis},
                     "actors": [{"actor_id": m.encounter_actor_id, "side_id": m.side_id,
                                 "vision_profile": (runtime.vision_for(m.encounter_actor_id).profile_code
                                                    if runtime.vision_for(m.encounter_actor_id) else None),
@@ -698,8 +761,8 @@ class CombatEngine:
                 raise CombatError("Ambient light can only change at a declaration boundary")
             before = self._version
             try:
-                changed = runtime.set_ambient(ambient)
-            except ValueError as exc:
+                changed = self._bookkeeper.set_ambient(ambient, combat=self._combat_facts())
+            except ValueError as exc:  # BookkeeperError and LightingError
                 raise CombatError(str(exc)) from None
             if changed:
                 self._version += 1
@@ -779,6 +842,8 @@ class CombatEngine:
         self._hp = {a.encounter_actor_id: a.hp_current for a in definition.members}
         self._version = 0
         self._lighting = None
+        self._bookkeeper = None
+        self._expiry_cursor = 0
         self._round = 1
         self._events: list[CombatEvent] = []
         self._pending: Decision | None = None
@@ -1763,10 +1828,12 @@ class CombatEngine:
             self._accepted_grants = grants
             self._accepted_text = original_text
             self._accepted_correlation = correlation_id
+            self._lighting_begin_rounds()
 
     def _setup_round(self) -> None:
         if self._round_started:
             return
+        self._lighting_begin_rounds()
         if self._round_intentions is not None:
             try:
                 supplied = self._round_intentions(self._round)
@@ -2248,6 +2315,32 @@ class CombatEngine:
                              else "FIXTURE_END_ALL_INCAPACITATED")},
                          f"Combat ends: {self._outcome}")
             self._after_clock_event(self._events[-1])
+            if not self._blocked_reason:
+                self._close_lighting()
+
+    def _close_lighting(self) -> None:
+        """The fight is over: hand the lights and last positions back to the expedition (state is kept, not reset)."""
+        bookkeeper = self._bookkeeper
+        if bookkeeper is None or bookkeeper.encounter_id != self.definition.encounter_id:
+            return
+        try:
+            self._sync_lighting()
+            closed = bookkeeper.end_combat(
+                self.definition.encounter_id,
+                opposition=tuple(a.encounter_actor_id for a in self.definition.members if a.side_id != self._party),
+                fallen=tuple(ident for ident, hp in self._hp.items() if hp <= 0),
+                positions=self._light_positions(),
+                equipment_hands={m.encounter_actor_id: self._equipment_hands(m) for m in self.definition.members})
+        except Exception:
+            self._blocked_reason = "Illumination could not close the combat"
+            self._append(Phase.DM_END, "ILLUMINATION_CLOSE_FAILED", None, None, {"player_visible": False})
+            return
+        if closed.dropped_sources:
+            before = self._version
+            self._version += 1
+            self._append(Phase.DM_END, "LIGHTS_LEFT_WHERE_THEY_FELL", None, None,
+                         {"source_ids": list(closed.dropped_sources), "mode": closed.mode, "player_visible": False},
+                         None, before=before)
 
     def _condition_failure(self, event: CombatEvent) -> None:
         self._blocked_reason = "Verified condition/clock integration needs investigation"

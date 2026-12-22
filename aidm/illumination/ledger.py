@@ -7,18 +7,20 @@ Usage:   ledger = LightLedger(reference, now=clock_elapsed_seconds)
          ledger.advance_to(clock_elapsed_seconds)            # expiry follows the GameClock, never wall time
          result = ledger.execute(context, LightCommand(CommandKind.EXTINGUISH, "cmd-1", "pc-1", "torch-1"))
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial in-memory ledger.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: the ledger is game-mode agnostic. The combat round latch and
+                               the declaration boundary left it for aidm.bookkeeper.modes; the Bookkeeper owns the ledger.
 
 Boundaries (owner-approved design, 22 Dec 2026):
   * SQL owns the static definitions (radius, burn budget, hands) through LightingReference; nothing is defaulted here.
-  * This ledger decides nothing about geometry, visibility, combat legality or narrative. Geometry reads it.
+  * This ledger decides nothing about geometry, visibility, combat legality, game mode or narrative. Geometry reads it.
+    It knows what a SOURCE is and what an ACTOR can physically do (reach, free hands, fuel); WHEN an actor may act and
+    what the action costs (a combat round action, nothing in exploration) belongs to the game-mode policy in
+    aidm.bookkeeper.modes, which the Bookkeeper applies before it calls execute().
   * Time is the GameClock's elapsed game seconds. advance_to() is the only clock input; there is no wall clock.
   * Rule rejections are RESULTS (code + safe message), never exceptions. Only malformed trusted input raises.
   * Pure in-memory, like GameClock: snapshot()/restore() exist, durable persistence is out of scope (the full
     inventory subsystem is a separate story).
 
-First-increment action timing (provisional, owner-approved): a voluntary drop is free at the pre-initiative
-declaration boundary; lighting, extinguishing, picking up, handing over and refuelling consume the actor's single
-action for that round; no command is legal outside the declaration boundary (no out-of-turn free actions).
 No tinderbox or ignition source is modelled: lighting is assumed possible (documented limitation).
 """
 from __future__ import annotations
@@ -51,10 +53,6 @@ class CommandKind(str, Enum):
     PICK_UP = "PICK_UP"
     TRANSFER = "TRANSFER"
     REFUEL = "REFUEL"
-
-
-ACTION_KINDS = frozenset({CommandKind.IGNITE, CommandKind.EXTINGUISH, CommandKind.PICK_UP,
-                          CommandKind.TRANSFER, CommandKind.REFUEL})
 
 
 def _point(value: object, label: str) -> Point:
@@ -157,8 +155,6 @@ class HandsContext:
 class LightContext:
     """Everything a command may need from the outside world, supplied by the trusted integration."""
     now: int
-    round_index: int
-    at_declaration_boundary: bool
     positions: Mapping[str, Point]
     reach_ft: float
     hands: Mapping[str, HandsContext]
@@ -195,7 +191,6 @@ class LightCommandResult:
     kind: str
     source_id: str | None
     version: int
-    consumed_action: bool
     detail: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -213,13 +208,12 @@ class LedgerSnapshot:
     version: int
     now: int
     sources: tuple[LightSource, ...]
-    actions: tuple[tuple[int, str, str], ...]
     fuel: tuple[tuple[str, int], ...]
     processed: tuple[str, ...]
 
 
 class LightLedger:
-    """Authoritative, thread-safe, in-memory light-source state for one encounter or campaign scope."""
+    """Authoritative, thread-safe, in-memory light-source state for one expedition (owned by the Bookkeeper)."""
 
     def __init__(self, reference: LightingReference, *, now: int) -> None:
         if not isinstance(reference, LightingReference):
@@ -230,7 +224,6 @@ class LightLedger:
         self._now = now
         self._version = 0
         self._sources: dict[str, LightSource] = {}
-        self._actions: dict[tuple[int, str], str] = {}
         self._fuel: dict[str, int] = {}
         self._processed: set[str] = set()
         self._lock = RLock()
@@ -273,10 +266,6 @@ class LightLedger:
     def fuel_flasks(self, actor_id: str) -> int:
         with self._lock:
             return self._fuel.get(actor_id, 0)
-
-    def action_used(self, actor_id: str, round_index: int) -> str | None:
-        with self._lock:
-            return self._actions.get((round_index, actor_id))
 
     def remaining_at(self, source: LightSource, now: int | None = None) -> int:
         """Unburnt seconds as of `now` (default the ledger's synchronised time)."""
@@ -355,11 +344,19 @@ class LightLedger:
 
     # ---- commands --------------------------------------------------------------------------------------------
     def execute(self, ctx: LightContext, command: LightCommand) -> LightCommandResult:
-        """Validate and apply one command atomically; a rejection changes nothing (not even the version)."""
+        """Validate and apply one command atomically; a rejection changes nothing (not even the version).
+
+        The ledger knows nothing about rounds, boundaries or action budgets: the Bookkeeper applies the game-mode
+        policy before it calls this.
+        """
         if not isinstance(ctx, LightContext) or not isinstance(command, LightCommand):
             raise LightingError("Typed light command and context required")
         with self._lock:
             return self._execute(ctx, command)
+
+    def has_processed(self, command_id: str) -> bool:
+        with self._lock:
+            return command_id in self._processed
 
     def rejection(self, command: LightCommand, code: str, message: str) -> LightCommandResult:
         """A rejection decided by the caller (for example the actor cannot act); nothing changes."""
@@ -368,18 +365,15 @@ class LightLedger:
 
     def _reject(self, command: LightCommand, code: str, message: str) -> LightCommandResult:
         return LightCommandResult(False, code, message, command.command_id, command.kind.value,
-                                  command.source_id, self._version, False, {})
+                                  command.source_id, self._version, {})
 
-    def _accept(self, ctx: LightContext, command: LightCommand, source: LightSource, message: str,
+    def _accept(self, command: LightCommand, source: LightSource, message: str,
                 detail: Mapping[str, object]) -> LightCommandResult:
-        consumed = command.kind in ACTION_KINDS
         self._sources[source.source_id] = source
-        if consumed:
-            self._actions[(ctx.round_index, command.actor_id)] = command.kind.value
         self._processed.add(command.command_id)
         self._version += 1
         return LightCommandResult(True, "OK", message, command.command_id, command.kind.value, source.source_id,
-                                  self._version, consumed, dict(detail))
+                                  self._version, dict(detail))
 
     def _reach(self, ctx: LightContext, actor_id: str, target: Point) -> bool | None:
         """True/False when both points are known, None when the actor's position is not established."""
@@ -413,20 +407,14 @@ class LightLedger:
     def _execute(self, ctx: LightContext, command: LightCommand) -> LightCommandResult:
         if command.command_id in self._processed:
             return self._reject(command, "DUPLICATE_COMMAND", "Command already processed")
-        if (type(ctx.now) is not int or ctx.now != self._now
-                or type(ctx.round_index) is not int or ctx.round_index < 1):
+        if type(ctx.now) is not int or ctx.now != self._now:
             return self._reject(command, "STALE_TIME", "Command time differs from the synchronised game time")
-        if ctx.at_declaration_boundary is not True:
-            return self._reject(command, "NOT_AT_DECLARATION_BOUNDARY",
-                                "Light handling is only legal at the declaration boundary; no out-of-turn actions")
         source = self._sources.get(command.source_id)
         if source is None:
             return self._reject(command, "UNKNOWN_SOURCE", "No such light source")
         actor, kind = command.actor_id, command.kind
         if actor not in ctx.sides:
             return self._reject(command, "UNKNOWN_ACTOR", "Acting combatant is not established")
-        if kind in ACTION_KINDS and (ctx.round_index, actor) in self._actions:
-            return self._reject(command, "ACTION_ALREADY_USED", "The actor has already used its action this round")
         profile = self._reference.light(source.profile_code)
         side = ctx.sides[actor]
         known = source.known_to_sides | {side} | ctx.witness_sides
@@ -440,7 +428,7 @@ class LightLedger:
                 return self._reject(command, "UNKNOWN_POSITION", "The actor's position is not established")
             moved = replace(source, holder_id=None, anchor_id=None, position=_point(here, "actor position"),
                             known_to_sides=known)
-            return self._accept(ctx, command, moved, f"{source.label} put down", {"position": list(moved.position)})  # type: ignore[arg-type]
+            return self._accept(command, moved, f"{source.label} put down", {"position": list(moved.position)})  # type: ignore[arg-type]
 
         if kind is CommandKind.IGNITE:
             if profile.magical:
@@ -457,7 +445,7 @@ class LightLedger:
                 return self._reject(command, code, why)
             lit = replace(source, state=LightState.LIT, lit_since=self._now,
                           expires_at=self._now + source.remaining_seconds, known_to_sides=known)
-            return self._accept(ctx, command, lit, f"{source.label} lit",
+            return self._accept(command, lit, f"{source.label} lit",
                                 {"expires_at": lit.expires_at, "remaining_seconds": lit.remaining_seconds})
 
         if kind is CommandKind.EXTINGUISH:
@@ -471,7 +459,7 @@ class LightLedger:
             left = self.remaining_at(source)
             out = replace(source, state=LightState.UNLIT, remaining_seconds=left, lit_since=None, expires_at=None,
                           ever_extinguished=True, known_to_sides=known)
-            return self._accept(ctx, command, out, f"{source.label} put out", {"remaining_seconds": left})
+            return self._accept(command, out, f"{source.label} put out", {"remaining_seconds": left})
 
         if kind is CommandKind.PICK_UP:
             if profile.magical or profile.equipment_code is None:
@@ -489,7 +477,7 @@ class LightLedger:
             if not ok:
                 return self._reject(command, code, why)
             held = replace(source, holder_id=actor, position=None, known_to_sides=known)
-            return self._accept(ctx, command, held, f"{source.label} picked up", {"holder_id": actor})
+            return self._accept(command, held, f"{source.label} picked up", {"holder_id": actor})
 
         if kind is CommandKind.TRANSFER:
             to_actor = command.to_actor_id
@@ -507,7 +495,7 @@ class LightLedger:
             if not ok:
                 return self._reject(command, code, "Receiver: " + why)
             handed = replace(source, holder_id=to_actor, known_to_sides=known)
-            return self._accept(ctx, command, handed, f"{source.label} handed over", {"holder_id": to_actor})
+            return self._accept(command, handed, f"{source.label} handed over", {"holder_id": to_actor})
 
         if kind is CommandKind.REFUEL:
             if not profile.refuelable:
@@ -523,7 +511,7 @@ class LightLedger:
                 return self._reject(command, "NO_FUEL_STOCK", "The actor has no flask of oil")
             self._fuel[actor] -= 1
             full = replace(source, state=LightState.UNLIT, remaining_seconds=profile.burn_seconds, known_to_sides=known)
-            return self._accept(ctx, command, full, f"{source.label} refuelled",
+            return self._accept(command, full, f"{source.label} refuelled",
                                 {"remaining_seconds": full.remaining_seconds, "flasks_left": self._fuel[actor]})
         raise LightingError("Unhandled command kind")  # pragma: no cover
 
@@ -538,7 +526,6 @@ class LightLedger:
         with self._lock:
             return LedgerSnapshot(self._reference.identity, self._version, self._now,
                                   tuple(self._sources[k] for k in sorted(self._sources)),
-                                  tuple(sorted((r, a, k) for (r, a), k in self._actions.items())),
                                   tuple(sorted(self._fuel.items())), tuple(sorted(self._processed)))
 
     @classmethod
@@ -552,7 +539,6 @@ class LightLedger:
                 raise LightingError("Corrupt snapshot")
             reference.light(source.profile_code)
             ledger._sources[source.source_id] = source
-        ledger._actions = {(r, a): k for r, a, k in snapshot.actions}
         ledger._fuel = dict(snapshot.fuel)
         ledger._processed = set(snapshot.processed)
         return ledger

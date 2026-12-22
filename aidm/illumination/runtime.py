@@ -1,15 +1,19 @@
-"""AIDM-DES-018.2.3 — per-encounter illumination runtime (composition of ledger, vision facts and visibility).
+"""AIDM-DES-018.2.3 — illumination runtime (composition of ledger, vision facts and visibility), owned by the Bookkeeper.
 
-Purpose: Bind the Bookkeeper light ledger to the encounter's actors, resolve where each active source actually is, and
-         hand the combat engine a cached, immutable visibility model for the current lighting state.
+Purpose: Bind the Bookkeeper light ledger to the actors of the expedition, resolve where each active source actually
+         is, and hand the readers (combat, exploration, encounters) a cached, immutable visibility model for the
+         current lighting state.
 Usage:   runtime = IlluminationRuntime(scene, reference, now=clock_seconds, actor_sides=..., party_side="party")
          model = runtime.model(graph_version=v, positions=lambda: points, los=lookup, able=is_able)
          model.sees("pc-1", "goblin-1")
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial composition.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: one runtime lives as long as the expedition (the Bookkeeper
+                               builds it); encounters register their actors instead of building a new runtime.
 
 The runtime decides nothing new: values come from SQL (LightingReference), state from the ledger, rules from geometry.
-It exists so that the engine has ONE place that answers "what is lit and who sees what" and one cache that is rebuilt
-whenever the ledger version, game time, graph version or ambient light changes.
+It exists so that there is ONE place that answers "what is lit and who sees what" and one cache that is rebuilt
+whenever the ledger version, game time, graph version, roster or ambient light changes. Only the Bookkeeper mutates
+the ledger; readers use the read side.
 """
 from __future__ import annotations
 
@@ -140,6 +144,7 @@ class IlluminationRuntime:
                                                        profile.heat_signature, profile.basis_status)
         self._ambient = scene.ambient
         self._ambient_version = 0
+        self._roster_version = 0
         self._cache_key: tuple | None = None
         self._cache: VisibilityModel | None = None
         self.metrics = Metrics()
@@ -168,6 +173,46 @@ class IlluminationRuntime:
 
     def environment_facts(self) -> dict[str, bool]:
         return environment_facts(self.ambient)
+
+    # ---- roster (an expedition outlives any one encounter) --------------------------------------------------
+    @property
+    def actor_sides(self) -> Mapping[str, str]:
+        with self._lock:
+            return dict(self._actor_sides)
+
+    def register_actors(self, sides: Mapping[str, str], facts: tuple[ActorLightFacts, ...]) -> tuple[str, ...]:
+        """Admit actors of a new encounter. Re-registering a known actor is accepted only when nothing differs.
+
+        Every admitted actor needs reviewed vision facts (a combatant without them would silently see or be seen by
+        default), and the facts must name exactly the actors being admitted. Returns the ids that were new.
+        """
+        if not isinstance(facts, tuple) or any(not isinstance(f, ActorLightFacts) for f in facts):
+            raise LightingError("Typed actor light facts required")
+        by_id = {f.actor_id: f for f in facts}
+        if len(by_id) != len(facts) or set(by_id) != set(sides):
+            raise LightingError("Light facts must name exactly the registered actors")
+        with self._lock:
+            for ident, side in sides.items():
+                if not isinstance(side, str) or not side:
+                    raise LightingError("Invalid actor side")
+                known = self._actor_sides.get(ident)
+                if known is not None and (known != side or self._facts[ident] != by_id[ident]):
+                    raise LightingError("A registered actor cannot change side or light facts")
+            vision = {}
+            for ident, fact in by_id.items():
+                if ident not in self._actor_sides:
+                    profile = self.reference.vision(fact.vision_profile)
+                    vision[ident] = ActorVision(ident, profile.profile_code, profile.infravision_known,
+                                                profile.infravision_ft, profile.heat_signature, profile.basis_status)
+            added = tuple(sorted(vision))
+            for ident in added:
+                self._actor_sides[ident] = sides[ident]
+                self._facts[ident] = by_id[ident]
+                self._vision[ident] = vision[ident]
+            if added:
+                self._roster_version += 1
+                self._cache_key = self._cache = None
+            return added
 
     # ---- per-actor facts -------------------------------------------------------------------------------------
     def vision_for(self, actor_id: str) -> ActorVision | None:
@@ -205,7 +250,8 @@ class IlluminationRuntime:
               able: Callable[[str], bool]) -> VisibilityModel:
         """The visibility model for the current state; rebuilt only when ledger, time, graph or ambient changed."""
         with self._lock:
-            key = (self.ledger.version, self.ledger.now, graph_version, self._ambient_version, self._ambient)
+            key = (self.ledger.version, self.ledger.now, graph_version, self._ambient_version, self._ambient,
+                   self._roster_version)
             if key == self._cache_key and self._cache is not None:
                 self.metrics.cache_hits += 1
                 return self._cache
@@ -213,7 +259,7 @@ class IlluminationRuntime:
             points = dict(positions())
             emitters, unresolved = self.emitters(points)
             model = VisibilityModel(IlluminationField(emitters, self._ambient, unresolved), points, los,
-                                    self._vision, able)
+                                    dict(self._vision), able)
             elapsed = perf_counter_ns() - started
             self.metrics.model_builds += 1
             self.metrics.build_ns_total += elapsed
@@ -236,6 +282,7 @@ class IlluminationRuntime:
             self.ledger = LightLedger.restore(snapshot.ledger, self.reference)
             self._ambient = snapshot.ambient
             self._ambient_version = snapshot.ambient_version
+            self._roster_version += 1
             self._cache_key = self._cache = None
 
     # ---- side-facing source selection (data, never CSS) -----------------------------------------------------

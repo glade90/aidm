@@ -22,6 +22,7 @@ from aidm.illumination.reference import LightingReference, migration_seed_refere
 from aidm.illumination.runtime import ActorLightFacts, LightingScene, LightingSetup
 
 __all__ = ["FOES_FIRST", "PARTY_FIRST", "TIE", "reference", "torch", "lantern", "light_spell", "lit_fixture", "lit_engine",
+           "lit_service",
            "settle", "declare", "play_round", "rounds", "equip", "PARTY", "FOES"]
 
 PARTY, FOES = "expedition", "wild-force"
@@ -86,12 +87,18 @@ def lit_fixture(points, *, sources=(), ambient=AMBIENT_DARKNESS, party=2, foes=2
     return replace(fixture, lighting=LightingSetup(scene, reference())), allowance
 
 
-def lit_engine(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40)), session="lit-test"):
-    """A fresh encounter engine at its first declaration boundary (no round accepted yet)."""
+def lit_service(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40))):
+    """The combat session service for one lit fixture, and its fixed roll source."""
     source = FixedRollSource(dice)
     svc = CombatSessionService(whole_party=True, party_plan_agent=OfferedOptionsTransport().agent(),
                                intent_policy=NarrationPolicy(), roll_source_factory=lambda: source,
                                battle_fixtures=(fixture,), movement_allowance_factory=allowance)
+    return svc, source
+
+
+def lit_engine(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40)), session="lit-test"):
+    """A fresh encounter engine at its first declaration boundary (no round accepted yet)."""
+    svc, source = lit_service(fixture, allowance, dice=dice)
     return svc._fresh_encounter(session, fixture.fixture_id).engine, source
 
 

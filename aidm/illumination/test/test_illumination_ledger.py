@@ -1,11 +1,15 @@
-"""AIDM-DES-018.2.3 — the Bookkeeper light-source ledger: individual sources, burn time, hands and commands.
+"""AIDM-DES-018.2.3 — the light-source ledger: individual sources, burn time, hands, fuel and commands.
 
-Purpose: Prove the owner-approved Bookkeeper rules: each light is an individual source with a holder or a fixed
-         place; burn time follows the GameClock (never the wall clock); extinguishing pauses and relighting resumes;
-         a spent torch cannot relight; a dropped torch keeps burning where it lies; hands are never silently freed;
-         light handling costs the actor's round action except a voluntary drop; and every rejection changes nothing.
+Purpose: Prove the owner-approved rules of the ledger the Bookkeeper owns: each light is an individual source with a
+         holder or a fixed place; burn time follows the GameClock (never the wall clock); extinguishing pauses and
+         relighting resumes; a spent torch cannot relight; a dropped torch keeps burning where it lies; hands are never
+         silently freed; a refill spends exactly one flask; and every rejection changes nothing. The ledger is
+         game-mode agnostic: rounds, the declaration boundary and the combat action budget are the Bookkeeper's mode
+         policy and are proved in aidm/bookkeeper/test.
 Usage:   python -m pytest aidm/illumination/test/test_illumination_ledger.py -q
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial tests.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 integration: combat-only rules (round latch, declaration boundary)
+                               moved out of the ledger together with their tests.
 """
 from __future__ import annotations
 
@@ -31,11 +35,9 @@ def new_ledger(*seeds, fuel=(), now=NOW):
     return ledger
 
 
-def ctx(ledger, *, round_index=1, boundary=True, positions=None, reach=5.0, hands=None, sides=None, witness=frozenset(),
-        now=None):
+def ctx(ledger, *, positions=None, reach=5.0, hands=None, sides=None, witness=frozenset(), now=None):
     hands = hands if hands is not None else {a: HandsContext(2, 1) for a in SIDES}
-    return LightContext(ledger.now if now is None else now, round_index, boundary, positions or HERE, reach, hands,
-                        sides or SIDES, witness)
+    return LightContext(ledger.now if now is None else now, positions or HERE, reach, hands, sides or SIDES, witness)
 
 
 _serial = iter(range(10_000))
@@ -159,25 +161,25 @@ def test_an_unlit_source_does_not_burn_while_time_passes():
 
 # ── Lighting, extinguishing and relighting ───────────────────────────────────
 
-def test_lighting_a_held_torch_starts_its_clock_and_costs_the_actors_action():
+def test_lighting_a_held_torch_starts_its_clock_at_the_synchronised_game_time():
     ledger = new_ledger(held_torch("t1", state=LightState.UNLIT, remaining=1200))
     result = run(ledger, CommandKind.IGNITE)
-    assert (result.accepted, result.consumed_action, result.code) == (True, True, "OK")
+    assert (result.accepted, result.code) == (True, "OK")
     lit = ledger.get("t1")
     assert (lit.state, lit.lit_since, lit.expires_at) == (LightState.LIT, NOW, NOW + 1200)
-    assert ledger.action_used("pc", 1) == "IGNITE" and ledger.action_used("pc", 2) is None
+    assert not hasattr(result, "consumed_action"), "what a command costs is the game mode's business, not the ledger's"
 
 
 def test_extinguishing_pauses_the_burn_budget_and_relighting_resumes_what_is_left():
     ledger = new_ledger(held_torch("t1"))
     ledger.advance_to(NOW + 600)
-    out = run(ledger, CommandKind.EXTINGUISH, round_index=1, now=NOW + 600)
+    out = run(ledger, CommandKind.EXTINGUISH, now=NOW + 600)
     assert out.accepted and out.detail["remaining_seconds"] == reference().light("TORCH").burn_seconds - 600
     snuffed = ledger.get("t1")
     assert (snuffed.state, snuffed.expires_at, snuffed.ever_extinguished) == (LightState.UNLIT, None, True)
     ledger.advance_to(NOW + 5000)                                     # a long time in the dark: nothing burns
     assert ledger.get("t1").remaining_seconds == reference().light("TORCH").burn_seconds - 600
-    relit = run(ledger, CommandKind.IGNITE, round_index=2)
+    relit = run(ledger, CommandKind.IGNITE)
     assert relit.accepted and ledger.get("t1").expires_at == NOW + 5000 + reference().light("TORCH").burn_seconds - 600
 
 
@@ -207,7 +209,7 @@ def test_a_source_must_be_held_or_within_reach_to_be_handled():
     assert run(ledger, CommandKind.IGNITE, source="held").code == "NO_ACCESS"           # someone else is holding it
     assert run(ledger, CommandKind.IGNITE, source="far").code == "NO_ACCESS"
     assert run(ledger, CommandKind.IGNITE, source="near").accepted
-    assert run(ledger, CommandKind.IGNITE, source="near", positions={"foe": (0.0, 0.0, 0.0)}, round_index=2).code == "ALREADY_LIT", \
+    assert run(ledger, CommandKind.IGNITE, source="near", positions={"foe": (0.0, 0.0, 0.0)}).code == "ALREADY_LIT", \
         "the state is judged before access, so an already burning source is reported as such"
 
 
@@ -223,7 +225,7 @@ def test_dropping_a_burning_torch_frees_the_hand_and_it_keeps_burning_where_it_l
     assert ledger.hands_used_by_lights("pc") == 1
     expiry = ledger.get("t1").expires_at
     result = run(ledger, CommandKind.DROP, positions={**HERE, "pc": (7.0, 2.0, 0.0)})
-    assert result.accepted and result.consumed_action is False                         # a voluntary drop is free
+    assert result.accepted
     dropped = ledger.get("t1")
     assert dropped.grounded and dropped.position == (7.0, 2.0, 0.0) and dropped.holder_id is None
     assert dropped.state is LightState.LIT and dropped.expires_at == expiry            # the timer is untouched
@@ -232,13 +234,12 @@ def test_dropping_a_burning_torch_frees_the_hand_and_it_keeps_burning_where_it_l
     assert ledger.get("t1").position == (7.0, 2.0, 0.0) and ledger.remaining_at(ledger.get("t1")) == reference().light("TORCH").burn_seconds - 100
 
 
-def test_dropping_is_free_even_after_the_action_was_spent_and_a_pickup_is_not():
+def test_the_ledger_has_no_action_budget_of_its_own_so_any_mode_can_chain_light_handling():
     ledger = new_ledger(held_torch("t1", state=LightState.UNLIT, remaining=500), held_torch("t2", holder="ally"))
-    assert run(ledger, CommandKind.IGNITE).accepted
-    assert run(ledger, CommandKind.DROP).accepted
-    again = run(ledger, CommandKind.PICK_UP)
-    assert (again.accepted, again.code) == (False, "ACTION_ALREADY_USED")
-    assert run(ledger, CommandKind.PICK_UP, round_index=2).accepted
+    assert [run(ledger, kind).accepted for kind in (CommandKind.IGNITE, CommandKind.DROP, CommandKind.PICK_UP,
+                                                    CommandKind.EXTINGUISH)] == [True] * 4
+    assert "round_index" not in LightContext.__dataclass_fields__
+    assert "at_declaration_boundary" not in LightContext.__dataclass_fields__
 
 
 def test_a_pickup_needs_reach_and_a_free_hand_and_keeps_a_burning_torch_burning():
@@ -248,7 +249,7 @@ def test_a_pickup_needs_reach_and_a_free_hand_and_keeps_a_burning_torch_burning(
     assert run(ledger, CommandKind.PICK_UP, hands={"pc": HandsContext(2, None)}).code == "HANDS_UNKNOWN"     # equipment unknown: fail closed
     assert run(ledger, CommandKind.PICK_UP, positions={**HERE, "pc": (-20.0, 0.0, 0.0)}).code == "NO_ACCESS"
     got = run(ledger, CommandKind.PICK_UP)
-    assert got.accepted and got.consumed_action
+    assert got.accepted
     held = ledger.get("t1")
     assert held.holder_id == "pc" and held.position is None and held.state is LightState.LIT and held.expires_at == expiry
 
@@ -281,7 +282,7 @@ def test_only_a_lying_portable_unspent_source_can_be_picked_up():
 def test_a_light_can_be_handed_to_a_side_mate_in_reach_with_a_free_hand():
     ledger = new_ledger(held_torch("t1"))
     done = run(ledger, CommandKind.TRANSFER, to="ally")
-    assert done.accepted and done.consumed_action and ledger.get("t1").holder_id == "ally"
+    assert done.accepted and ledger.get("t1").holder_id == "ally"
     assert (ledger.hands_used_by_lights("pc"), ledger.hands_used_by_lights("ally")) == (0, 1)
 
 
@@ -315,9 +316,9 @@ def lantern_ledger(remaining=100, state=LightState.UNLIT, fuel=1):
 def test_refuelling_a_lantern_uses_one_flask_and_restores_the_full_burn_without_duplicating_fuel():
     ledger = lantern_ledger(remaining=100, fuel=2)
     result = run(ledger, CommandKind.REFUEL)
-    assert result.accepted and result.consumed_action and ledger.fuel_flasks("pc") == 1
+    assert result.accepted and ledger.fuel_flasks("pc") == 1 and result.detail["flasks_left"] == 1
     assert ledger.get("t1").remaining_seconds == reference().light("LANTERN").burn_seconds
-    assert run(ledger, CommandKind.REFUEL, round_index=2).code == "ALREADY_FULL"
+    assert run(ledger, CommandKind.REFUEL).code == "ALREADY_FULL"
     assert ledger.fuel_flasks("pc") == 1, "a refused refuel wastes no flask"
 
 
@@ -337,36 +338,10 @@ def test_an_exhausted_lantern_can_be_refuelled_and_lit_again_but_a_torch_cannot(
     assert ledger.get("t1").state is LightState.EXHAUSTED
     assert run(ledger, CommandKind.IGNITE, now=NOW + 1).code == "SOURCE_EXHAUSTED"
     assert run(ledger, CommandKind.REFUEL, now=NOW + 1).accepted
-    assert run(ledger, CommandKind.IGNITE, round_index=2, now=NOW + 1).accepted
+    assert run(ledger, CommandKind.IGNITE, now=NOW + 1).accepted
 
 
-# ── The action budget, the declaration boundary and exact-once commands ──────
-
-def test_one_light_action_per_actor_per_round_and_the_next_round_is_fresh():
-    ledger = new_ledger(held_torch("t1", state=LightState.UNLIT, remaining=500))
-    assert run(ledger, CommandKind.IGNITE).accepted
-    second = run(ledger, CommandKind.EXTINGUISH)
-    assert (second.accepted, second.code) == (False, "ACTION_ALREADY_USED")
-    assert run(ledger, CommandKind.EXTINGUISH, round_index=2).accepted
-    other = new_ledger(held_torch("t1", state=LightState.UNLIT, remaining=500))
-    assert run(other, CommandKind.IGNITE, round_index=1).accepted
-
-
-def test_the_action_budget_is_per_actor_not_per_side():
-    ledger = new_ledger(held_torch("a", holder="pc", state=LightState.UNLIT, remaining=500),
-                        held_torch("b", holder="ally", state=LightState.UNLIT, remaining=500))
-    assert run(ledger, CommandKind.IGNITE, source="a").accepted
-    assert run(ledger, CommandKind.IGNITE, actor="ally", source="b").accepted
-
-
-def test_nothing_happens_out_of_turn_not_even_a_free_drop():
-    ledger = new_ledger(held_torch("t1"))
-    before = ledger.snapshot()
-    for kind in (CommandKind.DROP, CommandKind.EXTINGUISH):
-        refused = run(ledger, kind, boundary=False)
-        assert (refused.accepted, refused.code) == (False, "NOT_AT_DECLARATION_BOUNDARY")
-    assert ledger.snapshot() == before
-
+# ── Exact-once commands and synchronised time ────────────────────────────────
 
 def test_a_command_stamped_with_another_time_or_a_repeated_id_is_refused():
     ledger = new_ledger(held_torch("t1"))
@@ -376,8 +351,7 @@ def test_a_command_stamped_with_another_time_or_a_repeated_id_is_refused():
     same = LightCommand(CommandKind.DROP, "once", "pc", "t1")
     assert ledger.execute(ctx(ledger), same).accepted
     assert ledger.execute(ctx(ledger), same).code == "DUPLICATE_COMMAND"
-    for bad_round in (0, -1, 1.5):
-        assert run(ledger, CommandKind.EXTINGUISH, round_index=bad_round).code == "STALE_TIME"
+    assert ledger.has_processed("once") and not ledger.has_processed("never-sent")
 
 
 def test_unknown_sources_and_actors_are_refused_without_effect():
@@ -411,8 +385,8 @@ def test_a_preview_answers_like_execute_but_changes_nothing():
     ahead = ledger.preview(ctx(ledger), cmd(CommandKind.DROP))
     assert ahead.accepted and ledger.snapshot() == before
     again = ledger.preview(ctx(ledger), cmd(CommandKind.DROP))
-    assert again.accepted, "a preview does not consume the command id or the action"
-    assert ledger.preview(ctx(ledger, boundary=False), cmd(CommandKind.DROP)).accepted is False
+    assert again.accepted, "a preview does not consume the command id"
+    assert ledger.preview(ctx(ledger, now=NOW + 1), cmd(CommandKind.DROP)).code == "STALE_TIME"
 
 
 # ── Several sources at once, and restoring state ─────────────────────────────

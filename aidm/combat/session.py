@@ -34,6 +34,8 @@ from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, O
                                     independent_orders, validate_order, options_for, order_dict, ground_intent_updates)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
+from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
+from aidm.bookkeeper.service import Bookkeeper, CombatLighting
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -244,6 +246,8 @@ class _ActiveEncounter:
     round_weapon_choices: dict[str, str] = field(default_factory=dict)
     round_bundles: tuple = ()
     modifier_batch: object | None = None
+    bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
+    exploration: ExplorationStandIn | None = None   # trusted host that passes exploration time (UAT lab, tests)
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
@@ -564,9 +568,13 @@ class CombatSessionService:
                 if self._prototype_encounter is not None
                 else "Owner-approved synthetic 3 vs 3")
 
-    def _fresh_encounter(self, session_id: str,
-                         fixture_id: str = APPROVED_TEST_FIXTURE_ID) -> _ActiveEncounter:
-        """Create a fresh isolated engine from a trusted immutable test snapshot."""
+    def _fresh_encounter(self, session_id: str, fixture_id: str = APPROVED_TEST_FIXTURE_ID,
+                         expedition: Expedition | None = None) -> _ActiveEncounter:
+        """Create a fresh isolated engine from a trusted immutable test snapshot.
+
+        With an Expedition the encounter is fought INSIDE it: the same GameClock and the same Bookkeeper, nothing
+        re-seeded. Without one, the session opens its own clock and Bookkeeper for this encounter.
+        """
         if not self._eligible(fixture_id):
             raise ValueError("Unavailable combat test fixture")
         selected = self._battle_fixtures.get(fixture_id)
@@ -596,12 +604,33 @@ class CombatSessionService:
         # Explicitly injected condition composition owns its clock (including
         # future campaign handoffs). Ordinary isolated browser fixtures own a
         # fresh clock initialized once, without fabricated completion receipts.
-        clock_runtime = None
-        if runtime is None:
+        clock_runtime, authority = None, None
+        if expedition is not None:
+            if runtime is not None or selected is None:
+                raise ValueError("An expedition can only host a plain reviewed or fixture encounter")
+            authority = expedition.clock_authority
+            clock_runtime = CombatClockRuntime(definition, clock=expedition.clock, clock_authority=authority)
+        elif runtime is None:
             authority = ClockEventAuthority()
             clock = GameClock.create_clock(encounter_id, MENTZER_BASIC_1983, authority,
                                            initial_game_seconds=initial_game_seconds)
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
+        lighting, bookkeeper, host = None, None, None
+        if selected is not None and selected.lighting is not None:
+            try:
+                if expedition is not None:
+                    bookkeeper = expedition.bookkeeper
+                else:
+                    bookkeeper = Bookkeeper.open(
+                        selected.lighting, clock=(clock_runtime if clock_runtime is not None else runtime).clock,
+                        actor_sides={a.encounter_actor_id: a.side_id for a in definition.members},
+                        party_side=definition.party.side.side_id)
+                    if authority is not None:
+                        host = ExplorationStandIn(Expedition(bookkeeper, authority),
+                                                  expedition_id=f"expedition-{encounter_id}")
+                lighting = CombatLighting(bookkeeper, selected.lighting.scene)
+            except ValueError as exc:  # BookkeeperError: the same refusal the engine gave for a bad setup
+                raise CombatError(f"Invalid lighting setup: {exc}") from None
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
         if selected is not None and selected.movement_snapshot is not None:
@@ -617,7 +646,7 @@ class CombatSessionService:
             fixture_target_immobile=(self._fixture_target_immobile
                                      if fixture_id in self._synthetic_movement_ids else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
-            lighting=selected.lighting if selected is not None else None,
+            lighting=lighting,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
@@ -627,7 +656,8 @@ class CombatSessionService:
                           selected.hit_chart if selected is not None and selected.hit_chart is not None
                           else self._hit_chart)),
         )
-        active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
+        active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver,
+                                  bookkeeper=bookkeeper, exploration=host)
         if selected is not None and selected.melee_plan is not None:
             active.round_bundles = selected.melee_plan.bundles
         if self._whole_party and resolver is not None:

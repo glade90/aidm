@@ -2,7 +2,8 @@
 
 Modules (each owns one concern; none duplicates another's rules):
   reference   SQL-owned lighting and vision reference data (read-only readback, or the migration seed for tests)
-  ledger      Bookkeeper light-source ledger: instances, holders, burn budget on the GameClock, fuel, hands, actions
+  ledger      Light-source ledger: instances, holders, burn budget on the GameClock, fuel, hands (game-mode agnostic)
   geometry    Deterministic illumination coverage and per-observer visibility (pure functions)
-  runtime     Per-encounter composition used by the combat engine (ledger + clock + spatial provider)
+  runtime     Expedition-level composition (ledger + vision facts + ambient + cached visibility model), owned by the
+              Bookkeeper in aidm.bookkeeper; the combat engine only reads it
 """
