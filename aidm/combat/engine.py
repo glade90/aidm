@@ -1282,9 +1282,9 @@ class CombatEngine:
     def actor_observes(self, actor_id, target_id):
         """Single observer's current verified perception, never its own location.
 
-        DES-018.2.3 lighting integration must compose effective observer
-        visibility here (LOS alone is the current pre-lighting authority).
-        Unknown or blocked observations are never admitted.
+        Geometric line of sight AND, when the encounter models light (DES-018.2.3), this observer's own sight of the
+        target (light, daylight or infravision): an ally or opponent standing in the dark is not observed by someone
+        who cannot see it. Unlit encounters are unchanged. Unknown or blocked observations are never admitted.
         """
         if actor_id == target_id:
             return False
@@ -1294,7 +1294,8 @@ class CombatEngine:
         fled = self._morale.escaped_actor_ids if self._morale else ()
         return (not self._is_dead(actor_id) and actor_id not in fled
                 and not self._verified_unable_to_observe(actor_id)
-                and self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True)
+                and self.spatial_provider.get_facts(actor_id,target_id).has_line_of_sight is True
+                and self._observer_sees(actor_id, target_id))
 
     def side_observes(self, actor_id, target_id):
         """Shared current observations of the actor's own side, no plans.
