@@ -87,13 +87,16 @@ def lit_fixture(points, *, sources=(), ambient=AMBIENT_DARKNESS, party=2, foes=2
     return replace(fixture, lighting=LightingSetup(scene, reference())), allowance
 
 
-def lit_service(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40))):
-    """The combat session service for one lit fixture, and its fixed roll source."""
+def lit_service(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40)), **service_options):
+    """The combat session service for one lit fixture, and its fixed roll source.
+
+    service_options replace or add constructor arguments, e.g. conversation_agent=... for natural-language tests.
+    """
     source = FixedRollSource(dice)
-    svc = CombatSessionService(whole_party=True, party_plan_agent=OfferedOptionsTransport().agent(),
-                               intent_policy=NarrationPolicy(), roll_source_factory=lambda: source,
-                               battle_fixtures=(fixture,), movement_allowance_factory=allowance)
-    return svc, source
+    options = {"whole_party": True, "party_plan_agent": OfferedOptionsTransport().agent(),
+               "intent_policy": NarrationPolicy(), "roll_source_factory": lambda: source,
+               "battle_fixtures": (fixture,), "movement_allowance_factory": allowance, **service_options}
+    return CombatSessionService(**options), source
 
 
 def lit_engine(fixture, allowance, *, dice=(*PARTY_FIRST, *([10] * 40)), session="lit-test"):

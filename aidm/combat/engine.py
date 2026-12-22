@@ -653,6 +653,19 @@ class CombatEngine:
                          text, before=before)
             return receipt
 
+    def lighting_done_this_round(self, actor_ids) -> list[dict[str, Any]]:
+        """Light commands already committed at THIS declaration boundary by the named combatants, oldest first.
+
+        Read-only. It lets a conversation model see that an earlier message in the same unfinished declaration has
+        already been carried out, so it never proposes it a second time.
+        """
+        kinds = {kind for kind, _ in self._LIGHT_EVENTS.values()}
+        wanted = set(actor_ids)
+        with self._lock:
+            return [{"actor_id": e.actor_id, "command": e.details["kind"], "source_id": e.details["source_id"],
+                     "to_actor_id": e.details["receiver_id"]}
+                    for e in self.journal_for_round(self._round) if e.kind in kinds and e.actor_id in wanted]
+
     def lighting_state(self, *, scope: str = "player") -> dict[str, Any] | None:
         """Authoritative lighting facts, or None when lighting is not modelled.
 

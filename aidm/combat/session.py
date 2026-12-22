@@ -14,6 +14,7 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 
 from __future__ import annotations
 from time import perf_counter
+import hashlib
 import logging
 
 _TIMING_LOG=logging.getLogger(__name__)
@@ -35,6 +36,7 @@ from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, O
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
+from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
 from aidm.bookkeeper.service import Bookkeeper, CombatLighting
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
@@ -248,6 +250,7 @@ class _ActiveEncounter:
     modifier_batch: object | None = None
     bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
     exploration: ExplorationStandIn | None = None   # trusted host that passes exploration time (UAT lab, tests)
+    light_notice: tuple[str, str] | None = None   # (request id, what its light commands did): shown once with the result
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
@@ -438,6 +441,76 @@ class CombatSessionService:
     def _speaker_options(cls, engine, *, human=True):
         return [identity for a in engine.definition.party.members
                 if (identity := cls._party_identity(engine, a.encounter_actor_id, human=human)) is not None]
+
+    @staticmethod
+    def _lighting_facts(engine, scoped, public_names):
+        """Player-safe facts a model needs to PROPOSE light handling for the characters this player directs.
+
+        Own-side knowledge only (DES-018.2.3): the party's lights, its hands and the legal light actions right now.
+        A foe the party cannot see is never named and a foreign light's burn budget is never shown. None when the
+        battle does not model lighting.
+        """
+        if not engine.lighting_enabled or not scoped:
+            return None
+        party = engine.definition.party.side.side_id
+        party_names = {m.encounter_actor_id: m.display_name for m in engine.definition.members if m.side_id == party}
+        directed, known = {}, set()
+        for ident in scoped:
+            context = engine.lighting_actor_context(ident)
+            known.update(c["source_id"] for c in context["carried_lights"])
+            known.update(a["source_id"] for a in context["legal_light_actions"])
+            directed[ident] = {
+                "name": party_names[ident], "hands": context["hands"],
+                "carried_lights": [{k: c[k] for k in ("source_id", "label", "state", "radius_ft")}
+                                   for c in context["carried_lights"]],
+                "light_action_used_this_round": context["light_action_used_this_round"],
+                "light_actions_now": [{k: a[k] for k in ("command", "source_id", "label", "consumes_action", "to_actor_id")
+                                       if k in a} for a in context["legal_light_actions"]]}
+        state = engine.lighting_state(scope="player")
+        burning = []
+        for row in state["sources"]:
+            known.add(row["source_id"])
+            bearer = row["bearer_id"]
+            burning.append({"source_id": row["source_id"], "label": row["label"], "radius_ft": row["radius_ft"],
+                            "carried_by": party_names.get(bearer) or public_names.get(bearer) if bearer else None})
+        return {
+            "note": ("Light handling the player may ask for. Put an entry in light_commands ONLY for a light action the "
+                     "player explicitly asks for in this message: one entry each, quoting their words exactly, using only "
+                     "the ids below. Handling a light is that character's one action this round and replaces its attack "
+                     "(putting a light down is free). light_actions_now lists what is possible right now; do not propose "
+                     "anything else. done_this_round lists light actions already carried out in this unfinished declaration: "
+                     "never propose those again, even when an earlier message mentions them. Never propose a weapon or "
+                     "equipment change. Otherwise light_commands is empty."),
+            "mode": engine.bookkeeper.mode.value, "ambient": state["ambient"],
+            "directable_actor_ids": list(scoped), "party_actor_ids": list(party_names), "party_names": party_names,
+            "known_source_ids": sorted(known), "actors": directed, "lights_burning_known_to_party": burning,
+            "done_this_round": engine.lighting_done_this_round(scoped)}
+
+    def _commit_light_commands(self, request, active, body, scoped, text, action_id, proposals):
+        """Run the typed light commands a model proposed for this declaration, at the declaration boundary.
+
+        Python decides (DES-018.2.3): every proposal is a typed tool call checked against the characters this player
+        directs, the player's own words and the Bookkeeper's rules for the current game mode. The first refusal stops
+        the run and the declaration with it; nothing is guessed. What already happened stays, and is reported. Returns
+        the result to send when the declaration cannot go on, else None (the round plan is built on the new state).
+        """
+        engine = active.engine
+        names = {m.encounter_actor_id: m.display_name for m in engine.definition.members}
+        namespace = "declare-" + hashlib.sha256(f"{active.encounter_id}|{action_id}".encode()).hexdigest()[:24]
+        report = LightToolbox(engine, role=ToolRole.PLAYER, actors=scoped, namespace=namespace).run(proposals, text=text)
+        done = [f"{names.get(r.actor_id, 'Someone')}: {r.message}." for r in report.receipts if r.accepted and r.changed]
+        if done:
+            active.light_notice = (request.correlation_id, " ".join(done))
+        if report.changed:
+            active.seen_actions.add(action_id)      # an exact resend must not act again
+        refusal = report.refusal
+        if refusal is None:
+            return None
+        who = names.get(refusal.actor_id, "That character")
+        return self._result(request, active, body, status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
+                            repeat_prompt=False, message=(
+                                f"{who} could not do that: {refusal.message} ({refusal.code}). "
+                                "The round has not started and no initiative was rolled."))
 
     @classmethod
     def _speaker_facts(cls, engine, request, facts):
@@ -898,6 +971,8 @@ class CombatSessionService:
         scope_history = (tuple((n, tuple(o for o in orders if o.actor_id in scoped)) for n, orders in active.round_history)
                          if speaker else tuple(active.round_history))
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
+        decision = None
+        active.light_notice = None
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
         alternatives = {}
@@ -934,6 +1009,9 @@ class CombatSessionService:
                 for n, orders in active.round_history]
             facts["pending_party_draft"] = [order_dict(o,movement_enabled=engine._movement_enabled)
                                              for o in active.round_draft]
+            lighting_facts = self._lighting_facts(engine, scoped, public_names)
+            if lighting_facts is not None:
+                facts["lighting"] = lighting_facts
             facts["intent_scope"] = {
                 "actors": [{"actor_id": i, "name": public_names[i],
                             "wielded_ref": engine._wielded_refs[i],
@@ -989,6 +1067,10 @@ class CombatSessionService:
             return self._result(request, active, body,
                 message="That speaker cannot declare an action this round. No initiative was rolled.",
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        if decision is not None and decision.light_commands:
+            refused = self._commit_light_commands(request, active, body, scoped, text, action_id, decision.light_commands)
+            if refused is not None:
+                return refused
         focus = active.round_focus if active.round_focus in scoped else None
         question = active.round_question if not speaker or focus is not None else None
         budget = ProposalBudget()
@@ -1014,11 +1096,15 @@ class CombatSessionService:
                     message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
                             "you may restate only the remaining intention. No initiative was rolled.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+            # DES-018.2.3: a light change this request may have spent a character's action or hidden a foe from the party.
+            light_hint = ("" if active.light_notice is None else
+                          " The light change above uses that character's action this round, and foes the party can no "
+                          "longer see cannot be attacked: tell me what each character does now.")
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
                          "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
                          if exc.code=="MOVEMENT_PATH_REJECTED" else
-                         f"The round was not accepted ({exc.code}). No initiative was rolled."),
+                         f"The round was not accepted ({exc.code}). No initiative was rolled.{light_hint}"),
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
@@ -1735,6 +1821,10 @@ class CombatSessionService:
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
                 read_only: bool = False, repeat_prompt: bool = True, response_speaker=None) -> InternalResult:
         engine = active.engine
+        if active.light_notice is not None:
+            if active.light_notice[0] == request.correlation_id and message is not None:
+                message = f"{active.light_notice[1]} {message}".strip()
+            active.light_notice = None
         snap = engine.snapshot()
         pending = engine._pending
         exhausted_attempts = snap["modifier_pause_attempts"]
