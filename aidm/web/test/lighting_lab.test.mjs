@@ -127,6 +127,26 @@ test("the sight matrix keeps each cell's reason and marks the unseen target", ()
   ["IR", "Lit", "Day", "–", "?"]);
 });
 
+test("the combatants table shows each character's spare oil flasks so a refuel can be seen to cost one", async () => {
+  const state = labState({ fuel_flasks: { "exp-0": 2 } });
+  const r = rig({ server: makeServer({ state }) });
+  await r.lab.onView({ encounter_id: "e1", state_version: 3 });
+  const table = r.all("table.lab-combatants")[0];
+  const rows = table.querySelectorAll("tr");
+  const heading = rows[0].querySelectorAll("th").map((h) => h.textContent);
+  const oil = heading.indexOf("Oil flasks");
+  assert.ok(oil > 0, "an Oil flasks column exists");
+  const oilOf = (name) => rows.slice(1).find((row) => row.textContent.startsWith(name)).querySelectorAll("td")[oil].textContent;
+  assert.equal(oilOf("Explorer 0"), "2");
+  assert.equal(oilOf("Explorer 1"), "0", "no stock row means no flask, never a blank or a guess");
+  assert.equal(oilOf("Creature 0"), "0");
+  // After a refuel the server drops the spent stock row; the panel follows it.
+  r.server.state = labState({ fuel_flasks: { "exp-0": 1 } });
+  await r.lab.onView({ encounter_id: "e1", state_version: 4 });
+  const after = r.all("table.lab-combatants")[0].querySelectorAll("tr");
+  assert.equal(after.slice(1).find((row) => row.textContent.startsWith("Explorer 0")).querySelectorAll("td")[oil].textContent, "1");
+});
+
 test("without the panel the module mounts nothing", () => {
   const doc = new FakeDocument();
   assert.equal(mountLightingLab({ document: doc, sessionId: () => "s1", fetcher: async () => { throw new Error("no"); } }), null);

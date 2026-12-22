@@ -301,3 +301,22 @@ def test_a_scripted_round_carries_the_lit_lantern_across_the_floor_and_leaves_th
     assert int(attrs(session)["lights"]) == 3
     shot(session, "lab3_lantern_carried")
 
+def test_a_refuel_is_seen_in_the_panel_to_spend_the_spare_flask(desktop, lab_url):
+    """BON's UAT02 could not observe the oil: the combatants table now carries a stock column, and a refuel moves it."""
+    session = start_lab(desktop, lab_url, TIME)
+    page = session.page
+    read_oil = """() => {
+        const table = document.querySelector('#lab-body table.lab-combatants');
+        const column = [...table.querySelectorAll('th')].map((h) => h.textContent).indexOf('Oil flasks');
+        return Object.fromEntries([...table.querySelectorAll('tr')].slice(1)
+            .map((row) => { const cells = row.querySelectorAll('td'); return [cells[0].textContent, cells[column].textContent]; }));
+    }"""
+    before = page.evaluate(read_oil)
+    holders = [name for name, oil in before.items() if oil == "1"]
+    assert len(holders) == 1 and set(before.values()) <= {"0", "1"}, "Lab 3 holds exactly one spare flask in the party"
+    press_lab(session, "Refuel")
+    settled(session, "document.querySelector('#lab-body .lab-result--ok') !== null")
+    after = page.evaluate(read_oil)
+    assert after[holders[0]] == "0" and "1" not in after.values(), "one flask was spent and nothing was duplicated"
+    assert "refuelled" in page.locator("#lab-body .lab-result").inner_text()
+    shot(session, "lab3_refuelled")

@@ -270,13 +270,14 @@ export function mountLightingLab({
     const rows = lab.combatants.map((c) => [
       c.name, SIDE_LABEL[c.side] ?? c.side, `${c.vision_profile}${c.infravision_ft ? ` · IR ${c.infravision_ft} ft` : ""}`,
       `${c.hands.free} free of ${c.hands.available} (${c.equipment.join(" + ") || "empty"}${c.carried.length ? ` + ${c.carried.map(labelOf).join(", ")}` : ""})`,
+      String(lab.fuel_flasks?.[c.actor_id] ?? 0),
       c.position_ft ? `${c.position_ft[0]}, ${c.position_ft[1]}` : "unknown",
       c.standing_in_light ? "in light" : "in the dark",
       c.infravision_ft ? (c.infravision_usable_now ? "usable" : "off (in light)") : "none",
       c.light_action_used ? "used" : "available",
     ]);
-    return table(document, "Combatants (authoritative)", ["Name", "Side", "Vision", "Hands", "Position ft", "Light",
-      "Infravision", "Light action"], rows, "lab-combatants");
+    return table(document, "Combatants (authoritative)", ["Name", "Side", "Vision", "Hands", "Oil flasks", "Position ft",
+      "Light", "Infravision", "Light action"], rows, "lab-combatants");
   }
 
   function renderMatrix(observerSide, caption) {

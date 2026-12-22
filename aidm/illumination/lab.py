@@ -165,9 +165,13 @@ def _scenarios() -> tuple[LabScenario, ...]:
             "lantern with 2 hours of oil and one spare flask; Evro and Sho-Rembo hold a shield each, so neither can take "
             "it. Goblins 1 and 2 stand inside the lantern's 30 ft; Goblins 3 to 6 stand outside it and cannot be seen or "
             "attacked. Movement-capable (30 ft a round): carry the light forward and more goblins come into view. Use "
-            "this one for natural-language UAT: \"Alho puts out the lantern\", \"Alho fills the lantern and lights it\", "
-            "\"Alho drops the lantern\", \"Evro takes the lantern\", \"Alho attacks Goblin 4\". The flail takes one hand "
-            "here because the flail rule gives no hands requirement (a reviewed house assumption).",
+            "this one for natural-language UAT. In combat: \"Alho drops the lantern\" is free and the dropped lantern "
+            "lights the same ground; \"Alho puts out the lantern\" uses his action and the goblins leave the party's view; "
+            "a second light action the same round is refused; \"Evro picks up the lantern\" is refused; \"Alho attacks "
+            "Goblin 4\" is refused while Goblin 4 stands in the dark. To watch the oil spent, choose Exploration before "
+            "the first round: \"Alho fills the lantern\" is refused while it burns; once he has put it out it is accepted, "
+            "the Oil flasks column goes from 1 to 0 and the lantern shows 4:00:00. The flail takes one hand here because "
+            "the flail rule gives no hands requirement (a reviewed house assumption).",
             (1, 2, 5, 6, 8, 9),
             party=(_party(4, 0, "HUMAN", FLAIL), _party(-2, 14, "HUMAN", SWORD, SHIELD),
                    _party(4, 28, "HALFLING", HANDAXE, SHIELD)),
