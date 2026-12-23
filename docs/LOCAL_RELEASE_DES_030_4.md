@@ -10,6 +10,10 @@ Use the normal development checkout and normal-user Python 3.12 (not the protect
 
 ALEK supplies an owner-reviewed approval JSON and the unmodified ci-receipt.md artifact from the successful canonical Windows run for the exact accepted commit. The approval is a local operator attestation, not an online verification of a GitHub artifact's signature. Independently verify the GitHub run and accepted stories before supplying it.
 
+DES-030.8: a documentation-only or VERSION-only PR may have a green lightweight CI gate without a Windows regression receipt. **Never deploy from that gate or from the base's receipt.** After a VERSION checkpoint merges, the exact merged SHA must pass full Windows regression. If needed, manually dispatch `AIDM Windows regression` on main with `target_sha` set to the exact accepted SHA. Download `aidm-regression-<run-id>-<attempt>` and verify the successful full job, the receipt's tested and expected SHA, clean source and focused/Python/Node success. The stable PR gate continues to bear the historical check name; the Windows job is named `Full Windows deterministic regression`. No lightweight route uploads a deployment receipt.
+
+A VERSION + documentation change can receive combined lightweight PR validation, but this does not change the controller's stricter internal checkpoint provenance: PEQUOD still requires a VERSION-only accepted commit. Use a separate version-only checkpoint for deployment. The formal release owner GO and annotated exact tag requirements are unchanged. If the current main base has only lightweight CI, dispatch full regression for that exact base before requesting a version shortcut.
+
 Example (placeholder SHA; replace with actual reviewed values):
 
 ```json
