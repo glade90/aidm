@@ -23,8 +23,40 @@ permissions:
   contents: read
 
 jobs:
+  classify:
+    name: Classify and validate change
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
+    steps:
+      - name: Checkout exact policy and change
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify CI policy scenarios
+        run: python -B -m unittest discover -s scripts/test -p test_ci_policy.py -v
+      - name: Classify complete Git diff and apply lightweight checks
+        id: policy
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          CI_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/ci_policy.py route
+
   regression:
-    name: Python 3.12 + browser Node regression
+    name: Full Windows deterministic regression
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -192,3 +224,23 @@ jobs:
           if ($env:PYTHON_OUTCOME -ne "success") { throw "Python coverage regression did not pass" }
           if ($env:NODE_OUTCOME -ne "success") { throw "Browser JavaScript regression did not pass" }
           Write-Output "AIDM remote regression PASS at $sha"
+
+  required_gate:
+    # Keep the historical required check context, even when full regression is skipped.
+    name: Python 3.12 + browser Node regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [classify, regression]
+    if: always()
+    steps:
+      - name: Checkout gate policy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Enforce applicable CI route
+        env:
+          CLASSIFIER_RESULT: ${{ needs.classify.result }}
+          CI_MODE: ${{ needs.classify.outputs.mode }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+        run: python3 -B scripts/ci_policy.py gate
