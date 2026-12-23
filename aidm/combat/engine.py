@@ -2881,9 +2881,13 @@ class CombatEngine:
                 self._pending = None
                 hold_message=(f"{actor.display_name} takes no attack" if (self._round,command.actor_id) in self._movement_done
                               else f"{actor.display_name} holds position")
+                if not self._player_visible(actor):
+                    # DES-018.2.3: in the dark a combatant the party cannot see does not appear in the public log, even to
+                    # say it did nothing. Its hold stays in the private journal (event, reason and command id).
+                    hold_message=None
                 hold_reason=("DECLARED_TACTICAL_HOLD" if command.actor_id in self._accepted_tactics else
                              "DECLARED_MOVE_ONLY" if (self._round,command.actor_id) in self._movement_done else "DECLARED_HOLD")
-                if self._movement_enabled and command.actor_id in self._accepted_tactics:
+                if hold_message is not None and self._movement_enabled and command.actor_id in self._accepted_tactics:
                     hold_message += " (declared tactical hold)"
                 if self._simultaneous:
                     self._simultaneous_effects.append({
