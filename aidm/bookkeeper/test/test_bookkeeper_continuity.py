@@ -129,7 +129,9 @@ def test_what_a_fight_leaves_behind_is_what_exploration_continues_with():
     play_round(engine, {"exp-1": "wild-1"})
     assert engine.outcome == "PARTY_VICTORY"
     assert bookkeeper.mode is GameMode.EXPLORATION and bookkeeper.encounter_id is None, "the combat handed the state back"
-    assert [e.kind for e in engine.journal()][-1] == "LIGHTS_LEFT_WHERE_THEY_FELL"
+    fell = [e for e in engine.journal() if e.kind == "LIGHT_DROPPED_BY_FALLEN"]
+    assert [(e.actor_id, e.round_index) for e in fell] == [("wild-0", 1)], "put down in round 1, the moment wild-0 fell"
+    assert [e for e in engine.journal() if e.kind == "LIGHTS_LEFT_WHERE_THEY_FELL"] == [], "so none was left for the end"
 
     ledger = bookkeeper.ledger
     foe_torch = ledger.get("t-foe")

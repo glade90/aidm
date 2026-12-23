@@ -286,6 +286,100 @@ def test_ending_a_combat_keeps_the_party_lights_and_leaves_the_opposition_lights
         bk.end_combat("elsewhere", opposition=(), fallen=(), positions=positions, equipment_hands={})
 
 
+# ── A combatant who falls cannot keep hold of a light ────────────────────────
+
+FALL_AT = {"pc": (0.0, 0.0, 0.0), "ally": (4.0, 6.0, 0.0), "foe": (20.0, 5.0, 0.0)}
+FOE_HANDS = {"pc": 1, "ally": 1, "foe": 1}
+
+
+def foe_combat(*foe_seeds):
+    """A combat against one foe carrying the given lights, opened on a party that holds one torch."""
+    bk, expedition = opened(held("mine"))
+    bk.begin_combat("enc-1", sides=FOE_SIDES, scene=scene_with(*foe_seeds, sides=FOE_SIDES),
+                    equipment_hands=FOE_HANDS, positions=FALL_AT)
+    return bk, expedition
+
+
+def fall(bk, actor="foe", round_index=2, positions=FALL_AT):
+    return bk.release_fallen("enc-1", actor, round_index=round_index, positions=positions, witness_sides={"party"})
+
+
+def test_a_fallen_carrier_puts_the_light_on_the_ground_where_it_fell_and_it_keeps_its_remaining_burn():
+    bk, _ = foe_combat(held("foe-torch", holder="foe", remaining=600))
+    version, deadline = bk.ledger.version, bk.ledger.get("foe-torch").expires_at
+    released = fall(bk)
+    assert [(f.source_id, f.holder_id, f.position, f.state, f.remaining_seconds) for f in released] == [
+        ("foe-torch", "foe", (20.0, 5.0, 0.0), "LIT", 600)]
+    source = bk.ledger.get("foe-torch")
+    assert (source.holder_id, source.anchor_id, source.position, source.state) == (None, None, (20.0, 5.0, 0.0),
+                                                                                 LightState.LIT)
+    assert source.expires_at == deadline, "the same burn deadline: nothing was added or lost"
+    assert bk.ledger.held_by("foe") == () and source.grounded
+    assert {"wild", "party"} <= set(source.known_to_sides), "the owner's side and the witnesses know where it lies"
+    assert bk.ledger.version == version + 1, "one atomic transition"
+    assert bk.mode is GameMode.COMBAT and bk.action_used(2, "foe") is None, "nobody chose this: no action is spent"
+
+
+def test_the_ground_light_keeps_burning_down_on_the_game_clock_after_its_carrier_fell():
+    bk, expedition = foe_combat(held("foe-torch", holder="foe", remaining=1500))
+    fall(bk)
+    bk.switch_mode(GameMode.EXPLORATION, encounter_id="enc-1")
+    assert bk.ledger.remaining_at(bk.ledger.get("foe-torch")) == 1500
+    assert ExplorationStandIn(expedition).pass_turn("t-1").accepted
+    after = bk.ledger.get("foe-torch")
+    assert after.holder_id is None and after.state is LightState.LIT and 0 < bk.ledger.remaining_at(after) < 1500
+
+
+def test_releasing_is_idempotent_and_a_second_call_changes_nothing():
+    bk, _ = foe_combat(held("foe-torch", holder="foe"))
+    fall(bk)
+    version, snapshot = bk.ledger.version, bk.ledger.snapshot()
+    assert fall(bk) == () and bk.ledger.version == version and bk.ledger.snapshot() == snapshot
+
+
+def test_every_light_the_fallen_carried_goes_down_once_and_other_lights_are_untouched():
+    bk, _ = foe_combat(held("foe-torch", holder="foe"), held("foe-lantern", holder="foe", profile="LANTERN"))
+    assert [f.source_id for f in fall(bk, round_index=3)] == ["foe-lantern", "foe-torch"], "both, once, stable order"
+    assert bk.ledger.get("mine").holder_id == "pc", "the party's own torch is not affected"
+    assert sorted(s.source_id for s in bk.ledger.lit_sources()) == ["foe-lantern", "foe-torch", "mine"], "no duplicate"
+
+
+def test_a_light_lying_where_a_carrier_fell_can_be_picked_up_in_reach_and_not_out_of_it():
+    bk, _ = foe_combat(held("foe-torch", holder="foe"))
+    fall(bk)
+    far = bk.light(cmd(PICK_UP, "ally", "foe-torch"), LightFacts(positions=FALL_AT), combat=at(2))
+    assert (far.accepted, far.code) == (False, "NO_ACCESS"), "the torch lies far from the nearest reach"
+    near = {**FALL_AT, "ally": (21.0, 5.0, 0.0)}
+    taken = bk.light(cmd(PICK_UP, "ally", "foe-torch"), LightFacts(positions=near), combat=at(2))
+    assert (taken.accepted, taken.consumed_action) == (True, True) and bk.ledger.get("foe-torch").holder_id == "ally"
+
+
+def test_a_release_needs_the_open_combat_a_known_place_and_a_known_combatant_and_failure_changes_nothing():
+    bk, _ = foe_combat(held("foe-torch", holder="foe"))
+    before = (bk.ledger.snapshot(), bk.ledger.version)
+    with pytest.raises(BookkeeperError):
+        fall(bk, actor="nobody")
+    with pytest.raises(BookkeeperError):
+        bk.release_fallen("elsewhere", "foe", round_index=1, positions=FALL_AT, witness_sides={"party"})
+    assert (bk.ledger.snapshot(), bk.ledger.version) == before
+    unplaced, _ = opened(held("mine"))
+    unplaced.begin_combat("enc-1", sides=FOE_SIDES, scene=scene_with(held("foe-torch", holder="foe"), sides=FOE_SIDES))
+    with pytest.raises(BookkeeperError):
+        fall(unplaced, positions={"pc": (0.0, 0.0, 0.0)})                                 # nowhere to put it down
+    assert unplaced.ledger.get("foe-torch").holder_id == "foe"
+    bk.end_combat("enc-1", opposition=("foe",), fallen=(), positions=FALL_AT, equipment_hands=FOE_HANDS)
+    with pytest.raises(BookkeeperError):
+        fall(bk)                                                                          # the combat is closed
+
+
+def test_ending_the_combat_does_not_drop_a_light_that_was_already_released_when_its_carrier_fell():
+    bk, _ = foe_combat(held("foe-torch", holder="foe"))
+    fall(bk)
+    closed = bk.end_combat("enc-1", opposition=("foe",), fallen=("foe",), positions=FALL_AT, equipment_hands=FOE_HANDS)
+    assert closed.dropped_sources == (), "nothing left in its hands, so the end of the fight drops nothing twice"
+    assert bk.ledger.get("foe-torch").position == (20.0, 5.0, 0.0)
+
+
 def test_the_party_can_pick_up_what_a_fight_left_lying_in_reach_during_exploration():
     bk, _ = opened(held("mine", holder="ally"))
     bk.begin_combat("enc-1", sides=FOE_SIDES, scene=scene_with(held("foe-torch", holder="foe"), sides=FOE_SIDES))

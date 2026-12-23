@@ -8,9 +8,12 @@ Usage:   bookkeeper = Bookkeeper.open(setup, clock=game_clock, actor_sides={...}
          receipt = bookkeeper.light(LightCommand(CommandKind.IGNITE, "cmd-1", "pc-1", "torch-1"), facts)   # exploration
          bookkeeper.begin_combat("enc-1", sides=..., scene=scene, equipment_hands=..., positions=...)    # combat opens
          receipt = bookkeeper.light(command, facts, combat=CombatFacts("enc-1", round_index, True))        # same call
+         bookkeeper.release_fallen("enc-1", "bandit-1", round_index=2, positions=...)    # a carrier fell: light to ground
          bookkeeper.end_combat("enc-1", opposition=..., fallen=..., positions=..., equipment_hands=...)   # state stays
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 integration: new. The light ledger left the combat engine, which now
                                calls this service. The GameClock is passed in, never re-seeded at combat start or end.
+            2026-12-23 COSTA — AIDM-DES-018.2.3 final corrections: release_fallen() puts a fallen carrier's lights on the
+                               ground where it fell, still burning, the moment it falls (not only when the fight ends).
 
 Boundaries (owner-approved 22 Dec 2026; see docs/ILLUMINATION_018_2_3.md):
   * Deterministic Python, in memory, like the GameClock. No model call, no database, no wall clock. Nothing is invented:
@@ -111,6 +114,16 @@ class CombatExit:
     encounter_id: str
     mode: str
     dropped_sources: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FallenLight:
+    """One light a combatant was carrying when they fell: now on the ground where they went down, still burning."""
+    source_id: str
+    holder_id: str
+    position: Point
+    state: str
+    remaining_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,6 +388,46 @@ class Bookkeeper:
                     dropped.append(source.source_id)
             self._mode, self._combat, self._latch = GameMode.EXPLORATION, None, None
             return CombatExit(encounter_id, self._mode.value, tuple(dropped))
+
+    def release_fallen(self, encounter_id: str, actor_id: str, *, round_index: int, positions: Mapping[str, Point],
+                       witness_sides: Iterable[str] | None = None) -> tuple[FallenLight, ...]:
+        """A combatant has fallen: every light it carried goes to the ground where it went down, still burning.
+
+        Nobody chose this, so it is not a light action: no allowance is spent, no declaration boundary is needed and no
+        game time passes. The source keeps its identity and its burn deadline (the same record, put down, so nothing is
+        duplicated and nothing is lost); only its holder and place change. The sides that saw it fall, and the fallen's
+        own side, know where it lies. Idempotent: a combatant that carries nothing releases nothing, so a second call
+        changes nothing. Refusal of any kind raises and leaves the ledger as it was.
+        """
+        if type(round_index) is not int or round_index < 1:
+            raise BookkeeperError("A positive round index is required")
+        with self._lock:
+            if self._combat is None or self._combat != encounter_id:
+                raise BookkeeperError("That combat is not open")
+            runtime, ledger = self.runtime, self.runtime.ledger
+            if actor_id not in runtime.actor_sides:
+                raise BookkeeperError("That combatant is not established")
+            self.sync()
+            self._placements.update({a: (float(p[0]), float(p[1]), float(p[2])) for a, p in positions.items()})
+            carried = ledger.held_by(actor_id)
+            if not carried:
+                return ()
+            context = self._context(actor_id, LightFacts(dict(self._placements), None,
+                                                         None if witness_sides is None else frozenset(witness_sides)),
+                                    ledger.now)
+            if actor_id not in context.positions:
+                raise BookkeeperError("The fallen combatant's place is not established")
+            released: list[FallenLight] = []
+            for source in carried:
+                command = LightCommand(CommandKind.DROP, f"fall:{encounter_id}:{round_index}:{actor_id}:{source.source_id}",
+                                       actor_id, source.source_id)
+                result = ledger.execute(context, command)
+                if not result.accepted:
+                    raise BookkeeperError(f"A fallen combatant's light could not be put down: {result.code}")
+                down = ledger.get(source.source_id)
+                released.append(FallenLight(source.source_id, actor_id, down.position,  # type: ignore[arg-type]
+                                            down.state.value, ledger.remaining_at(down)))
+            return tuple(released)
 
     # ---- the light operations -----------------------------------------------------------------------------------
     def light(self, command: LightCommand, facts: LightFacts | None = None, *,

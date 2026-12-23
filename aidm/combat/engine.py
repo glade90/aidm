@@ -2300,6 +2300,7 @@ class CombatEngine:
                 "weapon_ref": weapon_ref, "weapon_label": label, "text": text}
 
     def _check_outcome(self) -> None:
+        self._release_fallen_lights()
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
         party_alive = any(self._hp[a.encounter_actor_id] > 0
                           and a.encounter_actor_id not in fled
@@ -2335,6 +2336,48 @@ class CombatEngine:
             self._after_clock_event(self._events[-1])
             if not self._blocked_reason:
                 self._close_lighting()
+
+    def _release_fallen_lights(self) -> None:
+        """A combatant that has fallen cannot keep hold of a light: it goes to the ground where it fell, still burning.
+
+        DES-018.2.3 (BON, 23 Dec): the Bookkeeper must not go on naming a fallen combatant as the carrier. Fallen is the
+        engine's own death rule (0 hit points or a verified DEAD condition); a combatant that is merely asleep or under
+        control is alive and keeps its grip (HOUSE_ASSUMPTION, owner to confirm). The Bookkeeper keeps the source and its
+        burn deadline and only changes where it is; no action is spent. Idempotent, and private: the player sees the
+        light where it lies through the GeoGraph, not through a log line that could name an unseen carrier. This runs
+        at every point where hit points can have changed (every outcome check), so no commit path can miss it.
+        """
+        bookkeeper, runtime = self._bookkeeper, self._lighting
+        if bookkeeper is None or runtime is None or bookkeeper.encounter_id != self.definition.encounter_id:
+            return
+        ledger = runtime.ledger
+        fallen = [m for m in self.definition.members
+                  if self._is_dead(m.encounter_actor_id) and ledger.held_by(m.encounter_actor_id)]
+        if not fallen:
+            return
+        released = []
+        try:
+            self._sync_lighting()
+            if self._blocked_reason:
+                return
+            positions = self._light_positions()
+            for actor in fallen:
+                down = bookkeeper.release_fallen(
+                    self.definition.encounter_id, actor.encounter_actor_id, round_index=self._round,
+                    positions=positions, witness_sides=self._light_facts(actor).witness_sides)
+                if down:
+                    released.append((actor, down))
+        except Exception:
+            self._blocked_reason = "Illumination could not put down a fallen combatant's light"
+            self._append(Phase.DM_END, "ILLUMINATION_RELEASE_FAILED", None, None, {"player_visible": False})
+            return
+        for actor, down in released:
+            before = self._version
+            self._version += 1
+            self._append(Phase.DM_END, "LIGHT_DROPPED_BY_FALLEN", actor.side_id, actor.encounter_actor_id,
+                         {"lights": [{"source_id": f.source_id, "position_ft": list(f.position), "state": f.state,
+                                      "remaining_seconds": f.remaining_seconds} for f in down],
+                          "player_visible": False}, None, before=before)
 
     def _close_lighting(self) -> None:
         """The fight is over: hand the lights and last positions back to the expedition (state is kept, not reset)."""
