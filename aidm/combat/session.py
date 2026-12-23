@@ -1736,6 +1736,15 @@ class CombatSessionService:
                 # Do not reveal hidden NPC plans as the log grows.
                 if e.details.get("controller") == Controller.HUMAN.value:
                     text = f"{player_ids.get(e.actor_id, e.actor_id)} awaits a decision"
+            elif e.kind == "UNSEEN_DAMAGE_SUFFERED" and text is not None:
+                # DES-018.2.3: a landed blow from an attacker the party cannot see. The engine built this line from the
+                # committed hit and it names only the victim and the damage; no dice, roll or attacker data enter here.
+                d = e.details
+                cue = "HIT"
+                if (d.get("fell") is True and d.get("simultaneous") is not True
+                        and d.get("target_id") in player_ids):
+                    text += f". {player_ids[d['target_id']]} falls"
+                    cue = "FALL"
             elif e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and text is not None:
                 d = e.details
                 # This text is exclusively for the deterministic event list
@@ -1987,7 +1996,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
+                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
@@ -2031,7 +2040,8 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED",
+                                           "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
                                            "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",

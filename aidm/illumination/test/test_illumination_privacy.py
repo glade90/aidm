@@ -7,6 +7,7 @@ Purpose: Prove that an opponent the party cannot see is absent from every player
          facts is refused at construction rather than guessed.
 Usage:   python -m pytest aidm/illumination/test/test_illumination_privacy.py -q
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial tests.
+            2026-12-23 COSTA — an unseen foe's landed blow is now told as damage without an attacker (BON, 23 Dec).
 
 Names are generic ("Explorer N" for the party, "Creature N" for the opposition); the tests never depend on who a
 combatant is, only on where it stands and what light reaches it.
@@ -91,17 +92,20 @@ def test_the_data_is_absent_not_styled_away_so_no_field_anywhere_carries_the_hid
         assert mentions([e.public_message for e in session.engine.journal() if e.public_message], "wild-1", "Creature 1") == []
 
 
-def test_an_unseen_foes_attack_is_never_narrated_but_its_damage_is_real_and_stays_in_the_private_record():
+def test_an_unseen_foes_attack_is_never_attributed_but_the_damage_it_did_is_told_and_the_attack_stays_private():
+    """23 Dec: the attack itself is still never narrated as Creature 1's; only the party's loss is told, without a name."""
     fixture, allowance = attacked_in_the_dark()
     with play(fixture, allowance, NamedOrders(ORDERS), UNSEEN_ATTACK_DICE) as session:
         reply = session.say("Explorer 0 attacks the creature; Explorer 1 holds.")
         hp = {row["actor_id"]: row["hp_current"] for row in reply["combat"]["party_status"]}
         assert hp["exp-1"] < hp["exp-0"] + 1 and hp["exp-1"] == 7, "the blow was real: the party is not shielded from harm"
         private = [e for e in session.engine.journal() if e.kind == "MELEE_RESOLVED" and e.actor_id == "wild-1"]
-        assert len(private) == 1, "the authoritative journal still records the attack"
+        assert len(private) == 1 and private[0].public_message is None, "the authoritative journal still records the attack"
         lines = [e["text"] for e in reply["combat"]["new_log_entries"]]
         assert "Explorer 0 misses Creature 0 using Longsword" in lines, "what the party can see is narrated normally"
-        assert not [t for t in lines if "Explorer 1" in t and "holds" not in t and "awaits" not in t], lines
+        about_explorer_1 = [t for t in lines if "Explorer 1" in t and "holds" not in t and "awaits" not in t]
+        assert about_explorer_1 == ["An unseen attacker hits Explorer 1 for 1 damage"], lines
+        assert not mentions(lines, "wild-1", "Creature 1"), "the damage is told; who dealt it is not"
 
 
 # ── The model's planning packet ──────────────────────────────────────────────

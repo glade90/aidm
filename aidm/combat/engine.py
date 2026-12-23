@@ -399,6 +399,26 @@ class CombatEngine:
             return True
         return actor.publicly_visible and self._party_sees(actor.encounter_actor_id)
 
+    def _unseen_damage_notice(self, actor, target, hit, damage) -> str | None:
+        """The one public fact an unseen attacker's landed blow creates (DES-018.2.3, BON 23 Dec).
+
+        A party member that loses hit points to an attacker the party cannot see is told exactly that, and only that:
+        who was hurt and by how much. Never the attacker's name, side, place, weapon or approach, and never a miss or a
+        blow that did no damage. The line is built here from the committed hit, so the public log, the player's view
+        and the narrator all consume the same deterministic text; the complete attack stays in the private journal.
+        """
+        if (not hit or type(damage) is not int or damage <= 0 or target.side_id != self._party
+                or self._player_visible(actor) or not self._player_visible(target)):
+            return None
+        return f"An unseen attacker hits {target.display_name} for {damage} damage"
+
+    def _append_unseen_damage(self, source, target, notice, damage, *, delivery, simultaneous, fell, before) -> None:
+        """Journal the redacted notice beside the private attack it reports. No attacker, place, weapon or dice here."""
+        self._append(Phase(source.phase), "UNSEEN_DAMAGE_SUFFERED", None, None,
+                     {"target_id": target.encounter_actor_id, "damage": damage, "delivery": delivery,
+                      "simultaneous": simultaneous, "fell": fell, "source_event_seq": source.seq,
+                      "player_visible": True}, notice, before=before)
+
     def player_can_see(self, actor_id: str) -> bool:
         with self._lock:
             return self._player_visible(self._actors[actor_id])
@@ -2523,8 +2543,14 @@ class CombatEngine:
                 phase = Phase.MISSILE if effect["kind"] == "ATTACK_MISSILE" else Phase.MELEE
                 self._append(phase, phase.value + "_RESOLVED", actor.side_id, actor_id,
                              details, effect["public_message"], before=before_version)
+                resolved = self._events[-1]
+                if effect.get("unseen_notice") is not None:
+                    # A tied exchange reports a fall once, at the commit; each landed unseen blow is reported once here.
+                    self._append_unseen_damage(resolved, self._actors[target], effect["unseen_notice"], effect["damage"],
+                                               delivery="MISSILE" if phase is Phase.MISSILE else "MELEE",
+                                               simultaneous=True, fell=False, before=before_version)
                 if phase is Phase.MELEE:
-                    committed_attacks.append(self._events[-1])
+                    committed_attacks.append(resolved)
             else:
                 self._append(Phase.MELEE, "ACTION_HELD", actor.side_id, actor_id,
                              {"command_id": effect["command_id"], "status": "NO_ATTACK",
@@ -3090,6 +3116,8 @@ class CombatEngine:
             # the otherwise complete trusted controller journal.
             if not self._player_visible(actor) or not self._player_visible(target):
                 msg = None
+            # What the party may still be told when the attacker is unseen and the blow landed (None otherwise).
+            unseen = self._unseen_damage_notice(actor, target, hit, damage)
             if msg is not None:
                 display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon_ref)
                 if display is not None:
@@ -3102,7 +3130,7 @@ class CombatEngine:
                     "kind": "ATTACK_MELEE", "command_id": command.command_id,
                     "actor_id": actor.encounter_actor_id,
                     "target_id": target.encounter_actor_id, "damage": damage,
-                    "details": details, "public_message": msg,
+                    "details": details, "public_message": msg, "unseen_notice": unseen,
                 })
                 self._append(Phase.MELEE, "SIMULTANEOUS_ACTION_STAGED", actor.side_id,
                              actor.encounter_actor_id,
@@ -3114,7 +3142,11 @@ class CombatEngine:
                         "outcome": None, "pending_simultaneous_resolution": True}
             self._append(Phase.MELEE, "MELEE_RESOLVED", actor.side_id,
                          actor.encounter_actor_id, details, msg, before=before)
-            self._after_committed_melee(self._events[-1])
+            resolved = self._events[-1]
+            if unseen is not None:
+                self._append_unseen_damage(resolved, target, unseen, damage, delivery="MELEE", simultaneous=False,
+                                           fell=hp_before > 0 and hp_after == 0, before=before)
+            self._after_committed_melee(resolved)
             if hp_before != hp_after and not self._blocked_reason:
                 self._observe_morale(f"combat{len(self._events)}")
             if not self._blocked_reason:
@@ -3198,6 +3230,7 @@ class CombatEngine:
             msg += f" for {damage} damage"
         if not all(self._player_visible(a) for a in (actor, target)):
             msg = None
+        unseen = self._unseen_damage_notice(actor, target, hit, damage)
         if msg is not None:
             display = self._attack_display_context(actor, target, hit, damage, weapon_ref=weapon.weapon_id, missile=True)
             if display is not None:
@@ -3205,7 +3238,7 @@ class CombatEngine:
         if self._simultaneous:
             self._simultaneous_effects.append({"kind": "ATTACK_MISSILE", "command_id": command.command_id,
                 "actor_id": command.actor_id, "target_id": command.target_id, "damage": damage,
-                "details": details, "public_message": msg})
+                "details": details, "public_message": msg, "unseen_notice": unseen})
             self._append(Phase.MISSILE, "SIMULTANEOUS_ACTION_STAGED", actor.side_id, command.actor_id,
                          {"command_id": command.command_id, "kind": command.kind,
                           "target_id": command.target_id, "pending_round_resolution": True}, before=before)
@@ -3214,6 +3247,9 @@ class CombatEngine:
             if hp_before>0 and hp_after==0:
                 self._refresh_dead_occupancy()
             self._append(Phase.MISSILE, "MISSILE_RESOLVED", actor.side_id, command.actor_id, details, msg, before=before)
+            if unseen is not None:
+                self._append_unseen_damage(self._events[-1], target, unseen, damage, delivery="MISSILE",
+                                           simultaneous=False, fell=hp_before > 0 and hp_after == 0, before=before)
             if hp_after != hp_before:
                 self._observe_morale(f"combat{len(self._events)}")
             if not self._blocked_reason:
