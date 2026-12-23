@@ -143,14 +143,16 @@ def test_a_player_lights_a_lantern_in_words_and_the_round_plan_is_built_on_the_n
         assert len(table.events("LIGHT_SOURCE_IGNITED")) == 1
         ignited = table.events("LIGHT_SOURCE_IGNITED")[0]
         assert ignited.details["consumed_action"] is True and ignited.details["mode"] == "COMBAT"
-        # The plan models saw the NEW state: Explorer 0 has spent its action and may only hold; Explorer 1, who could
-        # see nothing a moment ago, is now offered the foes the lantern reveals.
-        human, independent = table.plan.contexts[0], table.plan.contexts[1]
-        mine = human["actors"][0]
-        assert mine["actor_id"] == "exp-0" and mine["lighting"]["light_action_used_this_round"] is True
-        assert [o["action"] for o in mine["options"]] == ["HOLD"]
-        friend = independent["actors"][0]
+        # The light command COMPLETED Explorer 0's declaration: it spent its action and the player said nothing else
+        # about it, so the host settles its round as a hold and never asks the human round planner about it
+        # (DES-018.2.3, 23 Dec). Explorer 1, who could see nothing a moment ago, is planned on the NEW state: it is now
+        # offered the foes the lantern reveals.
+        operations = [c["request"]["operation"] for c in table.plan.contexts]
+        assert "HUMAN" not in operations and operations == ["INDEPENDENT", "INDEPENDENT"]
+        friend = table.plan.contexts[0]["actors"][0]
         assert friend["actor_id"] == "exp-1" and any(o["action"] == "ATTACK_MELEE" for o in friend["options"])
+        held = [e for e in table.engine.journal() if e.kind == "ACTION_HELD" and e.actor_id == "exp-0"]
+        assert len(held) == 1 and held[0].details["status"] == "NO_ATTACK"
         # The round really ran, once, on top of it.
         assert table.engine.round_index == 2 and len(table.events("SIDE_INITIATIVE")) == 1
         assert [e.kind for e in table.engine.journal()].index("LIGHT_SOURCE_IGNITED") < \
@@ -277,8 +279,10 @@ def test_a_speaker_directs_only_their_own_character():
 
 
 def test_a_light_action_and_an_attack_by_the_same_character_cannot_both_happen():
+    attack = {"actor_id": "exp-0", "quote": "attacks Creature 0", "weapon_ref": None, "weapon_quote": None,
+              "ordinary_attack": True, "target_id": "wild-0", "target_alternatives": []}
     reply = action(command("IGNITE", "exp-0", "l1", "lights the lantern"),
-                   updates=())
+                   updates=(attack,))
     table = Table((ground_lantern(),), [reply], plan=HallucinatingPlan({"exp-0": "wild-0"}))
     with table.open():
         out = table.say("Explorer 0 lights the lantern and attacks Creature 0")

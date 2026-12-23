@@ -577,9 +577,25 @@ class CombatEngine:
                                    else max(0, available - equipment - used))},
                 "carried_lights": held,
                 "light_action_used_this_round": self._bookkeeper.action_used(self._round, actor_id) is not None,
+                "light_intentions_completed_this_round": self._completed_light_rows(actor_id),
                 "legal_light_actions": self._legal_light_actions(actor),
                 "light_actions_orderable_in_round_plan": False,
             }
+
+    def _completed_light_rows(self, actor_id: str) -> list[dict[str, Any]]:
+        """What the host has ALREADY carried out for this combatant at this declaration boundary, in plain facts.
+
+        A completed light intention is finished business: it is not an order for the round plan, never a reason to ask
+        the player anything, and never a refusal. Own-side facts only.
+        """
+        ledger = self._lighting.ledger
+        rows = []
+        for done in self.lighting_done_this_round((actor_id,)):
+            source = ledger.get(done["source_id"])
+            rows.append({"command": done["command"], "source_id": done["source_id"],
+                         "label": source.label if source is not None else None,
+                         "to_actor_id": done["to_actor_id"]})
+        return rows
 
     def lighting_equipment(self, actor_id: str) -> list[dict[str, str]]:
         """What this combatant has equipped (read only), so a typed lighting tool can see what occupies its hands.
@@ -691,6 +707,14 @@ class CombatEngine:
                           "receiver_id": command.to_actor_id, "player_visible": visible},
                          text, before=before)
             return receipt
+
+    def light_action_spent(self, actor_id: str) -> bool:
+        """True when this combatant has already spent its one action this round handling a light (read only).
+
+        The Bookkeeper's own round latch is the authority; a free command (putting a light down) never sets it.
+        """
+        with self._lock:
+            return self._bookkeeper is not None and self._bookkeeper.action_used(self._round, actor_id) is not None
 
     def lighting_done_this_round(self, actor_ids) -> list[dict[str, Any]]:
         """Light commands already committed at THIS declaration boundary by the named combatants, oldest first.

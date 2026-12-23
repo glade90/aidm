@@ -31,8 +31,9 @@ import re
 from aidm.battle_registry import BattleFixture
 from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
-from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for, order_dict, ground_intent_updates)
+from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
+                                    required_ids, independent_orders, validate_order, options_for, order_dict,
+                                    ground_intent_updates)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
@@ -474,13 +475,18 @@ class CombatSessionService:
             burning.append({"source_id": row["source_id"], "label": row["label"], "radius_ft": row["radius_ft"],
                             "carried_by": party_names.get(bearer) or public_names.get(bearer) if bearer else None})
         return {
-            "note": ("Light handling the player may ask for. Put an entry in light_commands ONLY for a light action the "
-                     "player explicitly asks for in this message: one entry each, quoting their words exactly, using only "
-                     "the ids below. Handling a light is that character's one action this round and replaces its attack "
-                     "(putting a light down is free). light_actions_now lists what is possible right now; do not propose "
-                     "anything else. done_this_round lists light actions already carried out in this unfinished declaration: "
-                     "never propose those again, even when an earlier message mentions them. Never propose a weapon or "
-                     "equipment change. Otherwise light_commands is empty."),
+            "note": ("Light handling the player may ask for. Put an entry in light_commands for EVERY light action the "
+                     "player explicitly asks for in this message (lighting, putting out, putting down, picking up, "
+                     "handing a light to another character, refilling a lantern): one entry each, quoting their words "
+                     "exactly, using only the ids below. Handling a light is that character's one action this round and "
+                     "replaces its attack (putting a light down is free). light_actions_now lists what the rules allow "
+                     "right now. When the player asks for a light action that is NOT listed there (for example handing a "
+                     "light to a character whose hands are full or who is out of reach), still put it in light_commands: "
+                     "the rules engine, not you, decides, and it refuses an illegal request with the exact reason. Never "
+                     "refuse it, answer it yourself or leave it for the round plan. done_this_round lists light actions "
+                     "already carried out in this unfinished declaration: never propose those again, even when an "
+                     "earlier message mentions them. Never propose a weapon or equipment change. Otherwise light_commands "
+                     "is empty."),
             "mode": engine.bookkeeper.mode.value, "ambient": state["ambient"],
             "directable_actor_ids": list(scoped), "party_actor_ids": list(party_names), "party_names": party_names,
             "known_source_ids": sorted(known), "actors": directed, "lights_burning_known_to_party": burning,
@@ -511,6 +517,27 @@ class CombatSessionService:
                             repeat_prompt=False, message=(
                                 f"{who} could not do that: {refusal.message} ({refusal.code}). "
                                 "The round has not started and no initiative was rolled."))
+
+    @staticmethod
+    def _settled_by_light(engine, scoped, decision):
+        """Characters whose declaration a committed light command has COMPLETED, with the order that stands for each.
+
+        DES-018.2.3 (BON, 23 Dec): a light command that succeeded is a completed intention, not an order the round
+        planner must find a home for. Handling a light is the character's one action this round and replaces its
+        attack, so a character that has spent it and was given no other instruction in the player's words needs no
+        further order: its round is a hold, built here by the host. It is never sent to the round planner, which has
+        no order to give for it (and is told never to invent a hold), so the player is not asked "what would you like
+        her to do instead?" about something already done, and no stale question about it can survive.
+        A character the player ALSO instructed in the same words (an attack, a hold, a move: the conversation model
+        reports every such instruction in intent_updates) is not settled: that instruction goes to the planner exactly
+        as before, and an attack after a spent action is still refused by Python.
+        """
+        if not engine.lighting_enabled or decision is None or decision.intent_updates is None:
+            return {}
+        addressed = {u.actor_id for u in decision.intent_updates}
+        args = (None, "HOLD", None, None, "EXPLICIT", None, None)
+        return {ident: (MovementOrder if engine._movement_enabled else Order)(ident, *args[1:])
+                for ident in scoped if ident not in addressed and engine.light_action_spent(ident)}
 
     @classmethod
     def _speaker_facts(cls, engine, request, facts):
@@ -1071,11 +1098,17 @@ class CombatSessionService:
             refused = self._commit_light_commands(request, active, body, scoped, text, action_id, decision.light_commands)
             if refused is not None:
                 return refused
-        focus = active.round_focus if active.round_focus in scoped else None
+        # A light command that succeeded is a completed intention: its character's round is settled, not planned.
+        settled = self._settled_by_light(engine, scoped, decision)
+        plan_scope = tuple(i for i in scoped if i not in settled)
+        if active.round_focus in settled:
+            active.round_focus = active.round_question = None       # a question about a finished character is moot
+        scope_draft = tuple(o for o in scope_draft if o.actor_id in plan_scope)
+        focus = active.round_focus if active.round_focus in plan_scope else None
         question = active.round_question if not speaker or focus is not None else None
         budget = ProposalBudget()
         try:
-            proposal = ask_plan(self._party_agent, engine, text=text, required=scoped,
+            proposal = (ask_plan(self._party_agent, engine, text=text, required=plan_scope,
                 history=scope_history, draft=scope_draft,
                 clarification={"actor_id": focus, "question": question,
                                "earlier_player_text": context_inputs},
@@ -1083,6 +1116,7 @@ class CombatSessionService:
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
                 continuation_rounds=continuation_rounds, active_speaker=speaker)
+                if plan_scope else Proposal("PLAN", ()))
         except ModelTransportUnavailable:
             return self._provider_before_commit(request, active, body)
         except PlanError as exc:
@@ -1109,6 +1143,8 @@ class CombatSessionService:
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        if settled:
+            proposal = replace(proposal, orders=(*proposal.orders, *settled.values()))
         if speaker:
             merged = {o.actor_id: o for o in active.round_draft if o.actor_id not in scoped}
             merged.update({o.actor_id: o for o in proposal.orders})
