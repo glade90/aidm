@@ -360,6 +360,21 @@ Use GitHub Actions, with version-controlled workflow files in the AIDM repositor
 
 
 
+**5.3.1 Change-aware CI (DES-030.8)**
+
+The workflow `AIDM Windows regression` always reports the existing required check `Python 3.12 + browser Node regression`. It fails unless the classifier and every applicable check pass. Do not require the conditional Windows job itself as a replacement for this stable gate or disable branch protection. Keep the original no-merge-on-failure rule.
+
+| Complete Git change | Pull request | Push to main |
+| --- | --- | --- |
+| Audited prose Markdown under docs/ only | Generated index and new local reference checks | Same lightweight checks |
+| VERSION only (next patch or approved corrective revision) | Validate increment and exact-base full CI receipt | Full Windows regression |
+| VERSION and prose documentation | Both lightweight checks, including exact-base full CI | Full Windows regression |
+| Functional or unknown | Full Windows regression (or fail closed) | Full Windows regression |
+
+Compare exact base/head trees, including both sides of renames, additions, deletions and file modes. Only regular, non-executable Markdown in audited prose locations is eligible; runtime resources, engineering prompts, unrecognised docs paths, executable SQL/scripts, configuration, dependencies and workflows remain full regression. Runtime resources belong under aidm/resources/; if a new runtime dependency on documentation is introduced, explicitly exclude it from the shortcut in the same functional PR. Uncertain Git ancestry, missing diff or empty classification routes to full. New local relative Markdown links/references must resolve in the candidate tree; pre-existing broken references are not silently claimed fixed. External URLs and heading anchors are not fetched.
+
+For version shortcuts, a successful full Windows run on the exact main base SHA is mandatory, verified using Actions job outcomes and the original unexpired exact-SHA receipt. Missing/unavailable/mismatched evidence blocks the PR; use workflow_dispatch on main with target_sha equal to the current main base to produce fresh evidence. A formal major/minor milestone uses full regression, not the patch shortcut. Manual workflow_dispatch always runs full Windows regression at its requested exact SHA. A lightweight green gate is not release certification; see §8 and [Local release and runtime workflow](../LOCAL_RELEASE_DES_030_4.md).
+
 **5.4 Merge requirements**
 
 Required CI checks must pass before a pull request is merged into main. Failed checks must be investigated, corrected and rerun. BON reviews relevant design/integration evidence and independently conducts UAT only for **Functional** Stories. Technical items can pass between COSTA/DAVOS or another developer for test verification and move to Complete assigned to ALEK after the required technical evidence is recorded; a BON UAT gate is not imposed. Where the GitHub plan supports required status checks and branch protection on a private repository, enable technical enforcement; otherwise enforce the no-merge-on-failure policy procedurally.
