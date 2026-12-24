@@ -119,8 +119,9 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
   `light_commands` list (schema variants `LIT_SCHEMA`, `LIT_INDEPENDENT_MOVEMENT_SCHEMA`, `LIT_COLLECTIVE_SCHEMA` in
   `aidm/combat/party_plan.py`, chosen by `round_agent` from the presence of `lighting` in the context).
 * **The model proposes; Python decides.** Every entry is a typed NPC tool call previewed through the Bookkeeper while the
-  plan is checked (a refusal is a repairable `LIGHT_COMMAND_REFUSED` carrying the Bookkeeper's own reason), and is carried
-  out only inside the engine's round acceptance, after every declared attack has been validated.
+  plan is checked (a refusal is a repairable `LIGHT_COMMAND_REFUSED` carrying the Bookkeeper's own reason; on the group's
+  last permitted attempt an illegal entry is left out and recorded privately, so a light never costs a round its plan),
+  and is carried out only inside the engine's round acceptance, after every declared attack has been validated.
 * **Rollback** is the previous resource set: restoring BIND-CB-02 1.17.0 and removing the fragment restores the exact
   earlier behaviour (the code then never finds the fragment and a lit encounter's autonomous plans cannot be planned, so
   roll back the source and its resources together, as for every release).
