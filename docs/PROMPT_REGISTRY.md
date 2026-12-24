@@ -104,3 +104,25 @@ are also included. No live calls: this is byte parity and deterministic contract
 evidence, not evidence of improved semantic behavior. The live baseline's
 failures remain for ALEK/BON separate disposition. No release promotion
 until appropriate quality acceptance; technical handback to ALEK.
+
+## DES-018.2.3 addendum — autonomous light handling (CB-02, proposed 24 Dec 2026)
+
+**Status: owner wording approval pending.** BIND-CB-02 is 1.18.0 and the resource set 1.37.0. The only new resource is
+`FRAG-NPC-LIGHT-CONTRACT@1.0.0` (`tasks/combat/fragments/npc_light_contract.md`), bound to CB-02 as the compatibility
+fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already use (`npc_order_contract`,
+`movement_contract`): the host puts the fragment text in the planning **context**, never in the instructions.
+
+* **Unlit encounters are unchanged, byte for byte.** The rendered CB-02 instructions are the same bytes (SHA-256
+  `e069e19f…f649`, still pinned by `test_prompt_registry.py` and the parity baseline) and the fragment is supplied only
+  when the encounter models light. No unlit request, schema or response contract changes.
+* **Lit encounters** receive `npc_light_contract` in the CB-02 context, and an autonomous plan may return a
+  `light_commands` list (schema variants `LIT_SCHEMA`, `LIT_INDEPENDENT_MOVEMENT_SCHEMA`, `LIT_COLLECTIVE_SCHEMA` in
+  `aidm/combat/party_plan.py`, chosen by `round_agent` from the presence of `lighting` in the context).
+* **The model proposes; Python decides.** Every entry is a typed NPC tool call previewed through the Bookkeeper while the
+  plan is checked (a refusal is a repairable `LIGHT_COMMAND_REFUSED` carrying the Bookkeeper's own reason), and is carried
+  out only inside the engine's round acceptance, after every declared attack has been validated.
+* **Rollback** is the previous resource set: restoring BIND-CB-02 1.17.0 and removing the fragment restores the exact
+  earlier behaviour (the code then never finds the fragment and a lit encounter's autonomous plans cannot be planned, so
+  roll back the source and its resources together, as for every release).
+* **Owner decision requested:** approve or amend the fragment wording. A wording change is a new fragment revision and
+  manifest hash only; no code changes.

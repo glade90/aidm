@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.36.0",
+  "revision": "1.37.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -307,12 +307,12 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.17.0",
+      "revision": "1.18.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "ce097b24f187269434ad9f0c5e432ad7e1e16777996d38105fc57bea81e30376",
+      "sha256": "d7a405e66cabc1689447adcf9674d1da3db8f11378901cce5e43a182b2fca488",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.9/.10 actor-specific tactical mandate",
+      "purpose": "DES-004.3.9/.10 actor-specific tactical mandate; DES-018.2.3 autonomous light handling contract",
       "allowed_tasks": [
         "CB-02"
       ],
@@ -320,9 +320,10 @@
       "dependencies": [
         "TASK-CB-02@1.10.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0"
+        "SK-01@1.1.0",
+        "FRAG-NPC-LIGHT-CONTRACT@1.0.0"
       ],
-      "approval": "Owner directive 22 Dec / DES-004.3.13 UAT recovery"
+      "approval": "Owner-directed DES-018.2.3 NPC lighting candidate; owner wording approval pending"
     },
     {
       "id": "TASK-CB-03",
@@ -758,6 +759,22 @@
       "role": "PER-01",
       "dependencies": [],
       "approval": "Owner directive 22 Dec / DES-004.3.13 UAT recovery"
+    },
+    {
+      "id": "FRAG-NPC-LIGHT-CONTRACT",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/combat/fragments/npc_light_contract.md",
+      "sha256": "72bfdd0c8bb32e4c57a2664990afc010feadd62f132e9e0dc1c1a0922003741d",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-018.2.3 autonomous combatants handle light through typed, host-validated light_commands (lit encounters only)",
+      "allowed_tasks": [
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "Owner-directed DES-018.2.3 NPC lighting candidate; owner wording approval pending"
     }
   ]
 }
