@@ -32,7 +32,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
-                                    required_ids, independent_orders, validate_order, options_for, order_dict,
+                                    required_ids, independent_plan, validate_order, options_for, order_dict,
                                     ground_intent_updates)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
@@ -1264,9 +1264,9 @@ class CombatSessionService:
         required_a = required_ids(engine, human=False)
         if {o.actor_id for o in humans} != set(required_h):
             raise PlanError("INCOMPLETE_HUMAN_PLAN")
-        autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
+        planned = independent_plan(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
-        all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
+        all_orders = {o.actor_id: o for o in (*humans, *planned.orders)}
         intents, targets, moves, tactics, target_only = [], {}, [], {}, set()
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
@@ -1301,7 +1301,8 @@ class CombatSessionService:
             targets[ident] = preference
         if active.modifier_batch is not None:
             active.modifier_batch.prepare_round(tuple(intents),targets)
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only))
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only),
+                                    light_commands=planned.light_commands, light_dropped=planned.light_dropped)
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None

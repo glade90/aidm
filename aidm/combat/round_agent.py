@@ -84,6 +84,10 @@ class ResponsesBraiderRuntime:
                 schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else
                         INDEPENDENT_MOVEMENT_SCHEMA if trusted["request"].get("operation")=="INDEPENDENT"
                         else MOVEMENT_SCHEMA)
+            if (self._response_schema_name=="combat_round_plan" and isinstance(trusted.get("lighting"),dict)
+                    and trusted["request"].get("operation")=="INDEPENDENT"):
+                from .party_plan import lit_plan_variant    # DES-018.2.3: an autonomous plan in a lit encounter only
+                schema=lit_plan_variant(schema)
             collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),

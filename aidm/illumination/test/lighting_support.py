@@ -120,8 +120,12 @@ def settle(engine, targets, *, limit=40):
     raise AssertionError("the round did not settle")
 
 
-def declare(engine, targets, *, moves=(), delayed=(), target_only=()):
-    """Accept one whole-party round: attack the named target, or HOLD when the target is None/absent."""
+def declare(engine, targets, *, moves=(), delayed=(), target_only=(), light_commands=(), light_dropped=()):
+    """Accept one whole-party round: attack the named target, or HOLD when the target is None/absent.
+
+    light_commands / light_dropped are what the autonomous planner hands the engine (typed LightProposals; see
+    CombatEngine.accept_managed_round).
+    """
     intents = tuple(
         engine.preflight_attack(
             a.encounter_actor_id, "ATTACK_MELEE" if targets.get(a.encounter_actor_id) else "HOLD",
@@ -132,7 +136,7 @@ def declare(engine, targets, *, moves=(), delayed=(), target_only=()):
     engine.accept_managed_round(
         intents, {a.encounter_actor_id: targets.get(a.encounter_actor_id) for a in engine.definition.members},
         original_text="lighting test", correlation_id="lighting-test", moves=tuple(moves),
-        target_only=frozenset(target_only))
+        target_only=frozenset(target_only), light_commands=tuple(light_commands), light_dropped=tuple(light_dropped))
 
 
 def play_round(engine, targets, *, moves=(), target_only=()):

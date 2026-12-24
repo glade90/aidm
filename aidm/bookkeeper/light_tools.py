@@ -11,8 +11,11 @@ Usage:   toolbox = LightToolbox(engine, role=ToolRole.PLAYER, actors=("exp-0",),
          report = toolbox.run(parse_proposals(model_json), text=player_words)   # grounded, in order, fail closed
          tool_specs()                       # native function-calling definitions (strict JSON schema)
          light_commands_schema()            # the same commands as a field of a structured model response
+         npc_light_commands_schema()        # the autonomous-combatant form: one actor's own commands, with a reason
+         parse_npc_proposals(model_list)    # strictly parsed into LightProposal (the reason is carried as the quote)
          BookkeeperLightHost(bookkeeper)    # a host for exploration and encounters (no combat engine)
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 integration: new.
+            2026-12-24 COSTA — AIDM-DES-018.2.3 final corrections, item 4: autonomous-combatant schema and parser.
 
 Rules this module enforces and does not decide
   * The model proposes; it never executes. Every proposal becomes a LightCommand that the host's Bookkeeper accepts or
@@ -40,9 +43,9 @@ from aidm.illumination.ledger import CommandKind, LightCommand
 
 from .service import Bookkeeper, LightFacts, LightReceipt
 
-__all__ = ["BookkeeperLightHost", "LightHost", "LightProposal", "LightToolbox", "LightToolError", "MAX_PROPOSALS",
-           "READ_TOOL", "RunReport", "ToolReceipt", "ToolRole", "WRITE_TOOLS", "light_commands_schema",
-           "parse_proposals", "tool_specs"]
+__all__ = ["BookkeeperLightHost", "LightHost", "LightProposal", "LightToolbox", "LightToolError", "MAX_NPC_PROPOSALS",
+           "MAX_PROPOSALS", "READ_TOOL", "RunReport", "ToolReceipt", "ToolRole", "WRITE_TOOLS", "light_commands_schema",
+           "npc_light_commands_schema", "parse_npc_proposals", "parse_proposals", "tool_specs"]
 
 READ_TOOL = "get_lighting"
 WRITE_TOOLS: Mapping[str, CommandKind] = MappingProxyType({
@@ -50,7 +53,8 @@ WRITE_TOOLS: Mapping[str, CommandKind] = MappingProxyType({
     "pick_up_light": CommandKind.PICK_UP, "hand_over_light": CommandKind.TRANSFER, "refuel_lantern": CommandKind.REFUEL})
 _TOOL_OF = MappingProxyType({kind.value: name for name, kind in WRITE_TOOLS.items()})
 MAX_PROPOSALS = 8
-_MAX_ID, _MAX_QUOTE = 80, 400
+MAX_NPC_PROPOSALS = 16          # one per autonomous combatant in a planned group; Python allows each actor one a round
+_MAX_ID, _MAX_QUOTE, _MAX_REASON = 80, 400, 240
 _NAMESPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,59}")
 _CONTEXT_KEYS = ("mode", "own_vision", "hands", "carried_lights", "light_action_used_this_round", "legal_light_actions",
                  "equipment")
@@ -131,6 +135,57 @@ def light_commands_schema() -> dict[str, Any]:
                 "to_actor_id": {"type": ["string", "null"],
                                 "description": "The receiving character for TRANSFER; null for every other command."},
                 "quote": {"type": "string"}}}}
+
+
+def parse_npc_proposals(raw: object) -> tuple[LightProposal, ...]:
+    """Strictly parse the `light_commands` list of an AUTONOMOUS combatant's plan. Raises LightToolError.
+
+    Same commands, same typed checks as a player's, with one difference that is only about words: an NPC quotes no
+    player, so its entry carries a short tactical `reason` (kept as the proposal's quote, for the trace). Whether the
+    actor may do it, what it costs and whether the rules allow it is decided later, by Python, never here.
+    """
+    if not isinstance(raw, list) or len(raw) > MAX_NPC_PROPOSALS:
+        raise LightToolError("INVALID_LIGHT_COMMANDS")
+    fields = {"command", "actor_id", "source_id", "to_actor_id", "reason"}
+    parsed, seen = [], set()
+    for row in raw:
+        if not isinstance(row, dict) or set(row) != fields:
+            raise LightToolError("INVALID_LIGHT_COMMAND")
+        command, to_actor, reason = row["command"], row["to_actor_id"], row["reason"]
+        if (command not in _TOOL_OF or not _ident(row["actor_id"]) or not _ident(row["source_id"])
+                or (to_actor is not None and not _ident(to_actor))
+                or (command == CommandKind.TRANSFER.value) != (to_actor is not None)
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > _MAX_REASON):
+            raise LightToolError("INVALID_LIGHT_COMMAND")
+        key = (command, row["actor_id"], row["source_id"], to_actor)
+        if key in seen:
+            raise LightToolError("DUPLICATE_LIGHT_COMMAND")
+        seen.add(key)
+        parsed.append(LightProposal(command, row["actor_id"], row["source_id"], to_actor, reason.strip()))
+    return tuple(parsed)
+
+
+def npc_light_commands_schema() -> dict[str, Any]:
+    """JSON-schema fragment for an autonomous combatant's plan: the light handling its actors choose for themselves."""
+    return {
+        "type": "array", "maxItems": MAX_NPC_PROPOSALS,
+        "description": (
+            "Light handling an actor in this plan chooses for ITSELF this round: lighting, putting out, putting down, "
+            "picking up, handing a light to an ally, or refilling a lantern. Use ONLY the actor ids, source ids, ally ids "
+            "and commands offered in that actor's own lighting.legal_light_actions. At most one entry per actor. Empty "
+            "unless an actor has a real tactical reason; most rounds need none. Never propose weapon or equipment "
+            "changes. See npc_light_contract."),
+        "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["actor_id", "command", "source_id", "to_actor_id", "reason"],
+            "properties": {
+                "actor_id": {"type": "string"},
+                "command": {"type": "string", "enum": [kind.value for kind in WRITE_TOOLS.values()]},
+                "source_id": {"type": "string"},
+                "to_actor_id": {"type": ["string", "null"],
+                                "description": "The receiving ally for TRANSFER; null for every other command."},
+                "reason": {"type": "string",
+                           "description": "One short sentence of battlefield rationale citing facts in this packet."}}}}
 
 
 def tool_specs() -> list[dict[str, Any]]:

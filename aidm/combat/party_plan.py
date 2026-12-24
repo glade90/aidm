@@ -17,6 +17,8 @@ import hashlib
 import re
 
 from aidm.provider_audit import begin_attempt, domain_validation, prepare_parallel_audit, independent_audit_branch
+from aidm.bookkeeper.light_tools import (LightProposal, LightToolbox, LightToolError, ToolRole,
+                                         npc_light_commands_schema, parse_npc_proposals)
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from time import perf_counter
@@ -98,6 +100,28 @@ COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["approach"]={"t
     "description":"Always false in collective mode. Do not request an approach: each attacker's goal spot and route are planned per combatant after this call."}
 COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]["tactical_reason"]={"type":"string",
     "description":"Required in collective mode: one short sentence on why this combatant takes this target. Never null."}
+# DES-018.2.3: an autonomous combatant in an encounter that models light may also choose to handle a light. Only that
+# encounter's CB-02 plans carry the extra `light_commands` list; every other plan schema, and the exact CB-02
+# instructions, stay byte-for-byte what they were.
+def _with_npc_light_commands(schema):
+    variant = deepcopy(schema)
+    variant["required"].append("light_commands")
+    variant["properties"]["light_commands"] = npc_light_commands_schema()
+    return variant
+
+
+LIT_SCHEMA = _with_npc_light_commands(SCHEMA)
+LIT_INDEPENDENT_MOVEMENT_SCHEMA = _with_npc_light_commands(INDEPENDENT_MOVEMENT_SCHEMA)
+LIT_COLLECTIVE_SCHEMA = _with_npc_light_commands(COLLECTIVE_SCHEMA)
+_LIT_PLAN_VARIANTS = ((SCHEMA, LIT_SCHEMA), (INDEPENDENT_MOVEMENT_SCHEMA, LIT_INDEPENDENT_MOVEMENT_SCHEMA),
+                      (COLLECTIVE_SCHEMA, LIT_COLLECTIVE_SCHEMA))
+
+
+def lit_plan_variant(schema):
+    """The autonomous plan schema extended with light_commands; any other schema is returned unchanged."""
+    return next((lit for base, lit in _LIT_PLAN_VARIANTS if schema is base), schema)
+
+
 INSTRUCTIONS = instructions_for("CB-01")
 
 
@@ -162,6 +186,8 @@ class Proposal:
     clarify_actor: str | None = None
     message: str | None = None
     assessment: dict | None = None
+    light_commands: tuple[LightProposal, ...] = ()      # an autonomous group's accepted light handling (lit encounters)
+    light_dropped: tuple = ()                           # (proposal, code, message) left out on the last permitted attempt
 
 
 def _unique(pairs):
@@ -174,7 +200,7 @@ def _unique(pairs):
 
 
 @traced("raw","movement_enabled")
-def parse_proposal(raw, *, movement_enabled=False, independent=False, collective=False):
+def parse_proposal(raw, *, movement_enabled=False, independent=False, collective=False, lit=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
     except (TypeError, json.JSONDecodeError):
@@ -182,8 +208,17 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
     expected_fields={"status", "orders", "clarify_actor", "message"}
     if collective:
         expected_fields.add("assessment")
-    if not isinstance(obj, dict) or set(obj) != expected_fields:
+    # A lit encounter's autonomous plan may carry `light_commands` (the wire schema requires it; an absent list is an
+    # empty one). Any other plan carrying it, or any other extra field, is the wrong shape.
+    allowed_fields = expected_fields | ({"light_commands"} if lit else set())
+    if not isinstance(obj, dict) or not expected_fields <= set(obj) <= allowed_fields:
         raise PlanError("PROPOSAL_SHAPE")
+    lights = ()
+    if lit and "light_commands" in obj:
+        try:
+            lights = parse_npc_proposals(obj["light_commands"])
+        except LightToolError as exc:
+            raise PlanError(exc.code) from None
     assessment=obj.get("assessment")
     if collective and assessment is not None and (not isinstance(assessment,dict)
              or set(assessment)!=set(ASSESSMENT_FIELDS)
@@ -250,7 +285,7 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
             orders.append(Order(**row))
     if len({o.actor_id for o in orders}) != len(orders):
         raise PlanError("DUPLICATE_ACTOR")
-    return Proposal(status, tuple(orders), actor, message, assessment)
+    return Proposal(status, tuple(orders), actor, message, assessment, lights)
 
 
 
@@ -397,7 +432,8 @@ class PartyPlanAgent(Braider):
             raise ModelTransportUnavailable()
         if result.error_code is not None:
             raise PlanError("MODEL_UNAVAILABLE")
-        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT",collective=bool(context.get("collective_tactics")))
+        return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT",collective=bool(context.get("collective_tactics")),
+                              lit=operation=="INDEPENDENT" and isinstance(context.get("lighting"),dict))
 
 
 def options_for(engine, actor_id):
@@ -606,6 +642,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                "options": options_for(engine, ident)}
         if engine.lighting_enabled:
             row["lighting"]=engine.lighting_actor_context(ident)
+            if not human:
+                # Never an order: an autonomous combatant handles a light through the plan's light_commands list.
+                row["lighting"]["handle_a_light_with"]="light_commands"
         if movement and not human:
             for option in row["options"]:
                 option["targets"]=[t for t in option["targets"] if t in names]
@@ -1045,6 +1084,65 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
     return intent
 
 
+_LIGHT_PROBLEM_WORDS = {
+    "LIGHT_ACTOR_NOT_AUTHORISED": "A combatant directs only its own light handling",
+    "LIGHT_COMMAND_LIMIT": "A combatant handles one light a round",
+    "LIGHT_SOURCE_CONFLICT": "A light source is handled once a round",
+    "LIGHT_ACTION_REPLACES_ATTACK": "That light action replaces the combatant's attack",
+}
+
+
+def _npc_light_problem(engine, proposal, orders, required, seen_actors, seen_sources):
+    """The typed PlanError one proposed light command earns, or None when it is legal. Changes nothing."""
+    if proposal.actor_id not in required:
+        return PlanError("LIGHT_ACTOR_NOT_AUTHORISED", proposal.actor_id)
+    if proposal.actor_id in seen_actors:
+        return PlanError("LIGHT_COMMAND_LIMIT", proposal.actor_id)
+    if proposal.source_id in seen_sources:
+        return PlanError("LIGHT_SOURCE_CONFLICT", proposal.actor_id)
+    arguments = {"actor_id": proposal.actor_id, "source_id": proposal.source_id,
+                 **({"to_actor_id": proposal.to_actor_id} if proposal.to_actor_id is not None else {})}
+    receipt = LightToolbox(engine, role=ToolRole.NPC, actors=(proposal.actor_id,),
+                           namespace="npc-preview").call(proposal.tool, arguments, preview=True)
+    if not receipt.accepted:
+        return PlanError("LIGHT_COMMAND_REFUSED", proposal.actor_id,
+                         {"command": proposal.command, "source_id": proposal.source_id,
+                          "refusal": receipt.code, "message": receipt.message})
+    order = orders.get(proposal.actor_id)
+    if receipt.consumed_action and (order is None or order.action != "HOLD"):
+        return PlanError("LIGHT_ACTION_REPLACES_ATTACK", proposal.actor_id)
+    return None
+
+
+def validate_npc_lights(engine, proposals, orders, required, *, final=False):
+    """DES-018.2.3: check an autonomous group's proposed light commands against the typed Bookkeeper rules. Changes nothing.
+
+    Returns (accepted, dropped). Python is the authority (the model only proposes). Every entry is a typed tool call the
+    Bookkeeper would accept or refuse; an illegal one is a repairable PlanError carrying the Bookkeeper's own reason, and
+    nothing here carries a light out (that happens atomically when the engine accepts the round, after every attack has
+    been validated). A combatant directs only itself, at most one light command a round, no source is handled twice, and
+    a command that spends the combatant's action replaces its attack: its order in the same plan must then be HOLD.
+
+    final=True is the group's last permitted attempt. A light is an optional extra, so on that attempt an illegal command
+    is left out (and reported in `dropped` as (proposal, code, message)) rather than costing the round its whole plan;
+    nothing illegal is ever carried out either way.
+    """
+    accepted, dropped, seen_actors, seen_sources = [], [], set(), set()
+    for proposal in proposals:
+        problem = _npc_light_problem(engine, proposal, orders, required, seen_actors, seen_sources)
+        if problem is None:
+            seen_actors.add(proposal.actor_id)
+            seen_sources.add(proposal.source_id)
+            accepted.append(proposal)
+        elif not final:
+            raise problem
+        else:
+            detail = problem.detail or {}
+            dropped.append((proposal, detail.get("refusal", problem.code),
+                            detail.get("message") or _LIGHT_PROBLEM_WORDS.get(problem.code, problem.code)))
+    return tuple(accepted), tuple(dropped)
+
+
 @traced("text","required","history","draft","human","clarification")
 def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
@@ -1077,6 +1175,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             f"The listed actors are engaged in active hostile {kind}. "
             "Their objective is to defend themselves and overcome their opponents."
         )
+    if not human and engine.lighting_enabled:
+        # DES-018.2.3: versioned, owner-reviewed guidance for light handling. Context only, so the exact CB-02
+        # instructions (and every unlit encounter's wire) are unchanged.
+        context["npc_light_contract"]=fragment_for("CB-02","npc_light_contract")
     if engine._movement_enabled:
         if human:
             context["movement_contract"]=fragment_for("CB-01","movement_contract")
@@ -1246,6 +1348,13 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     raise PlanError("CLARIFICATION_NO_PROGRESS",p.clarify_actor)
             if p.status == "PLAN" and set(merged) != set(required):
                 raise PlanError("INCOMPLETE_PLAN")
+            lights = dropped = ()
+            if not human and p.status == "PLAN" and p.light_commands:
+                lights, dropped = validate_npc_lights(engine, p.light_commands, merged, required,
+                                                      final=attempt >= 3 or budget.remaining <= 0)
+                for left_out, code, _ in dropped:
+                    LOG.warning("round_plan light_command_left_out actor=%s command=%s code=%s",
+                                left_out.actor_id, left_out.command, code)
             if p.status == "CLARIFY" and not human:
                 raise PlanError("AUTONOMOUS_AMBIGUITY")
             if p.status == "CLARIFY" and p.clarify_actor in merged:
@@ -1278,10 +1387,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 LOG.warning("movement_timing operation=%s context_ms=%.3f plan_and_validation_ms=%.3f attempts=%d actors=%d",
                     "HUMAN" if human else "INDEPENDENT",context_ms,(perf_counter()-started)*1000-context_ms,attempt,len(required))
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
-                            p.clarify_actor, p.message)
+                            p.clarify_actor, p.message, light_commands=lights, light_dropped=dropped)
         except PlanError as exc:
             domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN", reason=exc.code)
             reason = {"code": exc.code, "actor_id": exc.actor_id}
+            if exc.code=="LIGHT_COMMAND_REFUSED":
+                reason["detail"]=exc.detail          # the Bookkeeper's own refusal code and words, nothing else
             if exc.code=="MOVEMENT_PATH_REJECTED":
                 reason["detail"]=exc.detail
                 if human and repair_choices is None:
@@ -1308,8 +1419,21 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     raise PlanError(reason["code"], reason["actor_id"],reason.get("detail"))
 
 
-@traced("required")
+@dataclass(frozen=True, slots=True)
+class IndependentPlan:
+    """What the autonomous combatants decided for a round: their orders and, in a lit encounter, their light handling."""
+    orders: tuple
+    light_commands: tuple[LightProposal, ...] = ()
+    light_dropped: tuple = ()
+
+
 def independent_orders(engine, required, *, bundles, agent, trace_id, budget=None):
+    """The autonomous combatants' orders alone (callers that have no use for light handling)."""
+    return independent_plan(engine, required, bundles=bundles, agent=agent, trace_id=trace_id, budget=budget).orders
+
+
+@traced("required")
+def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None):
     # Existing deterministic controller policy remains independent of human
     # orders. Source guidance requiring interpretation goes through the
     # Combat specialist, with only that actor's approved source packet.
@@ -1320,7 +1444,7 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
         return actor.commanding_pc_ref is not None and engine.standing_order_for(i) != actor.standing_orders
     guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i)
                    or any(source_guidance(engine, bundles, i).values()))
-    result = []
+    result, lights, left_out = [], [], []
     if guided:
         groups=(guided,)
         if engine._movement_enabled:
@@ -1337,7 +1461,7 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
                 human=False,trace_id=trace_id,budget=group_budget,active_combat=True)
             if proposal.status!="PLAN":
                 raise PlanError("INDEPENDENT_RULE_UNRESOLVED")
-            return proposal.orders
+            return proposal.orders, proposal.light_commands, proposal.light_dropped
         if parallel:
             # Immutable pre-initiative facts and grants only. Do not share
             # a proposal, repair state, or human history across sides.
@@ -1350,10 +1474,16 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
                 futures=[pool.submit(copy_context().run,worker,group) for group in groups]
                 # Stable side order on return; no game-state mutation in a worker.
                 for future in futures:
-                    result.extend(future.result())
+                    orders, proposed, dropped = future.result()
+                    result.extend(orders)
+                    lights.extend(proposed)
+                    left_out.extend(dropped)
         else:
             for group in groups:
-                result.extend(propose(group,ProposalBudget() if engine._reviewed_movement is not None else budget))
+                orders, proposed, dropped = propose(group,ProposalBudget() if engine._reviewed_movement is not None else budget)
+                result.extend(orders)
+                lights.extend(proposed)
+                left_out.extend(dropped)
         if engine._movement_enabled:
             LOG.warning("movement_timing independent_groups=%d parallel=%s elapsed_ms=%.3f",
                         len(groups),parallel,(perf_counter()-started)*1000)
@@ -1373,5 +1503,5 @@ def independent_orders(engine, required, *, bundles, agent, trace_id, budget=Non
             raise PlanError("INDEPENDENT_ACTION_UNAVAILABLE")
         opt = candidates[0]
         result.append(Order(ident, opt["action"], opt["weapon_ref"], None, "AGENT", None, None))
-    return tuple(result)
+    return IndependentPlan(tuple(result), tuple(lights), tuple(left_out))
 

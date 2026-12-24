@@ -539,7 +539,8 @@ class CombatEngine:
         ident = actor.encounter_actor_id
         if not self.awaiting_round_declaration() or not self.can_declare(ident):
             return []
-        allies = [m.encounter_actor_id for m in self.definition.members if m.side_id == actor.side_id]
+        allies = [m.encounter_actor_id for m in self.definition.members
+                  if m.side_id == actor.side_id and self.can_declare(m.encounter_actor_id)]
         return self._bookkeeper.legal_actions(ident, self._light_facts(actor), combat=self._combat_facts(),
                                               allies=allies)
 
@@ -658,6 +659,9 @@ class CombatEngine:
             return bookkeeper.refuse(command, "ACTOR_CANNOT_ACT", "That combatant cannot act", preview=preview)
         if command.to_actor_id is not None and command.to_actor_id not in self._actors:
             return bookkeeper.refuse(command, "RECEIVER_INVALID", "No such receiving combatant", preview=preview)
+        if command.to_actor_id is not None and not self.can_declare(command.to_actor_id):
+            return bookkeeper.refuse(command, "RECEIVER_CANNOT_ACT", "That combatant cannot take a light now",
+                                     preview=preview)
         return None
 
     def preview_light_command(self, command):
@@ -707,6 +711,73 @@ class CombatEngine:
                           "receiver_id": command.to_actor_id, "player_visible": visible},
                          text, before=before)
             return receipt
+
+    def _journal_refused_light(self, proposal, code, message) -> None:
+        """A private record that an autonomous combatant's light command was not carried out, and why (never player-visible)."""
+        actor = self._actors.get(proposal.actor_id)
+        before = self._version
+        self._version += 1
+        self._append(Phase.PRE_INITIATIVE, "NPC_LIGHT_COMMAND_REFUSED", None if actor is None else actor.side_id,
+                     proposal.actor_id, {"command": proposal.command, "source_id": proposal.source_id,
+                                         "receiver_id": proposal.to_actor_id, "code": code, "message": message,
+                                         "tactical_reason": proposal.quote, "player_visible": False},
+                     None, before=before)
+
+    def _commit_autonomous_lights(self, proposals, declared, dropped=()) -> None:
+        """Carry out the light commands autonomous combatants proposed, in roster order, through the typed Bookkeeper tools.
+
+        Python decides: each proposal is previewed and then executed as a typed NPC tool call, so action cost, reach,
+        hands and fuel are the Bookkeeper's, exactly as for a player. A refusal changes nothing and never blocks the
+        others; it is journalled privately with the Bookkeeper's reason and the combatant simply keeps its declared
+        order. Two protections the plan check cannot make on its own: a command that spends a combatant's action is
+        refused when that combatant also declared an attack, and a hand-over is refused when the receiver's declared
+        attack would no longer fit its hands (either would block the round when it starts). `dropped` are commands
+        the planner already left out on its last permitted attempt, as (proposal, code, message): they are only recorded.
+        """
+        from hashlib import sha256
+        from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
+        roster = {m.encounter_actor_id: n for n, m in enumerate(self.definition.members)}
+        for left_out, code, message in dropped:
+            self._journal_refused_light(left_out, code, message)
+        for proposal in sorted(proposals, key=lambda p: roster.get(p.actor_id, len(roster))):
+            actor = self._actors.get(proposal.actor_id)
+            arguments = {"actor_id": proposal.actor_id, "source_id": proposal.source_id,
+                         **({"to_actor_id": proposal.to_actor_id} if proposal.to_actor_id is not None else {})}
+            code = message = None
+            if actor is None or actor.controller is not Controller.AGENT:
+                code, message = "ACTOR_NOT_AUTONOMOUS", "Only an autonomous combatant plans its own light handling"
+            else:
+                namespace = "npc-" + sha256(f"{self.definition.encounter_id}|{self._round}|{actor.encounter_actor_id}"
+                                            .encode()).hexdigest()[:24]
+                toolbox = LightToolbox(self, role=ToolRole.NPC, actors=(proposal.actor_id,), namespace=namespace)
+                dry = toolbox.call(proposal.tool, arguments, preview=True)
+                intent = declared.get(proposal.actor_id)
+                if not dry.accepted:
+                    code, message = dry.code, dry.message
+                elif dry.consumed_action and intent is not None and intent.action != "HOLD":
+                    code, message = "ACTION_REPLACES_ATTACK", "That light action replaces the combatant's declared attack"
+                elif proposal.command == "TRANSFER" and self._handover_would_overfill(proposal, declared):
+                    code, message = "RECEIVER_HANDS_COMMITTED", "The receiver's declared attack needs that hand"
+                else:
+                    receipt = toolbox.run((proposal,)).receipts[0]
+                    if receipt.accepted:
+                        continue
+                    code, message = receipt.code, receipt.message
+            self._journal_refused_light(proposal, code, message)
+
+    def _handover_would_overfill(self, proposal, declared) -> bool:
+        """True when handing this light over would leave the receiver's DECLARED attack without the hands it needs."""
+        intent = declared.get(proposal.to_actor_id)
+        if intent is None or intent.action == "HOLD":
+            return False
+        runtime, receiver = self._lighting, self._actors[proposal.to_actor_id]
+        source = runtime.ledger.get(proposal.source_id)
+        available = runtime.hands_available(proposal.to_actor_id)
+        if source is None or available is None:
+            return True
+        weapon_hands = intent.hands_required or self._weapon_hands_assumed.get(intent.weapon_ref, 0)
+        return (weapon_hands + self._shield_hands(receiver) + runtime.ledger.hands_used_by_lights(proposal.to_actor_id)
+                + runtime.reference.hands_required(source.profile_code)) > available
 
     def light_action_spent(self, actor_id: str) -> bool:
         """True when this combatant has already spent its one action this round handling a light (read only).
@@ -1823,8 +1894,16 @@ class CombatEngine:
         return receipt
 
     @traced("supplied","targets","original_text","moves","tactical_reasons","target_only")
-    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset()):
-        """Freeze complete validated plan. No initiative or mechanics here."""
+    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset(), light_commands=(), light_dropped=()):
+        """Freeze complete validated plan. No initiative or mechanics here.
+
+        `light_commands` are the light handling that AUTONOMOUS combatants proposed in this plan and Python already
+        previewed (DES-018.2.3). They are carried out here, at the declaration boundary, AFTER every declared attack has
+        been validated and BEFORE the plan is frozen: a light that goes out can never invalidate a declaration that was
+        accepted a moment earlier, and a plan that fails any check leaves the light state exactly as it was.
+        `light_dropped` are commands the planner left out on its last permitted attempt (as (proposal, code, message));
+        they are only recorded, privately, so a reviewer can see what a combatant wanted and why it did not happen.
+        """
         with self._lock:
             if not self.awaiting_round_declaration():
                 raise CombatError("Not at a fresh declaration boundary")
@@ -1878,6 +1957,8 @@ class CombatEngine:
                     # validated weapon definition, never a model-supplied die.
                     selected[ident] = Die(f"fixture-{ident}-{intent.weapon_ref}-d{rule.sides}",
                                           rule.sides, selected[ident].colour)
+            if light_commands or light_dropped:
+                self._commit_autonomous_lights(light_commands, declared, light_dropped)
             self.dice = replace(self._fixture_dice, damage=selected)
             self._wielded_refs = wielded
             self._accepted_intentions = tuple(declared.values())
