@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIDM prompt lab</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/prompt-lab.css">
+<script type="module" src="/assets/prompt-lab.mjs"></script>
+</head>
+<body>
+<header class="top">
+  <h1>AIDM prompt lab</h1>
+  <p id="where" class="quiet"></p>
+</header>
+<p id="practice" class="banner" hidden>Practice mode. Answers are copied from the trace and every time and cost is made up. Nothing is sent.</p>
+<p id="nokey" class="banner" hidden></p>
+<main>
+<section class="setup" aria-label="Set up a test">
+  <div class="step">
+    <h2>Trace</h2>
+    <label for="session">Recorded battles on this computer</label>
+    <div class="row"><select id="session"></select><button id="open" type="button">Open</button></div>
+    <label for="files" class="filelabel">Or upload trace pages (comment-*.html)</label>
+    <input id="files" type="file" accept=".html,text/html" multiple>
+    <p id="trace-note" class="quiet" role="status"></p>
+  </div>
+  <fieldset id="rest" disabled>
+  <div class="step">
+    <h2>Prompt</h2>
+    <label for="preset">Start from a test in the spreadsheet</label>
+    <select id="preset"><option value="">No, I will choose</option></select>
+    <p id="preset-note" class="quiet"></p>
+    <label for="prompt">Prompt to test</label>
+    <select id="prompt"></select>
+    <p id="prompt-note" class="quiet"></p>
+    <div class="picks" role="group" aria-label="Choose recorded calls">
+      <button type="button" data-pick="spread">Spread of 8</button><button type="button" data-pick="slow">8 slowest</button>
+      <button type="button" data-pick="failed">Failed</button><button type="button" data-pick="all">All</button>
+      <button type="button" data-pick="none">None</button><span id="picked" class="quiet"></span>
+    </div>
+    <div class="scroll"><table id="cases"><thead><tr><th scope="col"><span class="sr">Use</span></th><th scope="col">Comment</th>
+      <th scope="col" class="num">Seconds</th><th scope="col" class="num">Thinking</th><th scope="col">Recorded answer</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="step">
+    <h2>Tweaks for the build</h2>
+    <p class="quiet">Change one thing at a time. Base is always the recorded request, unchanged.</p>
+    <div class="grid">
+      <label>Thinking effort<select id="effort"></select></label>
+      <label>Output ceiling, tokens<input id="max_output_tokens" type="number" min="16" max="16384" step="1"></label>
+      <label>Verbosity<select id="verbosity"></select></label>
+      <label>Temperature<input id="temperature" type="number" min="0" max="2" step="0.1" placeholder="as recorded"></label>
+      <label>Model<select id="model"></select></label>
+    </div>
+    <div id="flags"></div>
+    <label for="remove_fields">Input fields to remove, one per line</label>
+    <textarea id="remove_fields" rows="2" spellcheck="false" placeholder="facts.lighting.note"></textarea>
+    <details id="text-box"><summary>Edit the prompt text</summary>
+      <textarea id="instructions" rows="16" spellcheck="false" aria-label="Prompt text"></textarea>
+      <button id="reset-text" type="button">Restore recorded text</button></details>
+  </div>
+  <div class="step">
+    <h2>Run</h2>
+    <div class="grid">
+      <label>Test number<input id="label" maxlength="40" placeholder="T07"></label>
+      <label>Repeats of each call<input id="repeats" type="number" min="1" max="20" value="3"></label>
+      <label>Most calls allowed<input id="max_calls" type="number" min="2" max="600" value="200"></label>
+      <label>Spend limit, US$<input id="spend_cap" type="number" min="0.01" max="5" step="0.01" value="0.50"></label>
+    </div>
+    <label for="notes">Notes</label><input id="notes" maxlength="500">
+    <p id="estimate" role="status"></p>
+    <details id="compare"><summary>See the exact requests</summary>
+      <h3>Base</h3><pre id="req-base"></pre><h3>Build</h3><pre id="req-build"></pre></details>
+    <div class="row"><button id="start" class="primary" type="button" disabled>Run base and build</button>
+      <button id="stop" type="button" hidden>Stop</button></div>
+    <p id="error" class="error" role="alert"></p>
+  </div>
+  </fieldset>
+</section>
+<section class="results" aria-label="Results">
+  <div id="empty"><h2>Results</h2><p class="quiet">Open a trace, choose a prompt and a tweak, then run. Base and build take turns on the same recorded calls, and the difference appears here as it is measured.</p></div>
+  <div id="result" hidden>
+    <h2 id="r-title"></h2>
+    <p id="r-sub" class="quiet"></p>
+    <p id="r-practice" class="banner" hidden>Simulated practice run. Not evidence.</p>
+    <progress id="r-bar" value="0" max="1"></progress>
+    <p id="r-state" role="status"></p>
+    <p id="r-saving" class="saving"></p>
+    <p id="r-words"></p>
+    <div class="scroll"><table id="r-table"><thead><tr><th scope="col">Measure, per call</th><th scope="col" class="num">Base</th><th scope="col" class="num">Build</th><th scope="col" class="num">Change</th></tr></thead><tbody></tbody></table></div>
+    <div id="chart-box"><h3>Seconds for each recorded call</h3>
+      <p class="legend"><span><i class="dot base"></i>Base</span><span><i class="dot build"></i>Build</span><span class="quiet">mean of repeats</span></p>
+      <div id="chart"></div><p id="tip" class="quiet" aria-live="polite"></p></div>
+    <h3>Answers side by side</h3>
+    <label for="r-case">Recorded call</label><select id="r-case"></select>
+    <div class="pair"><div><h4>Base</h4><div id="a-base"></div></div><div><h4>Build</h4><div id="a-build"></div></div></div>
+    <p class="row"><a id="calls-csv" class="button">Every call (CSV)</a></p>
+  </div>
+  <div class="step"><h2>Earlier runs</h2>
+    <p class="row"><a class="button" href="/api/csv/sheet">All results in spreadsheet columns (CSV)</a></p>
+    <div class="scroll"><table id="history"><thead><tr><th scope="col">Test</th><th scope="col">Prompt</th><th scope="col">Change</th><th scope="col" class="num">Saving</th><th scope="col">When</th></tr></thead><tbody></tbody></table></div>
+    <p id="no-history" class="quiet">None yet.</p>
+  </div>
+</section>
+</main>
+</body>
+</html>
