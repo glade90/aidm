@@ -13,6 +13,7 @@ import test from "node:test";
 import * as Cam from "../static/geoviewer/camera.mjs";
 import * as Layer from "../static/geoviewer/illumination.mjs";
 import * as Model from "../static/geoviewer/model.mjs";
+import { floorLights } from "../static/geoviewer/scene.mjs";
 import { mountGeoViewer } from "../static/geoviewer/viewer.mjs";
 import { combatView, foe, lightJson, lightingJson, litSceneJson, party, sceneJson, target } from "./geoviewer_fixtures.mjs";
 import { makeRig } from "./geoviewer_fake_dom.mjs";
@@ -384,4 +385,45 @@ test("drawing many lights stays well inside a frame budget on the fake DOM (reco
   const perDraw = (performance.now() - started_) / 50;
   assert.ok(perDraw < 100, `average ${perDraw.toFixed(2)} ms per full redraw of 24 lights`);
   assert.equal(rig.findAll(".geo-light-flame").length, 24);
+});
+
+// ── The 3D floor carries the light where WebGL runs (25 Dec UAT) ─────────────
+
+test("with a 3D renderer that lights its floor, no dark sheet is drawn over it: only the exact rim and the flame", async () => {
+  const content = [];
+  const { rig, viewer } = await started(litSceneJson(), { renderer: { lightsFloor: true, setContent: (c) => content.push(c) } });
+  assert.equal(layerRoot(rig).dataset.floor, "webgl");
+  assert.equal(rig.find(".geo-darkness").getAttribute("display"), "none");
+  for (const gone of [".geo-lit-hole", ".geo-light-glow", ".geo-counter-halo"]) assert.equal(rig.findAll(gone).length, 0, gone);
+  assert.equal(rig.findAll(".geo-light-rim").length, 1);
+  assert.equal(rig.findAll(".geo-light-flame").length, 1);
+  assert.equal(content.at(-1).illumination.sources.length, 1, "the renderer is given the accepted lighting");
+  viewer.update(combatView(newer(litSceneJson(lightingJson({ ledger_version: 2 }, [])), 4)));
+  await rig.settle();
+  assert.equal(content.at(-1).illumination.sources.length, 0, "and the new lighting with the very next scene");
+  assert.equal(rig.findAll(".geo-light-rim").length, 0);
+});
+
+test("a renderer that cannot light its floor keeps the dark sheet, so unlit ground is never shown bright", async () => {
+  const { rig } = await started();
+  assert.equal(layerRoot(rig).dataset.floor, "overlay");
+  assert.equal(rig.find(".geo-darkness").getAttribute("display"), null);
+});
+
+test("the floor light is given exact circles: 30 ft at floor height, smaller when the light is held above it", () => {
+  const source = (z, extra = {}) => ({ point: { x: 3, y: 4, z }, radiusFt: 30, emission: "PHYSICAL", ...extra });
+  const lit = (sources, ambient = "DARKNESS") => floorLights({ status: "AVAILABLE", ambient, sources }, 0);
+  assert.deepEqual(lit([source(0)]), { shown: true, lights: [[3, 4, 30, 0]] });
+  assert.deepEqual(lit([source(18, { emission: "MAGICAL" })]), { shown: true, lights: [[3, 4, 24, 1]] }, "18-24-30 triangle");
+  assert.deepEqual(lit([source(31)]), { shown: true, lights: [] }, "a light too high to reach the floor lights none of it");
+  assert.deepEqual(lit([]), { shown: true, lights: [] }, "no light: everything is dark");
+  assert.deepEqual(lit([source(0)], "DAYLIGHT"), { shown: false, lights: [] });
+  assert.deepEqual(floorLights({ status: "UNAVAILABLE" }, 0), { shown: false, lights: [] });
+  assert.deepEqual(floorLights(null, 0), { shown: false, lights: [] });
+});
+
+test("the drawn rim lies on the floor and every vertex is still exactly the rule radius from the raised light", () => {
+  const scene = planFor(lightingJson({}, [lightJson({ position: { x_ft: 3, y_ft: 4, z_ft: 18 } })])).scene;
+  const plan = Layer.planIllumination({ scene, project: (p) => ({ x: p.x, y: p.y, z: p.z }), viewport: { width: 1, height: 1 }, floorZ: 0 });
+  for (const p of plan.lights[0].rim) assert.ok(Math.abs(Math.hypot(p.x - 3, p.y - 4, 18) - 30) < 1e-9);
 });

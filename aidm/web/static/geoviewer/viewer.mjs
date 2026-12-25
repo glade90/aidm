@@ -392,7 +392,8 @@ export function mountGeoViewer(documentRef = globalThis.document, {
 
   // ── Renderer lifecycle ─────────────────────────────────────────────────────
   function pushContent() {
-    state.renderer?.setContent?.({ combatants: state.scene?.status === "AVAILABLE" ? state.scene.combatants : [], bounds: state.bounds });
+    state.renderer?.setContent?.({ combatants: state.scene?.status === "AVAILABLE" ? state.scene.combatants : [], bounds: state.bounds,
+      illumination: state.scene?.status === "AVAILABLE" ? state.scene.illumination : null });
   }
 
   async function ensureRenderer() {
@@ -473,7 +474,8 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     for (const [name, layer] of layers) {
       try {
         layer.draw?.({ scene: state.scene, camera: cam, viewport: vp, project: (p) => Cam.project(cam, vp, p), svg: layerLayer,
-          documentRef, anchors, counterRadiusPx: radiusPx });
+          documentRef, anchors, counterRadiusPx: radiusPx, floorZ: state.bounds.floorZ,
+          lightsFloor: state.rendererStatus === "ready" && state.renderer?.lightsFloor === true });
       }
       catch { layers.delete(name); }                           // a faulty future layer must never break the viewer
     }

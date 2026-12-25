@@ -7,13 +7,17 @@
  * Usage:   const layer = createIlluminationLayer(); viewer.layers.register("illumination", layer);
  *          (mountGeoViewer registers it itself.)
  * Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 initial layer.
+ *             2026-12-25 COSTA — AIDM-DES-018.2.3 darkness and glow moved into the WebGL floor (Android UAT); darker.
  *
  * Presentation rules kept here on purpose:
  *   - The glow falls off visually (stacked rings, brightest at the source) but the lit area is a hard disc whose
  *     rim is the exact rule radius: the darkness mask has its edge there, and a crisp stroke is drawn on it.
  *   - Unknown never reads as lit or dark: with no AVAILABLE lighting block the layer clears itself.
- *   - Counters stay readable: a small soft halo lifts the darkness around every drawn combatant. The halo is not a
- *     light (no colour, no rim), and it never changes what a combatant can see.
+ *   - Where the 3D renderer runs, it paints darkness and glow on the floor itself (scene.mjs, floorLight) beneath the
+ *     counters, and this layer draws only the exact rim and the flames. The dark sheet, its lit holes and glow rings
+ *     below are the fallback for browsers without WebGL.
+ *   - Counters stay readable: the 3D counters stand above the darkness; on the fallback sheet a small soft halo lifts
+ *     it around every drawn combatant. The halo is not a light, and it never changes what a combatant can see.
  *   - Daylight draws no darkness and no glow; the flame marks remain so a lit torch is still visible.
  *   - The layer owns one <g> inside the viewer's layer group, never touches the camera or the other layers, and
  *     ignores pointer events so camera gestures and selection are unaffected.
@@ -28,7 +32,9 @@ export const PALETTE = Object.freeze({
   PHYSICAL: Object.freeze({ glow: "#ffb347", rim: "#ffd27f", flame: "#ff8f1f", name: "warm amber" }),
   MAGICAL: Object.freeze({ glow: "#bfe0ff", rim: "#e8f4ff", flame: "#d6ecff", name: "pale blue-white" }),
 });
-export const DARKNESS = Object.freeze({ fill: "#04070f", opacity: 0.66 });
+export const DARKNESS = Object.freeze({ fill: "#04070f", opacity: 0.84 });
+/** Strength of the warm or cool tint at the source and at the rim of the lit floor. */
+export const GLOW = Object.freeze({ centre: 0.42, rim: 0.12 });
 export const HALO_FACTOR = 1.7;                  // halo radius as a multiple of the counter radius
 let layerCount = 0;
 
@@ -46,6 +52,9 @@ export function groundRing(project, centre, radiusFt, segments = SEGMENTS) {
   }
   return points;
 }
+
+/** Radius of the circle in which a light's exact (3D) rule radius meets the floor; 0 when it does not reach it. */
+export const floorRadius = (z, radiusFt, floorZ) => Math.sqrt(Math.max(0, radiusFt ** 2 - (z - floorZ) ** 2));
 
 export const pathOf = (points) => `M${points.map((p) => `${fmt(p.x)} ${fmt(p.y)}`).join("L")}Z`;
 
@@ -69,7 +78,7 @@ export const SPARK_PATH = "M0 -10L2.6 -2.6L10 0L2.6 2.6L0 10L-2.6 2.6L-10 0L-2.6
  * the geometry the layer commits to: where each rim is, in pixels, and that every vertex is exactly the rule radius
  * from the source in world space.
  */
-export function planIllumination({ scene, project, viewport, anchors, counterRadiusPx = 12 }) {
+export function planIllumination({ scene, project, viewport, anchors, counterRadiusPx = 12, floorZ = null }) {
   const lighting = scene?.illumination;
   if (!scene || scene.status !== "AVAILABLE" || !lighting || lighting.status !== "AVAILABLE") return { mode: "NONE", lights: [], halos: [] };
   const daylight = lighting.ambient === "DAYLIGHT";
@@ -77,8 +86,11 @@ export function planIllumination({ scene, project, viewport, anchors, counterRad
   for (const source of lighting.sources) {
     const centre = project(source.point);
     if (!finite(centre?.x) || !finite(centre?.y)) continue;
-    const rim = groundRing(project, source.point, source.radiusFt);
-    const rings = FALLOFF.map((fraction) => (fraction === 1 ? rim : groundRing(project, source.point, source.radiusFt * fraction)));
+    // The rim lies on the floor. A light held above it reaches a slightly smaller circle there, at the same exact radius.
+    const onFloor = finite(floorZ) ? { point: { ...source.point, z: floorZ }, radius: floorRadius(source.point.z, source.radiusFt, floorZ) }
+      : { point: source.point, radius: source.radiusFt };
+    const rim = groundRing(project, onFloor.point, onFloor.radius);
+    const rings = FALLOFF.map((fraction) => (fraction === 1 ? rim : groundRing(project, onFloor.point, onFloor.radius * fraction)));
     if (!rim || rings.some((r) => r === null)) continue;
     lights.push({ source, centre, rim, rings });
   }
@@ -160,10 +172,10 @@ export function createIlluminationLayer() {
 
   function draw(context) {
     const started = typeof performance !== "undefined" ? performance.now() : 0;
-    const { scene, svg: host, documentRef: doc, project, viewport, anchors, counterRadiusPx } = context;
+    const { scene, svg: host, documentRef: doc, project, viewport, anchors, counterRadiusPx, floorZ, lightsFloor = false } = context;
     if (!host || !doc) return;
     if (!dom) dom = build(host, doc);
-    const plan = planIllumination({ scene, project, viewport, anchors, counterRadiusPx });
+    const plan = planIllumination({ scene, project, viewport, anchors, counterRadiusPx, floorZ });
     if (plan.mode === "NONE") { clear(); return; }
 
     const w = String(viewport.width); const h = String(viewport.height);
@@ -175,7 +187,10 @@ export function createIlluminationLayer() {
     dom.root.setAttribute("data-lights", String(plan.lights.length));
     dom.root.setAttribute("data-ledger-version", String(lighting.ledgerVersion));
     const darkness = plan.mode === "DARKNESS";
-    if (darkness) dom.dark.removeAttribute("display"); else dom.dark.setAttribute("display", "none");
+    // The 3D renderer lights its own floor. This sheet is only for browsers where it cannot run.
+    const sheet = darkness && !lightsFloor;
+    dom.root.setAttribute("data-floor", !darkness ? "none" : lightsFloor ? "webgl" : "overlay");
+    if (sheet) dom.dark.removeAttribute("display"); else dom.dark.setAttribute("display", "none");
 
     const ids = new Set(plan.lights.map((l) => l.source.id));
     const k = Math.max(0.55, Math.min(1.4, (counterRadiusPx ?? 12) / 14));
@@ -183,17 +198,19 @@ export function createIlluminationLayer() {
       const { source, centre } = light;
       const colour = PALETTE[source.emission];
       if (darkness) {
-        dom.holes.get(source.id).setAttribute("d", pathOf(light.rim));
-        const glow = dom.glows.get(source.id);
-        while (glow.children.length < light.rings.length) {
-          dom.el("path", { class: "geo-light-ring" }, glow);
+        if (sheet) {
+          dom.holes.get(source.id).setAttribute("d", pathOf(light.rim));
+          const glow = dom.glows.get(source.id);
+          while (glow.children.length < light.rings.length) {
+            dom.el("path", { class: "geo-light-ring" }, glow);
+          }
+          light.rings.forEach((ring, i) => {
+            const node = glow.children[i];
+            node.setAttribute("d", pathOf(ring));
+            node.setAttribute("fill", colour.glow);
+            node.setAttribute("fill-opacity", String(0.1 + i * 0.015));
+          });
         }
-        light.rings.forEach((ring, i) => {
-          const node = glow.children[i];
-          node.setAttribute("d", pathOf(ring));
-          node.setAttribute("fill", colour.glow);
-          node.setAttribute("fill-opacity", String(0.1 + i * 0.015));
-        });
         const rim = dom.rims.get(source.id);
         rim.setAttribute("d", pathOf(light.rim));
         rim.setAttribute("stroke", colour.rim);
@@ -216,13 +233,13 @@ export function createIlluminationLayer() {
       shape.setAttribute("stroke-width", "1.2");
       flame.children[1].textContent = describeSource(source, scene);
     }
-    dom.holes.prune(darkness ? ids : new Set());
-    dom.glows.prune(darkness ? ids : new Set());
+    dom.holes.prune(sheet ? ids : new Set());
+    dom.glows.prune(sheet ? ids : new Set());
     dom.rims.prune(darkness ? ids : new Set());
     dom.flames.prune(ids);
 
     const haloIds = new Set();
-    for (const halo of plan.halos) {
+    for (const halo of sheet ? plan.halos : []) {
       haloIds.add(halo.id);
       const node = dom.halos.get(halo.id);
       node.setAttribute("cx", String(fmt(halo.x))); node.setAttribute("cy", String(fmt(halo.y)));

@@ -531,13 +531,74 @@ class CombatSessionService:
         A character the player ALSO instructed in the same words (an attack, a hold, a move: the conversation model
         reports every such instruction in intent_updates) is not settled: that instruction goes to the planner exactly
         as before, and an attack after a spent action is still refused by Python.
+        The live model reports the light action itself in intent_updates too (25 Dec UAT), as an entry that names no
+        attack, weapon or target. That is the same instruction said twice, not another one (`_only_the_light`).
         """
         if not engine.lighting_enabled or decision is None or decision.intent_updates is None:
             return {}
-        addressed = {u.actor_id for u in decision.intent_updates}
-        args = (None, "HOLD", None, None, "EXPLICIT", None, None)
-        return {ident: (MovementOrder if engine._movement_enabled else Order)(ident, *args[1:])
+        words = {}
+        for c in decision.light_commands or ():
+            words.setdefault(c.actor_id, []).append(c.quote)
+        addressed = {u.actor_id for u in decision.intent_updates
+                     if not CombatSessionService._only_the_light(engine, u, words.get(u.actor_id, ()))}
+        return {ident: CombatSessionService._finished_order(engine, ident)
                 for ident in scoped if ident not in addressed and engine.light_action_spent(ident)}
+
+    @staticmethod
+    def _finished_order(engine, ident):
+        """The host's own order for a character whose one action this round went on a light."""
+        return (MovementOrder if engine._movement_enabled else Order)(ident, "HOLD", None, None, "EXPLICIT", None, None)
+
+    @staticmethod
+    def _only_the_light(engine, update, light_quotes):
+        """Does this instruction say nothing beyond the light command(s) taken from the same words?
+
+        Only an entry with no attack, weapon, target or repeat can qualify, and only when nothing but the character's
+        name and joining words is left once the light commands' own words are taken out. Anything else left over
+        ("... and holds position") is a further instruction and goes to the round planner.
+        """
+        if (not light_quotes or getattr(update, "inherit_round", None) is not None or update.ordinary_attack
+                or update.weapon_ref or update.target_id or update.target_alternatives):
+            return False
+        spaced = lambda text: " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+        rest = spaced(update.quote)
+        lights = sorted(map(spaced, light_quotes), key=len, reverse=True)
+        if any(rest in light for light in lights):
+            return True
+        for light in lights:
+            rest = rest.replace(light, " ")
+        return set(rest.split()) <= {*spaced(engine._actors[update.actor_id].display_name).split(),
+                                     "i", "he", "she", "they", "and", "then", "now", "just", "please"}
+
+    @staticmethod
+    def _outstanding(engine, actor_ids):
+        """Those who still owe the round an instruction: not the ones whose action a light already used."""
+        return tuple(i for i in actor_ids if not (engine.lighting_enabled and engine.light_action_spent(i)))
+
+    @staticmethod
+    def _ask_who_is_left(engine, scope, proposal, settled):
+        """Never question a character whose action is spent, whatever the round planner asked (DES-018.2.3, 25 Dec).
+
+        Returns (proposal, settled). A question put to such a character settles it instead; the next character without
+        an order is asked in the host's words, or the round goes ahead when there is none. A question put to the right
+        character that still talks about a finished one is replaced by the host's own.
+        """
+        name = lambda i: engine._actors[i].display_name
+        spent = {i for i in scope if i not in CombatSessionService._outstanding(engine, scope)} | set(settled)
+        if proposal.status != "CLARIFY" or not spent:
+            return proposal, settled
+        if proposal.clarify_actor in spent:
+            orders = tuple(o for o in proposal.orders if o.actor_id != proposal.clarify_actor)
+            have = {o.actor_id for o in orders}
+            settled = {**settled, **{i: CombatSessionService._finished_order(engine, i)
+                                     for i in scope if i in spent and i not in have}}
+            left = next((i for i in scope if i not in have and i not in settled), None)
+            if left is None:
+                return Proposal("PLAN", orders), settled
+            return Proposal("CLARIFY", orders, left, f"What does {name(left)} do this round?"), settled
+        if any(re.search(rf"(?<!\w){re.escape(name(i))}(?!\w)", proposal.message or "", re.IGNORECASE) for i in spent):
+            proposal = replace(proposal, message=f"What does {name(proposal.clarify_actor)} do this round?")
+        return proposal, settled
 
     @classmethod
     def _speaker_facts(cls, engine, request, facts):
@@ -908,13 +969,18 @@ class CombatSessionService:
         if active.round_token_index != engine.round_index or active.round_token is None:
             active.round_token = "declare-" + uuid4().hex
             active.round_token_index = engine.round_index
+        required = required_ids(engine, human=True)
+        outstanding = CombatSessionService._outstanding(engine, required)
+        if active.round_focus is not None and active.round_focus not in outstanding:
+            active.round_focus = active.round_question = None       # its action went on a light: nothing left to ask it
         focus = active.round_focus
         name = engine._actors[focus].display_name if focus is not None else None
         kind = ("ACTOR_CLARIFICATION" if focus is not None else
                 "PARTY_CLARIFICATION" if active.round_question else "PARTY_DECLARATION")
-        required = required_ids(engine, human=True)
-        names = ", ".join(engine._actors[i].display_name for i in required)
-        prompt = active.round_question or f"Party: declare round {engine.round_index} intentions for {names}."
+        names = ", ".join(engine._actors[i].display_name for i in outstanding)
+        prompt = active.round_question or (
+            f"Party: declare round {engine.round_index} intentions for {names}." if names else
+            "Every character has used this round's action on a light. Say HOLD to play the round.")
         targets = list(dict.fromkeys(t for ident in required for o in options_for(engine, ident)
                                      for t in o["targets"]))
         return {"actor_id": focus, "prompt": prompt, "decision_token": active.round_token,
@@ -1023,7 +1089,7 @@ class CombatSessionService:
                              if focus is not None else prompt["allowed_targets"])
             facts["scope"].update(input_kind=prompt["input_kind"],
                 required_actor_ids=list(scoped),
-                unresolved_actor_ids=[i for i in scoped if i not in draft_ids],
+                unresolved_actor_ids=[i for i in self._outstanding(engine, scoped) if i not in draft_ids],
                 clarification_question=active.round_question if not speaker or focus is not None else None,
                 pending_actor_name=public_names.get(focus),
                 target_choices=[{"target_id": t, "name": public_names[t]}
@@ -1131,9 +1197,11 @@ class CombatSessionService:
                             "you may restate only the remaining intention. No initiative was rolled.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
             # DES-018.2.3: a light change this request may have spent a character's action or hidden a foe from the party.
+            left = ", ".join(engine._actors[i].display_name for i in self._outstanding(engine, required))
             light_hint = ("" if active.light_notice is None else
-                          " The light change above uses that character's action this round, and foes the party can no "
-                          "longer see cannot be attacked: tell me what each character does now.")
+                          " A light action uses that character's action this round, and foes the party can no longer "
+                          "see cannot be attacked."
+                          + (f" Tell me what these characters do now: {left}." if left else ""))
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
                          "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
@@ -1143,6 +1211,11 @@ class CombatSessionService:
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        done, (proposal, settled) = set(settled), self._ask_who_is_left(engine, plan_scope, proposal, settled)
+        for ident in settled.keys() - done:         # say so when words beyond the light action were not acted on
+            active.light_notice = (request.correlation_id, " ".join(filter(None, (
+                active.light_notice and active.light_notice[1],
+                f"{engine._actors[ident].display_name} has used this round's action on a light, so nothing further was taken."))))
         if settled:
             proposal = replace(proposal, orders=(*proposal.orders, *settled.values()))
         if speaker:

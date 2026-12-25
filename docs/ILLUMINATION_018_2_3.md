@@ -176,7 +176,7 @@ The existing Three.js viewer gets a built-in `illumination` layer; there is no s
 
 - **Collective view for the player; individual eligibility for the attacker.** The scene shows what the party collectively sees. Whether a particular combatant may attack is decided per attacker by the engine, and the selected attacker's lines say so.
 - **Hidden opponents are absent from the data**, not styled away: no combatant node, relation, label or light for an unseen foe appears anywhere in the payload (a test serialises the payload and searches for the id and the name). The scene's combatants come from the one filter the player's own view already uses.
-- **Look:** unlit ground is dark (`#04070f` at 66 % opacity); physical light is warm amber (glow `#ffb347`, rim `#ffd27f`, flame `#ff8f1f`); magical light is pale blue-white (`#bfe0ff`, `#e8f4ff`) with a different mark. The glow *falls off* visually (four stacked rings), but the lit area is a hard disc whose rim is the exact rule radius, drawn from the server's centre and radius (a test checks every rim vertex against the radius at any camera angle). Daylight draws no darkness and no glow; a burning torch keeps its flame mark. Every counter keeps a soft halo so it stays readable in the dark; the halo is not a light. The layer takes no pointer events and never touches the camera or selection.
+- **Look** (drawing method and darkness level changed 25 Dec, section 13.2): unlit ground is dark (`#04070f` at 84 % opacity); physical light is warm amber (glow `#ffb347`, rim `#ffd27f`, flame `#ff8f1f`); magical light is pale blue-white (`#bfe0ff`, `#e8f4ff`) with a different mark. The glow *falls off* smoothly from the source, but the lit area is a hard disc whose rim is the exact rule radius, drawn from the server's centre and radius (a test checks every rim vertex against the radius at any camera angle). Daylight draws no darkness and no glow; a burning torch keeps its flame mark. Counters stand above the darkness, so they stay readable. The layer takes no pointer events and never touches the camera or selection.
 - **Always the newest truth:** the layer repaints on every accepted scene, an older reply never repaints over a newer one, a scene without lighting clears it, and a different encounter starts from its own.
 
 ## 8. Lighting in every battle
@@ -343,3 +343,61 @@ Intelligent combatants (those planned by the CB-02 model: movement-enabled battl
 - **Coordination with DAVOS (PR #115):** merged to `main` (4b09e06) during this work. `main` was merged into the story branch (merge commit 0db9971), with one textual conflict in `aidm/combat/party_plan.py` where both sides had added a new function (both kept); the lighting composition in `actor_observes` is a separate commit (0f8156b) so it can be reviewed alone. His branch was not touched.
 - **Real-GPU rendering and Windows browser rendering** are unobserved by the developer; CI does not run the browser tests. BON's UAT is the first real-GPU observation.
 - **Requirements records:** the Airtable requirement text is the authority and is unchanged; BON's UAT Plan field was not edited.
+
+## 13. 25 December UAT recovery
+
+ALEK's live UAT of `a46d6fa` (S25, PEQUOD, Android) left two P1 defects. Both are corrected here; live and phone confirmation is still to come. The SQL reference, the ledger rules, the game modes, every prompt and every schema are unchanged.
+
+### 13.1 A finished character was asked for another instruction
+
+**Cause.** The conversation model reports a light action twice: as the typed light command, and as an entry in `intent_updates` with no attack, weapon or target. Its prompt asks for every "nonordinary order", so this is correct behaviour. All four light orders in the 23 December trace have this shape. The 24 December correction treated the second report as a further instruction, so the character went to the round planner, which asked what she should do. The tests missed it because their scripted model never reported the action twice.
+
+**Correction** (`aidm/combat/session.py`). The host decides who still owes an instruction.
+
+- An entry that says nothing beyond the light command is the same instruction, not another one. Only the character's name and joining words may be left over. "... and holds position" is still a further instruction.
+- A character whose action went on a light is never questioned. If the round planner asks about it anyway, the host settles it, says that nothing further was taken, and asks the next character with an action left. If nobody is left, the round goes ahead.
+- A question to the right character that talks about the finished one is replaced by the host's own words.
+- The open prompt names only human-controlled characters who still have an action. Allied NPCs are never asked.
+- Putting a light down stays free: that character is still asked.
+
+The exact sequence is a test: `aidm/illumination/test/test_s25_light_dialogue.py`.
+
+### 13.2 Unlit ground stayed bright on an Android phone
+
+**What was found.** The server's lighting was right. The floor was drawn in WebGL, and the darkness was a separate masked SVG sheet over it. At Android size in desktop Chrome that sheet appears, so the fault was **not reproduced**. The phone shows the WebGL floor and evidently not the sheet, so the phone's handling of the masked sheet is the likely cause, not a proven one. A second possible cause was found: page files were served without a caching rule, so a browser could keep using older viewer code after a new candidate was deployed.
+
+**Correction.** Both are closed.
+
+- Darkness and glow are now painted by the same WebGL pass as the floor (`scene.mjs`, `floorLight`), below the counters. The artwork, counters and visibility rules are unchanged.
+- The lit edge is the circle in which the exact rule radius meets the floor. A light held above the floor reaches a slightly smaller circle there, and the drawn rim matches it.
+- Unlit ground is darker than before: 84 % instead of 66 %.
+- Where WebGL cannot run, or cannot compile the light, the SVG sheet is still used. `data-floor` on the lighting layer reads `webgl`, `overlay` or `none`.
+- Page files are now sent with `Cache-Control: no-cache`, so the browser checks for a new version on each load.
+
+`aidm/web/test/test_battlefield_lighting_browser.py` plays the integrated S25 battle by typing, at 412 x 915, and reads the painted canvas with the SVG overlay hidden. It covers extinguish, relight, drop, pick up and carry, in the top-down and isometric views, and checks the light edge one foot either side of 30 ft. It needs a browser, so CI skips it, and an emulated phone does not use a phone's graphics hardware.
+
+### 13.3 The 41.64 s round (performance, no change made here)
+
+The 29.3 s between the hostile CB-02 response and its validation is the **movement stage**. After the group plan returns, `ask_plan` calls `resolve_routes`, which runs a tool-using model conversation (CB-02S) for each moving creature, in waves. Only then is the plan's validation recorded. This build does not log those calls, so the trace shows "six model calls" and an unexplained gap.
+
+- Geometry is not the cause. Offline, six movers at the tool limit on both attempts (99 round trips, models answering instantly) took 0.34 s.
+- The same gap was 4.8 to 53.7 s in the eight movement rounds already reviewed under DES-035.8.1.
+- This round's own split was not read: Windows denied access to its trace. PR #119 adds the missing recording, so the next capture on a build with it will show each call.
+
+The later request that appeared to hang is not explained by this. Port 8006 had stopped listening, which fits the server ending with its SSH session.
+
+### 13.4 Final UAT plan
+
+Start S25 on the new candidate on the Android phone. Confirm the SHA on the page first.
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 1 | Look at the opening battlefield | Warm lit circle around Alho; dark ground outside it |
+| 2 | "Alho drops the lantern." | Light stays on the ground where she stood; the DM asks Alho for her action |
+| 3 | "Alho picks up the lantern." | The DM asks **only** Sho-Rembo. Alho and Evro are not asked |
+| 4 | "Sho-Rembo holds position." | The round plays |
+| 5 | "Alho extinguishes her lantern.", then look at both views | All ground dark at once; only the party visible |
+| 6 | "Sho-Rembo holds position.", then "Alho lights her lantern." | The warm circle returns at once |
+| 7 | Next round: "Alho attacks Goblin 1." and "Sho-Rembo holds position." | If Alho moves, the light moves with her |
+
+If the ground is still bright at step 1 or 5, reload once and note the phone model and browser version. Record if seen, without forcing it: damage from an unseen attacker, and an NPC choosing to handle a light. Results already accepted need no repeat.
