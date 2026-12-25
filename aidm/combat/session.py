@@ -14,6 +14,7 @@ proposes an intention and a non-authoritative narrative, never a rule result.
 
 from __future__ import annotations
 from time import perf_counter
+import hashlib
 import logging
 
 _TIMING_LOG=logging.getLogger(__name__)
@@ -30,10 +31,14 @@ import re
 from aidm.battle_registry import BattleFixture
 from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
-from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, ask_plan, required_ids,
-                                    independent_orders, validate_order, options_for, order_dict, ground_intent_updates)
+from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
+                                    required_ids, independent_plan, validate_order, options_for, order_dict,
+                                    ground_intent_updates)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
+from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
+from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
+from aidm.bookkeeper.service import Bookkeeper, CombatLighting
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -244,6 +249,9 @@ class _ActiveEncounter:
     round_weapon_choices: dict[str, str] = field(default_factory=dict)
     round_bundles: tuple = ()
     modifier_batch: object | None = None
+    bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
+    exploration: ExplorationStandIn | None = None   # trusted host that passes exploration time (UAT lab, tests)
+    light_notice: tuple[str, str] | None = None   # (request id, what its light commands did): shown once with the result
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
@@ -280,6 +288,7 @@ class CombatSessionService:
         require_authoritative_rules: bool = False,
         movement_allowance_factory: Callable | None = None,
         fixture_target_immobile: Callable | None = None,
+        lighting_lab: bool = False,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -314,9 +323,10 @@ class CombatSessionService:
             f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
             for f in planned
         }
-        if type(require_authoritative_rules) is not bool:
+        if type(require_authoritative_rules) is not bool or type(lighting_lab) is not bool:
             raise ValueError("Invalid reference authority gate")
         self._require_authoritative_rules = require_authoritative_rules
+        self._lighting_lab = lighting_lab          # the host's AIDM_LIGHTING_LAB opt-in (never allowed in production)
         if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
             raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
@@ -433,6 +443,163 @@ class CombatSessionService:
         return [identity for a in engine.definition.party.members
                 if (identity := cls._party_identity(engine, a.encounter_actor_id, human=human)) is not None]
 
+    @staticmethod
+    def _lighting_facts(engine, scoped, public_names):
+        """Player-safe facts a model needs to PROPOSE light handling for the characters this player directs.
+
+        Own-side knowledge only (DES-018.2.3): the party's lights, its hands and the legal light actions right now.
+        A foe the party cannot see is never named and a foreign light's burn budget is never shown. None when the
+        battle does not model lighting.
+        """
+        if not engine.lighting_enabled or not scoped:
+            return None
+        party = engine.definition.party.side.side_id
+        party_names = {m.encounter_actor_id: m.display_name for m in engine.definition.members if m.side_id == party}
+        directed, known = {}, set()
+        for ident in scoped:
+            context = engine.lighting_actor_context(ident)
+            known.update(c["source_id"] for c in context["carried_lights"])
+            known.update(a["source_id"] for a in context["legal_light_actions"])
+            directed[ident] = {
+                "name": party_names[ident], "hands": context["hands"],
+                "carried_lights": [{k: c[k] for k in ("source_id", "label", "state", "radius_ft")}
+                                   for c in context["carried_lights"]],
+                "light_action_used_this_round": context["light_action_used_this_round"],
+                "light_actions_now": [{k: a[k] for k in ("command", "source_id", "label", "consumes_action", "to_actor_id")
+                                       if k in a} for a in context["legal_light_actions"]]}
+        state = engine.lighting_state(scope="player")
+        burning = []
+        for row in state["sources"]:
+            known.add(row["source_id"])
+            bearer = row["bearer_id"]
+            burning.append({"source_id": row["source_id"], "label": row["label"], "radius_ft": row["radius_ft"],
+                            "carried_by": party_names.get(bearer) or public_names.get(bearer) if bearer else None})
+        return {
+            "note": ("Light handling the player may ask for. Put an entry in light_commands for EVERY light action the "
+                     "player explicitly asks for in this message (lighting, putting out, putting down, picking up, "
+                     "handing a light to another character, refilling a lantern): one entry each, quoting their words "
+                     "exactly, using only the ids below. Handling a light is that character's one action this round and "
+                     "replaces its attack (putting a light down is free). light_actions_now lists what the rules allow "
+                     "right now. When the player asks for a light action that is NOT listed there (for example handing a "
+                     "light to a character whose hands are full or who is out of reach), still put it in light_commands: "
+                     "the rules engine, not you, decides, and it refuses an illegal request with the exact reason. Never "
+                     "refuse it, answer it yourself or leave it for the round plan. done_this_round lists light actions "
+                     "already carried out in this unfinished declaration: never propose those again, even when an "
+                     "earlier message mentions them. Never propose a weapon or equipment change. Otherwise light_commands "
+                     "is empty."),
+            "mode": engine.bookkeeper.mode.value, "ambient": state["ambient"],
+            "directable_actor_ids": list(scoped), "party_actor_ids": list(party_names), "party_names": party_names,
+            "known_source_ids": sorted(known), "actors": directed, "lights_burning_known_to_party": burning,
+            "done_this_round": engine.lighting_done_this_round(scoped)}
+
+    def _commit_light_commands(self, request, active, body, scoped, text, action_id, proposals):
+        """Run the typed light commands a model proposed for this declaration, at the declaration boundary.
+
+        Python decides (DES-018.2.3): every proposal is a typed tool call checked against the characters this player
+        directs, the player's own words and the Bookkeeper's rules for the current game mode. The first refusal stops
+        the run and the declaration with it; nothing is guessed. What already happened stays, and is reported. Returns
+        the result to send when the declaration cannot go on, else None (the round plan is built on the new state).
+        """
+        engine = active.engine
+        names = {m.encounter_actor_id: m.display_name for m in engine.definition.members}
+        namespace = "declare-" + hashlib.sha256(f"{active.encounter_id}|{action_id}".encode()).hexdigest()[:24]
+        report = LightToolbox(engine, role=ToolRole.PLAYER, actors=scoped, namespace=namespace).run(proposals, text=text)
+        done = [f"{names.get(r.actor_id, 'Someone')}: {r.message}." for r in report.receipts if r.accepted and r.changed]
+        if done:
+            active.light_notice = (request.correlation_id, " ".join(done))
+        if report.changed:
+            active.seen_actions.add(action_id)      # an exact resend must not act again
+        refusal = report.refusal
+        if refusal is None:
+            return None
+        who = names.get(refusal.actor_id, "That character")
+        return self._result(request, active, body, status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True,
+                            repeat_prompt=False, message=(
+                                f"{who} could not do that: {refusal.message} ({refusal.code}). "
+                                "The round has not started and no initiative was rolled."))
+
+    @staticmethod
+    def _settled_by_light(engine, scoped, decision):
+        """Characters whose declaration a committed light command has COMPLETED, with the order that stands for each.
+
+        DES-018.2.3 (BON, 23 Dec): a light command that succeeded is a completed intention, not an order the round
+        planner must find a home for. Handling a light is the character's one action this round and replaces its
+        attack, so a character that has spent it and was given no other instruction in the player's words needs no
+        further order: its round is a hold, built here by the host. It is never sent to the round planner, which has
+        no order to give for it (and is told never to invent a hold), so the player is not asked "what would you like
+        her to do instead?" about something already done, and no stale question about it can survive.
+        A character the player ALSO instructed in the same words (an attack, a hold, a move: the conversation model
+        reports every such instruction in intent_updates) is not settled: that instruction goes to the planner exactly
+        as before, and an attack after a spent action is still refused by Python.
+        The live model reports the light action itself in intent_updates too (25 Dec UAT), as an entry that names no
+        attack, weapon or target. That is the same instruction said twice, not another one (`_only_the_light`).
+        """
+        if not engine.lighting_enabled or decision is None or decision.intent_updates is None:
+            return {}
+        words = {}
+        for c in decision.light_commands or ():
+            words.setdefault(c.actor_id, []).append(c.quote)
+        addressed = {u.actor_id for u in decision.intent_updates
+                     if not CombatSessionService._only_the_light(engine, u, words.get(u.actor_id, ()))}
+        return {ident: CombatSessionService._finished_order(engine, ident)
+                for ident in scoped if ident not in addressed and engine.light_action_spent(ident)}
+
+    @staticmethod
+    def _finished_order(engine, ident):
+        """The host's own order for a character whose one action this round went on a light."""
+        return (MovementOrder if engine._movement_enabled else Order)(ident, "HOLD", None, None, "EXPLICIT", None, None)
+
+    @staticmethod
+    def _only_the_light(engine, update, light_quotes):
+        """Does this instruction say nothing beyond the light command(s) taken from the same words?
+
+        Only an entry with no attack, weapon, target or repeat can qualify, and only when nothing but the character's
+        name and joining words is left once the light commands' own words are taken out. Anything else left over
+        ("... and holds position") is a further instruction and goes to the round planner.
+        """
+        if (not light_quotes or getattr(update, "inherit_round", None) is not None or update.ordinary_attack
+                or update.weapon_ref or update.target_id or update.target_alternatives):
+            return False
+        spaced = lambda text: " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+        rest = spaced(update.quote)
+        lights = sorted(map(spaced, light_quotes), key=len, reverse=True)
+        if any(rest in light for light in lights):
+            return True
+        for light in lights:
+            rest = rest.replace(light, " ")
+        return set(rest.split()) <= {*spaced(engine._actors[update.actor_id].display_name).split(),
+                                     "i", "he", "she", "they", "and", "then", "now", "just", "please"}
+
+    @staticmethod
+    def _outstanding(engine, actor_ids):
+        """Those who still owe the round an instruction: not the ones whose action a light already used."""
+        return tuple(i for i in actor_ids if not (engine.lighting_enabled and engine.light_action_spent(i)))
+
+    @staticmethod
+    def _ask_who_is_left(engine, scope, proposal, settled):
+        """Never question a character whose action is spent, whatever the round planner asked (DES-018.2.3, 25 Dec).
+
+        Returns (proposal, settled). A question put to such a character settles it instead; the next character without
+        an order is asked in the host's words, or the round goes ahead when there is none. A question put to the right
+        character that still talks about a finished one is replaced by the host's own.
+        """
+        name = lambda i: engine._actors[i].display_name
+        spent = {i for i in scope if i not in CombatSessionService._outstanding(engine, scope)} | set(settled)
+        if proposal.status != "CLARIFY" or not spent:
+            return proposal, settled
+        if proposal.clarify_actor in spent:
+            orders = tuple(o for o in proposal.orders if o.actor_id != proposal.clarify_actor)
+            have = {o.actor_id for o in orders}
+            settled = {**settled, **{i: CombatSessionService._finished_order(engine, i)
+                                     for i in scope if i in spent and i not in have}}
+            left = next((i for i in scope if i not in have and i not in settled), None)
+            if left is None:
+                return Proposal("PLAN", orders), settled
+            return Proposal("CLARIFY", orders, left, f"What does {name(left)} do this round?"), settled
+        if any(re.search(rf"(?<!\w){re.escape(name(i))}(?!\w)", proposal.message or "", re.IGNORECASE) for i in spent):
+            proposal = replace(proposal, message=f"What does {name(proposal.clarify_actor)} do this round?")
+        return proposal, settled
+
     @classmethod
     def _speaker_facts(cls, engine, request, facts):
         """Trusted identity context; original utterance remains unchanged."""
@@ -528,6 +695,34 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 return self._action(request, current, body)
 
+    @property
+    def has_lighting_lab(self) -> bool:
+        """True when the referee lab may be mounted: some battle models lighting AND the host opted in (DES-018.2.3).
+
+        The opt-in is the host's AIDM_LIGHTING_LAB setting (never allowed in production), passed in as `lighting_lab`.
+        A UAT lab fixture is test-only by construction, so a non-authoritative service that offers one counts as an
+        opt-in too. Once on, the lab drives any lit encounter: the lab fixtures and the reviewed battles alike.
+        """
+        fixtures = self._battle_fixtures.values()
+        uat_fixture = not self._require_authoritative_rules and any(
+            getattr(getattr(f.lighting, "scene", None), "provenance", None) == "UAT_FIXTURE" for f in fixtures)
+        return (self._lighting_lab or uat_fixture) and any(f.lighting is not None for f in fixtures)
+
+    def lighting_lab_encounter(self, session_id: str):
+        """(engine, exploration host) of this session's active encounter ONLY while it models lighting, else None."""
+        if not self.has_lighting_lab:
+            return None
+        with self._lock:
+            active = self._sessions.get(session_id)
+            if active is None or active.engine.bookkeeper is None:
+                return None
+            return active.engine, active.exploration
+
+    def lighting_lab_engine(self, session_id: str):
+        """This session's engine ONLY while its active encounter models lighting and the lab is enabled."""
+        found = self.lighting_lab_encounter(session_id)
+        return None if found is None else found[0]
+
     def public_fixture_options(self) -> tuple[tuple[str, str, str], ...]:
         """Only explicitly configured test IDs and safe labels; no source data."""
         return tuple((f.fixture_id, f.label, f.status) for f in self._battle_fixtures.values())
@@ -547,9 +742,13 @@ class CombatSessionService:
                 if self._prototype_encounter is not None
                 else "Owner-approved synthetic 3 vs 3")
 
-    def _fresh_encounter(self, session_id: str,
-                         fixture_id: str = APPROVED_TEST_FIXTURE_ID) -> _ActiveEncounter:
-        """Create a fresh isolated engine from a trusted immutable test snapshot."""
+    def _fresh_encounter(self, session_id: str, fixture_id: str = APPROVED_TEST_FIXTURE_ID,
+                         expedition: Expedition | None = None) -> _ActiveEncounter:
+        """Create a fresh isolated engine from a trusted immutable test snapshot.
+
+        With an Expedition the encounter is fought INSIDE it: the same GameClock and the same Bookkeeper, nothing
+        re-seeded. Without one, the session opens its own clock and Bookkeeper for this encounter.
+        """
         if not self._eligible(fixture_id):
             raise ValueError("Unavailable combat test fixture")
         selected = self._battle_fixtures.get(fixture_id)
@@ -579,12 +778,33 @@ class CombatSessionService:
         # Explicitly injected condition composition owns its clock (including
         # future campaign handoffs). Ordinary isolated browser fixtures own a
         # fresh clock initialized once, without fabricated completion receipts.
-        clock_runtime = None
-        if runtime is None:
+        clock_runtime, authority = None, None
+        if expedition is not None:
+            if runtime is not None or selected is None:
+                raise ValueError("An expedition can only host a plain reviewed or fixture encounter")
+            authority = expedition.clock_authority
+            clock_runtime = CombatClockRuntime(definition, clock=expedition.clock, clock_authority=authority)
+        elif runtime is None:
             authority = ClockEventAuthority()
             clock = GameClock.create_clock(encounter_id, MENTZER_BASIC_1983, authority,
                                            initial_game_seconds=initial_game_seconds)
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
+        lighting, bookkeeper, host = None, None, None
+        if selected is not None and selected.lighting is not None:
+            try:
+                if expedition is not None:
+                    bookkeeper = expedition.bookkeeper
+                else:
+                    bookkeeper = Bookkeeper.open(
+                        selected.lighting, clock=(clock_runtime if clock_runtime is not None else runtime).clock,
+                        actor_sides={a.encounter_actor_id: a.side_id for a in definition.members},
+                        party_side=definition.party.side.side_id)
+                    if authority is not None:
+                        host = ExplorationStandIn(Expedition(bookkeeper, authority),
+                                                  expedition_id=f"expedition-{encounter_id}")
+                lighting = CombatLighting(bookkeeper, selected.lighting.scene)
+            except ValueError as exc:  # BookkeeperError: the same refusal the engine gave for a bad setup
+                raise CombatError(f"Invalid lighting setup: {exc}") from None
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
                              if profile.missile_enabled and self._missile_context_factory else (None, None))
         if selected is not None and selected.movement_snapshot is not None:
@@ -593,11 +813,14 @@ class CombatSessionService:
             definition, surprise=surprise,
             round_intentions=None if self._whole_party else intentions, missile_scene=scene,
             managed_rounds=self._whole_party,
-            movement_allowances=(self._movement_allowance_factory(definition)
+            movement_allowances=(selected.movement_allowances(definition)
+                                 if selected is not None and selected.movement_allowances is not None
+                                 else self._movement_allowance_factory(definition)
                                  if fixture_id in self._synthetic_movement_ids else None),
             fixture_target_immobile=(self._fixture_target_immobile
                                      if fixture_id in self._synthetic_movement_ids else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
+            lighting=lighting,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime,
@@ -607,7 +830,8 @@ class CombatSessionService:
                           selected.hit_chart if selected is not None and selected.hit_chart is not None
                           else self._hit_chart)),
         )
-        active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver)
+        active = _ActiveEncounter(engine, encounter_id, RLock(), set(), fixture_id, resolver,
+                                  bookkeeper=bookkeeper, exploration=host)
         if selected is not None and selected.melee_plan is not None:
             active.round_bundles = selected.melee_plan.bundles
         if self._whole_party and resolver is not None:
@@ -745,13 +969,18 @@ class CombatSessionService:
         if active.round_token_index != engine.round_index or active.round_token is None:
             active.round_token = "declare-" + uuid4().hex
             active.round_token_index = engine.round_index
+        required = required_ids(engine, human=True)
+        outstanding = CombatSessionService._outstanding(engine, required)
+        if active.round_focus is not None and active.round_focus not in outstanding:
+            active.round_focus = active.round_question = None       # its action went on a light: nothing left to ask it
         focus = active.round_focus
         name = engine._actors[focus].display_name if focus is not None else None
         kind = ("ACTOR_CLARIFICATION" if focus is not None else
                 "PARTY_CLARIFICATION" if active.round_question else "PARTY_DECLARATION")
-        required = required_ids(engine, human=True)
-        names = ", ".join(engine._actors[i].display_name for i in required)
-        prompt = active.round_question or f"Party: declare round {engine.round_index} intentions for {names}."
+        names = ", ".join(engine._actors[i].display_name for i in outstanding)
+        prompt = active.round_question or (
+            f"Party: declare round {engine.round_index} intentions for {names}." if names else
+            "Every character has used this round's action on a light. Say HOLD to play the round.")
         targets = list(dict.fromkeys(t for ident in required for o in options_for(engine, ident)
                                      for t in o["targets"]))
         return {"actor_id": focus, "prompt": prompt, "decision_token": active.round_token,
@@ -835,6 +1064,8 @@ class CombatSessionService:
         scope_history = (tuple((n, tuple(o for o in orders if o.actor_id in scoped)) for n, orders in active.round_history)
                          if speaker else tuple(active.round_history))
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
+        decision = None
+        active.light_notice = None
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
         alternatives = {}
@@ -858,7 +1089,7 @@ class CombatSessionService:
                              if focus is not None else prompt["allowed_targets"])
             facts["scope"].update(input_kind=prompt["input_kind"],
                 required_actor_ids=list(scoped),
-                unresolved_actor_ids=[i for i in scoped if i not in draft_ids],
+                unresolved_actor_ids=[i for i in self._outstanding(engine, scoped) if i not in draft_ids],
                 clarification_question=active.round_question if not speaker or focus is not None else None,
                 pending_actor_name=public_names.get(focus),
                 target_choices=[{"target_id": t, "name": public_names[t]}
@@ -871,6 +1102,9 @@ class CombatSessionService:
                 for n, orders in active.round_history]
             facts["pending_party_draft"] = [order_dict(o,movement_enabled=engine._movement_enabled)
                                              for o in active.round_draft]
+            lighting_facts = self._lighting_facts(engine, scoped, public_names)
+            if lighting_facts is not None:
+                facts["lighting"] = lighting_facts
             facts["intent_scope"] = {
                 "actors": [{"actor_id": i, "name": public_names[i],
                             "wielded_ref": engine._wielded_refs[i],
@@ -926,11 +1160,21 @@ class CombatSessionService:
             return self._result(request, active, body,
                 message="That speaker cannot declare an action this round. No initiative was rolled.",
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
-        focus = active.round_focus if active.round_focus in scoped else None
+        if decision is not None and decision.light_commands:
+            refused = self._commit_light_commands(request, active, body, scoped, text, action_id, decision.light_commands)
+            if refused is not None:
+                return refused
+        # A light command that succeeded is a completed intention: its character's round is settled, not planned.
+        settled = self._settled_by_light(engine, scoped, decision)
+        plan_scope = tuple(i for i in scoped if i not in settled)
+        if active.round_focus in settled:
+            active.round_focus = active.round_question = None       # a question about a finished character is moot
+        scope_draft = tuple(o for o in scope_draft if o.actor_id in plan_scope)
+        focus = active.round_focus if active.round_focus in plan_scope else None
         question = active.round_question if not speaker or focus is not None else None
         budget = ProposalBudget()
         try:
-            proposal = ask_plan(self._party_agent, engine, text=text, required=scoped,
+            proposal = (ask_plan(self._party_agent, engine, text=text, required=plan_scope,
                 history=scope_history, draft=scope_draft,
                 clarification={"actor_id": focus, "question": question,
                                "earlier_player_text": context_inputs},
@@ -938,6 +1182,7 @@ class CombatSessionService:
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
                 continuation_rounds=continuation_rounds, active_speaker=speaker)
+                if plan_scope else Proposal("PLAN", ()))
         except ModelTransportUnavailable:
             return self._provider_before_commit(request, active, body)
         except PlanError as exc:
@@ -951,15 +1196,28 @@ class CombatSessionService:
                     message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
                             "you may restate only the remaining intention. No initiative was rolled.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+            # DES-018.2.3: a light change this request may have spent a character's action or hidden a foe from the party.
+            left = ", ".join(engine._actors[i].display_name for i in self._outstanding(engine, required))
+            light_hint = ("" if active.light_notice is None else
+                          " A light action uses that character's action this round, and foes the party can no longer "
+                          "see cannot be attacked."
+                          + (f" Tell me what these characters do now: {left}." if left else ""))
             return self._result(request, active, body,
                 message=(f"The movement could not be verified ({exc.detail or exc.code}). "
                          "Please clarify the intended movement or choose a reachable path. No initiative was rolled."
                          if exc.code=="MOVEMENT_PATH_REJECTED" else
-                         f"The round was not accepted ({exc.code}). No initiative was rolled."),
+                         f"The round was not accepted ({exc.code}). No initiative was rolled.{light_hint}"),
                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
         if proposal.status == "UNSUPPORTED":
             return self._result(request, active, body, message=proposal.message,
                                 status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+        done, (proposal, settled) = set(settled), self._ask_who_is_left(engine, plan_scope, proposal, settled)
+        for ident in settled.keys() - done:         # say so when words beyond the light action were not acted on
+            active.light_notice = (request.correlation_id, " ".join(filter(None, (
+                active.light_notice and active.light_notice[1],
+                f"{engine._actors[ident].display_name} has used this round's action on a light, so nothing further was taken."))))
+        if settled:
+            proposal = replace(proposal, orders=(*proposal.orders, *settled.values()))
         if speaker:
             merged = {o.actor_id: o for o in active.round_draft if o.actor_id not in scoped}
             merged.update({o.actor_id: o for o in proposal.orders})
@@ -1079,9 +1337,9 @@ class CombatSessionService:
         required_a = required_ids(engine, human=False)
         if {o.actor_id for o in humans} != set(required_h):
             raise PlanError("INCOMPLETE_HUMAN_PLAN")
-        autonomous = independent_orders(engine, required_a, bundles=active.round_bundles,
+        planned = independent_plan(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
-        all_orders = {o.actor_id: o for o in (*humans, *autonomous)}
+        all_orders = {o.actor_id: o for o in (*humans, *planned.orders)}
         intents, targets, moves, tactics, target_only = [], {}, [], {}, set()
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
@@ -1116,7 +1374,8 @@ class CombatSessionService:
             targets[ident] = preference
         if active.modifier_batch is not None:
             active.modifier_batch.prepare_round(tuple(intents),targets)
-        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only))
+        engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only),
+                                    light_commands=planned.light_commands, light_dropped=planned.light_dropped)
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
@@ -1533,7 +1792,7 @@ class CombatSessionService:
                         # Derive a display-only group label from the public
                         # numbered names, never a species constant or hidden
                         # side metadata. Fall back for mixed/unknown rosters.
-                        if all(actor.publicly_visible for actor in side.members):
+                        if all(engine.player_can_see(actor.encounter_actor_id) for actor in side.members):
                             names = [re.fullmatch(r"(.+?)\s+[0-9]+", actor.display_name)
                                      for actor in side.members]
                             if all(names):
@@ -1587,6 +1846,15 @@ class CombatSessionService:
                 # Do not reveal hidden NPC plans as the log grows.
                 if e.details.get("controller") == Controller.HUMAN.value:
                     text = f"{player_ids.get(e.actor_id, e.actor_id)} awaits a decision"
+            elif e.kind == "UNSEEN_DAMAGE_SUFFERED" and text is not None:
+                # DES-018.2.3: a landed blow from an attacker the party cannot see. The engine built this line from the
+                # committed hit and it names only the victim and the damage; no dice, roll or attacker data enter here.
+                d = e.details
+                cue = "HIT"
+                if (d.get("fell") is True and d.get("simultaneous") is not True
+                        and d.get("target_id") in player_ids):
+                    text += f". {player_ids[d['target_id']]} falls"
+                    cue = "FALL"
             elif e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and text is not None:
                 d = e.details
                 # This text is exclusively for the deterministic event list
@@ -1672,6 +1940,10 @@ class CombatSessionService:
                 error_code: ErrorCode | None = None, status: ResultStatus | None = None,
                 read_only: bool = False, repeat_prompt: bool = True, response_speaker=None) -> InternalResult:
         engine = active.engine
+        if active.light_notice is not None:
+            if active.light_notice[0] == request.correlation_id and message is not None:
+                message = f"{active.light_notice[1]} {message}".strip()
+            active.light_notice = None
         snap = engine.snapshot()
         pending = engine._pending
         exhausted_attempts = snap["modifier_pause_attempts"]
@@ -1834,7 +2106,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED",
+                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
@@ -1878,7 +2150,8 @@ class CombatSessionService:
                                        and e["seq"] <= boundary["seq"]
                                        and e["kind"] in (
                                            "ROUND_STARTED", "SIDE_INITIATIVE",
-                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
+                                           "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED",
+                                           "MOVEMENT_RESOLVED", "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP",
                                            "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",

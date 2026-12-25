@@ -48,10 +48,12 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
-            assert b.revision == "1.17.0" and b.prompt.revision == "1.10.0"
-            expected = CB_INDEPENDENT_PLAN_HASH
-            assert "attack_eligible_pre_move_ids" in text
-            assert not b.fragments and not b.repair_skills
+            assert b.revision == "1.18.0" and b.prompt.revision == "1.10.0"
+            expected = CB_INDEPENDENT_PLAN_HASH       # DES-018.2.3: the instruction bytes are untouched; the NPC light
+            assert "attack_eligible_pre_move_ids" in text    # contract travels as a lit-encounter-only context fragment
+            assert set(b.fragments) == {"npc_light_contract"} and not b.repair_skills
+            assert "light_commands" not in text and "npc_light_contract" not in text
+            assert fragment_for(task, "npc_light_contract").startswith("AUTONOMOUS LIGHT HANDLING")
             assert "Chaotic alignment alone" in text
             assert "primary tactical objective" in text and "observed_melee_contacts" in text
             assert "own_previous_round" in text

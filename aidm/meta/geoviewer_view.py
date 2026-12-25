@@ -4,6 +4,7 @@ Purpose: Make the browser's only battlefield input a validated, versioned,
          extra-forbidden contract. Anything the scene builder adds that is not
          listed here is rejected before it can reach a player.
 Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 initial contract.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 illumination block, NOT_SEEN / UNKNOWN_SIGHT, sight basis.
 
 No game logic. The values are produced by aidm.combat.geoviewer under the
 engine lock; this module only constrains their shape and size.
@@ -11,16 +12,18 @@ engine lock; this module only constrains their shape and size.
 from __future__ import annotations
 
 from math import isfinite
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 _COORD = Annotated[float, Field(ge=-1_000_000, le=1_000_000)]
 _Los = Literal["CLEAR", "BLOCKED", "UNKNOWN"]
 _State = Literal[
     "MELEE_IN_REACH", "MELEE_BLOCKED", "MISSILE_CLEAR", "MISSILE_BLOCKED",
     "OUT_OF_RANGE", "UNKNOWN_RANGE", "UNKNOWN_LOS", "UNKNOWN_WEAPON", "NOT_DISCLOSED",
+    "NOT_SEEN", "UNKNOWN_SIGHT",
 ]
+_Sight = Literal["LIGHT", "DAYLIGHT", "INFRAVISION"]
 
 
 class _Strict(BaseModel):
@@ -68,6 +71,15 @@ class GeoTarget(_Strict):
     distance_ft: Annotated[float, Field(ge=0, le=2_000_000)] | None = None
     los: _Los | None = None
     state: _State
+    sight: _Sight | None = None      # how the attacker sees the target (only when it does)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_sight(self, handler):
+        """Scenes without lighting keep their exact v1 shape: no "sight" key unless the attacker sees by some basis."""
+        data = handler(self)
+        if data.get("sight") is None:
+            data.pop("sight", None)
+        return data
 
 
 class GeoRelations(_Strict):
@@ -75,10 +87,37 @@ class GeoRelations(_Strict):
     targets: list[GeoTarget] = Field(max_length=200)
 
 
-class GeoIllumination(_Strict):
-    """Extension point for DES-018.2.3. v1 never reports lit or dark."""
+class GeoLightSource(_Strict):
+    """One active light the party carries, sees or learned of. Radius and position are exact rule values."""
+    source_id: str = Field(min_length=1, max_length=128)
+    label: str = Field(min_length=1, max_length=80)
+    emission: Literal["PHYSICAL", "MAGICAL"]
+    radius_ft: Annotated[float, Field(gt=0, le=10_000)]
+    position: GeoPosition
+    bearer_id: str | None = Field(default=None, max_length=128)
+    grounded: bool
+    own_side: bool
+    remaining_seconds: Annotated[float, Field(ge=0, le=100_000_000)] | None = None
+
+
+class GeoIlluminationUnavailable(_Strict):
+    """The encounter does not model light: nothing is ever shown as lit or dark."""
     status: Literal["UNAVAILABLE"]
     source: str = Field(max_length=40)
+
+
+class GeoIlluminationAvailable(_Strict):
+    """Authoritative lighting for this scene version: ambient light plus the party-safe active sources."""
+    status: Literal["AVAILABLE"]
+    source: str = Field(max_length=40)
+    ambient: Literal["DARKNESS", "DAYLIGHT"]
+    clock_seconds: Annotated[float, Field(ge=0, le=100_000_000_000)]
+    ledger_version: int = Field(ge=0)
+    sources: list[GeoLightSource] = Field(max_length=64)
+
+
+GeoIllumination = Annotated[Union[GeoIlluminationUnavailable, GeoIlluminationAvailable],
+                            Field(discriminator="status")]
 
 
 class GeoViewerView(_Strict):

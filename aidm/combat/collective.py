@@ -61,7 +61,9 @@ def collective_context(engine, required, context, grants):
         "scene_review_ref":scene.reviewed_scene_ref,"profile_ref":scene.profile_ref,
         "previous_actual_paths":past,
         "contact_pairs":[[i,t] for i in required for t in names if i!=t and
-                         graph.get_facts(i,t).melee_eligible is True],
+                         graph.get_facts(i,t).melee_eligible is True and
+                         # DES-018.2.3: contact with an opponent this combatant cannot see is not an attack option.
+                         (engine._actors[t].side_id==side or engine._observer_sees(i,t))],
     }}
 
 

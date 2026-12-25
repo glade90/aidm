@@ -49,6 +49,11 @@ class CombatClockRuntime:
         self._handled: set[int] = set()
         self._encounter_initial = clock.read_clock().elapsed_game_seconds
 
+    @property
+    def clock_authority(self) -> ClockEventAuthority:
+        """The trusted issuer of this clock's completion evidence (host-side only; never a model or browser value)."""
+        return self._clock_authority
+
     def event_id(self, event: CombatEvent) -> str:
         if event.encounter_id != self.encounter_id:
             raise BridgeError(BridgeErrorCode.MISMATCHED_EVIDENCE,"Foreign combat event")

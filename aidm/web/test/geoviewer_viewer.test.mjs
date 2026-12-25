@@ -70,10 +70,11 @@ test("a scene draws one hit area and one name per combatant, using names and nev
   assert.match(rig.find(".geo-caption").textContent, /Illumination: unavailable \(DES-018\.2\.3\)\. Nothing is shown as lit or dark\./);
 });
 
-test("the renderer is handed exactly the server's positions and nothing else about the game", async () => {
+test("the renderer is handed exactly the server's positions and lighting, and nothing else about the game", async () => {
   const { rig } = await started();
   const content = rig.renderer.calls.content.at(-1);
-  assert.deepEqual(Object.keys(content).sort(), ["bounds", "combatants"]);
+  assert.deepEqual(Object.keys(content).sort(), ["bounds", "combatants", "illumination"]);
+  assert.ok(content.illumination === null || content.illumination.status === "UNAVAILABLE", "this battle models no light");
   const given = Object.fromEntries(content.combatants.map((c) => [c.id, [c.position.x, c.position.y, c.position.z]]));
   assert.deepEqual(given, {
     alho: [0, 0, 0], evro: [0, 5, 0], "sho-rembo": [0, 10, 0], "orc-01": [5, 0, 0], "orc-02": [5, 5, 0], "orc-03": [5, 10, 0],

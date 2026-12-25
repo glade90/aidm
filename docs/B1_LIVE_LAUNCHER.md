@@ -8,6 +8,8 @@ The launcher reads only approved active monster and chart versions and the versi
 4. `python -m aidm.b1_live check --review B1_Reviewed.json` must report READY 5/5 and exit0 for this story. For an explicitly approved two-fixture selector demonstration only, use `--minimum-ready 2`. This does not satisfy .7.12.1.
 5. Configure the approved live LLM securely in the protected process environment, then `python -m aidm.b1_live serve --review B1_Reviewed.json`. Local URL http://127.0.0.1:8000/chat. No live source query during gameplay. The default synthetic browser launcher remains unchanged.
 
+6. **Lighting (DES-018.2.3).** After the battles are prepared, `check` and `serve` also read the reviewed lighting reference through the same read-only reader and attach a reviewed light state (a lit lantern for the party, a torch for foes that cannot see in the dark) to every battle that has positions. Read the `LIGHTING ...` lines in the output: `LIGHTING ACTIVE (...)` names each battle and who carries the light; `LIGHTING NOT ACTIVE: ...` means the reviewed lighting migration has not been separately authorised and run, and the battles play exactly as they did before. The launcher never runs or requests that migration. See docs/ILLUMINATION_018_2_3.md (sections 1 and 8).
+
 Private JSON structure (placeholders, **not approval**, not usable as-is):
 ```json
 {
