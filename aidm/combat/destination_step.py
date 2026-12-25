@@ -18,11 +18,16 @@ from __future__ import annotations
 import json
 from math import cos, dist, radians, sin
 from time import perf_counter
+from uuid import uuid4
 
 from aidm.geometry import SpatialError
 from aidm.movement import MoveIntent
+from aidm.turn_trace import current as html_trace, quiet, span
 
 TOLERANCE_FT = 1e-6
+# DES-035.8.1: how this stage's provider round trips are labelled in the owner's HTML trace. A host label for a
+# diagnostic row, not a prompt-registry task; the rows carry `task_operation: MOVEMENT_STEP`.
+TRACE_TASK = "CB-02S"
 FULL_ALLOWANCE_SLACK_FT = 0.05
 PROGRESS_SLACK_FT = 0.05
 MAX_TOOL_CALLS = 8
@@ -295,6 +300,136 @@ def _text(response):
                      for c in i.get("content", ()) if c.get("type") == "output_text").strip()
 
 
+# ---- the owner's HTML trace (DES-035.8.1) ----------------------------------------------------------
+# These round trips go straight to the transport, so the provider audit that records every other model call never
+# sees them. When a trace is armed, each round trip is recorded as a model-call row (what was sent, what came back,
+# tokens, and the time the provider took) so the cost of this stage can be read from the trace. Recording adds no
+# call, is skipped entirely when no trace is armed, and can never change an outcome: every write is guarded.
+
+def _opaque_free(items):
+    """Conversation items as a diagnostic page should show them.
+
+    A reasoning model hands back its hidden reasoning as an encrypted item that must be echoed on the next round
+    trip. It is unreadable, can be many kilobytes, and random text in it could trip the trace's credential filter
+    and hide the whole payload, so only its length is recorded.
+    """
+    return [({**i, "encrypted_content": f"[{len(i['encrypted_content'])} characters, opaque, not recorded]"}
+             if isinstance(i, dict) and isinstance(i.get("encrypted_content"), str) else i) for i in items]
+
+
+def _record(report, meta, event, payload):
+    try:
+        report.provider(event, meta, payload)
+    except Exception:
+        pass   # a diagnostic page never changes a combat outcome
+
+
+def _begin_round(report, body, items, shown, step, failure, round_no, model, tool_calls):
+    """Open this round trip's model-call row; returns its metadata (or None). Never raises.
+
+    The first round trip of a step records the whole request. Each later one resends that conversation plus what
+    was added (the model's reasoning and tool calls, and the geometry results returned), so only the additions
+    are recorded and `items_already_recorded` says how many earlier items they follow.
+    """
+    try:
+        meta = {"task": TRACE_TASK, "task_operation": "MOVEMENT_STEP", "request_id": "step-" + uuid4().hex,
+                "attempt": 2 if failure else 1, "transport_attempt": 1, "step_round": round_no + 1,
+                "actor_id": step.actor_id, "target_id": step.target_id, "model": model, "stop_points_so_far": tool_calls,
+                "items_already_recorded": shown}
+        new = _opaque_free(items[shown:])
+        again = shown > 0
+        report.provider("llm.debug.request", meta, {
+            "capture_status": "CAPTURED",
+            "rendered_instructions": "[as in this step's first round trip]" if again else body["instructions"],
+            "input_text": json.dumps(new, separators=(",", ":")),
+            "request_body": json.dumps({**body, "instructions": "[as in this step's first round trip]" if again
+                                        else body["instructions"], "input": new}, separators=(",", ":")),
+            "wire_body_available": False,
+            "projection": ("only the items added since the previous round trip of this step (that conversation "
+                           f"is its first {shown} items); " if again else "") +
+                          "encrypted reasoning carried between round trips is replaced by its length"})
+        return meta
+    except Exception:
+        return None
+
+
+def _record_failure(report, meta, exc, elapsed):
+    code = getattr(exc, "code", None)
+    _record(report, meta, "llm.debug.parse_failure", {
+        "stage": "TRANSPORT_OR_WIRE_DECODE", "exception_type": type(exc).__name__,
+        "raw_response_body": None, "wire_body_available": False})
+    _record(report, meta, "Provider receipt", {
+        "provider_elapsed_ms": round(elapsed * 1000, 3), "http_status": code if type(code) is int else None,
+        "exception_type": type(exc).__name__, "max_output_tokens": MAX_OUTPUT_TOKENS})
+
+
+def _record_response(report, meta, response, elapsed):
+    try:
+        usage = response.get("usage") or {}
+        output = list(response.get("output", ()))
+        calls = [i for i in output if isinstance(i, dict) and i.get("type") == "function_call"]
+        text = _text(response)
+        status = response.get("status")
+        _record(report, meta, "llm.debug.response", {
+            "capture_status": "CAPTURED", "raw_response_body": None, "wire_body_available": False,
+            "decoded_response": {"id": response.get("id"), "status": status,
+                                 "incomplete_details": response.get("incomplete_details"), "usage": usage,
+                                 "output": _opaque_free(output)},
+            "projection": "encrypted reasoning carried between round trips is replaced by its length"})
+        if status not in (None, "completed"):
+            _record(report, meta, "llm.debug.parse_failure", {
+                "stage": "INCOMPLETE_RESPONSE", "status": status,
+                "incomplete_details": response.get("incomplete_details")})
+        else:
+            decoded = "TOOL_CALLS" if calls and not text else "NO_OUTPUT"
+            if text:
+                try:
+                    json.loads(text)
+                    decoded = "DECODED"
+                except ValueError:
+                    decoded = "INVALID_JSON"
+            extracted = {"extracted_text": text, "json_decode_status": decoded}
+            if calls:
+                extracted["tool_calls"] = [{"name": c.get("name"), "arguments": c.get("arguments")} for c in calls]
+            _record(report, meta, "llm.debug.extracted", extracted)
+        _record(report, meta, "Provider receipt", {
+            "provider_elapsed_ms": round(elapsed * 1000, 3), "provider_status": status,
+            "http_status": None, "provider_response_id": response.get("id"),
+            "provider_cached_tokens": (usage.get("input_tokens_details") or {}).get("cached_tokens"),
+            "provider_reasoning_tokens": (usage.get("output_tokens_details") or {}).get("reasoning_tokens"),
+            "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
+            "tool_call_count": len(calls), "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False})
+    except Exception:
+        pass
+
+
+def stage_totals(results, waves):
+    """The whole movement stage as a few numbers (for the application log and the trace). `provider_s` and
+    `geometry_tool_s` add up every combatant's time, so with concurrent members they exceed the stage's `wall_s`.
+    Tolerates a result from any resolver."""
+    attempts = [a for r in results or () for a in r.get("attempts") or ()]
+    return {"actors": len(results or ()), "waves": len(waves or ()),
+            "round_trips": sum(len(a.get("efforts") or ()) for a in attempts),
+            "input_tokens": sum(a.get("input_tokens") or 0 for a in attempts),
+            "output_tokens": sum(a.get("output_tokens") or 0 for a in attempts),
+            "provider_s": round(sum(a.get("latency_s") or 0.0 for a in attempts), 3),
+            "geometry_tool_s": round(sum(a.get("tool_s") or 0.0 for a in attempts), 3),
+            "wall_s": round(sum(w.get("wall_s") or 0.0 for w in waves or ()), 3),
+            "unresolved": sum(1 for r in results or () if not r.get("accepted"))}
+
+
+def outcome_summary(outcome):
+    """One combatant's result as the trace shows it: reasons, round trips, tokens and time, never request bodies
+    (those are in the model-call rows). Tolerates a result from any resolver."""
+    return {"actor_id": outcome.get("actor_id"), "target_id": outcome.get("target_id"),
+            "accepted": outcome.get("accepted"), "wave": outcome.get("wave"), "goal_slot": outcome.get("goal_slot"),
+            "attempts": [{"attempt": a.get("attempt"), "validation": a.get("validation"), "error": a.get("error"),
+                          "round_trips": len(a.get("efforts") or ()), "stop_point_calls": len(a.get("tool_calls") or ()),
+                          "input_tokens": a.get("input_tokens"), "output_tokens": a.get("output_tokens"),
+                          "provider_s": round(a.get("latency_s") or 0.0, 3),
+                          "geometry_tool_s": round(a.get("tool_s") or 0.0, 3)} for a in outcome.get("attempts") or ()]}
+
+
 def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
     """One combatant: bounded tool loop then a structured choice. Returns (answer|None, log)."""
     user = {"context": ctx}
@@ -302,7 +437,8 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         user["validation_failure"] = failure
     items = [{"role": "user", "content": json.dumps(user, separators=(",", ":"))}]
     log = {"requests": [], "tool_calls": [], "input_tokens": 0, "output_tokens": 0, "latency_s": 0.0,
-           "efforts": []}
+           "efforts": [], "tool_s": 0.0}
+    report, recorded = html_trace(), 0
     for round_no in range(MAX_TOOL_CALLS + 2):
         body = {"model": model, "instructions": STEP_INSTRUCTIONS, "input": items, "store": False,
                 "max_output_tokens": MAX_OUTPUT_TOKENS,
@@ -319,11 +455,18 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
         if effort:
             body["reasoning"] = {"effort": effort}
         log["efforts"].append((body.get("reasoning") or {}).get("effort"))
+        meta = None
+        if report is not None:
+            meta = _begin_round(report, body, items, recorded, step, failure, round_no, model, len(log["tool_calls"]))
+            recorded = len(items)
         started = perf_counter()
         try:
             response = transport(json.dumps(body, separators=(",", ":")).encode(), key, timeout)
         except Exception as exc:   # report the provider's own reason; no retry here
-            log["latency_s"] += perf_counter() - started
+            elapsed = perf_counter() - started
+            log["latency_s"] += elapsed
+            if meta is not None:
+                _record_failure(report, meta, exc, elapsed)
             detail = ""
             if hasattr(exc, "read"):
                 try:
@@ -331,7 +474,10 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                 except Exception:
                     detail = ""
             return None, {**log, "error": f"PROVIDER_ERROR: {type(exc).__name__}: {exc} {detail}".strip()}
-        log["latency_s"] += perf_counter() - started
+        elapsed = perf_counter() - started
+        log["latency_s"] += elapsed
+        if meta is not None:
+            _record_response(report, meta, response, elapsed)
         usage = response.get("usage") or {}
         log["input_tokens"] += usage.get("input_tokens", 0)
         log["output_tokens"] += usage.get("output_tokens", 0)
@@ -357,7 +503,10 @@ def run_step(transport, key, model, step, ctx, failure=None, timeout=30):
                     result = {"error": f"TOOL_CALL_LIMIT: at most {MAX_TOOL_CALLS} stop_point calls; choose one of your results"}
                 else:
                     args = json.loads(call["arguments"])
-                    result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
+                    measured = perf_counter()
+                    with quiet():    # counted and timed in the step's summary, not given a row per geometry call
+                        result = step.stop_point(args["goal_slot"], args["destination"], args["waypoints"])
+                    log["tool_s"] += perf_counter() - measured
             except (KeyError, ValueError, TypeError) as exc:
                 result = {"error": f"BAD_TOOL_ARGUMENTS: {exc}"}
             result["result_number"] = len(log["tool_calls"]) + 1
@@ -458,6 +607,7 @@ def resolve_side(transport, key, model, engine, context, team_rows, order, paral
     specific reason. Nothing is corrected by Python.
     """
     from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
     ranked = [i for i in order if i in team_rows]
     distance = {}
     for ident in ranked:
@@ -470,37 +620,49 @@ def resolve_side(transport, key, model, engine, context, team_rows, order, paral
     while n < len(waves):
         wave = list(waves[n])
         base_earlier, base_goals = tuple(earlier), tuple(goals)
+        first_result = len(results)
 
         def first_answer(ident):
             row = team_rows[ident]
-            step = Step(engine, context, ident, row["target_id"], base_earlier, base_goals)
-            return run_step(transport, key, model, step,
-                            step_context(engine, context, ident, row, base_earlier, step.slots()))
+            with quiet():    # the geometry behind a member's plan is summarized in its wave row, not itemized
+                step = Step(engine, context, ident, row["target_id"], base_earlier, base_goals)
+                ctx = step_context(engine, context, ident, row, base_earlier, step.slots())
+            return run_step(transport, key, model, step, ctx)
         started = perf_counter()
-        if parallel and len(wave) > 1:
-            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                firsts = list(pool.map(first_answer, wave))
-        else:
-            firsts = [first_answer(i) for i in wave]
-        planned_s = perf_counter() - started
-        deferred = []
-        for ident, first in zip(wave, firsts):
-            answer = first[0]
-            if answer is not None and len(wave) > 1:
-                alone = Step(engine, context, ident, team_rows[ident]["target_id"], base_earlier, base_goals)
-                now = Step(engine, context, ident, team_rows[ident]["target_id"], earlier, goals)
-                args = (answer["goal_slot"], answer["destination"], answer["waypoints"])
-                if alone.validate(*args) is None and (reason := now.validate(*args)) is not None:
-                    deferrals.setdefault(ident, []).append({"from_wave": n + 1, "because": reason})
-                    deferred.append(ident)
-                    continue
-            outcome, accepted, goal = _settle(transport, key, model, engine, context, ident,
-                                              team_rows[ident], earlier, goals, first)
-            outcome["wave"] = n + 1
-            if accepted is not None:
-                earlier.append(accepted)
-                goals.append((ident, goal))
-            results.append(outcome)
+        concurrent = parallel and len(wave) > 1
+        with span(f"resolve_side · wave {n + 1}", {"actors": list(wave), "concurrent": concurrent,
+                                                   "targets": {i: team_rows[i]["target_id"] for i in wave}}) as seen:
+            if concurrent:
+                # Each member runs in a copy of this context, so its model calls are recorded under this wave
+                # and carry the turn's log correlation; a plain pool would run them with neither.
+                with ThreadPoolExecutor(max_workers=len(wave), thread_name_prefix="combat-step") as pool:
+                    pending = [pool.submit(copy_context().run, first_answer, i) for i in wave]
+                    firsts = [f.result() for f in pending]
+            else:
+                firsts = [first_answer(i) for i in wave]
+            planned_s = perf_counter() - started
+            deferred = []
+            for ident, first in zip(wave, firsts):
+                answer = first[0]
+                if answer is not None and len(wave) > 1:
+                    alone = Step(engine, context, ident, team_rows[ident]["target_id"], base_earlier, base_goals)
+                    now = Step(engine, context, ident, team_rows[ident]["target_id"], earlier, goals)
+                    args = (answer["goal_slot"], answer["destination"], answer["waypoints"])
+                    if alone.validate(*args) is None and (reason := now.validate(*args)) is not None:
+                        deferrals.setdefault(ident, []).append({"from_wave": n + 1, "because": reason})
+                        deferred.append(ident)
+                        continue
+                outcome, accepted, goal = _settle(transport, key, model, engine, context, ident,
+                                                  team_rows[ident], earlier, goals, first)
+                outcome["wave"] = n + 1
+                if accepted is not None:
+                    earlier.append(accepted)
+                    goals.append((ident, goal))
+                results.append(outcome)
+            seen.update(deferred=list(deferred), concurrent_plan_s=round(planned_s, 3),
+                        wall_s=round(perf_counter() - started, 3),
+                        settled=[outcome_summary(r) for r in results[first_result:]],
+                        deferrals={i: deferrals[i] for i in wave if i in deferrals})
         for ident in deferred:
             defer(waves, n, ident, team_rows, distance)
         waves[n] = [i for i in wave if i not in deferred]

@@ -205,3 +205,87 @@ def test_late_worker_and_http_result_are_recorded_once(tmp_path):
         report=(session.path/row["file"]).read_text(encoding="utf-8")
         assert "Public timeout" in report and "Worker outcome: COMPLETED" in report
     assert len(session.summary()["comments"])==2
+
+
+# ---- DES-035.8.1: stage rows, quiet aggregation and the model-call reserve ---------------------------------
+
+def test_span_records_input_output_and_elapsed_and_nests_what_runs_inside_it(tmp_path):
+    from aidm.turn_trace import span
+    @traced("value")
+    def inner(value):
+        return value * 2
+    with trace_turn("span-on",True,archive=TraceArchive(tmp_path/"t")) as trace:
+        with span("stage · one",{"items":[1,2]}) as out:
+            assert inner(21)==42
+            out.update(done=True)
+        inner(1)
+    outer,nested,after=trace.steps
+    assert outer["label"]=="stage · one" and json.loads(dict(outer["sections"])["Input"])=={"items":[1,2]}
+    done=json.loads(dict(outer["sections"])["Output"])
+    assert done["done"] is True and done["elapsed_ms"]>=0 and outer["elapsed_ms"]>=0
+    assert nested["parent"]==outer["id"] and nested["depth"]==1
+    assert after["parent"] is None and after["depth"]==0                     # the row ended; later calls are not under it
+
+
+def test_span_records_a_failure_and_still_ends_its_row(tmp_path):
+    import pytest
+    from aidm.turn_trace import span
+    @traced()
+    def after():
+        return "ok"
+    with trace_turn("span-fail",True,archive=TraceArchive(tmp_path/"t")) as trace:
+        with pytest.raises(ValueError):
+            with span("stage · failing"):
+                raise ValueError("boom")
+        after()
+    failed,later=trace.steps
+    out=json.loads(dict(failed["sections"])["Output"])
+    assert out["exception_type"]=="ValueError" and "boom" not in dict(failed["sections"])["Output"]
+    assert later["parent"] is None and trace.summary(1)["python_errors"]==1
+
+
+def test_span_and_quiet_do_nothing_without_a_trace_and_change_no_result():
+    from aidm.turn_trace import quiet,span
+    with span("stage",{"a":1}) as out:
+        with quiet():
+            out["x"]=1
+    assert out=={"x":1}
+
+
+def test_quiet_hides_traced_calls_but_not_model_rows_or_the_stage_around_it(tmp_path):
+    from aidm.turn_trace import current,quiet,span
+    @traced("n")
+    def leaf(n):
+        return n
+    with trace_turn("quiet",True,archive=TraceArchive(tmp_path/"t")) as trace:
+        with span("stage"):
+            leaf(1)
+            with quiet():
+                leaf(2)
+                with span("hidden stage"):
+                    pass
+                current().provider("Provider receipt",{"request_id":"r-1","task":"X","attempt":1},{"provider_elapsed_ms":5})
+            leaf(3)
+    labels=[s["label"] for s in trace.steps]
+    seen=[json.loads(dict(s["sections"])["Input"])["n"] for s in trace.steps if "leaf" in s["label"]]
+    assert seen==[1,3] and "hidden stage" not in labels and "LLM X · attempt 1" in labels
+    assert trace.summary(1)["python_calls"]==3 and trace.summary(1)["llm_calls"]==1      # stage + two leaf calls
+
+
+def test_model_call_rows_keep_their_reserve_when_deterministic_calls_fill_the_page(tmp_path):
+    from aidm import turn_trace as tt
+    @traced("n")
+    def leaf(n):
+        return n
+    with trace_turn("reserve",True,archive=TraceArchive(tmp_path/"t")) as trace:
+        for n in range(tt._MAX_STEPS+50):
+            leaf(n)
+        assert len(trace.steps)==tt._MAX_STEPS-tt._MODEL_ROWS_RESERVED          # leaf rows stop short of the reserve
+        for n in range(tt._MODEL_ROWS_RESERVED+10):
+            trace.provider("Provider receipt",{"request_id":f"m-{n}","task":"CB-06","attempt":1},{"provider_elapsed_ms":1})
+    models=[s for s in trace.steps if s["label"].startswith("LLM ")]
+    assert len(models)==tt._MODEL_ROWS_RESERVED and len(trace.steps)==tt._MAX_STEPS
+    assert trace.dropped==(50+tt._MODEL_ROWS_RESERVED)+10                        # 110 leaf calls and 10 model rows overflowed
+    assert trace.summary(1)["llm_calls"]==tt._MODEL_ROWS_RESERVED+10             # receipts are all counted regardless of rows
+    page=trace.panel(1)
+    assert "the last 60 kept for model calls" in page and f"Omitted steps/sections: {trace.dropped}" in page

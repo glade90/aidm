@@ -26,11 +26,16 @@ from aidm.counter_assets import counter_metadata, load_counters
 
 _CURRENT=ContextVar("html_turn_trace",default=None)
 _PARENT=ContextVar("html_turn_trace_parent",default=None)
+_QUIET=ContextVar("html_turn_trace_quiet",default=False)
 _LIVE_KEY=re.compile(r"[a-f0-9]{32}\Z")
 _SECRET=re.compile(r"(?i)\bBearer\s+[^\s\"\\]+|\bsk-[A-Za-z0-9_-]{12,}|\b(?:password|api[_ -]?key|authorization)\s*[:=]\s*\S+")
 _KEY=re.compile(r"(?i)^(authorization|api[_-]?key|password|secret|credential|cookie|headers?)$")
 _MAX_BYTES=2_000_000
 _MAX_STEPS=400
+# DES-035.8.1: deterministic leaf calls (preflight, legal-target and preview checks) can fill a busy round's page
+# on their own; they stop here so that the last rows are still free for model calls, which come later in a round
+# (batch assessment, narration) and are the rows the owner reads first.
+_MODEL_ROWS_RESERVED=60
 
 
 def current():
@@ -94,7 +99,8 @@ class TurnTrace:
         return value
 
     def _new(self,label):
-        if len(self.steps)>=_MAX_STEPS:
+        # Model-call rows may use the whole page; every other row stops short of the reserve.
+        if len(self.steps)>=(_MAX_STEPS if label.startswith("LLM ") else _MAX_STEPS-_MODEL_ROWS_RESERVED):
             self.dropped+=1
             return None
         step={"label":label,"sections":[],"started_ms":round((perf_counter()-self.started)*1000,2),
@@ -308,7 +314,7 @@ class TurnTrace:
              '<p class="meta">'+metadata+'</p><h3>Player input / operation'+(" — "+submitted if submitted else "")+'</h3><blockquote>'+escape(str(self.comment))+
             '</blockquote>'+response+worker+'<h3>Position graph — before</h3>'+graphs[0]+
             '<h3>Execution flow</h3><p class="meta">Actual call-start order; indentation shows captured caller ancestry; parallel calls can overlap. '+
-            'Capture limits: 400 call rows, 2 MB per payload, 24 MB aggregate payload; credential-pattern and configured-key redaction enabled. Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
+            'Capture limits: 400 call rows (the last '+str(_MODEL_ROWS_RESERVED)+' kept for model calls), 2 MB per payload, 24 MB aggregate payload; credential-pattern and configured-key redaction enabled. Omitted steps/sections: '+str(self.dropped)+'</p><div class="flow">'+
             ''.join(sections)+'</div><h3>Position graph — after</h3>'+graphs[1]+'</section>')
 
 
@@ -714,6 +720,54 @@ def trace_positions(engine, *, after=None):
             report.position(after() if after is not None else engine,"after")
 
 
+@contextmanager
+def quiet():
+    """Calls made inside are not given rows of their own; the caller times and counts them as a whole.
+
+    For work that runs many small deterministic calls on behalf of one model-planned step. Model-call rows and the
+    rows of the stage around it are unaffected.
+    """
+    token=_QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
+
+@contextmanager
+def span(label, data=None):
+    """A timed, named row around a stage that has no single function to decorate.
+
+    `with span("stage", {...}) as out:` records the input now and whatever the block puts in `out`, plus its
+    elapsed time, when it ends. Calls made inside (including in threads started with a copy of the caller's
+    context) nest under it. Nothing is recorded, and nothing changes, when no trace is armed or the page is full.
+    """
+    trace=None if _QUIET.get() else current()
+    out={}
+    step=None
+    if trace is not None:
+        try:
+            step=trace.start(label,data if data is not None else {})
+        except Exception:
+            step=None
+    started=perf_counter()
+    try:
+        yield out
+    except Exception as exc:
+        if trace is not None:
+            try:
+                trace.finish(step,{"exception_type":type(exc).__name__,"code":getattr(exc,"code",None),
+                                   "elapsed_ms":round((perf_counter()-started)*1000,3)})
+            except Exception:
+                pass
+        raise
+    if trace is not None:
+        try:
+            trace.finish(step,{**out,"elapsed_ms":round((perf_counter()-started)*1000,3)})
+        except Exception:
+            pass
+
+
 def traced(*arguments):
     """Observe explicitly named boundary arguments and actual return value."""
     def decorate(fn):
@@ -721,7 +775,7 @@ def traced(*arguments):
         @wraps(fn)
         def call(*args,**kwargs):
             trace=current()
-            if trace is None:
+            if trace is None or _QUIET.get():
                 return fn(*args,**kwargs)
             step=None
             try:
