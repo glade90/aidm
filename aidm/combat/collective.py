@@ -6,6 +6,7 @@ from dataclasses import asdict
 from math import dist
 
 from aidm.geometry import SpatialError
+from aidm.turn_trace import span
 import logging
 LOG=logging.getLogger(__name__)
 
@@ -113,6 +114,16 @@ def review_collective(engine, proposal, orders, context):
     return assessment,feedback
 
 
+def _route_summary(results,waves):
+    """What the owner's trace shows of the movement stage: each combatant's reasons, round trips, tokens and time,
+    and each wave's timing. Request bodies are in the model-call rows. A diagnostic only; never raises."""
+    try:
+        from aidm.combat.destination_step import outcome_summary, stage_totals
+        return {"totals":stage_totals(results,waves),"outcomes":[outcome_summary(r) for r in results],"waves":waves}
+    except Exception:
+        return {}
+
+
 def resolve_routes(agent, engine, context, proposal):
     """Per-combatant goal and route planning after the team call.
 
@@ -134,7 +145,18 @@ def resolve_routes(agent, engine, context, proposal):
     if resolver is None:
         raise PlanError("STEP_RESOLVER_UNAVAILABLE")
     order=[o.actor_id for o in proposal.orders if o.actor_id in rows]
-    results,intents,waves=resolver(engine,context,rows,order)
+    with span("resolve_routes",{"attackers":rows,"order":order}) as seen:
+        results,intents,waves=resolver(engine,context,rows,order)
+        seen.update(_route_summary(results,waves))
+    try:
+        # Always on, like the other movement_timing lines: what the stage cost, whether or not a trace is armed.
+        from aidm.combat.destination_step import stage_totals
+        LOG.warning("movement_timing step_stage actors=%(actors)d waves=%(waves)d round_trips=%(round_trips)d "
+                    "input_tokens=%(input_tokens)d output_tokens=%(output_tokens)d provider_s=%(provider_s).3f "
+                    "geometry_tool_s=%(geometry_tool_s).3f wall_s=%(wall_s).3f unresolved=%(unresolved)d",
+                    stage_totals(results,waves))
+    except Exception:
+        pass
     moves={m.actor_id:m for m in intents}
     failed={r["actor_id"]:r for r in results if not r["accepted"]}
     orders=[]
