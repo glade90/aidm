@@ -22,6 +22,9 @@ from .narration_contract import parse_narration_response
 
 
 _INSTRUCTIONS = instructions_for("CB-03")
+# DES-035.8 (T07, owner approved 25 Dec 2026): the hostile side's collective CB-02 plan only, repairs included.
+# Every other request sends no reasoning field and keeps the provider's default.
+HOSTILE_PLAN_REASONING_EFFORT = "low"
 
 
 class ResponsesBraiderRuntime:
@@ -86,6 +89,7 @@ class ResponsesBraiderRuntime:
                 max_output_tokens=4096 if collective else self._max_output_tokens,
                 max_text_chars=32000 if collective else self._max_text_chars,
                 response_schema=schema,
+                **({"reasoning_effort": HOSTILE_PLAN_REASONING_EFFORT} if collective else {}),
                 **({"response_schema_name": self._response_schema_name}
                    if self._response_schema_name != "melee_modifiers" else {}))
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:
