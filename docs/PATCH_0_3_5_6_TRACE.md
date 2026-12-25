@@ -102,3 +102,50 @@ legitimate intentions. Do not mark DES-018.7 accepted on mocked output.
 Prior delayed-missile precedence, timeout reconciliation and live latency
 remain separate open issues. Do not release/merge without the exact-source gate.
 
+
+## DES-035.8.1 additions: reading a trace for performance
+
+These additions change what a trace records and how it is read; they change no
+game, prompt, schema or model-call behaviour. Nothing here is on unless the
+host trace is armed, except the one log line described below.
+
+- **Movement stage.** `resolve_routes` is one Python row. Inside it each wave is
+  a `resolve_side · wave N` row (actors, whether members were planned
+  concurrently, concurrent planning seconds, wall seconds, a summary of every
+  combatant's outcome with its reasons). Each movement-step model call is a
+  model row labelled `LLM CB-02S · attempt N` (`CB-02S` is a host label for
+  `task_operation: MOVEMENT_STEP`; it is not a prompt-registry task). The first
+  round trip of a step records the full request; later round trips record only
+  the items added since, with "[as in this step's first round trip]" in place
+  of the rest. Opaque reasoning carry-over is recorded by length only. A failed
+  or incomplete call is an error row that keeps the tokens it spent. Members of
+  a wave run on threads named `combat-step_N` and appear under their wave.
+  Geometry tool calls made while one step is planned (`stop_point`, slot
+  preview) are summarised as `geometry_tool_s`, not itemised, so a movement
+  round adds tens of rows rather than hundreds.
+- **Row capacity.** The 400-row limit is unchanged. The last 60 rows are
+  reserved for model calls: leaf Python rows stop at 340, so a busy round can no
+  longer fill the page and hide the model calls that explain its time. The page
+  notice states the reserve.
+- **Log line.** Every movement stage writes
+  `movement_timing step_stage actors= waves= round_trips= input_tokens=
+  output_tokens= provider_s= geometry_tool_s= wall_s= unresolved=` whether or
+  not a trace is armed. `provider_s` and `geometry_tool_s` add up every
+  combatant, so with concurrent members they exceed `wall_s`.
+- **Reading a trace.** `python -m aidm.trace_performance <session folder> ...
+  [--json out.json] [--markdown out.md]` reads one or more session folders
+  (read-only, no network) and reports, per comment and per task, the wall time,
+  model time, application time outside model calls, concurrent overlap, tokens
+  (including cached and reasoning), incomplete responses, HTTP deadline hits
+  and a latency model (fixed seconds plus seconds per output token). When
+  several folders are given the latency model is fitted to all of them. Time
+  spent on a side-plan thread outside any recorded model call (movement-step
+  calls in a build older than DES-035.8.1) is reported as the plan gap.
+- **Offline benchmark.** `python scripts/benchmark_combat_round.py --sizes 4x4
+  --repeat 3 --profile` times the application's own part of a declared round
+  (real HTTP declaration, geometry, lighting, Bookkeeper, dice and settlement,
+  with scripted zero-latency models) in daylight and darkness, with the HTML
+  trace off and on. It measures the application, never the provider.
+
+The analysis and the figures it produced are in
+`docs/PERFORMANCE_REVIEW_035_8_1.md`.
