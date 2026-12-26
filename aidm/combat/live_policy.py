@@ -113,7 +113,10 @@ class OpenAIResponsesPolicy:
     def _invoke(self, *, instructions: str, input_text: str,
                 max_output_tokens: int = 250, max_text_chars: int = 2000,
                 response_schema: dict[str, Any] | None = None,
-                response_schema_name: str = "melee_modifiers") -> str:
+                response_schema_name: str = "melee_modifiers",
+                reasoning_effort: str | None = None) -> str:
+        if reasoning_effort not in (None, "low"):    # DES-035.8: only an owner-approved effort; None sends no field
+            raise ValueError("Unapproved reasoning effort")
         batch = response_schema_name == "batch_melee_modifiers" and response_schema is not None
         batch = batch or (response_schema_name=="combat_round_plan" and response_schema is not None
                           and "assessment" in response_schema.get("properties",{}))
@@ -130,6 +133,8 @@ class OpenAIResponsesPolicy:
         if response_schema is not None:
             body["text"] = {"format":{"type":"json_schema","name":response_schema_name,
                                        "strict":True,"schema":response_schema}}
+        if reasoning_effort is not None:
+            body["reasoning"] = {"effort": reasoning_effort}
         payload = json.dumps(body,separators=(",",":")).encode("utf-8")
         # Bound transport retries independently of semantic validation.
         # Each physical call retains its audit receipt and the logical attempt
