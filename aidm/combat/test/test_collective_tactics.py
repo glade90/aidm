@@ -287,3 +287,45 @@ def test_schema_forces_approach_false_in_the_team_call():
     props=COLLECTIVE_SCHEMA["properties"]["orders"]["items"]["properties"]
     assert props["approach"]["enum"]==[False] and props["movement"]["type"]=="null"
     assert props["tactical_reason"]["type"]=="string"            # never null in collective mode
+
+
+def test_movement_stage_is_one_row_in_the_html_trace_with_each_combatants_reasons(tmp_path, caplog):
+    """DES-035.8.1: the stage that plans every attacker's route was not visible in the owner's trace."""
+    from aidm.combat.collective import resolve_routes
+    from aidm.combat.party_plan import plan_context, parse_proposal
+    from aidm.turn_trace import TraceArchive, trace_turn
+    svc,_,_,_=service([response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))])
+    active=svc._fresh_encounter("traced-stage")
+    e=active.engine
+    ctx=plan_context(e,FOES,human=False,bundles=active.round_bundles,collective=True)
+    p=parse_proposal(json.dumps(response(("orc-01",(2,0,0),"alho"),("orc-02",(10,0,0),"alho"))),
+                     movement_enabled=True,independent=True,collective=True)
+    class Agent:
+        @staticmethod
+        def step_resolver(eng,c,rows,order):
+            ok=MoveIntent("orc-02",(10,0,0),"NORMAL",approach_target="alho",coordinated=True)
+            tries=[{"attempt":1,"validation":"BLOCKED: x","efforts":[None,None],"tool_calls":[{}],"input_tokens":900,
+                    "output_tokens":300,"latency_s":4.25,"tool_s":0.01,"requests":[{"instructions":"BODY-IS-NOT-COPIED"}]},
+                   {"attempt":2,"validation":"BLOCKED: y","error":"INCOMPLETE_RESPONSE: incomplete","efforts":[None]}]
+            return ([{"actor_id":"orc-01","target_id":"alho","accepted":False,"wave":1,"attempts":tries},
+                     {"actor_id":"orc-02","accepted":True,"wave":1,"attempts":[{"validation":"OK"}]}],(ok,),
+                    [{"wave":1,"actors":["orc-01","orc-02"],"deferred":[],"wall_s":4.3,"concurrent_plan_s":4.2}])
+    plain,_=resolve_routes(Agent,e,ctx,p)
+    caplog.clear()
+    with caplog.at_level("WARNING"), trace_turn("stage",True,archive=TraceArchive(tmp_path/"t")) as trace:
+        out,_=resolve_routes(Agent,e,ctx,p)
+    assert out==plain                                                            # recording changes nothing
+    line=next(r.getMessage() for r in caplog.records if r.getMessage().startswith("movement_timing step_stage"))
+    assert ("actors=2 waves=1 round_trips=3 input_tokens=900 output_tokens=300 provider_s=4.250 geometry_tool_s=0.010 "
+            "wall_s=4.300 unresolved=1") in line
+    row=next(s for s in trace.steps if s["label"]=="resolve_routes")
+    text=dict(row["sections"])
+    assert set(json.loads(text["Input"])["attackers"])=={"orc-01","orc-02"}
+    done=json.loads(text["Output"])
+    first=done["outcomes"][0]
+    assert (first["actor_id"],first["accepted"],first["wave"])==("orc-01",False,1)
+    assert [a["validation"] for a in first["attempts"]]==["BLOCKED: x","BLOCKED: y"]
+    assert first["attempts"][0]["round_trips"]==2 and first["attempts"][0]["input_tokens"]==900
+    assert first["attempts"][0]["provider_s"]==4.25 and first["attempts"][1]["error"].startswith("INCOMPLETE_RESPONSE")
+    assert done["waves"][0]["concurrent_plan_s"]==4.2 and "BODY-IS-NOT-COPIED" not in text["Output"]
+    assert done["totals"]["round_trips"]==3 and done["totals"]["unresolved"]==1 and done["totals"]["wall_s"]==4.3

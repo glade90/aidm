@@ -347,3 +347,188 @@ def test_several_calls_in_one_turn_are_all_answered_and_bounded_by_the_cap(world
     assert len(log["tool_calls"]) == 3 and "error" in log["tool_calls"][2]["result"]
     assert log["tool_calls"][2]["result"]["error"].startswith("TOOL_CALL_LIMIT")
     assert ans is not None and ans["chosen_result"] == 1
+
+
+# ---- DES-035.8.1: the movement step is visible in the owner's HTML trace, and nothing else changes ----------
+
+def _wave_rows(world):
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"},
+            G + "02": {"target_id": "evro", "weapon_ref": None, "tactical_reason": "x"},
+            G + "03": {"target_id": "sho-rembo", "weapon_ref": None, "tactical_reason": "x"}}
+    return engine, context, rows
+
+
+def _concurrent_transport():
+    """Same three-combatant wave as above: each plans a stop_point, then chooses it; thread-safe."""
+    import threading
+    answers = {"alho": [9, 0, 0], "evro": [3, 14, 0], "sho-rembo": [9, 28, 0]}
+    lock, state = threading.Lock(), {}
+
+    def transport(body, key, timeout):
+        b = json.loads(body)
+        who = json.loads(b["input"][0]["content"])["context"]["target"]["actor_id"]
+        with lock:
+            n = state.get(who, 0)
+            state[who] = n + 1
+        if n == 0:
+            return {**call("stop_point", {"goal_slot": 3, "destination": answers[who], "waypoints": []}),
+                    "usage": {"input_tokens": 100, "output_tokens": 20,
+                              "input_tokens_details": {"cached_tokens": 64}, "output_tokens_details": {"reasoning_tokens": 12}}}
+        return final(1)
+    return transport
+
+
+def _outcome(results):
+    return [(r["actor_id"], r["accepted"], r["goal_slot"], r["destination"], r["waypoints"], r["wave"]) for r in results]
+
+
+def test_every_step_round_trip_is_a_model_row_under_its_wave_and_changes_no_outcome(world, tmp_path, monkeypatch):
+    from aidm.turn_trace import TraceArchive, trace_turn, traced
+    engine, context, rows = _wave_rows(world)
+    plain, plain_earlier, _ = ds.resolve_side(_concurrent_transport(), "k", "m", engine, context, rows, list(rows))
+
+    @traced("what")
+    def leaf(what):             # stands in for the many small traced geometry calls a step makes
+        return what
+    real_slots, real_stop = ds.Step.slots, ds.Step.stop_point
+    monkeypatch.setattr(ds.Step, "slots", lambda self, *a, **k: (leaf("slots"), real_slots(self, *a, **k))[1])
+    monkeypatch.setattr(ds.Step, "stop_point", lambda self, *a, **k: (leaf("stop"), real_stop(self, *a, **k))[1])
+    archive = TraceArchive(tmp_path / "t")
+    with trace_turn("step-trace", True, archive=archive) as trace:
+        results, earlier, waves = ds.resolve_side(_concurrent_transport(), "k", "m", engine, context, rows, list(rows))
+    leaves = [(s["thread"], json.loads(dict(s["sections"])["Input"])["what"]) for s in trace.steps if "leaf" in s["label"]]
+    assert leaves and {w for t, w in leaves} == {"slots"} and {t for t, _ in leaves} == {"MainThread"}
+    # ^ settlement's own calls stay itemized as before; a member's planning and its stop_point calls are summarized.
+    assert _outcome(results) == _outcome(plain) and earlier == plain_earlier and len(waves) == 1
+    assert [r["accepted"] for r in results] == [True, True, True]
+
+    wave = [s for s in trace.steps if s["label"].startswith("resolve_side · wave")]
+    llm = [s for s in trace.steps if s["label"].startswith("LLM CB-02S")]
+    assert len(wave) == 1 and len(llm) == 6                                    # 3 combatants x (tool call + choice)
+    assert {s["parent"] for s in llm} == {wave[0]["id"]} and all(s["depth"] == wave[0]["depth"] + 1 for s in llm)
+    assert all(s["thread"].startswith("combat-step") for s in llm)             # pool threads are named and traced
+    # The geometry behind each member's plan is summarized in the wave row, not itemized: only model rows run there.
+    assert [s["label"] for s in trace.steps if s["thread"].startswith("combat-step")
+            and not s["label"].startswith("LLM ")] == []
+    # The first round trip of a step records the whole request; a later one only what it added to that conversation.
+    metas = [json.loads(dict(s["sections"])["Call metadata"]) for s in llm]
+    first_row = next(s for s, m in zip(llm, metas) if m["step_round"] == 1)
+    later_row = next(s for s, m in zip(llm, metas) if m["step_round"] == 2)
+    req1 = json.loads(dict(first_row["sections"])["llm.debug.request"])
+    assert req1["rendered_instructions"].startswith("You plan ONE hostile combatant")
+    assert [i["role"] for i in json.loads(req1["input_text"])] == ["user"]
+    req2 = json.loads(dict(later_row["sections"])["llm.debug.request"])
+    assert req2["rendered_instructions"].startswith("[as in this step's first round trip]")
+    assert [i["type"] for i in json.loads(req2["input_text"])] == ["function_call", "function_call_output"]
+    assert json.loads(req2["request_body"])["input"] == json.loads(req2["input_text"]) and "its first 1 items" in req2["projection"]
+    assert sorted(m["items_already_recorded"] for m in metas) == [0, 0, 0, 1, 1, 1]
+    one = llm[0]
+    names = [label for label, _ in one["sections"]]
+    assert names[0] == "Call metadata" and {"llm.debug.request", "llm.debug.response", "llm.debug.extracted",
+                                           "Provider receipt"} <= set(names)
+    assert isinstance(one["elapsed_ms"], float) and one["elapsed_ms"] >= 0
+    meta = json.loads(dict(one["sections"])["Call metadata"])
+    assert meta["task"] == "CB-02S" and meta["task_operation"] == "MOVEMENT_STEP" and meta["attempt"] == 1
+    receipts = [json.loads(dict(s["sections"])["Provider receipt"]) for s in llm]
+    first = [r for r in receipts if r["tool_call_count"] == 1]
+    assert len(first) == 3 and all((r["input_tokens"], r["output_tokens"], r["provider_cached_tokens"],
+                                    r["provider_reasoning_tokens"]) == (100, 20, 64, 12) for r in first)
+    row = json.loads(dict(wave[0]["sections"])["Output"])
+    assert row["concurrent_plan_s"] >= 0 and row["deferred"] == [] and len(row["settled"]) == 3
+    assert all(x["accepted"] and x["attempts"][0]["round_trips"] == 2 and x["attempts"][0]["stop_point_calls"] == 1
+               and x["attempts"][0]["input_tokens"] == 110 for x in row["settled"])
+    totals = ds.stage_totals(results, waves)
+    assert (totals["actors"], totals["waves"], totals["round_trips"], totals["input_tokens"], totals["output_tokens"],
+            totals["unresolved"]) == (3, 1, 6, 330, 75, 0)
+    assert totals["provider_s"] >= 0 and totals["geometry_tool_s"] > 0 and totals["wall_s"] == pytest.approx(waves[0]["wall_s"], abs=1e-3)
+    assert ds.stage_totals(None, None)["actors"] == 0 and ds.stage_totals([{"accepted": False}], [{}])["unresolved"] == 1
+    summary = trace.summary(1)
+    assert summary["llm_calls"] == 6 and summary["llm_error_calls"] == 0 and summary["llm_retries"] == 0
+    # The owner's timing tool reads these rows back: tokens, provider time and the combatant behind each call.
+    from aidm.trace_performance import model_calls, read_rows
+    calls = model_calls(read_rows((archive.default.path / "comment-000001.html").read_text(encoding="utf-8")))
+    assert [c["task"] for c in calls] == ["CB-02S"] * 6 and {c["actor_id"] for c in calls} == set(rows)
+    assert sorted(c["output_tokens"] for c in calls) == [5, 5, 5, 20, 20, 20]
+    assert sum(c["reasoning_tokens"] or 0 for c in calls) == 36 and all(c["thread"].startswith("combat-step") for c in calls)
+
+
+def test_a_revision_is_attempt_two_and_a_failed_call_is_an_error_row(world, tmp_path):
+    from aidm.turn_trace import TraceArchive, trace_turn
+    engine, context, _ = world
+    rows = {G + "01": {"target_id": "alho", "weapon_ref": None, "tactical_reason": "x"}}
+    t = scripted(STOP([15, 0, 0]), final(1), STOP([9, 0, 0]), final(1))
+    with trace_turn("revision", True, archive=TraceArchive(tmp_path / "t")) as trace:
+        results, _, _ = ds.resolve_side(t, "k", "m", engine, context, rows, [G + "01"], parallel=False)
+    assert results[0]["accepted"] and len(results[0]["attempts"]) == 2
+    attempts = [json.loads(dict(s["sections"])["Call metadata"])["attempt"]
+                for s in trace.steps if s["label"].startswith("LLM CB-02S")]
+    assert attempts == [1, 1, 2, 2]
+    assert trace.summary(1)["llm_retries"] == 2                                # the revision's two round trips
+
+    def boom(body, key, timeout):
+        raise RuntimeError("model does not accept this parameter")
+    with trace_turn("failure", True, archive=TraceArchive(tmp_path / "u")) as bad:
+        results, _, _ = ds.resolve_side(boom, "k", "m", engine, context, rows, [G + "01"], parallel=False)
+    assert not results[0]["accepted"] and results[0]["attempts"][0]["error"].startswith("PROVIDER_ERROR: RuntimeError")
+    assert bad.summary(1)["llm_error_calls"] == 2                              # first attempt and its one revision
+    receipt = json.loads(dict(next(s for s in bad.steps if s["label"].startswith("LLM CB-02S"))["sections"])["Provider receipt"])
+    assert receipt["exception_type"] == "RuntimeError" and receipt["provider_elapsed_ms"] >= 0
+
+
+def test_an_incomplete_response_is_an_error_row_that_keeps_its_spent_tokens(world, tmp_path):
+    from aidm.turn_trace import TraceArchive, trace_turn
+    s = step(world, "01")
+    with trace_turn("incomplete", True, archive=TraceArchive(tmp_path / "t")) as trace:
+        ans, log = ds.run_step(lambda b, k, t: {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                                                "output": [], "usage": {"input_tokens": 7, "output_tokens": 1500,
+                                                "output_tokens_details": {"reasoning_tokens": 1500}}}, "k", "m", s, {})
+    assert ans is None and log["error"].startswith("INCOMPLETE_RESPONSE")
+    row = next(x for x in trace.steps if x["label"].startswith("LLM CB-02S"))
+    sections = dict(row["sections"])
+    assert "llm.debug.parse_failure" in sections and "INCOMPLETE_RESPONSE" in sections["llm.debug.parse_failure"]
+    receipt = json.loads(sections["Provider receipt"])
+    assert (receipt["provider_status"], receipt["output_tokens"], receipt["provider_reasoning_tokens"]) == ("incomplete", 1500, 1500)
+    assert trace.summary(1)["llm_error_calls"] == 1
+
+
+def test_opaque_reasoning_carried_between_round_trips_is_recorded_by_length_only(world, tmp_path):
+    from aidm.turn_trace import TraceArchive, trace_turn
+    s = step(world, "01")
+    secret_looking = "gAAAAAB" + "sk-abcdefghijklmnopqrstuvwxyz0123456789" * 6        # would hide a whole payload if recorded
+    first = call("stop_point", {"goal_slot": 3, "destination": [9, 0, 0], "waypoints": []})
+    first["output"].insert(0, {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": secret_looking})
+    t = scripted(first, final(1))
+    with trace_turn("opaque", True, archive=TraceArchive(tmp_path / "t")) as trace:
+        ans, _ = ds.run_step(t, "k", "m", s, {})
+    assert ans["goal_slot"] == 3
+    assert t.calls[1]["input"][1]["encrypted_content"] == secret_looking          # the model still gets exactly what it sent
+    page = "\n".join(text for row in trace.steps for _, text in row["sections"])
+    assert secret_looking not in page and f"[{len(secret_looking)} characters, opaque, not recorded]" in page
+    assert "credential pattern omitted" not in page
+
+
+def test_nothing_is_recorded_and_nothing_differs_when_no_trace_is_armed(world):
+    from aidm.turn_trace import current
+    engine, context, rows = _wave_rows(world)
+    assert current() is None
+    results, earlier, waves = ds.resolve_side(_concurrent_transport(), "k", "m", engine, context, rows, list(rows))
+    assert [r["accepted"] for r in results] == [True, True, True] and len(earlier) == 3 and len(waves) == 1
+    assert all(a["tool_s"] >= 0 and len(a["efforts"]) == 2 for r in results for a in r["attempts"])
+
+
+def test_a_broken_trace_never_changes_a_step(world, tmp_path, monkeypatch):
+    from aidm.turn_trace import TraceArchive, TurnTrace, trace_turn
+    def broken(self, *a, **k):
+        raise RuntimeError("the diagnostic page failed")
+    monkeypatch.setattr(TurnTrace, "provider", broken)
+    with trace_turn("broken", True, archive=TraceArchive(tmp_path / "t")):
+        ans, log = ds.run_step(scripted(STOP([9, 0, 0]), final(1)), "k", "m", step(world, "01"), {"x": 1})
+        assert ans["goal_slot"] == 3 and len(log["tool_calls"]) == 1 and log["efforts"] == [None, None]
+
+        def boom(body, key, timeout):
+            raise RuntimeError("model does not accept this parameter")
+        ans, log = ds.run_step(boom, "k", "m", step(world, "01"), {})
+        assert ans is None and log["error"].startswith("PROVIDER_ERROR: RuntimeError")
+        ans, log = ds.run_step(lambda b, k, t: {"status": "incomplete", "output": []}, "k", "m", step(world, "01"), {})
+        assert ans is None and log["error"].startswith("INCOMPLETE_RESPONSE")
