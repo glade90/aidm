@@ -7,9 +7,9 @@ Baseline: 0.3.5.12, 931196e4e9058e042e6c297a10eea7e52a7ce7c2.
 The original five stationary B1 snapshots are still prepared and validated
 by `prepare_reviewed_battles` exactly as before; the automated stationary
 regression paths are unchanged. The protected local runtime and B1 launcher
-then call `prepare_playable_fixtures`. Without a multi-review mapping, the
-legacy behavior is unchanged (five stationary, plus the separately reviewed
-reference when present). With a complete new mapping, the five original B1
+then call `prepare_playable_fixtures`. Since [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)
+the mapping is mandatory: without it the start is blocked and no stationary
+battle is offered. With a complete mapping, the five original B1
 selector IDs are bound to movement-enabled immutable snapshots; the sixth
 `reviewed-movement-v1` remains the original reference. Labels distinguish
 movement from stationary. There is no automatic upgrade or fallback if a
@@ -97,9 +97,9 @@ contains the actual private file or genuine new approval receipts.
    release of the exact combined SHA. Recheck on that SHA, not just PR head.
    Existing local release controller deliberately rejects changing the
    configured review path. Do not bypass that guard or manually alter
-   current.json. Deploy the approved new software with unchanged existing
-   single-review file first; check identity and readiness. This preserves
-   the legacy behavior until the configuration migration is approved.
+   current.json. Since [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)
+   the complete approved file must be installed (step 3) **before** the new
+   software is deployed; a single-review file blocks the deployment.
 
 3. BON/owner separately authorise installation of the exact approved
    review bytes at the existing protected path. Stop only the managed
@@ -108,7 +108,7 @@ contains the actual private file or genuine new approval receipts.
    private backup with SHA-256 and retain the approved file. Replace
    the protected review file atomically (same filesystem, preserve private
    ACLs); verify new hash and run the read-only check again. Restart the
-   same approved new build via existing PEQUOD controller. Confirm
+   running build, or deploy the new one, via the existing PEQUOD controller. Confirm
    /status exact SHA and all six selector labels/READY, then UAT. No
    in-place hand edits, no secret sharing, no DB writes. This is a
    separately authorised host configuration change, not a deployment
@@ -116,9 +116,11 @@ contains the actual private file or genuine new approval receipts.
 
 4. If readback/start fails, stop any candidate process, restore the exact
    backup review bytes to the existing path and verify the old hash
-   before starting or rolling back. The old software does not understand
-   the new mapping, so configuration rollback MUST precede software
-   rollback. Do not activate an older release using expanded config.
+   before starting or rolling back. Builds before v0.3.5.13 do not
+   understand the mapping, so for them configuration rollback MUST precede
+   software rollback. v0.3.5.13 and later run the complete file unchanged,
+   and [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)
+   refuses to start any build with a legacy file.
    Record both file hashes, source SHA, receipts and rollback outcome.
    No automatic file edits or live activation are performed by this PR.
 

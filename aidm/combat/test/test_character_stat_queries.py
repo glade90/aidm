@@ -39,8 +39,8 @@ def build(*, whole_party):
     ])
     planner = PlanTransport([])
     dice = FixedRollSource((6, 1, *([1]*60)))
+    # The stationary S20 source is a TEST_ONLY regression fixture (DES-018.7.4); its rules snapshot is what matters here.
     service = CombatSessionService(battle_fixtures=(fixture,),
-        require_authoritative_rules=True,
         fixture_modifier_policy=SimpleNamespace(interpret=lambda ctx: None),
         roll_source_factory=lambda: dice, conversation_agent=t.agent(),
         whole_party=whole_party, party_plan_agent=planner.agent() if whole_party else None)

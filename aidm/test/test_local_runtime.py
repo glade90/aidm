@@ -1,4 +1,5 @@
 """DES-030.4 offline tests for the runtime boundary."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -77,6 +78,17 @@ def test_server_exit_status(monkeypatch):
     assert runtime.serve(object(), 8000, None) == 0
 
 
+def _complete_config():
+    from aidm.test.test_all_b1_movement import approved, inputs
+    return approved(inputs()[2])
+
+
+def _movement(monkeypatch, extra=()):
+    """The movement builder replaced by a double that returns its input (these tests are about composition)."""
+    from aidm import movement_live
+    monkeypatch.setattr(movement_live, "prepare_playable_fixtures", lambda reader, config, fixtures: (*fixtures, *extra))
+
+
 def test_reviewed_runtime_requires_explicit_live_mode(tmp_path):
     with pytest.raises(runtime.RuntimeBlocked, match="REVIEWED_FIXTURES_REQUIRE_LIVE_LLM"):
         runtime._compose_app(SimpleNamespace(live_llm=False), None, tmp_path/"review.json", "driver", None)
@@ -100,9 +112,10 @@ def test_reviewed_runtime_checks_exact_fixture_identity(monkeypatch, tmp_path, f
     monkeypatch.setattr(catalogue, "SqlServerReader", lambda factory: object())
     monkeypatch.setattr(b1_live, "prepare_reviewed_battles", lambda reader, config: (None, results))
     monkeypatch.setattr(app, "create_chat_app", lambda **kw: kw["battle_fixtures"])
+    _movement(monkeypatch)
     review = tmp_path/"review.json"
     if fault != "missing_file":
-        review.write_text("invalid json" if fault == "invalid_json" else "{}", encoding="utf-8")
+        review.write_text("invalid json" if fault == "invalid_json" else json.dumps(_complete_config()), encoding="utf-8")
     if fault:
         reason = "REVIEWED_FIXTURE_CONFIG_INVALID" if fault in ("missing_file", "invalid_json") else "REVIEWED_FIXTURES_NOT_READY"
         with pytest.raises(runtime.RuntimeBlocked, match=reason):
@@ -133,10 +146,11 @@ def test_preflight_blocks_if_receipt_sink_silently_drops_write(monkeypatch,tmp_p
     assert "TECHNICAL_AUDIT_SINK_UNAVAILABLE" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("valid",[True,False])
-def test_optional_movement_review_admission_preserves_legacy_five(monkeypatch,tmp_path,valid):
+@pytest.mark.parametrize("fault",[None,"rejected","other"])
+def test_movement_is_always_composed_and_its_failure_blocks_the_start(monkeypatch,tmp_path,fault):
     from aidm.b1_fixtures import read_candidates
     from aidm import b1_live,catalogue,movement_live
+    from aidm.spatial_config import SpatialDataRequired,SpatialIssue
     from aidm.web import app
     base=tuple(SimpleNamespace(fixture_id=c.fixture_id) for c in read_candidates())
     results=tuple(SimpleNamespace(status="READY",fixture=f) for f in base)
@@ -146,18 +160,23 @@ def test_optional_movement_review_admission_preserves_legacy_five(monkeypatch,tm
     monkeypatch.setattr(b1_live,"prepare_reviewed_battles",lambda reader,config:(None,results))
     def prepare(reader,config,fixtures):
         assert fixtures==base
-        assert config["movement_review"]=={"explicit":True}
-        if not valid: raise catalogue.NotPlayable("missing approved input")
-        return (extra,)
-    monkeypatch.setattr(movement_live,"prepare_movement_option",prepare)
+        if fault=="rejected":
+            raise SpatialDataRequired((SpatialIssue("SPATIAL_REVIEW_REJECTED","movement_reviews.S12","Invalid dimensions"),))
+        if fault=="other": raise catalogue.NotPlayable("missing approved input")
+        return (*fixtures,extra)
+    monkeypatch.setattr(movement_live,"prepare_playable_fixtures",prepare)
     monkeypatch.setattr(app,"create_chat_app",lambda **kw:kw["battle_fixtures"])
     review=tmp_path/"review.json"
-    review.write_text('{"movement_review":{"explicit":true}}',encoding="utf-8")
-    if valid:
+    review.write_text(json.dumps(_complete_config()),encoding="utf-8")
+    if fault is None:
         assert runtime._compose_app(SimpleNamespace(live_llm=True),None,review,"driver",None)==(*base,extra)
     else:
-        with pytest.raises(runtime.RuntimeBlocked,match="REVIEWED_MOVEMENT_NOT_READY"):
+        reason="SPATIAL_REVIEW_REJECTED movement_reviews.S12" if fault=="rejected" else "REVIEWED_MOVEMENT_NOT_READY"
+        with pytest.raises(runtime.RuntimeBlocked,match="^"+reason+"$") as blocked:
             runtime._compose_app(SimpleNamespace(live_llm=True),None,review,"driver",None)
+        if fault=="rejected":
+            assert "  reason: Invalid dimensions" in blocked.value.details
+            assert any(line.startswith("  fix: ") for line in blocked.value.details)
 
 
 def _reviewed_runtime_doubles(monkeypatch, tmp_path):
@@ -172,8 +191,9 @@ def _reviewed_runtime_doubles(monkeypatch, tmp_path):
     monkeypatch.setattr(b1_live, "prepare_reviewed_battles",
                         lambda r, config: (None, [SimpleNamespace(status="READY", fixture=f) for f in base]))
     monkeypatch.setattr(app, "create_chat_app", lambda **kw: kw["battle_fixtures"])
+    _movement(monkeypatch)
     review = tmp_path / "review.json"
-    review.write_text("{}", encoding="utf-8")
+    review.write_text(json.dumps(_complete_config()), encoding="utf-8")
     return reader, base, review
 
 

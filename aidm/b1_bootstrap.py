@@ -95,7 +95,8 @@ class ReviewedB1Battle(BattleFixture):
 
     @property
     def status(self) -> str:
-        return "READY"
+        # DES-018.7.4: without reviewed movement this is only the validated source of a battle, never a playable one.
+        return "READY" if self.movement_snapshot is not None else "TEST_ONLY"
 
     @property
     def label(self) -> str:

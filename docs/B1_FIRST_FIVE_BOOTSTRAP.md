@@ -1,6 +1,6 @@
 # DES-001.7.12.1 — B1 gated bootstrap increment, 29 November 2026
 
-This increment is developer integration, not a source approval, PEQUOD deployment, or BON Functional UAT. All five original candidate rows remain draft and no B1 battle is enabled by the default launcher.
+This increment is developer integration, not a source approval, PEQUOD deployment, or BON Functional UAT. All five original candidate rows remain draft and no B1 battle is enabled by the default launcher. Since [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md) the stationary fixtures prepared here are `TEST_ONLY` sources for the movement builder and are never playable themselves.
 
 ## Runtime contract
 

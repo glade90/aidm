@@ -25,8 +25,30 @@ from uuid import uuid4
 from aidm.versioning import parse_version, is_internal_version
 
 
+MOVEMENT_BATTLES = 6      # the five B1 selectors and the reference (DES-018.7.4)
+
+
 class Blocked(RuntimeError):
-    pass
+    """A safe reason code; `details` are further safe lines for the operator (what is wrong and how to fix it)."""
+
+    def __init__(self, reason, details=()):
+        super().__init__(reason)
+        self.details = tuple(details)
+
+
+# Reasons a staged build may report itself. Anything else is replaced by the caller's own generic reason. A spatial
+# reason may carry a field path made of known names, e.g. "SPATIAL_POSITION_MISSING movement_reviews.S12.positions.alho".
+_PREFLIGHT_REASON = re.compile(
+    r"(?m)^BLOCKED (CONFIG_(?:OPENAI_API_KEY|CI|AIDM_[A-Z0-9_]+)|MISSING_LLM_MODEL|REVIEWED_FIXTURES_NOT_READY"
+    r"|REVIEWED_FIXTURES_REQUIRE_LIVE_LLM|REVIEWED_FIXTURE_CONFIG_INVALID|REVIEWED_MOVEMENT_NOT_READY"
+    r"|AUTHORITATIVE_REVIEW_REQUIRED|SPATIAL_[A-Z_]{1,40}(?: [A-Za-z0-9_./-]{1,120})?|LOCAL_SQL_SERVER_UNAVAILABLE"
+    r"|SOURCE_OR_VERSION_MISMATCH|ModuleNotFoundError|PermissionError|ProbeBlocked)[ \t\r]*$")
+
+
+def _spatial_details(reason):
+    from aidm.spatial_config import REMEDIES
+    remedy = REMEDIES.get(reason.split(" ")[0])
+    return (remedy,) if remedy else ()
 
 
 def command(args, cwd, timeout, reason):
@@ -39,9 +61,9 @@ def command(args, cwd, timeout, reason):
         return p.stdout.strip()
     except subprocess.CalledProcessError as exc:
         if reason.startswith("PREFLIGHT_FAILED"):
-            match = re.search(r"(?m)^BLOCKED (CONFIG_(?:OPENAI_API_KEY|CI|AIDM_[A-Z0-9_]+)|MISSING_LLM_MODEL|REVIEWED_FIXTURES_NOT_READY|REVIEWED_FIXTURES_REQUIRE_LIVE_LLM|REVIEWED_FIXTURE_CONFIG_INVALID|LOCAL_SQL_SERVER_UNAVAILABLE|SOURCE_OR_VERSION_MISMATCH|ModuleNotFoundError|PermissionError|ProbeBlocked)\s*$", exc.stderr or "")
+            match = _PREFLIGHT_REASON.search(exc.stderr or "")
             if match:
-                raise Blocked(match.group(1)) from None
+                raise Blocked(match.group(1), _spatial_details(match.group(1))) from None
         raise Blocked(reason) from None
     except (OSError, subprocess.SubprocessError):
         raise Blocked(reason) from None
@@ -163,6 +185,11 @@ def reviewed_spec(spec, review, driver, *, required=False):
             raise ValueError()
     except (OSError, ValueError, KeyError, TypeError):
         raise Blocked("REVIEWED_FIXTURE_CONFIG_INVALID") from None
+    # DES-018.7.4: checked here too, so a legacy file stops the operation before the running build is touched.
+    from aidm.spatial_config import spatial_issues
+    issues = spatial_issues(config)
+    if issues:
+        raise Blocked(str(issues[0]), [line for issue in issues for line in issue.lines()])
     return {**spec, "review": str(path),
             "driver": spec.get("driver") or driver or "ODBC Driver 17 for SQL Server"}
 
@@ -214,6 +241,15 @@ def health(spec, port):
         return False
 
 
+def movement_battles(port):
+    """How many of the six reviewed battles the running build really offers with movement (labels only, no combat)."""
+    from aidm.b1_fixtures import read_candidates
+    page = get_http(port, "/chat", False).decode("utf-8")
+    ready = sum(bool(re.search(rf'<option value="{re.escape(c.fixture_id)}">[^<]* — movement — READY</option>', page))
+                for c in read_candidates())
+    return ready + bool(re.search(r'<option value="reviewed-movement-v1">[^<]* — READY</option>', page))
+
+
 def heartbeat(run):
     try:
         value = read_json(Path(run) / "ready.json")
@@ -258,14 +294,17 @@ def launch(root, spec, port, review, driver):
             raise Blocked("BROWSER_SMOKE_FAILED")
         if b"formatBuildIdentity" not in get_http(port, "/static/build-identity.mjs", False):
             raise Blocked("BROWSER_ASSET_SMOKE_FAILED")
+        if spec.get("review") and movement_battles(port) != MOVEMENT_BATTLES:
+            raise Blocked("MOVEMENT_SELECTORS_NOT_READY")
         return {"spec": spec, "run": str(run), "port": port}
-    except Exception:
+    except Exception as exc:
         # Stop only the newly created process via its own marker; never
         # terminate unrelated listeners. Parent Popen handle is not persisted.
         (run / "stop").touch()
         if process.poll() is None and not wait_for(lambda: process.poll() is not None, 15):
             raise Blocked("CANDIDATE_STOP_NOT_CONFIRMED") from None
-        raise Blocked("CANDIDATE_START_OR_SMOKE_FAILED") from None
+        raise Blocked("MOVEMENT_SELECTORS_NOT_READY" if str(exc) == "MOVEMENT_SELECTORS_NOT_READY"
+                      else "CANDIDATE_START_OR_SMOKE_FAILED") from None
 
 
 @contextmanager
@@ -353,10 +392,16 @@ def main(argv=None):
     def details(current):
         if not current:
             return None
-        item = current["spec"]
-        return {"sha": item["sha"], "version": item["version"],
-                "ci_run": item["ci_run"], "log": str(Path(item["runtime"]) / "logs" / "technical.log"),
-                "ready": bool(heartbeat(current["run"]) and health(item, current.get("port", args.port)))}
+        item, port = current["spec"], current.get("port", args.port)
+        result = {"sha": item["sha"], "version": item["version"],
+                  "ci_run": item["ci_run"], "log": str(Path(item["runtime"]) / "logs" / "technical.log"),
+                  "ready": bool(heartbeat(current["run"]) and health(item, port))}
+        if item.get("review") and result["ready"]:
+            try:
+                result["movement_battles"] = f"{movement_battles(port)}/{MOVEMENT_BATTLES}"
+            except (OSError, ValueError):
+                result["movement_battles"] = "UNKNOWN"
+        return result
     try:
         if not 1 <= args.port <= 65535 or root == repo or repo in root.parents:
             raise Blocked("INVALID_PORT_OR_DATA_ROOT_INSIDE_SOURCE")
@@ -418,6 +463,8 @@ def main(argv=None):
                                    active=details(state().get("current")))
     except Blocked as exc:
         receipt.update(status="BLOCKED", reason=str(exc))
+        if exc.details:
+            receipt["diagnostics"] = list(exc.details)
     except Exception as exc:
         receipt.update(status="BLOCKED", reason=type(exc).__name__)
     exit_status = 0 if receipt["status"] in ("READY", "ALREADY_ACTIVE", "DRY_RUN_PASS", "STOPPED") else 2
