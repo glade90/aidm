@@ -522,10 +522,10 @@ def test_sql_read_contract_rejects_wrong_parameters_before_driver_open(params):
     assert not opened
 
 
-def test_sql_reader_accepts_exact_twenty_three_reviewed_shapes_with_bound_parameters():
-    """Two monster approval gates x pinned/unpinned, plus scenario and cases."""
+def test_sql_reader_accepts_exact_twenty_seven_reviewed_shapes_with_bound_parameters():
+    """Two monster approval gates x pinned/unpinned, plus scenario and cases, plus DES-018.2.3 lighting reads."""
     from aidm.catalogue import _REVIEWED_SQL_READS
-    assert len(_REVIEWED_SQL_READS) == 23
+    assert len(_REVIEWED_SQL_READS) == 27
     calls = []
     class Cursor:
         description = (("ValidatedQuery",),)
@@ -567,7 +567,7 @@ def test_sql_reader_accepts_exact_twenty_three_reviewed_shapes_with_bound_parame
             for name in names
         )
         assert reader(sql, params) == [{"ValidatedQuery": "ok"}]
-    assert len(opened) == len(calls) == 23
+    assert len(opened) == len(calls) == 27
     assert all(conn.closed and conn.cursor_obj.closed and conn.timeout == 10
                for conn in opened)
 

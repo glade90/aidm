@@ -41,6 +41,12 @@ class BattleFixture:
     rules_snapshot: object | None = field(default=None, kw_only=True, repr=False)
     movement_snapshot: object | None = field(default=None, kw_only=True, repr=False)
     reviewed_missile_scene: object | None = field(default=None, kw_only=True, repr=False)
+    lighting: object | None = field(default=None, kw_only=True, repr=False)
+    # DES-018.2.3 lighting lab only: a trusted callable (definition) -> (round -> movement grants) for a synthetic
+    # fixture that must be movement-capable without a service-wide synthetic-movement factory.
+    movement_allowances: object | None = field(default=None, kw_only=True, repr=False)
+    # Optional safe selector text (a trusted fixture title, never source data); the default label is unchanged.
+    display_label: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.fixture_id, str) or not _TEST_ID.fullmatch(self.fixture_id)
@@ -84,6 +90,20 @@ class BattleFixture:
                 raise NotPlayable("Only reviewed ordinary character shots in open space supported")
             for a,w,n in self.reviewed_missile_scene.ammunition:
                 missile_intent(self.rules_snapshot,by_actor[a],self.profile,w)
+        if self.lighting is not None:
+            # DES-018.2.3: a reviewed lighting scene needs computed spatial facts and names only roster actors.
+            from aidm.illumination.runtime import LightingSetup
+            roster = {a.encounter_actor_id for a in self.definition.members}
+            if (not isinstance(self.lighting, LightingSetup)
+                    or self.definition.battleground.computed_scene is None
+                    or {f.actor_id for f in self.lighting.scene.actors} != roster):
+                raise NotPlayable("Valid reviewed lighting scene on computed geometry required")
+        if self.display_label is not None and (not isinstance(self.display_label, str)
+                                               or not 0 < len(self.display_label) <= 120):
+            raise NotPlayable("Invalid fixture display label")
+        if self.movement_allowances is not None and (not callable(self.movement_allowances)
+                                                     or self.movement_snapshot is not None):
+            raise NotPlayable("Lab movement allowances must be a trusted callable on a synthetic fixture")
         if self.melee_plan is not None:
             if not isinstance(self.melee_plan, FixtureMeleePlan):
                 raise NotPlayable("Invalid trusted melee plan")
@@ -96,6 +116,8 @@ class BattleFixture:
     @property
     def label(self) -> str:
         """Do not project DB descriptions, origins, hidden HP or source details."""
+        if self.display_label:
+            return self.display_label
         return (f"Reviewed DB-backed movement test {self.fixture_id}" if self.movement_snapshot is not None
                 else f"Source-pinned synthetic test {self.fixture_id}")
 

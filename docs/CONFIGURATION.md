@@ -85,3 +85,8 @@ On Windows the private full trace location is %LOCALAPPDATA%/AIDM/diagnostics/pr
 else ~/.local/state/aidm/diagnostics/provider-traces. Verify restrictive owner
 ACLs/permissions on the local directory before enabling; do not share or sync
 raw traces. Delete when finished. See LOGGING.md for exact fields and limits.
+
+
+### DES-018.2.3 lighting lab (UAT only)
+
+AIDM_LIGHTING_LAB defaults to false. Set it to 1/true in the **process environment** of a UAT or development server to add the five reviewed lighting-lab fixtures to "Select Battle" (managed whole-party chat app) and to mount the referee panel and its two routes (`/api/lighting-lab/state`, `/api/lighting-lab/command`), which drive **any** battle that models light, the reviewed B1 battles included once the SQL lighting reference is active. It is host-owned like AIDM_HTML_TRACE: a `.env` file cannot enable it, a non-boolean value is a configuration error, and AIDM_MODE=production refuses it. The five lab fixtures are test-only and never appear in authoritative-rules mode. The flag changes no rule and reads no database; the fixtures are labelled TEST_ONLY. Remove it after UAT. The reviewed battles' own lighting needs no flag: it is attached at startup from the read-only SQL reference when that is active (see docs/ILLUMINATION_018_2_3.md, sections 1 and 8).

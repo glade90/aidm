@@ -78,7 +78,8 @@ def test_classification_precedence(mode, distance, los, reach, ranges, expected)
 
 
 def test_every_state_is_in_the_documented_set_and_the_http_schema_accepts_it():
-    assert len(set(gv.STATES)) == len(gv.STATES) == 9
+    # Nine v1 states plus NOT_SEEN and UNKNOWN_SIGHT (AIDM-DES-018.2.3: an attacker that cannot see its target).
+    assert len(set(gv.STATES)) == len(gv.STATES) == 11
     for state in gv.STATES:
         GeoViewerView.model_validate({
             "contract": gv.CONTRACT, "status": "AVAILABLE", "encounter_id": "e", "state_version": 0,

@@ -127,6 +127,9 @@ def test_stylesheet_gives_stacked_phone_layout_and_two_columns_from_901px(client
 @pytest.mark.parametrize("name", GEO_MODULES)
 def test_geoviewer_modules_are_served_as_javascript(client, name):
     response = client.get(f"/static/geoviewer/{name}")
+    assert response.headers["cache-control"] == "no-cache", "a new candidate must never run on yesterday's modules"
+    again = client.get(f"/static/geoviewer/{name}", headers={"If-None-Match": response.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/javascript")
     assert response.content == (STATIC / "geoviewer" / name).read_bytes()

@@ -8,12 +8,14 @@
  *          nothing here can change combat state.
  * Usage:   const viewer = mountGeoViewer(document); viewer?.update(combatView);
  * Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 initial viewer.
+ *             2026-12-22 COSTA — AIDM-DES-018.2.3 built-in illumination layer, lighting key and attributes.
  *
  * Every server string is shown with textContent. Colours and line patterns come
  * from model.mjs (state -> style). The overlay (relationship lines, distance
  * labels, hit areas, names) is projected with the same camera as the 3D picture.
  */
 import * as Cam from "./camera.mjs";
+import { createIlluminationLayer, LAYER_NAME as ILLUMINATION_LAYER, PALETTE as LIGHT_PALETTE } from "./illumination.mjs";
 import * as Labels from "./labels.mjs";
 import * as Model from "./model.mjs";
 
@@ -83,7 +85,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   const lineLayer = svg("g", { class: "geo-lines" });
   const layerLayer = svg("g", { class: "geo-layers" });
   const pickLayer = svg("g", { class: "geo-picks" });
-  overlay.append(flatLayer, dropLayer, lineLayer, layerLayer, pickLayer);
+  overlay.append(layerLayer, flatLayer, dropLayer, lineLayer, pickLayer);   // lighting sits under lines and hit areas
   const labelLayer = el("div", "geo-labels", { "aria-hidden": "true" });
   const tooltip = el("div", "geo-tooltip", { role: "tooltip" });
   tooltip.hidden = true;
@@ -93,9 +95,11 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   card.hidden = true;
   view.append(canvas, overlay, labelLayer, tooltip, notice, card);
   const legend = el("ul", "geo-legend", { "aria-label": "Legend: line colours and counter rings" });
+  const lightKey = el("ul", "geo-legend geo-light-key", { "aria-label": "Legend: lighting" });   // DES-018.2.3, only with lighting
+  lightKey.hidden = true;
   const caption = el("p", "geo-caption");
   const announce = el("p", "geo-sr", { "aria-live": "polite" });
-  stage.append(toolbar, view, legend, caption, announce);
+  stage.append(toolbar, view, legend, lightKey, caption, announce);
   const roster = el("details", "geo-roster");
   const rosterSummary = el("summary");
   const rosterList = el("ul", "geo-roster-list");
@@ -109,7 +113,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     needsFit: true, viewport: { width: 0, height: 0 }, pointer: null, frames: 0, frameRequest: null,
     order: new Map(), pickOrderSig: "", lineOrderSig: "", flatOrderSig: "", cardExpanded: globalThis.matchMedia?.("(pointer: coarse)")?.matches ?? false, lastSelectionSentence: "", disposed: false,
   };
-  const layers = new Map();                                    // future optional layers (DES-018.2.3)
+  const layers = new Map([[ILLUMINATION_LAYER, createIlluminationLayer()]]);   // lighting is built in; others may register
   const labelEls = new Map(), pickEls = new Map(), dropEls = new Map(), lineEls = new Map(), flatEls = new Map();
   const pointers = new Map();
   let gesture = null;
@@ -144,6 +148,15 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     root.dataset.camera = JSON.stringify(cameraSummary());
     root.dataset.renderer = state.rendererStatus;
     root.dataset.frames = String(state.frames);
+    const lighting = state.scene?.status === "AVAILABLE" ? state.scene.illumination : null;
+    const lit = lighting?.status === "AVAILABLE";
+    root.dataset.illumination = lit ? lighting.ambient.toLowerCase() : "unavailable";
+    root.dataset.lights = String(lit ? lighting.sources.length : 0);
+    // Rendering cost of the lighting layer, for UAT and performance evidence (milliseconds; 0 until the first draw).
+    const cost = layers.get(ILLUMINATION_LAYER)?.stats;
+    root.dataset.lightDraws = String(cost?.draws ?? 0);
+    root.dataset.lightMs = String(Math.round((cost?.lastMs ?? 0) * 100) / 100);
+    root.dataset.lightMaxMs = String(Math.round((cost?.maxMs ?? 0) * 100) / 100);
   }
 
   // ── Camera commands (never touch game state) ───────────────────────────────
@@ -319,6 +332,24 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   }
 
   // ── Accepting scenes ───────────────────────────────────────────────────────
+  // Lighting key: shown only while the scene carries a lighting block, so a scene without one never implies lit or dark.
+  function rebuildLightKey() {
+    const lighting = state.scene?.status === "AVAILABLE" ? state.scene.illumination : null;
+    lightKey.replaceChildren();
+    lightKey.hidden = !(lighting && lighting.status === "AVAILABLE");
+    if (lightKey.hidden) return;
+    const chip = (colour) => {
+      const mark = el("span", "geo-light-swatch", { "aria-hidden": "true" });
+      mark.style.background = colour;
+      return mark;
+    };
+    const add = (mark, shortText, longText) => lightKey.append(legendEntry(mark, shortText, longText, "geo-light-key-item"));
+    add(chip(LIGHT_PALETTE.PHYSICAL.glow), "Physical light", "Warm amber: a torch or lantern. The bright rim is the exact radius.");
+    add(chip(LIGHT_PALETTE.MAGICAL.glow), "Magical light", "Pale blue-white: magical light. The bright rim is the exact radius.");
+    if (lighting.ambient === "DARKNESS") add(chip("#04070f"), "Unlit ground", "Darkened ground is not lit by any active source.");
+    add(lineSwatch(Model.LINE_STYLES.NOT_SEEN, "geo-swatch"), Model.LINE_STYLES.NOT_SEEN.short, Model.LINE_STYLES.NOT_SEEN.legend);
+  }
+
   function update(view) {
     if (state.disposed || !view || typeof view !== "object") return;
     const result = Model.acceptScene(state.scene, view.geoviewer);
@@ -326,7 +357,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     if (result.action === "invalid") {
       state.scene = null; state.selectedId = null;
       setNotice("invalid"); setStatus("Battlefield data not verified");
-      rebuildRoster(); refreshSelection(); pushContent(); invalidate();
+      rebuildLightKey(); rebuildRoster(); refreshSelection(); pushContent(); invalidate();
       return;
     }
     const fresh = result.newEncounter;
@@ -352,6 +383,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
       span.textContent = line;
       caption.append(span);
     }
+    rebuildLightKey();
     rebuildRoster();
     refreshSelection();
     pushContent();
@@ -360,7 +392,8 @@ export function mountGeoViewer(documentRef = globalThis.document, {
 
   // ── Renderer lifecycle ─────────────────────────────────────────────────────
   function pushContent() {
-    state.renderer?.setContent?.({ combatants: state.scene?.status === "AVAILABLE" ? state.scene.combatants : [], bounds: state.bounds });
+    state.renderer?.setContent?.({ combatants: state.scene?.status === "AVAILABLE" ? state.scene.combatants : [], bounds: state.bounds,
+      illumination: state.scene?.status === "AVAILABLE" ? state.scene.illumination : null });
   }
 
   async function ensureRenderer() {
@@ -439,7 +472,11 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     const placed = syncLabels(sorted, anchors, radiusPx);
     syncLines(anchors, radiusPx, placed);
     for (const [name, layer] of layers) {
-      try { layer.draw?.({ scene: state.scene, camera: cam, viewport: vp, project: (p) => Cam.project(cam, vp, p), svg: layerLayer, documentRef }); }
+      try {
+        layer.draw?.({ scene: state.scene, camera: cam, viewport: vp, project: (p) => Cam.project(cam, vp, p), svg: layerLayer,
+          documentRef, anchors, counterRadiusPx: radiusPx, floorZ: state.bounds.floorZ,
+          lightsFloor: state.rendererStatus === "ready" && state.renderer?.lightsFloor === true });
+      }
       catch { layers.delete(name); }                           // a faulty future layer must never break the viewer
     }
     positionTooltip();

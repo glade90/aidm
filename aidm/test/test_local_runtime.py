@@ -158,3 +158,68 @@ def test_optional_movement_review_admission_preserves_legacy_five(monkeypatch,tm
     else:
         with pytest.raises(runtime.RuntimeBlocked,match="REVIEWED_MOVEMENT_NOT_READY"):
             runtime._compose_app(SimpleNamespace(live_llm=True),None,review,"driver",None)
+
+
+def _reviewed_runtime_doubles(monkeypatch, tmp_path):
+    """The SQL-facing pieces of the reviewed runtime replaced by doubles; returns (reader, the five fixtures)."""
+    from aidm.b1_fixtures import read_candidates
+    from aidm import b1_live, catalogue
+    from aidm.web import app
+    base = tuple(SimpleNamespace(fixture_id=c.fixture_id) for c in read_candidates())
+    reader = object()
+    monkeypatch.setenv("COMPUTERNAME", "PEQUOD")
+    monkeypatch.setattr(catalogue, "SqlServerReader", lambda factory: reader)
+    monkeypatch.setattr(b1_live, "prepare_reviewed_battles",
+                        lambda r, config: (None, [SimpleNamespace(status="READY", fixture=f) for f in base]))
+    monkeypatch.setattr(app, "create_chat_app", lambda **kw: kw["battle_fixtures"])
+    review = tmp_path / "review.json"
+    review.write_text("{}", encoding="utf-8")
+    return reader, base, review
+
+
+class _Lines:
+    """Collects the technical log lines the runtime writes (that logger does not propagate, so caplog cannot see it)."""
+
+    def __enter__(self):
+        import logging
+        self.lines = []
+        outer = self
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                outer.lines.append(record.getMessage())
+
+        self._logger, self._handler = logging.getLogger("aidm.technical"), Handler(level=logging.INFO)
+        self._level = self._logger.level
+        self._logger.addHandler(self._handler)
+        self._logger.setLevel(logging.INFO)
+        return self
+
+    def __exit__(self, *exc):
+        self._logger.removeHandler(self._handler)
+        self._logger.setLevel(self._level)
+
+
+def test_reviewed_runtime_hands_the_battles_to_the_lighting_step_with_the_same_read_only_reader(monkeypatch, tmp_path):
+    from aidm.illumination import scenes
+    reader, base, review = _reviewed_runtime_doubles(monkeypatch, tmp_path)
+    seen = []
+
+    def attach(r, fixtures):
+        seen.append((r, tuple(fixtures)))
+        return tuple(SimpleNamespace(fixture_id=f.fixture_id, lit=True) for f in fixtures), ("LIGHTING ACTIVE (double)",)
+
+    monkeypatch.setattr(scenes, "attach_reviewed_lighting", attach)
+    with _Lines() as logged:
+        served = runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
+    assert seen == [(reader, base)], "the same reader, the five reviewed battles"
+    assert [f.fixture_id for f in served] == [f.fixture_id for f in base] and all(f.lit for f in served)
+    assert logged.lines == ["LIGHTING ACTIVE (double)"]
+
+
+def test_reviewed_runtime_logs_that_lighting_is_not_active_and_serves_the_battles_unchanged(monkeypatch, tmp_path):
+    reader, base, review = _reviewed_runtime_doubles(monkeypatch, tmp_path)
+    with _Lines() as logged:
+        served = runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
+    assert served == base and all(a is b for a, b in zip(served, base))
+    assert len(logged.lines) == 1 and logged.lines[0].startswith("LIGHTING NOT ACTIVE: the reviewed reference could not be read")

@@ -75,11 +75,19 @@ class ResponsesBraiderRuntime:
                 from aidm.dm.combat_queries import SPEAKER_SCHEMA, SPEAKER_ROUND_SCHEMA, NPC_COMMAND_ROUND_SCHEMA
                 schema=(NPC_COMMAND_ROUND_SCHEMA if "npc_order_context" in trusted["facts"]
                         else SPEAKER_ROUND_SCHEMA if "intent_scope" in trusted["facts"] else SPEAKER_SCHEMA)
+            if (self._response_schema_name=="dm_combat_conversation"
+                    and isinstance(trusted.get("facts",{}).get("lighting"), dict)):
+                from aidm.dm.combat_queries import lit_variant    # DES-018.2.3: lit encounters only
+                schema=lit_variant(schema)
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, COLLECTIVE_SCHEMA
                 schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else
                         INDEPENDENT_MOVEMENT_SCHEMA if trusted["request"].get("operation")=="INDEPENDENT"
                         else MOVEMENT_SCHEMA)
+            if (self._response_schema_name=="combat_round_plan" and isinstance(trusted.get("lighting"),dict)
+                    and trusted["request"].get("operation")=="INDEPENDENT"):
+                from .party_plan import lit_plan_variant    # DES-018.2.3: an autonomous plan in a lit encounter only
+                schema=lit_plan_variant(schema)
             collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),

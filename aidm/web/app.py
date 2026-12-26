@@ -69,10 +69,23 @@ class AidmPrefix:
             if path.startswith("/aidm/"):
                 alias = path[len("/aidm"):]
                 if (alias in ("/chat", "/api/turn", "/api/live-trace", "/api/trace-session", "/api/trace-export", "/status", "/health")
-                        or alias.startswith(("/static/", "/assets/counters/"))):
+                        or alias.startswith(("/static/", "/assets/counters/", "/api/lighting-lab/"))):
                     raw = scope.get("raw_path", path.encode("utf-8"))
                     scope = dict(scope, path=alias, raw_path=raw[len(b"/aidm"):] if raw.startswith(b"/aidm/") else alias.encode("utf-8"))
         await self.app(scope, receive, send)
+
+
+class _RevalidatedStatic(StaticFiles):
+    """Browser code that is checked with the server on every load (DES-018.2.3, 25 Dec UAT).
+
+    Without this header a browser may go on using yesterday's modules after a new candidate is deployed. The files
+    keep their ETag, so an unchanged file costs one small 304.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_chat_app(
@@ -114,6 +127,7 @@ def create_chat_app(
     if (battle_fixtures or fixture_modifier_policy is not None) and combat_session_handler is not None:
         raise ValueError("Configure fixtures on the injected session service instead")
     fixture_options: tuple[tuple[str, str, str], ...] = ()
+    lab_service: CombatSessionService | None = None
     if combat_session_handler is None:
         if intent_policy is None:
             # Always resolve the *switch and model* through the validated
@@ -169,15 +183,24 @@ def create_chat_app(
             extra = tuple(missile_test_battle(extended=x)[0] for x in (False, True))
             battle_fixtures = (*battle_fixtures, *(f for f in extra if f.fixture_id not in existing))
             missile_context_factory = missile_test_context
+            # DES-018.2.3: selectable UAT lighting fixtures, only when the host opted in (never in production).
+            if (settings if settings is not None else load_config()).lighting_lab:
+                from aidm.illumination.lab import lighting_lab_fixtures
+                present = {f.fixture_id for f in battle_fixtures}
+                battle_fixtures = (*battle_fixtures, *(f for f in lighting_lab_fixtures() if f.fixture_id not in present))
         service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
                                        condition_runtime_factory=condition_runtime_factory,
                                        whole_party=managed, missile_context_factory=missile_context_factory,
-                                       require_authoritative_rules=require_authoritative_rules)
+                                       require_authoritative_rules=require_authoritative_rules,
+                                       lighting_lab=bool((settings if settings is not None else load_config()).lighting_lab))
         fixture_options = service.public_fixture_options()
+        lab_service = service
         combat_session_handler = service.handle
     elif isinstance(combat_session_handler, CombatSessionService):
         fixture_options = combat_session_handler.public_fixture_options()
+        lab_service = combat_session_handler
+    lab_enabled = lab_service is not None and lab_service.has_lighting_lab
 
     if dm_handler is None:
         dm_handler = DungeonMasterAgent(
@@ -196,13 +219,16 @@ def create_chat_app(
     app = create_app(settings=settings, registry=registry, logger=logger,
                      identity_provider=identity_provider)
     app.add_middleware(AidmPrefix)
+    if lab_enabled:
+        from aidm.web.lighting_lab import install as install_lighting_lab
+        install_lighting_lab(app, lab_service)
     # Windows MIME registries may incorrectly classify ES modules as text/plain.
     # Browsers require a JavaScript MIME type for .mjs module scripts.
     mimetypes.add_type("text/javascript", ".mjs", strict=True)
     # The vendored Three.js build keeps its upstream .js name (DES-018.2.2); pin it the same way so the type
     # never depends on the host's registry (the Windows CI runner reports application/javascript).
     mimetypes.add_type("text/javascript", ".js", strict=True)
-    app.mount("/static", StaticFiles(directory=_STATIC), name="chat-static")
+    app.mount("/static", _RevalidatedStatic(directory=_STATIC), name="chat-static")
 
     @app.get("/", include_in_schema=False)
     def entry() -> RedirectResponse:
@@ -282,6 +308,9 @@ def create_chat_app(
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
         if app.state.html_trace_archive is not None:
             page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"')
+        if lab_enabled:
+            from aidm.web.lighting_lab import PANEL_HTML
+            page = page.replace("<!-- trusted lighting lab -->", PANEL_HTML)
 
         if fixture_options:
             options = []

@@ -47,6 +47,7 @@ export function mountChat({
     typeof globalThis.confirm === "function" ? globalThis.confirm(message) : true
   ),
   geoViewer = null,   // AIDM-DES-018.2.2 battlefield view; read-only, optional, never part of combat flow
+  onCombatView = null, // AIDM-DES-018.2.3 optional observer (the lighting lab panel); never part of combat flow
 } = {}) {
   const form = documentRef.getElementById("chat-form");
   const input = documentRef.getElementById("player-message");
@@ -191,6 +192,11 @@ export function mountChat({
       geoViewer?.update(view);
     } catch (error) {   // presentation only: a viewer fault must never hide the journal or block play
       globalThis.console?.error?.("GeoViewer update failed", error);
+    }
+    try {
+      onCombatView?.(view);
+    } catch (error) {   // an observer fault must never hide the journal or block play
+      globalThis.console?.error?.("Combat view observer failed", error);
     }
     if (!combatBoard || !combatEvents) return;
     if (visibleEncounterId !== view.encounter_id) {
@@ -469,7 +475,20 @@ export function mountChat({
   });
   showClock(null);
   setStatus("Ready to send");
-  return { submit, addMessage, isPending: () => pending };
+  /** Re-read the player's combat view (read-only VIEW_LOG), e.g. after a referee control moved the encounter. */
+  async function refreshCombatView() {
+    if (pending || !client.combatState) return null;
+    setPending(true);
+    try {
+      const result = await client.viewCombatLog();
+      if (result.combat) showCombat(result.combat);
+      return result;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return { submit, addMessage, isPending: () => pending, refreshCombatView };
 }
 
 if (typeof document !== "undefined") {
@@ -481,10 +500,18 @@ if (typeof document !== "undefined") {
   } catch (error) {   // the chat must stay usable even if the battlefield cannot start
     globalThis.console?.error?.("GeoViewer could not start", error);
   }
-  mountChat({
-    client: new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname, traceObserver }),
-    geoViewer,
-  });
+  const client = new ChatApiClient({ endpoint: new URL("../api/turn", import.meta.url).pathname, traceObserver });
+  let lightingLab = null;   // DES-018.2.3: only present when the host enabled the lighting lab (the page carries its panel)
+  const chat = mountChat({ client, geoViewer, onCombatView: (view) => lightingLab?.onView(view) });
+  if (document.getElementById("lighting-lab")) {
+    import("./lighting-lab.mjs").then(({ mountLightingLab }) => {
+      lightingLab = mountLightingLab({
+        document, endpoint: new URL("../api/lighting-lab/", import.meta.url).pathname,
+        sessionId: () => client.sessionId, refreshView: () => chat.refreshCombatView(),
+      });
+      if (client.combatState) lightingLab?.onView(client.combatState);
+    }).catch((error) => globalThis.console?.error?.("Lighting lab could not start", error));
+  }
   monitorBuildIdentity(document.getElementById("build-identity"), {
     endpoint: new URL("../status", import.meta.url).pathname,
   });

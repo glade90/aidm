@@ -316,7 +316,11 @@ def main(argv=None):
             return 1
         for f in playable:
             print(f.fixture_id,f.status,"MOVEMENT" if f.movement_snapshot is not None else "STATIONARY")
-        fixtures=playable
+        # DES-018.2.3: reviewed light for every battle that has positions (read-only reference; fails closed to unlit).
+        from aidm.illumination.scenes import attach_reviewed_lighting
+        fixtures,lighting_lines=attach_reviewed_lighting(reader,playable)
+        for line in lighting_lines:
+            print(line)
         if args.mode=="check":
             return 0
         from aidm.config import load_config

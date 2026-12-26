@@ -55,7 +55,8 @@ class Settings:
     """
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
-                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "html_trace", "_secrets")
+                 "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "html_trace",
+                 "lighting_lab", "_secrets")
 
     def __init__(
         self,
@@ -71,6 +72,7 @@ class Settings:
         trace_next_turn: bool = False,
         trace_full_payload: bool = False,
         html_trace: bool = False,
+        lighting_lab: bool = False,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -91,6 +93,10 @@ class Settings:
         if type(html_trace) is not bool or (html_trace and mode != 'development'):
             raise ConfigError('AIDM_HTML_TRACE')
         self.html_trace = html_trace
+        # DES-018.2.3: selectable UAT lighting fixtures and referee controls. Never in production.
+        if type(lighting_lab) is not bool or (lighting_lab and mode == "production"):
+            raise ConfigError("AIDM_LIGHTING_LAB")
+        self.lighting_lab = lighting_lab
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -226,6 +232,8 @@ def load_config(
     trace_full_payload = _bool(effective.get("AIDM_TRACE_FULL_PAYLOAD", "false"), "AIDM_TRACE_FULL_PAYLOAD")
     # Host-owned startup setting, not a browser or .env preference.
     html_trace = _bool(source.get("AIDM_HTML_TRACE", "false"), "AIDM_HTML_TRACE")
+    # Host-owned like html_trace (process environment only). Off by default; refused in production.
+    lighting_lab = _bool(source.get("AIDM_LIGHTING_LAB", "false"), "AIDM_LIGHTING_LAB")
 
     try:
         modifier_max_attempts = int(effective.get(
@@ -255,4 +263,5 @@ def load_config(
         trace_next_turn=trace_next_turn,
         trace_full_payload=trace_full_payload,
         html_trace=html_trace,
+        lighting_lab=lighting_lab,
     )

@@ -54,3 +54,20 @@ export function sceneJson(over = {}) {
 
 /** A viewer-level combat view as chat.mjs passes it on. */
 export const combatView = (geoviewer = sceneJson()) => ({ round: geoviewer?.round ?? 1, geoviewer });
+
+// ── DES-018.2.3 lighting (wire format of the `illumination` block) ───────────
+
+/** One active light as the server sends it. Test data, not game facts. */
+export const lightJson = (over = {}) => ({
+  source_id: "torch-1", label: "Torch", emission: "PHYSICAL", radius_ft: 30,
+  position: { x_ft: 0, y_ft: 0, z_ft: 0 }, bearer_id: "alho", grounded: false, own_side: true,
+  remaining_seconds: 3600, ...over,
+});
+
+export const lightingJson = (over = {}, sources = [lightJson()]) => ({
+  status: "AVAILABLE", source: "DES-018.2.3", ambient: "DARKNESS", clock_seconds: 4500, ledger_version: 1,
+  sources, ...over,
+});
+
+/** The standard scene plus a lighting block. */
+export const litSceneJson = (lighting = lightingJson(), over = {}) => sceneJson({ illumination: lighting, ...over });

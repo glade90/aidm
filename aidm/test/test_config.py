@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from aidm.config import ConfigError, load_config
+from aidm.config import ConfigError, Settings, load_config
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -72,6 +72,24 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(self.load().html_trace)
         with self.assertRaisesRegex(ConfigError,"AIDM_HTML_TRACE"):
             self.load({"AIDM_MODE":"test","AIDM_HTML_TRACE":"1"})
+
+    def test_lighting_lab_is_host_owned_default_off_and_never_in_production(self):
+        # AIDM-DES-018.2.3: the referee panel exposes hidden-foe facts, so only the host process can switch it on.
+        self.assertFalse(self.load().lighting_lab)
+        self.assertTrue(self.load({"AIDM_LIGHTING_LAB": "1"}).lighting_lab)
+        self.assertTrue(self.load({"AIDM_LIGHTING_LAB": "true", "AIDM_MODE": "test"}).lighting_lab)
+        self.assertFalse(self.load({"AIDM_LIGHTING_LAB": "0"}).lighting_lab)
+        self.dotenv.write_text("AIDM_LIGHTING_LAB=1\n")
+        self.assertFalse(self.load().lighting_lab, "a local .env file cannot switch the lab on")
+        with self.assertRaisesRegex(ConfigError, "AIDM_LIGHTING_LAB"):
+            self.load({"AIDM_MODE": "production", "AIDM_LIGHTING_LAB": "1"})
+        with self.assertRaisesRegex(ConfigError, "AIDM_LIGHTING_LAB"):
+            self.load({"AIDM_LIGHTING_LAB": "invalid"})
+        self.assertFalse(self.load({"AIDM_MODE": "production"}).lighting_lab)
+        for bad in ("yes", 1, None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "AIDM_LIGHTING_LAB"):
+                Settings(mode="development", debug=False, log_level="INFO", request_timeout_seconds=45.0,
+                         secrets={}, lighting_lab=bad)
 
     def test_full_trace_requires_explicit_development_debug_and_one_shot(self):
         self.assertFalse(self.load().trace_full_payload)

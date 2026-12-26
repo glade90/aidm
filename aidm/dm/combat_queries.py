@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTarget, ModelTransportUnavailable
+from aidm.bookkeeper.light_tools import LightProposal, LightToolError, light_commands_schema, parse_proposals
 from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
 from aidm.provider_audit import begin_attempt, domain_validation
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
@@ -118,6 +119,28 @@ NPC_COMMAND_ROUND_SCHEMA["properties"]["npc_order"] = {"anyOf": [
 ]}
 
 
+# DES-018.2.3: when (and only when) the encounter models lighting, the declaration schemas gain ONE more required field,
+# `light_commands`: typed proposals the host validates and executes. Encounters without lighting keep the exact
+# schemas above, so nothing about an unlit battle changes.
+def _with_light_commands(schema):
+    variant = deepcopy(schema)
+    variant["required"].append("light_commands")
+    variant["properties"]["light_commands"] = light_commands_schema()
+    return variant
+
+
+LIT_ROUND_SCHEMA = _with_light_commands(ROUND_SCHEMA)
+LIT_SPEAKER_ROUND_SCHEMA = _with_light_commands(SPEAKER_ROUND_SCHEMA)
+LIT_NPC_COMMAND_ROUND_SCHEMA = _with_light_commands(NPC_COMMAND_ROUND_SCHEMA)
+_LIT_VARIANTS = ((ROUND_SCHEMA, LIT_ROUND_SCHEMA), (SPEAKER_ROUND_SCHEMA, LIT_SPEAKER_ROUND_SCHEMA),
+                 (NPC_COMMAND_ROUND_SCHEMA, LIT_NPC_COMMAND_ROUND_SCHEMA))
+
+
+def lit_variant(schema):
+    """The declaration schema extended with light_commands; any other schema is returned unchanged."""
+    return next((lit for base, lit in _LIT_VARIANTS if schema is base), schema)
+
+
 @dataclass(frozen=True, slots=True)
 class NpcOrderUpdate:
     npc_actor_id: str
@@ -158,6 +181,7 @@ class ConversationDecision:
     intent_updates: tuple[IntentUpdate | ContinuationUpdate, ...] | None = None
     reply_actor_id: str | None = None
     npc_order: NpcOrderUpdate | None = None
+    light_commands: tuple[LightProposal, ...] = ()
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -264,8 +288,10 @@ def validate_decision(raw: str, facts: dict):
     except json.JSONDecodeError:
         raise DecisionError("INVALID_JSON") from None
     base_keys = {"route", "answer", "evidence"}
-    if (not isinstance(obj, dict) or not base_keys <= set(obj)
-            or set(obj) - base_keys - {"intent_updates", "statistic_refs", "reply_actor_id", "npc_order"}):
+    optional_keys = {"intent_updates", "statistic_refs", "reply_actor_id", "npc_order"}
+    if isinstance(facts.get("lighting"), dict):
+        optional_keys.add("light_commands")          # DES-018.2.3: only when this encounter models lighting
+    if (not isinstance(obj, dict) or not base_keys <= set(obj) or set(obj) - base_keys - optional_keys):
         raise DecisionError("RESPONSE_SHAPE")
     route, answer, refs = obj["route"], obj["answer"], obj["evidence"]
     if not isinstance(route, str) or route not in ROUTES:
@@ -290,6 +316,20 @@ def validate_decision(raw: str, facts: dict):
             or reply_actor not in {a["actor_id"] for a in facts.get("available_npc_speakers", ())}):
         raise DecisionError("INVALID_REPLY_SPEAKER")
     answer = (answer or "").strip()
+    lights = ()
+    if "light_commands" in obj:
+        try:
+            lights = parse_proposals(obj["light_commands"])
+        except LightToolError as exc:
+            raise DecisionError(exc.code) from None
+        if lights and route != "ACTION":
+            raise DecisionError("LIGHT_COMMANDS_NOT_ACTION")
+        known = facts["lighting"].get("known_source_ids", ())
+        directable = facts["lighting"].get("directable_actor_ids", ())
+        receivers = facts["lighting"].get("party_actor_ids", ())
+        if any(p.source_id not in known or p.actor_id not in directable
+               or (p.to_actor_id is not None and p.to_actor_id not in receivers) for p in lights):
+            raise DecisionError("UNKNOWN_LIGHT_REFERENCE")
     order = obj.get("npc_order")
     if route == "NPC_ORDER":
         if (command_scope is None or not isinstance(order, dict)
@@ -352,7 +392,8 @@ def validate_decision(raw: str, facts: dict):
             parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
         if len({u.actor_id for u in parsed}) != len(parsed):
             raise DecisionError("DUPLICATE_INTENT_ACTOR")
-        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None)
+        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None,
+                                    light_commands=lights)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))
@@ -393,6 +434,7 @@ def _diagnostic_projection(raw, facts):
                     if isinstance(refs, list) else None,
                 "answer_chars": len(answer) if isinstance(answer, str) else None,
                 "answer_redacted": True,
+                "light_command_count": len(obj["light_commands"]) if isinstance(obj.get("light_commands"), list) else None,
                 "intent_update_shapes": [
                     {"kind": "continuation" if "inherit_round" in u else "declaration",
                      "alternatives_count": len(u["target_alternatives"])
@@ -464,6 +506,8 @@ class CombatConversationAgent(Braider):
                     decision = validate_decision(result.text, facts)
                     if decision.npc_order is not None and decision.npc_order.quote not in text:
                         raise DecisionError("UNGROUNDED_NPC_ORDER")
+                    if any(p.quote not in text for p in decision.light_commands):
+                        raise DecisionError("UNGROUNDED_LIGHT_COMMAND")
                 except DecisionError as exc:
                     reason = exc.code
                 else:

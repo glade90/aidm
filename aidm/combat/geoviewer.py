@@ -5,6 +5,7 @@ Purpose: Project the engine's authoritative positions, distances, melee
          allowlisted scene. The browser only draws it.
 Usage:   scene = engine.geoviewer_scene()   # called under the engine lock
 Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 GeoViewer v1.
+            2026-12-22 COSTA — AIDM-DES-018.2.3 illumination block and per-attacker sight.
 
 Authority: this module reads existing facts and decides nothing new. Distance,
 LOS and reach come from the engine's spatial provider (pinned to ONE graph
@@ -20,6 +21,13 @@ from an opponent carry distance only (NOT_DISCLOSED).
 
 Unknown is never coerced: a missing distance, reach, LOS, weapon or range
 yields an explicit UNKNOWN_* state, never a confirmed colour.
+
+DES-018.2.3 illumination: when the encounter models light, the scene carries the
+party-side light sources (exact rule radius and position, copied from the engine's
+authoritative state) and each party attacker's own sight of each visible opponent.
+A target an attacker cannot see is drawn NOT_SEEN, whatever its distance. The browser
+still adjudicates nothing: radii, positions and sight all arrive from Python, and
+opponents the party cannot see never appear in the payload at all.
 """
 from __future__ import annotations
 
@@ -47,8 +55,10 @@ UNKNOWN_RANGE = "UNKNOWN_RANGE"          # distance, reach or range not establis
 UNKNOWN_LOS = "UNKNOWN_LOS"              # in range, but LOS not established
 UNKNOWN_WEAPON = "UNKNOWN_WEAPON"        # equipped weapon not established
 NOT_DISCLOSED = "NOT_DISCLOSED"          # opponent weapon is private: distance only
+NOT_SEEN = "NOT_SEEN"                    # the attacker cannot see this opponent (DES-018.2.3)
+UNKNOWN_SIGHT = "UNKNOWN_SIGHT"          # whether the attacker sees it is not established (fails closed)
 STATES = (MELEE_IN_REACH, MELEE_BLOCKED, MISSILE_CLEAR, MISSILE_BLOCKED, OUT_OF_RANGE,
-          UNKNOWN_RANGE, UNKNOWN_LOS, UNKNOWN_WEAPON, NOT_DISCLOSED)
+          UNKNOWN_RANGE, UNKNOWN_LOS, UNKNOWN_WEAPON, NOT_DISCLOSED, NOT_SEEN, UNKNOWN_SIGHT)
 
 PLAYER_CHARACTER = "PLAYER_CHARACTER"
 ALLIED_NPC = "ALLIED_NPC"
@@ -173,6 +183,33 @@ def _unavailable(engine: Any, reason: str) -> dict[str, Any]:
             "encounter_id": engine.definition.encounter_id, "state_version": engine._version}
 
 
+ILLUMINATION_SOURCE = "DES-018.2.3"
+
+
+def _illumination(engine: Any) -> dict[str, Any]:
+    """The party-safe lighting block, copied from the engine's single authoritative lighting state.
+
+    Never "lit" or "dark" unless the engine models light for this encounter (the same graph and state version as
+    the rest of the scene, because the caller holds the engine lock).
+    """
+    state = engine.lighting_state(scope="player")
+    if state is None:
+        return {"status": "UNAVAILABLE", "source": ILLUMINATION_SOURCE}
+    sources = []
+    for row in state["sources"]:
+        x, y, z = row["point_ft"]
+        sources.append({
+            "source_id": row["source_id"], "label": row["label"], "emission": row["emission"],
+            "radius_ft": _number(row["radius_ft"]),
+            "position": {"x_ft": _number(x), "y_ft": _number(y), "z_ft": _number(z)},
+            "bearer_id": row["bearer_id"], "grounded": bool(row["grounded"]),
+            "own_side": bool(row["own_side"]), "remaining_seconds": _number(row["remaining_seconds"]),
+        })
+    return {"status": "AVAILABLE", "source": ILLUMINATION_SOURCE, "ambient": state["ambient"],
+            "clock_seconds": _number(state["clock_seconds"]), "ledger_version": state["ledger_version"],
+            "sources": sources}
+
+
 def build_scene(engine: Any) -> dict[str, Any]:
     """Versioned player-safe scene. Caller holds the engine lock."""
     visible = engine.player_view()["actors"]
@@ -236,15 +273,24 @@ def build_scene(engine: Any) -> dict[str, Any]:
                 if target not in nodes:
                     continue
                 distance, los, reach = _pair_facts(engine, version, attacker, target)
+                basis = None
                 if attacker in weapons:  # party-side attacker: weapon is player-visible
                     mode = rule.attack_mode if rule is not None else None
                     ranges = (_missile_ranges(engine.provider, rule.weapon_id)
                               if rule is not None and mode in ("missile", "both") else None)
                     state, shown_los = classify(mode, distance, los, reach, ranges), _los(los)
+                    sight = engine.sight_of(attacker, target)      # None when light is not modelled
+                    if sight is not None:
+                        if sight.visible is True:
+                            basis = sight.basis
+                        else:       # An attacker that cannot see its target has no legal attack on it.
+                            state = NOT_SEEN if sight.visible is False else UNKNOWN_SIGHT
                 else:  # opponent: positions and distance only, never gear
                     state, shown_los = NOT_DISCLOSED, None
-                row.append({"actor_id": target, "distance_ft": distance,
-                            "los": shown_los, "state": state})
+                entry = {"actor_id": target, "distance_ft": distance, "los": shown_los, "state": state}
+                if basis is not None:       # present only when light is modelled and the attacker sees it
+                    entry["sight"] = basis
+                row.append(entry)
             if row:
                 relations.append({"actor_id": attacker, "targets": row})
 
@@ -260,7 +306,5 @@ def build_scene(engine: Any) -> dict[str, Any]:
         "round": engine._round, "provenance": snapshot.provenance,
         "distance_basis": basis, "unit": "ft",
         "combatants": combatants, "relations": relations,
-        # Extension point for DES-018.2.3: never "lit" or "dark" until a trusted
-        # illumination provider supplies a matching graph version.
-        "illumination": {"status": "UNAVAILABLE", "source": "DES-018.2.3"},
+        "illumination": _illumination(engine),
     }

@@ -143,12 +143,12 @@ class Play:
 
 
 @contextmanager
-def play(fixture, allowance, transport, dice):
+def play(fixture, allowance, transport, dice, **service_options):
     source = FixedRollSource(dice)
     policy = NarrationPolicy()
     svc = CombatSessionService(whole_party=True, party_plan_agent=transport.agent(),
         intent_policy=policy, roll_source_factory=lambda: source, battle_fixtures=(fixture,),
-        movement_allowance_factory=allowance)
+        movement_allowance_factory=allowance, **service_options)
     app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}),
         logger=FakeLogger(), combat_session_handler=svc)
     with TestClient(app) as client:

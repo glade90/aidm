@@ -258,8 +258,42 @@ COMBAT_PARAMETER_SQL = _select(_COMBAT_PARAMETER_COLS, "[Rules].[CombatRuleParam
     "[RulesetCode] = ? AND [RecordDate] = ? AND [Active] = 1 AND [SourceStatus] = N'Approved'")
 
 
+# AIDM-DES-018.2.3 lighting and vision reference (migration LightingReference_20261222_v1_0_0.sql).
+# Read-only, fixed text; the gear read is limited to the two light-related categories so combat equipment
+# (WEAPON/ARMOUR/SHIELD, read one alias at a time by EQUIPMENT_SQL) is unaffected by the new rows.
+_LIGHT_GEAR_COLS = (
+    "RecordDate", "RulesetCode", "EquipmentCode", "RuntimeAlias", "Category", "HandsRequired",
+    "CostCopperPieces", "EncumbranceCoins", "SourceReference", "Active", "SourceStatus",
+)
+_LIGHT_SOURCE_COLS = (
+    "RecordDate", "RulesetCode", "LightProfileCode", "SourceKind", "Emission", "RadiusFeet",
+    "BurnTurns", "BurnSeconds", "EquipmentCode", "FuelEquipmentCode", "SpellClass", "SpellLevel",
+    "SpellCode", "CastingRangeFeet", "AttachableToObject", "Extinguishable",
+    "RelightAfterExtinguish", "SpentIsPermanent", "Refuelable", "BasisStatus", "BehaviourStatus",
+    "SourceReference", "ProvenanceNote", "Active", "SourceStatus",
+)
+_LIGHT_VISION_COLS = (
+    "RecordDate", "RulesetCode", "VisionProfileCode", "SubjectKind", "InfravisionKnown",
+    "InfravisionFeet", "HeatSignature", "BasisStatus", "SourceReference", "ProvenanceNote",
+    "Active", "SourceStatus",
+)
+_LIGHT_PARAMETER_COLS = (
+    "RecordDate", "RulesetCode", "ParameterCode", "IntegerValue", "BasisStatus", "SourceReference",
+    "Active", "SourceStatus",
+)
+_LIGHT_GATE = "[Active] = 1 AND [SourceStatus] = N'Approved'"
+LIGHT_GEAR_SQL = _select(_LIGHT_GEAR_COLS, "[Rules].[EquipmentDefinition]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND [Category] IN (N'LIGHT_SOURCE', N'FUEL') AND " + _LIGHT_GATE)
+LIGHT_SOURCE_SQL = _select(_LIGHT_SOURCE_COLS, "[Rules].[LightSourceDefinition]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND " + _LIGHT_GATE)
+LIGHT_VISION_SQL = _select(_LIGHT_VISION_COLS, "[Rules].[LightVisionProfile]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND " + _LIGHT_GATE)
+LIGHT_PARAMETER_SQL = _select(_LIGHT_PARAMETER_COLS, "[Rules].[LightingRuleParameter]",
+    "[RulesetCode] = ? AND [RecordDate] = ? AND " + _LIGHT_GATE)
+
+
 def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
-    """Exactly twenty-three fixed provider SELECTs: no SQL grammar/prefix acceptance.
+    """Exactly twenty-seven fixed provider SELECTs: no SQL grammar/prefix acceptance.
 
     These are the only statements the trusted catalogue/scenario repositories
     construct. A caller cannot pass a second statement, SELECT INTO, alternative
@@ -303,7 +337,11 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[EQUIPMENT_SQL] = ("RulesetCode", "RecordDate", "RuntimeAlias")
     contracts[EQUIPMENT_CLASS_SQL] = ("RulesetCode", "RecordDate", "EquipmentCode")
     contracts[COMBAT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
-    assert len(contracts) == 23, "Reviewed read-only contract must remain explicit"
+    contracts[LIGHT_GEAR_SQL] = ("RulesetCode", "RecordDate")
+    contracts[LIGHT_SOURCE_SQL] = ("RulesetCode", "RecordDate")
+    contracts[LIGHT_VISION_SQL] = ("RulesetCode", "RecordDate")
+    contracts[LIGHT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
+    assert len(contracts) == 27, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
