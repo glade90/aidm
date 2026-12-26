@@ -75,6 +75,19 @@ class AidmPrefix:
         await self.app(scope, receive, send)
 
 
+class _RevalidatedStatic(StaticFiles):
+    """Browser code that is checked with the server on every load (DES-018.2.3, 25 Dec UAT).
+
+    Without this header a browser may go on using yesterday's modules after a new candidate is deployed. The files
+    keep their ETag, so an unchanged file costs one small 304.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_chat_app(
     *, settings: Settings | None = None, logger: RuntimeLogger | None = None,
     combat_handler: Callable[[InternalRequest], InternalResult] | None = None,
@@ -215,7 +228,7 @@ def create_chat_app(
     # The vendored Three.js build keeps its upstream .js name (DES-018.2.2); pin it the same way so the type
     # never depends on the host's registry (the Windows CI runner reports application/javascript).
     mimetypes.add_type("text/javascript", ".js", strict=True)
-    app.mount("/static", StaticFiles(directory=_STATIC), name="chat-static")
+    app.mount("/static", _RevalidatedStatic(directory=_STATIC), name="chat-static")
 
     @app.get("/", include_in_schema=False)
     def entry() -> RedirectResponse:

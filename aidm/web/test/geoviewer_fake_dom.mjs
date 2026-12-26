@@ -186,7 +186,7 @@ export function makeRenderer() {
 }
 
 /** Everything a viewer test needs: page skeleton, scheduler, fake renderer loader. */
-export function makeRig({ width = 800, height = 500, rendererFails = false, hasStatus = true, hasCollapse = true } = {}) {
+export function makeRig({ width = 800, height = 500, rendererFails = false, hasStatus = true, hasCollapse = true, renderer: extra = {} } = {}) {
   const doc = new FakeDocument({ width, height });
   const root = doc.register("geoviewer", "section");
   const body = doc.register("geo-body");
@@ -194,7 +194,7 @@ export function makeRig({ width = 800, height = 500, rendererFails = false, hasS
   const collapse = hasCollapse ? doc.register("geo-collapse", "button") : null;
   root.append(...[status, collapse, body].filter(Boolean));           // same nesting as index.html
   const scheduler = makeScheduler();
-  const renderer = makeRenderer();
+  const renderer = { ...makeRenderer(), ...extra };
   const loads = [];
   const options = {
     assetBase: "http://example.test/assets/counters/",

@@ -23,6 +23,7 @@
  * The Three.js module is vendored and loaded lazily (see ../vendor/three/README.md).
  */
 import { counterDiameterFt, gridStep, threeView } from "./camera.mjs";
+import { DARKNESS, floorRadius, GLOW, PALETTE as LIGHT_PALETTE } from "./illumination.mjs";
 import { ROLE_COLORS } from "./model.mjs";
 
 const PALETTE = Object.freeze({
@@ -113,6 +114,68 @@ export function defaultSurface(env) {
   };
 }
 
+// ── Light on the floor (DES-018.2.3) ─────────────────────────────────────────
+// Drawn by the same WebGL pass as the floor, above the floor and grid and below every counter. It used to be a masked
+// SVG sheet over the canvas; on the owner's Android phone that sheet did not appear and unlit ground stayed bright
+// (UAT, 25 Dec 2026). Here the ground cannot be painted without its light.
+const MAX_LIGHTS = 32;
+const LIGHT_VERTEX = `varying vec2 vFt;
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vFt = vec2(w.x, -w.z); gl_Position = projectionMatrix * viewMatrix * w; }`;
+const LIGHT_FRAGMENT = `varying vec2 vFt;
+uniform vec4 uLights[${MAX_LIGHTS}]; uniform int uCount; uniform float uDark; uniform vec3 uNight, uWarm, uCool;
+void main() {
+  float edge = max(length(fwidth(vFt)) * 0.5, 1e-4), lit = 0.0, warm = 0.0, cool = 0.0;
+  for (int i = 0; i < ${MAX_LIGHTS}; i++) {
+    if (i >= uCount) break;
+    float d = distance(vFt, uLights[i].xy), r = uLights[i].z;
+    float inside = 1.0 - smoothstep(r - edge, r + edge, d);            // one pixel wide, centred on the exact radius
+    float glow = inside * mix(${GLOW.centre.toFixed(2)}, ${GLOW.rim.toFixed(2)}, clamp(d / r, 0.0, 1.0));
+    lit = max(lit, inside);
+    if (uLights[i].w > 0.5) cool = max(cool, glow); else warm = max(warm, glow);
+  }
+  float night = uDark * (1.0 - lit), a = night + warm + cool;
+  gl_FragColor = vec4((uNight * night + uWarm * warm + uCool * cool) / max(a, 1e-4), min(a, 1.0));
+}`;
+
+/** What the shader is given: circles where each light's exact radius meets the floor. Pure, so tests can check it. */
+export function floorLights(lighting, floorZ) {
+  if (lighting?.status !== "AVAILABLE" || lighting.ambient === "DAYLIGHT") return { shown: false, lights: [] };
+  const lights = [];
+  for (const s of lighting.sources) {
+    const radius = floorRadius(s.point.z, s.radiusFt, floorZ);
+    if (radius > 0) lights.push([s.point.x, s.point.y, radius, s.emission === "MAGICAL" ? 1 : 0]);
+  }
+  return { shown: true, lights: lights.slice(0, MAX_LIGHTS) };
+}
+
+export function floorLight(three) {
+  const rgb = (css) => { const n = hex(css); return new three.Vector3((n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
+  const uniforms = {
+    uLights: { value: Array.from({ length: MAX_LIGHTS }, () => new three.Vector4()) }, uCount: { value: 0 },
+    uDark: { value: DARKNESS.opacity }, uNight: { value: rgb(DARKNESS.fill) },
+    uWarm: { value: rgb(LIGHT_PALETTE.PHYSICAL.glow) }, uCool: { value: rgb(LIGHT_PALETTE.MAGICAL.glow) } };
+  const material = new three.ShaderMaterial({ uniforms, vertexShader: LIGHT_VERTEX, fragmentShader: LIGHT_FRAGMENT,
+    transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+  const mesh = new three.Mesh(new three.PlaneGeometry(1, 1), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 3.5;                                      // over floor, grid and frame; under shadows, rings and counters
+  mesh.visible = false;
+  return {
+    object: mesh,
+    set(lighting, floorZ) {
+      const { shown, lights } = floorLights(lighting, floorZ);
+      mesh.visible = shown;
+      uniforms.uCount.value = lights.length;
+      lights.forEach((l, i) => uniforms.uLights.value[i].set(...l));
+    },
+    cover({ x0, x1, y0, y1 }, floorZ) {
+      mesh.scale.set(x1 - x0, y1 - y0, 1);
+      mesh.position.set((x0 + x1) / 2, floorZ, -(y0 + y1) / 2);
+    },
+    dispose() { mesh.geometry.dispose(); material.dispose(); },
+  };
+}
+
 // ── Counters ─────────────────────────────────────────────────────────────────
 function fallbackCanvas(doc, name, role) {
   const size = 256;
@@ -143,7 +206,7 @@ export function defaultCounters(env) {
   const shadowGeo = new three.CircleGeometry(0.5, 40);
   const flat = (geo, color, opacity = 1) => {
     const m = new three.Mesh(geo, new three.MeshBasicMaterial({
-      color, transparent: opacity < 1, opacity, depthTest: false, depthWrite: false, side: three.DoubleSide }));
+      color, transparent: true, opacity, depthTest: false, depthWrite: false, side: three.DoubleSide }));
     m.rotation.x = -Math.PI / 2;
     return m;
   };
@@ -225,6 +288,15 @@ export async function createRenderer({
   const env = { three, documentRef, assetUrl, invalidate: onInvalidate };
   const surface = surfaceFactory(env);
   const counters = counterFactory(env);
+  const light = floorLight(three);
+  scene.add(light.object);
+  // A phone that cannot compile the light must not show dark ground as bright: hand the job back to the SVG layer.
+  let lightsFloor = true;
+  renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
+    lightsFloor = false; light.object.visible = false;
+    console.warn("GeoGraph shader unavailable", gl.getShaderInfoLog(fragment) || gl.getShaderInfoLog(vertex) || "");
+    onInvalidate();
+  };
   const entries = new Map();                                   // actor id -> { counter, combatant }
   let surfaceObject = null, surfaceKey = "", lastSizeKey = "", content = { combatants: [], bounds: null };
 
@@ -233,6 +305,7 @@ export async function createRenderer({
 
   function setContent(next) {
     content = next;
+    light.set(lightsFloor ? next.illumination : null, next.bounds?.floorZ ?? 0);
     const present = new Set(next.combatants.map((c) => c.id));
     for (const [id, entry] of entries) {
       if (!present.has(id)) { scene.remove(entry.counter.object); entry.counter.dispose(); entries.delete(id); }
@@ -267,6 +340,8 @@ export async function createRenderer({
       surfaceObject = surface.build(content.bounds, step);
       scene.add(surfaceObject);
       surfaceKey = key;
+      const { min, max, floorZ } = content.bounds;
+      light.cover({ x0: min.x - 500, x1: max.x + 500, y0: min.y - 500, y1: max.y + 500 }, floorZ);
     }
     const view = threeView(cam, viewport, content.bounds.radius * 2 + 200);
     Object.assign(camera, { left: view.left, right: view.right, top: view.top, bottom: view.bottom, near: view.near, far: view.far });
@@ -292,9 +367,9 @@ export async function createRenderer({
   function dispose() {
     for (const entry of entries.values()) entry.counter.dispose();
     entries.clear();
-    counters.dispose?.(); surface.dispose?.();
+    counters.dispose?.(); surface.dispose?.(); light.dispose();
     renderer.dispose();
   }
 
-  return { setContent, render, dispose, info: () => ({ revision: three.REVISION, context: renderer.getContext().getParameter(renderer.getContext().VERSION) }) };
+  return { setContent, render, dispose, get lightsFloor() { return lightsFloor; }, info: () => ({ revision: three.REVISION, context: renderer.getContext().getParameter(renderer.getContext().VERSION) }) };
 }
