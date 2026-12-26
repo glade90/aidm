@@ -61,6 +61,18 @@ invented resource identity. Source-specific game guidance, player text,
 typed context, schema, policy, retry metadata and player-visible UI text
 remain where they were.
 
+### Request settings owned by code
+
+Output ceilings and reasoning effort are request settings, not prompt text, so they are set in code and are not in the
+bindings. Changing one needs owner approval, a test that pins it, and an entry here.
+
+| Setting | Applies to | Value | Approval |
+|---|---|---|---|
+| `reasoning.effort` | CB-02, hostile collective plan only, first attempt and repairs (`round_agent.HOSTILE_PLAN_REASONING_EFFORT`) | `low` | DES-035.8, ALEK / Owner, 25 Dec 2026 ([evidence](PERFORMANCE_ROUND_1_035_8.md)) |
+
+Every other request, including CB-01, the allied and stationary CB-02 plans and the CB-02S movement steps, sends no
+`reasoning` field and so runs at the provider's default. No resource, revision or hash changed for this setting.
+
 ## Fail closed and telemetry
 
 Package-relative stdlib loader verifies the complete set on first trusted

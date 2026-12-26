@@ -24,7 +24,7 @@ from aidm.bookkeeper.test.test_light_commands_live import HallucinatingPlan, Tab
 from aidm.combat.party_plan import MovementOrder, order_dict
 from aidm.combat.test.test_party_plan import declare as say
 from aidm.combat.test.test_read_only_queries import reply as dm_reply
-from aidm.illumination.test.lighting_support import torch
+from aidm.illumination.test.lighting_support import lantern, torch
 
 
 class LiteralPlanner(HallucinatingPlan):
@@ -48,7 +48,11 @@ class LiteralPlanner(HallucinatingPlan):
         for row in ctx["actors"]:
             ident, target = row["actor_id"], self.attacks.get(row["actor_id"])
             if target is None:
-                asked = asked or (ident, row["name"])
+                if f'{row["name"]} holds' in ctx["request"]["original_player_text"]:
+                    rows.append(order_dict(MovementOrder(ident, "HOLD", None, None, "EXPLICIT", None, None),
+                                           movement_enabled=True))
+                else:
+                    asked = asked or (ident, row["name"])
                 continue
             rows.append(order_dict(MovementOrder(ident, "ATTACK_MELEE", row["current_wielded_ref"], target, "EXPLICIT",
                                                  None, None, approach=True), movement_enabled=True))
@@ -236,3 +240,131 @@ def test_a_hand_over_that_is_legal_is_carried_out_and_settles_the_giver_but_not_
         assert humans_asked(table) == [["exp-1"]], "the receiver still has its own action to declare"
         assert table.active.round_focus == "exp-1" and [o.actor_id for o in table.active.round_draft] == ["exp-0"]
         assert table.engine.light_action_spent("exp-0") and not table.engine.light_action_spent("exp-1")
+
+
+# ── 25 Dec UAT (a46d6fa): the live model reports a light action twice ────────
+# DM-01 is told to report every "nonordinary order", so for "Alho picks up the lantern." the live model returns the
+# typed light command AND an entry in intent_updates with no target, no weapon and no attack. In the owner's 23 Dec trace
+# all four light orders came back that way. The scripts below reply exactly so; the earlier ones never did.
+
+def also_reported(actor, quote):
+    return {"actor_id": actor, "quote": quote, "weapon_ref": None, "weapon_quote": None, "ordinary_attack": False,
+            "target_id": None, "target_alternatives": []}
+
+
+def live_reply(text, *commands, actor="exp-0", more=()):
+    return {**dm_reply("ACTION"), "intent_updates": [also_reported(actor, text), *more], "light_commands": list(commands)}
+
+
+def test_drop_then_pick_up_asks_only_the_character_who_still_has_an_action():
+    drop, pick = "Explorer 0 drops the lantern.", "Explorer 0 picks up the lantern."
+    hold = "Explorer 1 holds position."
+    table = Table((lantern("l1", holder="exp-0", remaining=7200),),
+                  [live_reply(drop, command("DROP", "exp-0", "l1", drop)),
+                   live_reply(pick, command("PICK_UP", "exp-0", "l1", "picks up the lantern")),
+                   {**dm_reply("ACTION"), "intent_updates": [also_reported("exp-1", hold)], "light_commands": []}],
+                  human=("exp-0", "exp-1"), plan=LiteralPlanner())
+    with table.open():
+        first = table.say(drop)
+        assert first["message"].startswith("Explorer 0: Lantern put down. The round has not started.")
+        assert table.active.round_focus == "exp-0", "putting a light down is free: Explorer 0 still has an action"
+        second = table.say(pick, ident="d2")
+        assert second["message"] == ("Explorer 0: Lantern picked up. The round has not started.\n\n"
+                                     "What would you like Explorer 1 to do instead?")
+        assert table.active.round_focus == "exp-1" and second["combat"]["next_decision"]["actor_id"] == "exp-1"
+        assert humans_asked(table)[1:] == [["exp-1"]], "the round planner is not told about the finished character"
+        assert table.engine.round_index == 1 and not table.events("SIDE_INITIATIVE")
+        third = table.say(hold, ident="d3")
+        assert "Round 1 begins" in third["message"] and table.engine.round_index == 2
+        assert len(held(table, "exp-0")) == len(held(table, "exp-1")) == 1
+        assert len(table.events("LIGHT_SOURCE_DROPPED")) == len(table.events("LIGHT_SOURCE_PICKED_UP")) == 1
+
+
+class WanderingPlanner(LiteralPlanner):
+    """A round planner that asks the wrong question: `asks` is (character, words) for each human request in turn."""
+
+    def __init__(self, *asks):
+        super().__init__()
+        self.asks = list(asks)
+
+    def __call__(self, body, key, timeout):
+        ctx = json.loads(json.loads(body)["input"])
+        if ctx["request"]["operation"] != "HUMAN" or not self.asks:
+            return super().__call__(body, key, timeout)
+        self.contexts.append(ctx)
+        who, words = self.asks.pop(0)
+        return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(
+            {"status": "CLARIFY", "orders": [], "clarify_actor": who, "message": words})}]}]}
+
+
+STALE = "Explorer 0's lantern pickup is already recorded as completed. What should Explorer 0 do in combat this round?"
+
+
+def test_a_question_to_the_right_character_about_the_finished_one_is_replaced_by_the_hosts_own():
+    text = "Explorer 0 lights the lantern"
+    table = Table((ground_lantern(),), [live_reply(text, command("IGNITE", "exp-0", "l1", text))],
+                  human=("exp-0", "exp-1"), plan=WanderingPlanner(("exp-1", STALE)))
+    with table.open():
+        out = table.say(text)
+        assert out["message"] == "Explorer 0: Lantern lit. The round has not started.\n\nWhat does Explorer 1 do this round?"
+        assert table.active.round_focus == "exp-1" and table.facts(0)["scope"]["unresolved_actor_ids"] == ["exp-0", "exp-1"]
+
+
+def test_a_finished_character_is_never_questioned_even_when_the_player_said_more_about_it():
+    text = "Explorer 0 lights the lantern and does something clever"
+    table = Table((ground_lantern(),), [live_reply(text, command("IGNITE", "exp-0", "l1", "lights the lantern"))],
+                  human=("exp-0", "exp-1"), plan=WanderingPlanner(("exp-0", STALE)))
+    with table.open():
+        out = table.say(text)
+        assert humans_asked(table) == [["exp-0", "exp-1"]], "the extra words did reach the round planner"
+        assert out["message"] == ("Explorer 0: Lantern lit. Explorer 0 has used this round's action on a light, so nothing "
+                                  "further was taken. The round has not started.\n\nWhat does Explorer 1 do this round?")
+        assert [(o.actor_id, o.action) for o in table.active.round_draft] == [("exp-0", "HOLD")]
+
+
+def test_when_only_the_finished_character_was_left_the_round_goes_ahead_instead_of_asking():
+    text = "Explorer 0 lights the lantern and does something clever"
+    table = Table((ground_lantern(),), [live_reply(text, command("IGNITE", "exp-0", "l1", "lights the lantern"))],
+                  plan=WanderingPlanner(("exp-0", STALE)))
+    with table.open():
+        out = table.say(text)
+        assert out["error"] is None and table.engine.round_index == 2 and "nothing further was taken" in out["message"]
+
+
+def test_a_character_speaking_for_itself_is_finished_too_and_the_other_player_is_asked():
+    text = "I light the lantern"
+    table = Table((ground_lantern(),), [{**live_reply(text, command("IGNITE", "exp-0", "l1", "light the lantern")),
+                                        "reply_actor_id": None, "npc_order": None}],
+                  human=("exp-0", "exp-1"), plan=LiteralPlanner())
+    with table.open():
+        out = table.say(text, speaker="exp-0")
+        assert humans_asked(table) == [] and table.active.round_focus == "exp-1", out["message"]
+
+
+def test_the_open_prompt_names_only_those_who_still_have_an_action():
+    text = "Explorer 0 lights the lantern and Explorer 1 lights the moon"
+    table = Table((ground_lantern(),), [live_reply(text, command("IGNITE", "exp-0", "l1", "Explorer 0 lights the lantern"),
+                                                   command("IGNITE", "exp-1", "l1", "Explorer 1 lights the moon"))],
+                  human=("exp-0", "exp-1"), plan=LiteralPlanner())
+    with table.open():
+        assert "Explorer 0, Explorer 1" in table.view["next_decision"]["prompt"]
+        table.say(text)                                             # the second command is refused, the first stands
+        assert table.view["next_decision"]["prompt"] == "Party: declare round 1 intentions for Explorer 1."
+
+
+def test_a_real_further_instruction_in_the_same_words_still_reaches_the_planner():
+    """Only the character's name and joining words may be left over; a verb is a new instruction."""
+    from aidm.combat.session import CombatSessionService
+    from aidm.dm.combat_queries import ContinuationUpdate, IntentUpdate
+    table = Table((ground_lantern(),), [])
+    with table.open():
+        same = lambda quote, *lights, **kw: CombatSessionService._only_the_light(
+            table.engine, IntentUpdate("exp-0", quote, None, None, kw.get("attack", False), kw.get("target")), lights)
+        assert same("Explorer 0 Picks up the lantern", "picks up the lantern.")
+        assert same("picks up", "Explorer 0 picks up the lantern")
+        assert same("Explorer 0 drops the torch and lights the lantern", "drops the torch", "lights the lantern")
+        assert not same("Explorer 0 lights the lantern and holds position", "lights the lantern")
+        assert not same("Explorer 0 lights the lantern and moves back", "lights the lantern")
+        assert not same("Explorer 0 lights the lantern", "lights the lantern", attack=True, target="wild-0")
+        assert not same("Explorer 0 holds")
+        assert not CombatSessionService._only_the_light(table.engine, ContinuationUpdate("exp-0", "same again", 1), ("same again",))

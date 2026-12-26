@@ -161,7 +161,7 @@ def test_lab_1_paints_a_dark_scene_with_an_exact_amber_rim_and_follows_the_engin
     page = session.page
     state = attrs(session)
     assert state["illumination"] == "darkness" and state["lights"] == "1"
-    assert page.evaluate("() => getComputedStyle(document.querySelector('.geo-darkness')).display") != "none"
+    assert page.locator(".geo-illumination").get_attribute("data-floor") == "webgl", "the 3D floor carries the darkness"
     carried = [r for r in rims(session) if r["id"] == "t1"]
     assert [(r["emission"], r["radius"]) for r in carried] == [("PHYSICAL", 30)], "the exact rule radius reaches the page"
     assert [f["grounded"] for f in flames(session) if f["id"] == "t1"] == ["false"], "the carried torch shows a flame mark"
@@ -219,7 +219,7 @@ def test_lab_2_draws_magical_light_pale_and_half_the_size_of_a_torch_and_dayligh
     camera = session.camera()
     press_lab(session, "^Daylight$")
     settled(session, "document.querySelector('#geoviewer').dataset.illumination === 'daylight'")
-    assert page.evaluate("() => getComputedStyle(document.querySelector('.geo-darkness')).display") == "none"
+    assert page.locator(".geo-illumination").get_attribute("data-floor") == "none", "no darkness of any kind in daylight"
     assert "wild-1" in pickable(session), "in daylight the same opponent is simply visible"
     assert session.camera() == camera
     shot(session, "lab2_daylight")
