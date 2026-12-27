@@ -116,11 +116,12 @@ def test_five_complete_real_admissions_and_isolated_engine_reset():
     _,results=prepare_reviewed_battles(query,cfg)
     assert all(r.status=="READY" for r in results), [(r.source_id,r.blockers) for r in results]
     stationary=tuple(r.fixture for r in results)
-    legacy=prepare_playable_fixtures(query,config,stationary)
-    assert legacy[:5]==stationary and legacy[-1].fixture_id==MOVEMENT_FIXTURE_ID
+    assert {s.status for s in stationary}=={"TEST_ONLY"}, "a source stage is never a playable battle"
+    with pytest.raises(NotPlayable,match="SPATIAL_REVIEWS_MISSING"):
+        prepare_playable_fixtures(query,config,stationary)
     playable=prepare_playable_fixtures(query,cfg,stationary)
     assert len(playable)==6
-    assert playable[-1]==legacy[-1]
+    assert playable[-1].fixture_id==MOVEMENT_FIXTURE_ID and {p.status for p in playable}=={"READY"}
     assert all(s.profile.stationary_fixture and s.movement_snapshot is None for s in stationary)
     base.closed=True
     svc=CombatSessionService(whole_party=True,party_plan_agent=Transport([]).agent(),

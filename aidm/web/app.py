@@ -318,19 +318,16 @@ def create_chat_app(
                 option = (f'<option value="{escape(ident, quote=True)}">'
                           f'{escape(label)} — {escape(status)}</option>')
                 from aidm.movement_live import MOVEMENT_FIXTURE_ID
-                if status == "READY" and ident == MOVEMENT_FIXTURE_ID:
-                    # This separately reviewed optional battle is not a B1
-                    # placeholder. Its absence leaves the original page intact.
-                    options.append(option)
-                elif status == "READY":
-                    # Replace only the exact registered B1 placeholder, never
-                    # duplicate IDs or enable any other source entry.
-                    pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
-                    page, count = re.subn(pattern, lambda _: option, page)
-                    if count != 1:
-                        raise ValueError("Missing or duplicate B1 selector placeholder")
-                else:
-                    options.append(option)
+                # Replace only the exact registered B1 placeholder, never
+                # duplicate IDs or enable any other source entry. A stationary
+                # TEST_ONLY source keeps its label there, so it cannot pass
+                # for a playable battle (DES-018.7.4).
+                pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
+                page, count = re.subn(pattern, lambda _: option, page)
+                if count == 0 and (status != "READY" or ident == MOVEMENT_FIXTURE_ID):
+                    options.append(option)      # the reference battle and synthetic test battles have no placeholder
+                elif count != 1:
+                    raise ValueError("Missing or duplicate B1 selector placeholder")
             if options:
                 page = page.replace("<!-- trusted fixture options -->",
                                     '<optgroup label="Prepared test battles">' + "".join(options) + "</optgroup>")

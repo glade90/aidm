@@ -26,7 +26,7 @@ aidm8005 105 0.3.5.12
 - Creates or reuses an isolated source and runtime directory.
 - Uses the managed Python and database driver configuration.
 - Enables live LLM execution and HTML tracing.
-- Loads the approved B1 movement review file.
+- Loads the approved B1 movement review file. From DES-018.7.4 an incomplete file blocks the start with a `SPATIAL_...` code; see `docs/MANDATORY_MOVEMENT_DES_018_7_4.md`.
 - Starts the UAT runtime.
 
 **URL:** http://127.0.0.1:8005/

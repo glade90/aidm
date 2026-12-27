@@ -1,5 +1,7 @@
 # DES-018.7 — Protected reviewed movement battle
 
+> **Superseded in part by [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md):** this review is no longer optional. The reference battle and movement reviews for all five B1 selectors are required, and a missing one blocks the start. The statements below about an unchanged stationary five describe PR84 as delivered.
+
 PR84 adds an optional **sixth** battle to the existing protected runtime. The five existing reviewed B1 selectors and their v1.0 profiles remain unchanged. The additional selector is `reviewed-movement-v1`; its label explicitly identifies it as a reviewed DB-backed movement test. It is not a promotion of the original stationary B1 scenario.
 
 ## Prerequisites
@@ -65,7 +67,7 @@ Illustrative fragment (not runnable or approved, complete the actor/position map
 }
 ```
 
-The protected launcher accepts the same review path already passed to its existing `--review` argument. Do not edit the live review in place or bypass deployment review/hash controls. Test the candidate using the existing protected release/preflight procedure with the copied reviewed file. Optional movement absent: exactly the original five. Optional movement invalid or missing persisted facts: preflight fails closed with REVIEWED_MOVEMENT_NOT_READY. Valid private review + verified source facts: original five plus the reviewed movement test. No SQL connection crosses into Combat or reset.
+The protected launcher accepts the same review path already passed to its existing `--review` argument. Do not edit the live review in place or bypass deployment review/hash controls. Test the candidate using the existing protected release/preflight procedure with the copied reviewed file. Movement absent, invalid or without persisted facts: preflight fails closed with a `SPATIAL_...` code that names the entry ([DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)). Complete private review + verified source facts: the five B1 battles and the reference, all with movement. No SQL connection crosses into Combat or reset.
 
 ## Independent UAT
 
