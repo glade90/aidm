@@ -1397,6 +1397,61 @@ class CombatEngine:
             self._append(self._active_phase, "MANAGED_ROUND_PAUSED", None, actor_id,
                          {"reason": reason, "player_visible": False})
 
+    @traced("actor_id", "weapon_ref")
+    def equip_player_weapon(self, *, actor_id: str, weapon_ref: str) -> str:
+        """Zero-time equipment commit at the managed declaration boundary.
+
+        The trusted session binds actor_id to the authorised human/utterance.
+        Equipping is not an attack: range, ammunition for a shot, movement and
+        the action ledger are still checked by the existing attack pipeline.
+        """
+        with self._lock:
+            if not self.awaiting_round_declaration():
+                raise CombatError("Weapon switching requires a declaration boundary")
+            actor = self._actors.get(actor_id)
+            if (actor is None or actor.side_id != self._party
+                    or actor.origin is not Origin.CHARACTER or actor.controller is not Controller.HUMAN
+                    or not self.can_declare(actor_id)):
+                raise CombatError("Weapon switch actor not authorised")
+            try:
+                selected = declared_actor(actor, weapon_ref)
+                item = next(i for i in actor.equipped_items if i.item_ref == weapon_ref)
+                if not (self.profile.fixture_loadout_confirmed
+                        or item.verification.startswith("OWNER_APPROVED")):
+                    raise UnsupportedRule("Unverified equipment")
+                rule = resolve_wielded_weapon(self.provider, selected, self.profile)
+                validate_shield(actor, rule.hands_required, self.provider)
+                if self._thrown_item_exhausted(actor_id, weapon_ref):
+                    raise UnsupportedRule("Thrown weapon no longer available")
+                if self._lighting is not None:
+                    lights = self._lighting.ledger.hands_used_by_lights(actor_id)
+                    if lights:
+                        hands = equipment_hands(self.provider, self.profile, actor, weapon_ref,
+                                                self._weapon_hands_assumed)
+                        available = self._lighting.hands_available(actor_id)
+                        if hands is None or available is None or hands + lights > available:
+                            raise UnsupportedRule("Weapon and carried lights exceed available hands")
+                if self._wielded_refs[actor_id] == weapon_ref:
+                    return item.label
+                damage = dict(self.dice.damage)
+                die = damage[actor_id]
+                if die.sides != rule.sides:
+                    damage[actor_id] = Die(f"fixture-{actor_id}-{weapon_ref}-d{rule.sides}",
+                                           rule.sides, die.colour)
+                dice = replace(self.dice, damage=damage)
+            except (UnsupportedRule, ValueError, StopIteration, KeyError):
+                raise CombatError("Weapon is not carried or eligible") from None
+            previous = self._wielded_refs[actor_id]
+            before = self._version
+            self.dice = dice
+            self._wielded_refs[actor_id] = weapon_ref
+            self._version += 1
+            self._append(Phase.PRE_INITIATIVE, "WEAPON_EQUIPPED", actor.side_id, actor_id,
+                         {"previous_weapon_ref": previous, "weapon_ref": weapon_ref,
+                          "consumed_action": False, "time_cost_seconds": 0, "player_visible": False},
+                         before=before)
+            return item.label
+
     def standing_order_for(self, actor_id):
         """Trusted tactical projection of the current, not last-round, mandate."""
         with self._lock:

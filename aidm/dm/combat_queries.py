@@ -141,6 +141,33 @@ def lit_variant(schema):
     return next((lit for base, lit in _LIT_VARIANTS if schema is base), schema)
 
 
+# Only managed pre-initiative requests advertise this additive route.
+def weapon_switch_variant(schema):
+    variant = deepcopy(schema)
+    variant["properties"]["route"]["enum"].append("WEAPON_SWITCH")
+    variant["required"].append("weapon_switch")
+    variant["properties"]["weapon_switch"] = {"anyOf": [
+        {"type": "null"},
+        {"type": "object", "additionalProperties": False,
+         "required": ["actor_id", "weapon_ref", "quote", "weapon_quote"],
+         "properties": {
+             "actor_id": {"type": ["string", "null"]},
+             "weapon_ref": {"type": ["string", "null"]},
+             "quote": {"type": "string"},
+             "weapon_quote": {"type": "string"},
+         }},
+    ]}
+    return variant
+
+
+@dataclass(frozen=True, slots=True)
+class WeaponSwitch:
+    actor_id: str | None
+    weapon_ref: str | None
+    quote: str
+    weapon_quote: str
+
+
 @dataclass(frozen=True, slots=True)
 class NpcOrderUpdate:
     npc_actor_id: str
@@ -169,7 +196,7 @@ class ContinuationUpdate:
     inherit_round: int
 
 
-ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER"))
+ROUTES = frozenset(("ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER", "WEAPON_SWITCH"))
 INSTRUCTIONS = instructions_for("DM-01")
 
 
@@ -182,6 +209,7 @@ class ConversationDecision:
     reply_actor_id: str | None = None
     npc_order: NpcOrderUpdate | None = None
     light_commands: tuple[LightProposal, ...] = ()
+    weapon_switch: WeaponSwitch | None = None
 
 
 def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index):
@@ -289,6 +317,8 @@ def validate_decision(raw: str, facts: dict):
         raise DecisionError("INVALID_JSON") from None
     base_keys = {"route", "answer", "evidence"}
     optional_keys = {"intent_updates", "statistic_refs", "reply_actor_id", "npc_order"}
+    if "weapon_switch_context" in facts:
+        optional_keys.add("weapon_switch")
     if isinstance(facts.get("lighting"), dict):
         optional_keys.add("light_commands")          # DES-018.2.3: only when this encounter models lighting
     if (not isinstance(obj, dict) or not base_keys <= set(obj) or set(obj) - base_keys - optional_keys):
@@ -330,7 +360,22 @@ def validate_decision(raw: str, facts: dict):
         if any(p.source_id not in known or p.actor_id not in directable
                or (p.to_actor_id is not None and p.to_actor_id not in receivers) for p in lights):
             raise DecisionError("UNKNOWN_LIGHT_REFERENCE")
+    switch = obj.get("weapon_switch")
     order = obj.get("npc_order")
+    if route == "WEAPON_SWITCH":
+        if ("weapon_switch_context" not in facts or not isinstance(switch, dict)
+                or set(switch) != set(WeaponSwitch.__dataclass_fields__)
+                or any(switch[k] is not None and not isinstance(switch[k], str)
+                       for k in ("actor_id", "weapon_ref"))
+                or any(not isinstance(switch[k], str) or not switch[k].strip()
+                       or len(switch[k]) > 4000 for k in ("quote", "weapon_quote"))
+                or switch["weapon_quote"] not in switch["quote"]
+                or answer or refs or selected or reply_actor is not None or order is not None
+                or obj.get("intent_updates") != [] or lights):
+            raise DecisionError("INVALID_WEAPON_SWITCH")
+        return ConversationDecision(route, weapon_switch=WeaponSwitch(**switch))
+    if switch is not None:
+        raise DecisionError("INVALID_WEAPON_SWITCH")
     if route == "NPC_ORDER":
         if (command_scope is None or not isinstance(order, dict)
                 or set(order) != set(NpcOrderUpdate.__dataclass_fields__)
@@ -504,6 +549,8 @@ class CombatConversationAgent(Braider):
             else:
                 try:
                     decision = validate_decision(result.text, facts)
+                    if decision.weapon_switch is not None and decision.weapon_switch.quote not in text:
+                        raise DecisionError("UNGROUNDED_WEAPON_SWITCH")
                     if decision.npc_order is not None and decision.npc_order.quote not in text:
                         raise DecisionError("UNGROUNDED_NPC_ORDER")
                     if any(p.quote not in text for p in decision.light_commands):

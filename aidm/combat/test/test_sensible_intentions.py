@@ -376,7 +376,7 @@ def test_trace_plain_attack_and_target_clarification_compiled_from_independent_s
         assert accepted[1]==saved[0]
         assert len(events(e,"SIDE_INITIATIVE"))==1
         assert len(t.calls)==2 and len(dm.calls)==2
-        assert dm.calls[0]["text"]["format"]["schema"]["required"][-1]=="intent_updates"
+        assert dm.calls[0]["text"]["format"]["schema"]["required"][-2:]==["intent_updates", "weapon_switch"]
 
 
 def test_trace_correction_and_spurious_confirmation_are_not_new_choices():

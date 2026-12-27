@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.37.0",
+  "revision": "1.38.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -230,12 +230,12 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.13.0",
+      "revision": "1.14.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "d824e02a25c179a367579e00436f050c9b0ec22bd2a285d1f0c61fa9145e75c0",
+      "sha256": "afac635a42db5bcf5675cef479b9f48535075f26156ab4a0633baf7c30e9500e",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.13 scoped NPC standing-order proposals",
+      "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
       "allowed_tasks": [
         "DM-01"
       ],
@@ -246,9 +246,10 @@
         "SK-03@1.2.0",
         "SK-04@1.1.0",
         "SK-05@1.2.0",
-        "FRAG-NPC-ORDER-CONTRACT@1.1.0"
+        "FRAG-NPC-ORDER-CONTRACT@1.1.0",
+        "FRAG-WEAPON-SWITCH-CONTRACT@1.0.0"
       ],
-      "approval": "Owner directive 22 Dec / DES-004.3.13 UAT recovery"
+      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
     },
     {
       "id": "TASK-CB-01",
@@ -775,6 +776,22 @@
       "role": "PER-02",
       "dependencies": [],
       "approval": "Owner-directed DES-018.2.3 NPC lighting candidate; owner wording approval pending"
+    },
+    {
+      "id": "FRAG-WEAPON-SWITCH-CONTRACT",
+      "type": "fragment",
+      "revision": "1.0.0",
+      "path": "tasks/dm/fragments/weapon_switch_contract.md",
+      "sha256": "1ab4890f323533c7a6f362ed9a787e3dc1659b2d77297afd61da2936b13827f1",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-004.3.14 managed standalone zero-time weapon switch",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
     }
   ]
 }
