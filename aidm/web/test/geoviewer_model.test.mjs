@@ -326,3 +326,14 @@ test("roles are distinguished by colour and by label", () => {
   assert.equal(new Set(Object.values(Model.ROLE_COLORS)).size, 3);
   assert.deepEqual(Object.values(Model.ROLE_LABEL), ["Player character", "Allied NPC", "Hostile"]);
 });
+
+test("details show what is left to shoot and who holds the character in melee (DES-001.3.2)", () => {
+  const c = { role: "pc", down: false, details: { race: "Human", characterClass: "Magic-User", level: 1, hpCurrent: 4, hpMax: 4,
+    armorClass: 8, weapon: "Dagger", weaponMode: "MELEE_OR_MISSILE", conditions: [],
+    ammunition: [{ weapon: "Dagger", remaining: 0 }], engagedWith: ["Goblin 2"] } };
+  const rows = Object.fromEntries(Model.detailRows(c));
+  assert.equal(rows["Left to shoot or throw"], "Dagger 0");
+  assert.match(rows["In melee with"], /^Goblin 2 \(cannot shoot or throw\)$/);
+  const plain = Model.detailRows({ ...c, details: { ...c.details, ammunition: [], engagedWith: [] } });
+  assert.equal(plain.length, 5, "nothing is added for a character with nothing to shoot");
+});

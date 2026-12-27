@@ -179,8 +179,9 @@ def prepare_reviewed_battles(reader, config):
     authority = "combat_reference" in config
     _exact(config, "chart_version party reviews" + (" combat_reference" if authority else "")
            + (" movement_review" if "movement_review" in config else "")
-           + (" movement_reviews" if "movement_reviews" in config else ""))
-    if ("movement_review" in config or "movement_reviews" in config) and not authority:
+           + (" movement_reviews" if "movement_reviews" in config else "")
+           + (" movement_review_ralt" if "movement_review_ralt" in config else ""))
+    if any(k in config for k in ("movement_review","movement_reviews","movement_review_ralt")) and not authority:
         raise NotPlayable("Movement requires authoritative reference versions")
     chart=load_monster_hit_chart(reader,record_date=config["chart_version"])
     factory, profile_id = None, None

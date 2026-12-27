@@ -125,11 +125,15 @@ class CombatRulesSnapshot:
         rows = [self._equipment(i.item_ref) for i in defender.equipped_items]
         armour = [r for r in rows if r.category == "ARMOUR"]
         shields = [r for r in rows if r.category == "SHIELD"]
-        if len(armour) != 1 or len(shields) > 1:
+        if len(shields) > 1 or len(armour) != (0 if defender.unarmoured_base_ac is not None else 1):
             raise UnsupportedRule("Missing or ambiguous base armour/shield")
-        base = armour[0]
-        entries = [ModifierContribution(base.alias, "ARMOR_CLASS", base.base_ac,
-                                       f"EquipmentDefinition:{base.record_date}:{base.code}")]
+        if armour:
+            base = armour[0]
+            entries = [ModifierContribution(base.alias, "ARMOR_CLASS", base.base_ac,
+                                           f"EquipmentDefinition:{base.record_date}:{base.code}")]
+        else:
+            entries = [ModifierContribution("no armour", "ARMOR_CLASS", defender.unarmoured_base_ac,
+                                            defender.source_ref + ":BaseAC")]
         if shields:
             shield = shields[0]
             entries.append(ModifierContribution(shield.alias, "ARMOR_CLASS",

@@ -283,6 +283,10 @@ def prepare_reviewed_movement_battle(reader, *, fixture_id, definition, profile,
                            or o.source_value!=source_abilities[o.field_name]
                            or not 3<=o.scenario_value<=18 for o in actor.scenario_overrides)):
                 _fail("Reviewed character state differs from exact active source")
+            if actor.unarmoured_base_ac is not None:
+                from aidm.catalogue import read_character_base_ac
+                if read_character_base_ac(reader,actor.display_name,character_record_date=parts[2])!=actor.unarmoured_base_ac:
+                    _fail("Unarmoured base AC differs from exact active source")
             if not actor.equipped_items or any(i.verification!="REVIEWED_TEST_LOADOUT"
                                               or i.source_ref!=party_review_ref
                                               for i in actor.equipped_items):

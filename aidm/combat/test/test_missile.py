@@ -223,6 +223,11 @@ def test_opposed_devices_same_delayed_lane_and_original_d6(rolls,order):
             replace(a,hp_current=1) if a.encounter_actor_id=="sho-rembo" else a for a in d.party.members)))
         d=replace(d,party=party,opposing_forces=(replace(force,side=replace(
             force.side,members=(foe,*force.side.members[1:]))),))
+        # An archer in melee cannot shoot (DES-001.3.2, COMBAT-013): this duel is fought at a distance.
+        graph=d.battleground.spatial_snapshot
+        graph=replace(graph,edges=tuple(replace(x,distance_ft=20,melee_eligible=False)
+            if "orc-01" in (x.entity_a,x.entity_b) and {x.entity_a,x.entity_b}&{"alho","evro"} else x for x in graph.edges))
+        d=replace(d,battleground=replace(d.battleground,spatial_snapshot=graph))
         return replace(f,definition=d,dice=prepare_dice(d,f.profile)),replace(
             scene,ammunition=(*scene.ammunition,("orc-01","crossbow",2)))
     f,scene=edit(*missile_test_battle())

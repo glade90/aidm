@@ -251,6 +251,12 @@ def build_scene(engine: Any) -> dict[str, Any]:
                 "weapon_mode": _MODES.get(rule.attack_mode) if rule is not None else None,
                 "conditions": [str(c) for c in entry.get("conditions", ())],
             }
+            engaged = [] if down else [engine._actors[t].display_name
+                                       for t in engine._engaging_opponents(actor_id, known_only=True)]
+            if engaged and engine._missile_scene is not None:
+                details["engaged_with"] = engaged       # in melee: no shooting or throwing (COMBAT-013)
+            if stats.get("ammunition"):     # what is left to shoot or throw (DES-001.3.2); absent when there is none
+                details["ammunition"] = [{"weapon": r["weapon"], "remaining": r["remaining"]} for r in stats["ammunition"]]
         if not down:
             (party_active if party else hostile_active).append(actor_id)
         combatants.append({

@@ -7,7 +7,7 @@ No SQL access after the immutable BattleFixture is returned.
 from dataclasses import replace
 
 from aidm.b1_live import _exact, _receipt
-from aidm.catalogue import (NotPlayable, MonsterCatalogue, read_character_combat_facts,
+from aidm.catalogue import (NotPlayable, MonsterCatalogue, read_character_base_ac, read_character_combat_facts,
     read_character_occupancy, read_monster_occupancy)
 from aidm.catalogue_combat import prepare_reviewed_movement_battle
 from aidm.combat.state import AbilityValue, ScenarioOverride, EquipmentRef
@@ -18,6 +18,34 @@ from aidm.reviewed_movement import ReviewedActorMovement
 from aidm.rule_profiles import RuleProfileRepository
 
 MOVEMENT_FIXTURE_ID="reviewed-movement-v1"
+RALT_FIXTURE_ID="reviewed-s25-ralt-v1"
+RALT_SOURCE_ID="S25"
+
+
+def _verified_prepared_spells(reader,actor,entry):
+    """Prepared spells named by the review, each present in the character's own active spellbook. No spell is cast."""
+    from aidm.spell_catalogue import SpellCatalogue
+    codes=entry["prepared_spells"]
+    if not isinstance(codes,list) or len(set(map(str,codes)))!=len(codes):
+        raise NotPlayable("Explicit prepared spell list required")
+    book=SpellCatalogue(reader).spellbook(actor.display_name)
+    if book.character.record_date!=entry["character_record_date"]:
+        raise NotPlayable("Spellbook belongs to another character version")
+    if set(codes)-{k.code for k in book.known_keys}:
+        raise NotPlayable("Prepared spell is not in the character's spellbook")
+    return tuple(codes)
+
+
+def prepare_ralt_battle(reader,config,source_fixtures):
+    """DES-001.3.2: S25 with Ralt as a fourth party member. Absent review: not offered. Present: complete or refused."""
+    if "movement_review_ralt" not in config:
+        return ()
+    review=config["movement_review_ralt"]
+    if not isinstance(review,dict) or review.get("source_id")!=RALT_SOURCE_ID or review.get("profile_revision")!="v1.3":
+        raise NotPlayable("Exact S25 source and v1.3 movement profile required")
+    from aidm.combat.fixtures import ralt_gaither
+    built=_prepare_movement(reader,config,source_fixtures,review,RALT_FIXTURE_ID,joining=(ralt_gaither(),))
+    return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement"),)
 
 def prepare_movement_option(reader,config,source_fixtures):
     """Optional sixth test battle; exact persisted facts, explicit review only."""
@@ -26,7 +54,7 @@ def prepare_movement_option(reader,config,source_fixtures):
     return (_prepare_movement(reader,config,source_fixtures,config["movement_review"],MOVEMENT_FIXTURE_ID),)
 
 
-def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
+def _prepare_movement(reader,config,source_fixtures,review,fixture_id,*,joining=()):
     if not isinstance(review,dict):
         raise NotPlayable("Explicit movement review object required")
     _exact(review,"source_id scene_review_ref party_review_ref scene facts actors positions lower upper missile"+
@@ -40,6 +68,18 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
     original=source.definition
     if source.melee_plan is None:
         raise NotPlayable("Reviewed source mechanics required")
+    roles=source.melee_plan.roles
+    if joining:
+        # The stored source keeps its accepted three characters; only this new definition has more.
+        side=original.party.side
+        joining=tuple(replace(a,side_id=side.side_id) for a in joining)
+        ground=original.battleground
+        spot=next(p.position for p in ground.initial_placements if p.actor_id==side.members[0].encounter_actor_id)
+        from aidm.combat.state import ActorPlacement
+        original=replace(original,party=replace(original.party,side=replace(side,members=(*side.members,*joining))),
+            battleground=replace(ground,initial_placements=(*ground.initial_placements,
+                *(ActorPlacement(a.encounter_actor_id,spot) for a in joining))))
+        roles=(*roles,*((a.encounter_actor_id,dict(roles)[side.members[0].encounter_actor_id]) for a in joining))
     if not isinstance(review["scene"],str) or not review["scene"].strip():
         raise NotPlayable("Explicit reviewed open-space scene required")
     versions=config["combat_reference"]
@@ -63,6 +103,7 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
         ident=actor.encounter_actor_id
         entry=review["actors"][ident]
         optional=" standing_orders commanding_pc_ref" if "standing_orders" in entry or "commanding_pc_ref" in entry else ""
+        if actor.prepared_spells: optional+=" prepared_spells"
         _exact(entry,"character_record_date level_record_date appearance_record_date hp_current mock_encumbrance_cn mock_encumbrance_ref equipment overrides guidance"+optional)
         key=_actor_class(actor,class_date)
         facts=read_character_combat_facts(reader,actor.display_name,
@@ -96,6 +137,11 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
             equipped_items=tuple(items),attack_profiles=(items[0].item_ref,),armor_class_source=None,
             wielded_weapon_ref=None,standing_orders=entry.get("standing_orders",actor.standing_orders),
             commanding_pc_ref=entry.get("commanding_pc_ref",actor.commanding_pc_ref))
+        if actor.unarmoured_base_ac is not None:
+            updated=replace(updated,unarmoured_base_ac=read_character_base_ac(reader,actor.display_name,
+                character_record_date=entry["character_record_date"]))
+        if actor.prepared_spells:
+            updated=replace(updated,prepared_spells=_verified_prepared_spells(reader,actor,entry))
         chars.append(updated)
         if not isinstance(entry["guidance"],str) or not entry["guidance"].strip():
             raise NotPlayable("Explicit reviewed movement party guidance required")
@@ -151,7 +197,7 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id):
         raise NotPlayable("Explicit reviewed nonspatial facts required")
     # These are approved environmental/source facts, not dynamic spatial
     # facts. Melee eligibility remains current graph authority in Combat.
-    plan=replace(source.melee_plan,actor_sources=tuple((a.encounter_actor_id,a.source_ref)
+    plan=replace(source.melee_plan,roles=roles,actor_sources=tuple((a.encounter_actor_id,a.source_ref)
         for a in definition.members),scene=review["scene"],facts=tuple(sorted(review["facts"].items())),
         bundles=tuple(party_bundles)+tuple(b for b in source.melee_plan.bundles if not party_ids.intersection(b.actor_ids)))
     missile=None
@@ -184,7 +230,8 @@ def prepare_playable_fixtures(reader, config, source_fixtures):
     the five selector definitions, never the stationary source fixtures.
     """
     if "movement_reviews" not in config:
-        return (*source_fixtures, *prepare_movement_option(reader,config,source_fixtures))
+        return (*source_fixtures, *prepare_movement_option(reader,config,source_fixtures),
+                *prepare_ralt_battle(reader,config,source_fixtures))
     from aidm.b1_bootstrap import ReviewedB1Battle
     from aidm.b1_fixtures import read_candidates
     candidates=read_candidates()
@@ -223,4 +270,4 @@ def prepare_playable_fixtures(reader, config, source_fixtures):
             melee_plan=built.melee_plan,rules_snapshot=built.rules_snapshot,
             movement_snapshot=built.movement_snapshot,reviewed_missile_scene=built.reviewed_missile_scene,
             scenario_name=source.scenario_name+" — movement"))
-    return (*result,*reference)
+    return (*result,*reference,*prepare_ralt_battle(reader,config,source_fixtures))

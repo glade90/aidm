@@ -131,7 +131,7 @@ def _compose_app(settings, logger, review, driver, identity):
         if (len(fixtures) != len(expected)
                 or {f.fixture_id for f in fixtures if f is not None} != expected):
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
-        if "movement_review" in config or "movement_reviews" in config:
+        if any(k in config for k in ("movement_review", "movement_reviews", "movement_review_ralt")):
             from aidm.movement_live import prepare_playable_fixtures
             try:
                 fixtures=prepare_playable_fixtures(reader,config,fixtures)
