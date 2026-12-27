@@ -385,7 +385,11 @@ def test_fixed_aidm_prefix_reuses_single_app_and_contract():
 
 def test_live_trace_disabled_by_default():
     with TestClient(app()) as client:
-        assert 'id="trace-sidebar" hidden' in client.get("/chat").text
+        page = client.get("/chat").text
+        assert 'id="trace-sidebar" hidden' in page
+        assert 'class="trace-sidebar is-collapsed"' in page
+        assert 'id="trace-body" class="trace-body" hidden' in page
+        assert 'id="trace-toggle" type="button" aria-expanded="false" aria-controls="trace-body">▶ Show trace' in page
         assert client.get("/api/live-trace",headers={"X-AIDM-Trace-Key":"a"*32}).status_code==404
 
 
@@ -412,7 +416,17 @@ def test_live_trace_is_incremental_while_turn_is_running_and_capability_scoped(t
     key="a"*32
     headers={"X-AIDM-Trace-Key":key}
     with TestClient(instance) as client, ThreadPoolExecutor(max_workers=1) as pool:
-        assert 'id="trace-sidebar" hidden' not in client.get("/chat").text
+        # Both route forms reveal only the authorised collapsed toggle. The
+        # primary chat/battlefield remain present; arming still admits traces.
+        for route in ("/chat", "/aidm/chat"):
+            page = client.get(route).text
+            assert 'id="trace-sidebar" hidden' not in page
+            assert 'id="trace-sidebar" aria-label="Private operator diagnostics" class="trace-sidebar is-collapsed"' in page
+            assert 'id="trace-body" class="trace-body" hidden' in page
+            assert 'id="trace-toggle" type="button" aria-expanded="false" aria-controls="trace-body">▶ Show trace' in page
+            assert '<main class="chat-app" aria-labelledby="app-title">' in page
+            assert '<aside id="geo-column" class="geo-column"' in page
+            assert '<form id="chat-form" class="chat-composer">' in page
         assert client.get("/static/live-trace.mjs").status_code==200
         pending=pool.submit(client.post,"/api/turn",headers=headers,json={
             "message":"Inspect", "session_id":"trace-test", "correlation_id":"trace-turn"})

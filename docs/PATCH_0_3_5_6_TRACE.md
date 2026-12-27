@@ -92,6 +92,17 @@ check contents/exclusions and sizes. Start a new trace mid-battle, compare
 HP, initiative, dice receipts, journal and GameClock before/after, and export
 the original session again. With host trace off, confirm no archive or export.
 
+### DES-035.7 — initial collapsed trace panel
+
+When host diagnostics are armed, each fresh application load presents only
+the collapsed **Show trace** rail (desktop) or toggle (stacked/mobile). The
+battlefield and chat remain available. Expand/collapse is an independent
+presentation choice for the current page: it does not arm, disarm, rotate or
+interrupt collection, and a new combat operation never reopens the panel.
+Reopening shows the current comment/history and completed archive/export
+controls. With host tracing off the entire diagnostics sidebar remains hidden.
+Existing private capability and archive rules above are unchanged.
+
 ## Acceptance
 
 Offline regression checks deterministic behavior and capture fidelity with
