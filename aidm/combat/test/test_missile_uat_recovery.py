@@ -556,3 +556,18 @@ def test_the_mandatory_spatial_check_covers_ralt_once_his_review_is_present():
         with pytest.raises(SpatialDataRequired) as caught:
             prepare_playable_fixtures(query, broken, sources)
         assert str(caught.value) == expected
+
+
+def test_the_chat_page_offers_ralts_battle_beside_the_six_and_starts_it():
+    fixtures = battles()
+    app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}), logger=FakeLogger(),
+                          combat_session_handler=service(*fixtures)[0])
+    with TestClient(app) as client:
+        page = client.get("/chat")
+        assert page.status_code == 200
+        for fixture in fixtures:
+            assert page.text.count(f'<option value="{fixture.fixture_id}">') == 1
+        assert "B1 S25 with Ralt (party of four)" in page.text
+        ralt = next(f for f in fixtures if f.fixture_id == RALT_FIXTURE_ID)
+        view = start(client, ralt)
+        assert "ralt" in {c["actor_id"] for c in view["geoviewer"]["combatants"]}

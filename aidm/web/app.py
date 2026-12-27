@@ -317,15 +317,15 @@ def create_chat_app(
             for ident, label, status in fixture_options:
                 option = (f'<option value="{escape(ident, quote=True)}">'
                           f'{escape(label)} — {escape(status)}</option>')
-                from aidm.movement_live import MOVEMENT_FIXTURE_ID
+                from aidm.movement_live import MOVEMENT_FIXTURE_ID, RALT_FIXTURE_ID
                 # Replace only the exact registered B1 placeholder, never
                 # duplicate IDs or enable any other source entry. A stationary
                 # TEST_ONLY source keeps its label there, so it cannot pass
                 # for a playable battle (DES-018.7.4).
                 pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
                 page, count = re.subn(pattern, lambda _: option, page)
-                if count == 0 and (status != "READY" or ident == MOVEMENT_FIXTURE_ID):
-                    options.append(option)      # the reference battle and synthetic test battles have no placeholder
+                if count == 0 and (status != "READY" or ident in (MOVEMENT_FIXTURE_ID, RALT_FIXTURE_ID)):
+                    options.append(option)      # no placeholder: the reference, the party of four, synthetic tests
                 elif count != 1:
                     raise ValueError("Missing or duplicate B1 selector placeholder")
             if options:
