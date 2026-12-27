@@ -196,7 +196,10 @@ def test_existing_http_gateway_fixture_and_reset():
         assert after["status"]=="NEEDS_PLAYER_INPUT"
         entries=[x for x in after["combat"]["new_log_entries"] if x["kind"]=="MISSILE_RESOLVED"]
         assert len(entries)==1 and entries[0]["roll"]["attack_total"]==14
-        assert "defender_ac" not in json.dumps(after) and "ammunition" not in json.dumps(after)
+        assert "defender_ac" not in json.dumps(after) and "MOCK_ENCOUNTER_ONLY" not in json.dumps(after)
+        # The party's own remaining stock is shown (DES-001.3.2); the private shot receipt is not.
+        sho=next(c for c in after["combat"]["geoviewer"]["combatants"] if c["actor_id"]=="sho-rembo")
+        assert sho["details"]["ammunition"]==[{"weapon":"Shortbow","remaining":3}]
         e=service._sessions["s1"].engine
         assert e.ammunition_snapshot()[("sho-rembo","shortbow")]==3
         result=client.post("/api/turn",json={"session_id":"s1","combat":{"kind":"RESET",

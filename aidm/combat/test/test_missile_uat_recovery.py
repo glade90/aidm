@@ -449,7 +449,7 @@ def test_the_player_can_see_what_is_left_and_that_no_spell_can_be_cast(lit):
         ralt = next(c for c in table.view["geoviewer"]["combatants"] if c["actor_id"] == "ralt")
         assert ralt["counter"] == "ralt" and counter_image("ralt") is not None
         assert ralt["details"]["ammunition"] == [{"weapon": "Dagger", "remaining": 4}]
-        assert "engaged_with" not in ralt["details"] or ralt["details"]["engaged_with"] is None
+        assert ralt["details"]["engaged_with"] == []
         assert ralt["details"]["armor_class"] == 8 and ralt["details"]["character_class"] == "Magic-User"
         assert table.engine.sight_of("ralt", G[1]).visible is True, "he is in the lighting model"
     from aidm.dm.combat_queries import facts_for
