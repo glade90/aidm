@@ -1,21 +1,23 @@
-"""DES-018.7 protected optional movement battle composition.
+"""DES-018.7 protected movement battle composition; the only source of playable battles (DES-018.7.4).
 
-An additional explicit review, never an automatic upgrade of a B1 battle.
-Existing READY source fixture supplies reviewed monster roster/mechanics only.
+Always an explicit review, never an automatic upgrade of a B1 battle. The
+stationary source fixture supplies reviewed monster roster/mechanics only; it
+is a TEST_ONLY input here and is never returned as a playable battle.
 No SQL access after the immutable BattleFixture is returned.
 """
 from dataclasses import replace
 
 from aidm.b1_live import _exact, _receipt
-from aidm.catalogue import (NotPlayable, MonsterCatalogue, read_character_base_ac, read_character_combat_facts,
+from aidm.catalogue import (CatalogueError, NotPlayable, MonsterCatalogue, read_character_base_ac, read_character_combat_facts,
     read_character_occupancy, read_monster_occupancy)
 from aidm.catalogue_combat import prepare_reviewed_movement_battle
 from aidm.combat.state import AbilityValue, ScenarioOverride, EquipmentRef
 from aidm.combat.pequod_rules import _actor_class
 from aidm.computed_geometry import ActorFootprint, ComputedScene, REVIEWED_PROVENANCE
-from aidm.geometry import SpatialSnapshot, SpatialNode
+from aidm.geometry import SpatialError, SpatialSnapshot, SpatialNode
 from aidm.reviewed_movement import ReviewedActorMovement
 from aidm.rule_profiles import RuleProfileRepository
+from aidm.spatial_config import SpatialDataRequired, SpatialIssue, require_spatial_config
 
 MOVEMENT_FIXTURE_ID="reviewed-movement-v1"
 RALT_FIXTURE_ID="reviewed-s25-ralt-v1"
@@ -44,14 +46,25 @@ def prepare_ralt_battle(reader,config,source_fixtures):
     if not isinstance(review,dict) or review.get("source_id")!=RALT_SOURCE_ID or review.get("profile_revision")!="v1.3":
         raise NotPlayable("Exact S25 source and v1.3 movement profile required")
     from aidm.combat.fixtures import ralt_gaither
-    built=_prepare_movement(reader,config,source_fixtures,review,RALT_FIXTURE_ID,joining=(ralt_gaither(),))
+    built=_build(reader,config,source_fixtures,review,RALT_FIXTURE_ID,"movement_review_ralt",joining=(ralt_gaither(),))
     return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement"),)
 
-def prepare_movement_option(reader,config,source_fixtures):
-    """Optional sixth test battle; exact persisted facts, explicit review only."""
+def _build(reader,config,source_fixtures,review,fixture_id,where,*,joining=()):
+    """One battle, or a diagnostic that names it. A database outage is not a spatial fault and passes through."""
+    try:
+        return _prepare_movement(reader,config,source_fixtures,review,fixture_id,joining=joining)
+    except (ValueError,TypeError,KeyError) as exc:
+        # Only texts that are safe by contract: catalogue errors are public, geometry errors give their typed code.
+        reason=(str(exc) if isinstance(exc,CatalogueError)
+                else "geometry "+exc.code.value if isinstance(exc,SpatialError) else "")
+        raise SpatialDataRequired((SpatialIssue("SPATIAL_REVIEW_REJECTED",where,reason),)) from exc
+
+
+def prepare_reference_battle(reader,config,source_fixtures):
+    """The separately reviewed reference battle; exact persisted facts, explicit review only."""
     if "movement_review" not in config:
-        return ()
-    return (_prepare_movement(reader,config,source_fixtures,config["movement_review"],MOVEMENT_FIXTURE_ID),)
+        raise SpatialDataRequired((SpatialIssue("SPATIAL_REFERENCE_MISSING","movement_review"),))
+    return _build(reader,config,source_fixtures,config["movement_review"],MOVEMENT_FIXTURE_ID,"movement_review")
 
 
 def _prepare_movement(reader,config,source_fixtures,review,fixture_id,*,joining=()):
@@ -62,8 +75,8 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id,*,joining=
     scene_ref=_receipt(review["scene_review_ref"])
     party_ref=_receipt(review["party_review_ref"])
     matches=[f for f in source_fixtures if getattr(f,"source_id",None)==review["source_id"]]
-    if len(matches)!=1 or matches[0].status!="READY" or matches[0].rules_snapshot is None:
-        raise NotPlayable("Exact reviewed READY B1 source required")
+    if len(matches)!=1 or matches[0].movement_snapshot is not None or matches[0].rules_snapshot is None:
+        raise NotPlayable("Exact reviewed B1 source required")
     source=matches[0]
     original=source.definition
     if source.melee_plan is None:
@@ -223,51 +236,38 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id,*,joining=
 
 
 def prepare_playable_fixtures(reader, config, source_fixtures):
-    """Compose the protected selector set atomically.
+    """Compose the protected selector set atomically: five B1 battles plus the reference, all with movement.
 
-    Legacy files retain their original five stationary selectors and optional
-    reference battle. A complete separately reviewed movement set replaces
-    the five selector definitions, never the stationary source fixtures.
+    The party-of-four battle joins them only when its own review is present (DES-001.3.2).
+
+    There is no stationary alternative (DES-018.7.4). Missing or invalid
+    spatial data raises SpatialDataRequired and no battle is returned.
     """
-    if "movement_reviews" not in config:
-        return (*source_fixtures, *prepare_movement_option(reader,config,source_fixtures),
-                *prepare_ralt_battle(reader,config,source_fixtures))
+    require_spatial_config(config)
     from aidm.b1_bootstrap import ReviewedB1Battle
     from aidm.b1_fixtures import read_candidates
     candidates=read_candidates()
     expected={c.source_id:c.fixture_id for c in candidates}
     reviews=config["movement_reviews"]
-    if (not isinstance(reviews,dict) or set(reviews)!=set(expected)
-            or "movement_review" not in config
-            or len(source_fixtures)!=len(expected)
+    if (len(source_fixtures)!=len(expected)
             or any(not isinstance(f,ReviewedB1Battle) or f.source_id not in expected
-                   or f.fixture_id!=expected[f.source_id] or f.status!="READY"
+                   or f.fixture_id!=expected[f.source_id]
                    or not f.profile.stationary_fixture or f.movement_snapshot is not None
                    for f in source_fixtures)
             or {f.source_id for f in source_fixtures}!=set(expected)):
-        raise NotPlayable("Complete reviewed five-source movement set and reference required")
-    # Check all input identities and receipts before expensive DB reads.
-    refs=[]
-    for ident,review in reviews.items():
-        if (not isinstance(review,dict) or review.get("source_id")!=ident
-                or review.get("profile_revision")!="v1.3"):
-            raise NotPlayable("Exact source and v1.3 movement profile required")
-        refs.append(_receipt(review.get("scene_review_ref")))
-        _receipt(review.get("party_review_ref"))
-    if len(set(refs))!=len(refs):
-        raise NotPlayable("Separate scene approval required for each movement fixture")
-    reference=prepare_movement_option(reader,config,source_fixtures)
+        raise NotPlayable("Complete reviewed five-source set required")
+    reference=prepare_reference_battle(reader,config,source_fixtures)
     result=[]
     for source in source_fixtures:
         ident=source.source_id
         # The existing generic builder deliberately rejects B1 IDs. Use its
         # fully validated output to replace only the trusted B1 snapshot,
         # preserving source approval provenance, selector ID and label.
-        built=_prepare_movement(reader,config,source_fixtures,reviews[ident],
-                                "reviewed-movement-"+ident.lower())
+        built=_build(reader,config,source_fixtures,reviews[ident],
+                     "reviewed-movement-"+ident.lower(),"movement_reviews."+ident)
         result.append(replace(source,definition=replace(built.definition,encounter_id=source.fixture_id),
             dice=built.dice,profile=built.profile,hit_chart=built.hit_chart,
             melee_plan=built.melee_plan,rules_snapshot=built.rules_snapshot,
             movement_snapshot=built.movement_snapshot,reviewed_missile_scene=built.reviewed_missile_scene,
             scenario_name=source.scenario_name+" — movement"))
-    return (*result,*reference,*prepare_ralt_battle(reader,config,source_fixtures))
+    return (*result,reference,*prepare_ralt_battle(reader,config,source_fixtures))

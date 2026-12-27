@@ -27,6 +27,10 @@ from aidm.versioning import get_build_identity, parse_version, is_internal_versi
 class RuntimeBlocked(RuntimeError):
     """Safe diagnostic code; never include raw exception or private inputs."""
 
+    def __init__(self, code, details=()):
+        super().__init__(code)
+        self.details = tuple(details)       # further safe lines for the operator
+
 
 def verify_identity(expected_sha, expected_version):
     if not re.fullmatch(r"[a-f0-9]{40}", expected_sha):
@@ -102,11 +106,20 @@ def prepare_app(runtime_dir: Path, review: Path | None, driver: str, identity=No
         raise
 
 
+def _spatial_block(exc):
+    """The first problem as the code the release controller reads; every problem, with its fix, for the operator."""
+    return RuntimeBlocked(str(exc.issues[0]), [line for issue in exc.issues for line in issue.lines()])
+
+
 def _compose_app(settings, logger, review, driver, identity):
     from aidm.web.app import create_chat_app
     fixtures = ()
     authoritative = review is not None
     if getattr(settings, "mode", None) == "production" and not authoritative:
+        raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
+    if settings.live_llm and not authoritative and not getattr(settings, "lighting_lab", False):
+        # DES-018.7.4: a live game without the review file could only offer the stationary TEST_ONLY battle, which
+        # looks like a working release. The lighting lab is an explicit test server and keeps its own fixtures.
         raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
     if review is not None:
         from aidm.b1_live import prepare_reviewed_battles, reviewed_reference_config
@@ -125,18 +138,25 @@ def _compose_app(settings, logger, review, driver, identity):
             config = reviewed_reference_config(json.loads(review.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             raise RuntimeBlocked("REVIEWED_FIXTURE_CONFIG_INVALID") from None
+        # DES-018.7.4: movement is mandatory. Say what spatial data is missing before any database read.
+        from aidm.movement_live import prepare_playable_fixtures
+        from aidm.spatial_config import SpatialDataRequired, require_spatial_config
+        try:
+            require_spatial_config(config)
+        except SpatialDataRequired as exc:
+            raise _spatial_block(exc) from None
         _, results = prepare_reviewed_battles(reader, config)
         fixtures = tuple(r.fixture for r in results if r.status == "READY")
         expected = {c.fixture_id for c in read_candidates()}
         if (len(fixtures) != len(expected)
                 or {f.fixture_id for f in fixtures if f is not None} != expected):
             raise RuntimeBlocked("REVIEWED_FIXTURES_NOT_READY")
-        if any(k in config for k in ("movement_review", "movement_reviews", "movement_review_ralt")):
-            from aidm.movement_live import prepare_playable_fixtures
-            try:
-                fixtures=prepare_playable_fixtures(reader,config,fixtures)
-            except (ValueError,TypeError,KeyError):
-                raise RuntimeBlocked("REVIEWED_MOVEMENT_NOT_READY") from None
+        try:
+            fixtures = prepare_playable_fixtures(reader, config, fixtures)
+        except SpatialDataRequired as exc:
+            raise _spatial_block(exc) from None
+        except (ValueError, TypeError, KeyError):
+            raise RuntimeBlocked("REVIEWED_MOVEMENT_NOT_READY") from None
         # DES-018.2.3: reviewed light for every battle that has positions. Reads the lighting reference through the
         # same read-only reader and fails closed: until the reviewed migration is applied and approved, battles play
         # exactly as before. This never runs or requests the migration.
@@ -228,6 +248,8 @@ def main(argv=None):
         print("BLOCKED CONFIG_" + exc.key, file=sys.stderr)
     except RuntimeBlocked as exc:
         print("BLOCKED", str(exc), file=sys.stderr)
+        for line in exc.details:
+            print(line, file=sys.stderr)
     except Exception as exc:
         print("BLOCKED", type(exc).__name__, file=sys.stderr)
     return 2

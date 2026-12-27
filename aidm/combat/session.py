@@ -331,6 +331,10 @@ class CombatSessionService:
         self._lighting_lab = lighting_lab          # the host's AIDM_LIGHTING_LAB opt-in (never allowed in production)
         if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
             raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
+        if require_authoritative_rules and any(f.movement_snapshot is None or f.profile.stationary_fixture
+                                               for f in battle_fixtures):
+            # DES-018.7.4: playable combat has one mode. No setting may admit a battle without reviewed movement.
+            raise ValueError("Reviewed movement required for all admitted fixtures")
         self._battle_fixtures = {f.fixture_id: f for f in battle_fixtures}
         if len(self._battle_fixtures) != len(battle_fixtures):
             raise ValueError("Duplicate battle fixture ID")

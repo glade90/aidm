@@ -322,7 +322,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
         return existing(sql,params)
     if protected:
         from types import SimpleNamespace
-        from aidm.movement_live import prepare_movement_option
+        from aidm.movement_live import prepare_reference_battle
         from aidm.fixture_modifiers import FixtureMeleePlan
         from aidm.combat.modifiers import RuleBundle
         plan=FixtureMeleePlan(tuple((a.encounter_actor_id,a.source_ref) for a in definition.members),
@@ -331,7 +331,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
             (RuleBundle(ref,"2026-11-22","Ordinary weapon attacks.",
                        tuple(a.encounter_actor_id for a in foes),species="GOBLIN",
                        source_field="SpecialAttacksFeatures"),))
-        source=SimpleNamespace(source_id="S25",status="READY",definition=definition,
+        source=SimpleNamespace(source_id="S25",movement_snapshot=None,definition=definition,
             profile=replace(rule_profile,stationary_fixture=True),rules_snapshot=object(),
             melee_plan=plan,initial_game_seconds=4500)
         config={"chart_version":"2026-11-29","combat_reference":{
@@ -363,7 +363,7 @@ def offline_reviewed_battle(*, protected=False, missile=False, fault=None, uat=F
         if fault=="ammo":
             config["movement_review"]["missile"]["ammunition"][0]["actor_id"]="orc-01"
         if fault=="source": config["movement_review"]["source_id"]="missing"
-        fixture,=prepare_movement_option(query,config,(source,))
+        fixture=prepare_reference_battle(query,config,(source,))
         closed=True
         return fixture
     fixture=prepare_reviewed_movement_battle(query,fixture_id="reviewed-movement-offline",
@@ -408,7 +408,7 @@ from aidm.combat.test.test_combat_session import FakeLogger
 from aidm.web.app import create_chat_app
 from aidm.config import load_config
 from fastapi.testclient import TestClient
-from aidm.movement_live import MOVEMENT_FIXTURE_ID, prepare_movement_option
+from aidm.movement_live import MOVEMENT_FIXTURE_ID, prepare_reference_battle
 from aidm.combat.modifiers import ModifierDecision
 
 class OrdinaryModifierPolicy:
@@ -419,8 +419,9 @@ class OrdinaryModifierPolicy:
 def test_protected_movement_option_rejects_missing_review_or_data(fault):
     with pytest.raises(ValueError): offline_reviewed_battle(protected=True,missile=True,fault=fault)
 
-def test_protected_option_absent_is_not_activated():
-    assert prepare_movement_option(None,{},())==()
+def test_absent_reference_review_is_a_block_not_an_empty_option():
+    with pytest.raises(ValueError,match="SPATIAL_REFERENCE_MISSING movement_review"):
+        prepare_reference_battle(None,{},())
 
 def test_protected_browser_movement_selector_and_computed_missile():
     fixture=offline_reviewed_battle(protected=True,missile=True)

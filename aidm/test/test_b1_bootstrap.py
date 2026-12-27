@@ -195,7 +195,7 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
     with TestClient(app) as client:
         html = client.get("/chat").text
         assert html.count('value="b1.stock.20"') == 1
-        assert '<option value="b1.stock.20">B1 S20 — 4 Bandits — READY</option>' in html
+        assert '<option value="b1.stock.20">B1 S20 — 4 Bandits — TEST_ONLY</option>' in html
         assert '<option value="b1.stock.12" disabled>' in html
         assert "mock.bon" not in html and "B1-S20" not in html
         def request(kind, fid, **extra):
@@ -203,7 +203,7 @@ def test_mock_reviewed_bandit_admission_uses_existing_selector_and_real_round():
                 "combat":{"kind":kind, "fixture_id":fid, **extra}}).json()
         assert request("START", "b1.stock.12")["status"] == "BLOCKED"
         start = request("START", fixture.fixture_id)["combat"]
-        assert start["fixture_status"] == "READY"
+        assert start["fixture_status"] == "TEST_ONLY"
         assert start["clock"] == {"elapsed_game_seconds":10800,"encounter_initial_game_seconds":10800,
                                   "completed_combat_rounds":0,"clock_version":0}
         assert "Morale deliberately disabled in scenario" not in start["deferred_labels"]
@@ -343,7 +343,7 @@ def test_two_b1_mock_reviewed_battles_use_selected_private_modifier_source_and_r
         assert '<option value="b1.stock.12">' in html and '<option value="b1.stock.25">' in html
         assert "One equipped weapon attack" not in html and "mock.melee" not in html
         start=turn(client,fixtures[0].fixture_id)["combat"]
-        assert start["fixture_status"]=="READY"
+        assert start["fixture_status"]=="TEST_ONLY"
         assert start["clock"]["elapsed_game_seconds"]==4500
         eng=service._sessions["s1"].engine
         attacks=[e.details for e in eng.journal() if e.kind=="MELEE_RESOLVED"]

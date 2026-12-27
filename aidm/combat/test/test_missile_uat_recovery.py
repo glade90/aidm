@@ -537,3 +537,22 @@ def test_the_draft_approves_nothing_and_changes_nothing_else(tmp_path, capsys):
     assert draft_main(["--review", str(out), "--output", str(tmp_path / "p.json"), "--ralt"]) == 1
     with pytest.raises(NotPlayable):
         draft_ralt_review({"movement_review": None})
+
+
+def test_the_mandatory_spatial_check_covers_ralt_once_his_review_is_present():
+    from aidm.spatial_config import SpatialDataRequired, spatial_issues
+    query, base, config = ralt_inputs()
+    assert spatial_issues(config) == ()
+    assert spatial_issues({k: v for k, v in config.items() if k != "movement_review_ralt"}) == ()
+    _, results = prepare_reviewed_battles(query, config)
+    sources = tuple(r.fixture for r in results)
+    for edit, expected in (
+            (lambda r: r.update(scene_review_ref=None), "SPATIAL_APPROVAL_MISSING movement_review_ralt.scene_review_ref"),
+            (lambda r: r["positions"].pop("ralt"), "SPATIAL_POSITION_MISSING movement_review_ralt.positions.ralt"),
+            (lambda r: r["actors"]["ralt"].update(appearance_record_date=None),
+             "SPATIAL_REVIEW_REJECTED movement_review_ralt")):
+        broken = deepcopy(config)
+        edit(broken["movement_review_ralt"])
+        with pytest.raises(SpatialDataRequired) as caught:
+            prepare_playable_fixtures(query, broken, sources)
+        assert str(caught.value) == expected

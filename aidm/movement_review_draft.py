@@ -13,6 +13,7 @@ from pathlib import Path
 from aidm.b1_fixtures import read_candidates
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.catalogue import NotPlayable
+from aidm.spatial_config import PROFILE, classify, spatial_issues
 
 def draft_movement_review(config, *, source_id="S25", missile=False):
     if not isinstance(config,dict) or "movement_review" in config:
@@ -85,9 +86,10 @@ _FORMATIONS = {
 }
 
 
-def draft_all_movement_reviews(config):
+def draft_all_movement_reviews(config, *, only=None):
     """Copy the approved reference party; propose five distinct test scenes.
 
+    `only` limits the proposal to the named sources (DES-018.7.4 migration).
     Never change the existing reference or stationary receipts. The new
     scene/party receipts are intentionally absent until BON reviews them.
     """
@@ -104,6 +106,8 @@ def draft_all_movement_reviews(config):
         raise NotPlayable("Complete reference party required")
     for candidate in read_candidates():
         ident=candidate.source_id
+        if only is not None and ident not in only:
+            continue
         if ident not in config["reviews"]:
             raise NotPlayable("Complete original B1 reviews required")
         formation, party_xy, enemy_xy, upper = _FORMATIONS[ident]
@@ -166,23 +170,70 @@ def draft_ralt_review(config):
     return proposal
 
 
+def migrate_spatial_config(config):
+    """Propose the spatial data an existing private file still lacks; keep every entry it already has.
+
+    Legacy stationary, reference-only and part-filled files are supported. The
+    result is a new unapproved draft: every added receipt is null, so it stays
+    blocked until BON or the owner reviews it. A complete file has nothing to
+    migrate. Invalid existing entries are reported by --check, never repaired.
+    """
+    if not isinstance(config,dict) or not isinstance(config.get("movement_reviews",{}),dict):
+        raise NotPlayable("Private review object required")
+    proposal=deepcopy(config)
+    if "movement_review" not in proposal:
+        proposal=draft_movement_review({k:v for k,v in proposal.items() if k!="movement_reviews"})
+        proposal["movement_review"]["profile_revision"]=PROFILE
+    present=config.get("movement_reviews",{})
+    missing=tuple(c.source_id for c in read_candidates() if c.source_id not in present)
+    if missing:
+        base={k:v for k,v in proposal.items() if k!="movement_reviews"}
+        added=draft_all_movement_reviews(base,only=missing)["movement_reviews"]
+        proposal["movement_reviews"]={**deepcopy(present),**added}
+    elif "movement_review" in config:
+        raise NotPlayable("Nothing is missing; correct the reported entries in a reviewed copy")
+    else:
+        proposal["movement_reviews"]=deepcopy(present)
+    return proposal
+
+
+def _check(config):
+    state=classify(config)
+    issues=spatial_issues(config)
+    print("SPATIAL CONFIG",state)
+    for issue in issues:
+        print(*issue.lines(),sep="\n")
+    print("RESULT",f"BLOCKED — {len(issues)} item(s) to resolve before any battle can be played" if issues else
+          "COMPLETE — run aidm.b1_live check to confirm it against the approved database")
+    return 1 if issues else 0
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--review",required=True,type=Path)
-    p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--output",type=Path)
     p.add_argument("--source-id",default="S25")
     p.add_argument("--missile",action="store_true")
     p.add_argument("--all-five",action="store_true",help="Propose all five from current v1.3 reference")
-    p.add_argument("--ralt",action="store_true",help="Propose S25 with Ralt as a fourth character")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--check",action="store_true",help="Read only: say what spatial data the file lacks")
+    mode.add_argument("--migrate",action="store_true",help="Draft everything a legacy file lacks into a new file")
+    mode.add_argument("--ralt",action="store_true",help="Propose S25 with Ralt as a fourth character")
     a=p.parse_args(argv)
+    if not a.check and a.output is None:
+        p.error("--output is required unless --check is used")
+    if (a.check or a.migrate or a.ralt) and (a.all_five or a.missile or a.source_id!="S25"):
+        p.error("--check, --migrate and --ralt take no other drafting option")
     try:
+        if a.check:
+            return _check(json.loads(a.review.read_text(encoding="utf-8")))
         if a.review.resolve()==a.output.resolve():
             raise NotPlayable("Original private review cannot be overwritten")
         config=json.loads(a.review.read_text(encoding="utf-8"))
         if a.ralt:
-            if a.all_five or a.missile or a.source_id!="S25":
-                raise NotPlayable("The Ralt proposal takes no other drafting option")
             draft=draft_ralt_review(config)
+        elif a.migrate:
+            draft=migrate_spatial_config(config)
         elif a.all_five:
             if a.missile or a.source_id!="S25":
                 raise NotPlayable("All-five proposal preserves existing reference loadout")
@@ -193,7 +244,12 @@ def main(argv=None):
             json.dump(draft,out,indent=2,ensure_ascii=False)
             out.write("\n")
         print("DRAFT ONLY — review receipts, exact dates, HP, equipment and scene must be confirmed before admission")
+        if a.migrate:
+            _check(draft)
         return 0
+    except NotPlayable as exc:
+        print("BLOCKED —",str(exc)+"; no file written")
+        return 1
     except (ValueError,KeyError,TypeError,OSError):
         print("BLOCKED — invalid source review or output already exists; no overwrite")
         return 1

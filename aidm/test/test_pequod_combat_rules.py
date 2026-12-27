@@ -264,9 +264,12 @@ def test_authoritative_b1_admission_and_session_agent_share_one_snapshot():
     from aidm.combat.modifiers import LegacyModelModifierAgent
     from types import SimpleNamespace
     policy=SimpleNamespace(interpret=lambda ctx: None)
-    service=CombatSessionService(battle_fixtures=fixtures,fixture_modifier_policy=policy,
-                                 require_authoritative_rules=True)
-    assert not service._eligible(APPROVED_TEST_FIXTURE_ID)
+    # DES-018.7.4: these stationary sources are TEST_ONLY; the authoritative service refuses them.
+    assert {f.status for f in fixtures}=={"TEST_ONLY"}
+    with pytest.raises(ValueError,match="Reviewed movement required"):
+        CombatSessionService(battle_fixtures=fixtures,fixture_modifier_policy=policy,
+                             require_authoritative_rules=True)
+    service=CombatSessionService(battle_fixtures=fixtures,fixture_modifier_policy=policy)
     active=service._fresh_encounter("test",fixtures[0].fixture_id)
     engine=active.engine
     assert engine.provider is fixtures[0].rules_snapshot

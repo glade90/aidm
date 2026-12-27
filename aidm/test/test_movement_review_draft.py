@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import pytest
 from aidm.movement_review_draft import draft_movement_review, main
-from aidm.movement_live import prepare_movement_option
+from aidm.movement_live import prepare_reference_battle
 from aidm.catalogue import NotPlayable
 from aidm.test.test_b1_live import setup
 from aidm.b1_fixtures import read_candidates
@@ -21,7 +21,7 @@ def test_proposed_complete_room_and_loadouts_without_approval():
     assert set(review["positions"])==ids | set(review["actors"])
     assert len({tuple(p["xyz"]) for p in review["positions"].values()})==len(review["positions"])
     assert all(draft[k]==original[k] for k in original)
-    with pytest.raises(NotPlayable): prepare_movement_option(None,draft,())
+    with pytest.raises(NotPlayable): prepare_reference_battle(None,draft,())
     with pytest.raises(NotPlayable): draft_movement_review(draft)
     with pytest.raises(NotPlayable): draft_movement_review(original,source_id="invalid")
     assert draft_movement_review(original)["movement_review"]["missile"] is None

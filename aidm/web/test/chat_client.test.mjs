@@ -4,6 +4,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mountLiveTrace } from "../static/live-trace.mjs";
 
 import { ChatApiClient } from "../static/client.mjs";
 import { mountChat, formatRoll } from "../static/chat.mjs";
@@ -408,4 +410,159 @@ test("selected speaker survives pending/late receipt, wrong returned identity fa
   assert.equal(log.children[1].children[0].textContent,"Alho");
   assert.equal(log.children.filter(item=>item.children[0]?.textContent==="Evro").length,1);
   assert.deepEqual(calls.map(x=>x.combat.kind),["START","DECLARE","VIEW_LOG","VIEW_LOG"]);
+});
+
+
+// DES-035.7: use the real initial template and mounted trace observer. The
+// DOM/fetch/timer doubles isolate presentation from live combat/model calls.
+test("armed trace starts collapsed, polls through combat, and reopens history and exports", async (t) => {
+  class TraceElement extends FakeElement {
+    constructor(tag, attrs = "") {
+      super();
+      this.tag = tag;
+      this.hidden = /(?:^|\s)hidden(?:\s|$)/.test(attrs);
+      this.className = /\bclass="([^"]+)"/.exec(attrs)?.[1] || "";
+      this.attrs = new Map([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+      this.classList = {
+        contains: name => this.className.split(/\s+/).includes(name),
+        toggle: (name, force) => {
+          const names = new Set(this.className.split(/\s+/).filter(Boolean));
+          if (force) names.add(name); else names.delete(name);
+          this.className = [...names].join(" ");
+        },
+      };
+    }
+    setAttribute(name, value) { this.attrs.set(name, value); }
+    getAttribute(name) { return this.attrs.get(name); }
+    append(...items) { for (const item of items) this.appendChild(item); }
+    appendChild(item) { super.appendChild(item); item.parentElement = this; }
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this); }
+    click() {
+      if (this.tag === "a") downloads.push({ href: this.href, name: this.download });
+      return this.listeners.click?.();
+    }
+  }
+  const markup = readFileSync(new URL("../static/index.html", import.meta.url), "utf8");
+  const elements = Object.fromEntries([...markup.matchAll(/<([a-z][a-z0-9-]*)\b([^<>]*?\bid="([^"]+)"[^<>]*)>/g)]
+    .map(([, tag, attrs, id]) => [id, new TraceElement(tag, attrs)]));
+  const downloads = [];
+  const doc = {
+    getElementById: id => elements[id],
+    createElement: tag => new TraceElement(tag),
+    createTextNode: text => ({ textContent: text }),
+    body: new TraceElement("body"),
+  };
+  const sidebar = elements["trace-sidebar"], body = elements["trace-body"], toggle = elements["trace-toggle"];
+  toggle.textContent = /id="trace-toggle"[^>]*>([^<]+)/.exec(markup)[1];
+  function checkVisibility(collapsed) {
+    assert.equal(sidebar.hidden, false, "the authorised toggle stays available");
+    assert.equal(body.hidden, collapsed);
+    assert.equal(sidebar.classList.contains("is-collapsed"), collapsed);
+    assert.equal(toggle.getAttribute("aria-expanded"), String(!collapsed));
+    assert.equal(toggle.textContent, collapsed ? "▶ Show trace" : "◀ Hide trace");
+    assert.equal(elements["chat-form"].hidden, false);
+    assert.equal(elements["geo-column"].hidden, false);
+  }
+  assert.equal(sidebar.hidden, true, "host-off markup hides the entire sidebar");
+  assert.equal(mountLiveTrace(doc, "/api/live-trace", () => assert.fail("unarmed trace")), null);
+  sidebar.hidden = false; // Mirrors the host's authorised removal of the aside's hidden attribute.
+  checkVisibility(true);
+
+  const timers = [], turns = [], archived = [], exports = [];
+  t.mock.method(globalThis, "setTimeout", callback => { timers.push(callback); return timers.length; });
+  t.mock.method(URL, "createObjectURL", () => "blob:trace-test");
+  t.mock.method(URL, "revokeObjectURL", () => {});
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  async function poll() {
+    assert.ok(timers.length, "poll scheduled independently of visibility");
+    await timers.shift()();
+    await flush();
+  }
+  let finishRound;
+  const fetcher = async (url, options) => {
+    if (url === "/api/turn") {
+      const request = JSON.parse(options.body);
+      const key = options.headers["X-AIDM-Trace-Key"];
+      const session = options.headers["X-AIDM-Trace-Session-Key"];
+      assert.match(key, /^[a-f0-9]{32}$/);
+      assert.match(session, /^[a-f0-9]{32}$/);
+      assert.ok(!options.body.includes(key) && !options.body.includes(session));
+      if (turns.length) assert.equal(session, turns[0].session);
+      const turn = { key, session, complete: turns.length === 0, sequence: turns.length + 1, request };
+      turns.push(turn);
+      if (!turn.complete) await new Promise(resolve => { finishRound = () => { turn.complete = true; resolve(); }; });
+      return { ok: true, status: 200, async json() {
+        return {status: "NEEDS_PLAYER_INPUT", message: "Ready", session_id: request.session_id,
+          correlation_id: request.correlation_id, combat: {
+            encounter_id: "trace-test", state_version: turn.sequence, log_next_cursor: 0,
+            new_log_entries: [], awaiting_player: true, next_decision: { input_kind: "PARTY_DECLARATION", decision_token: "token" },
+          }};
+      }};
+    }
+    if (url.startsWith("/api/live-trace?after=")) {
+      const turn = turns.find(row => row.key === options.headers["X-AIDM-Trace-Key"]);
+      assert.ok(turn, "polling uses the same capability as the game request");
+      if (turn.complete && !archived.some(row => row.comment_id === turn.sequence)) {
+        archived.push({comment_id: turn.sequence, operation: turn.request.combat.kind, outcome: "COMPLETED"});
+      }
+      return {ok: true, async json() { return {
+        complete: turn.complete, archived: turn.complete, revision: turn.complete ? 2 : 1,
+        steps: [{id: 1, parent: null, label: "Python operation", started_ms: 0,
+          elapsed_ms: turn.complete ? 10 : null, thread: "test", sections: []}],
+        sequence: turn.sequence, dropped: 0, comment: turn.request.message || "START",
+      }; }};
+    }
+    assert.equal(options.headers["X-AIDM-Trace-Session-Key"], turns[0].session);
+    if (url === "/api/trace-session") return {ok: true, async json() { return {trace_session: "archive", comments: archived}; }};
+    assert.equal(url, "/api/trace-export");
+    exports.push(JSON.parse(options.body));
+    return {ok: true, headers: {get: () => 'attachment; filename="trace.zip"'},
+      async blob() { return new Blob(["archive"]); }};
+  };
+  const observer = mountLiveTrace(doc, "/api/live-trace", fetcher);
+  assert.equal(typeof observer, "function");
+  checkVisibility(true);
+  const client = new ChatApiClient({idFactory: ids(), fetcher, traceObserver: observer});
+  const statusOf = index => elements["trace-turns"].children[index].children[0].textContent;
+
+  assert.equal((await client.startCombat()).status, "NEEDS_PLAYER_INPUT");
+  await poll();
+  assert.equal(turns[0].request.combat.kind, "START");
+  assert.match(statusOf(0), /^Complete/);
+  checkVisibility(true);
+
+  const round = client.send("Attack");
+  assert.equal(turns[1].request.combat.kind, "DECLARE");
+  await poll();
+  assert.match(statusOf(1), /^Running/);
+  checkVisibility(true);
+  toggle.click();
+  checkVisibility(false);
+  assert.match(statusOf(1), /^Running/);
+  assert.match(elements["trace-comment-position"].textContent, /Comment 2/);
+  toggle.click();
+  checkVisibility(true);
+  finishRound();
+  assert.equal((await round).status, "NEEDS_PLAYER_INPUT");
+  await poll();
+  assert.match(statusOf(1), /^Complete/);
+  checkVisibility(true);
+
+  toggle.click();
+  checkVisibility(false);
+  elements["trace-previous"].click();
+  assert.match(elements["trace-comment-position"].textContent, /Comment 1/);
+  assert.equal(elements["trace-turns"].children[0].hidden, false);
+  assert.match(statusOf(0), /^Complete/);
+  elements["trace-live"].click();
+  assert.match(elements["trace-comment-position"].textContent, /Comment 2/);
+  assert.equal(elements["trace-turns"].children[1].hidden, false);
+  assert.equal(archived.length, 2);
+  assert.equal(elements["trace-export-entire"].disabled, false);
+  await elements["trace-export-entire"].click();
+  assert.deepEqual(exports, [{mode: "entire"}]);
+  assert.deepEqual(downloads, [{href: "blob:trace-test", name: "trace.zip"}]);
+  await poll(); // Revoke the test download URL.
+  toggle.click();
+  checkVisibility(true);
 });

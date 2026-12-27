@@ -397,7 +397,7 @@ def launcher(monkeypatch, tmp_path, reader):
     monkeypatch.setattr(movement_live, "prepare_playable_fixtures", lambda r, config, fixtures: tuple(fixtures))
     review = tmp_path / "review.json"
     review.write_text("{}", encoding="utf-8")
-    return ["--review", str(review), "--minimum-ready", "2"]
+    return ["--review", str(review)]
 
 
 def test_the_b1_launcher_reports_active_lighting_in_check_mode_and_serves_the_lit_battles(monkeypatch, tmp_path, capsys):

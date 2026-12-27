@@ -23,6 +23,7 @@ from aidm.combat.modifiers import RuleBundle
 from aidm.combat.rules_reference import FLAIL_RULE, PrototypeReferenceProvider, RuleProfile
 from aidm.combat.state import ActorPlacement, EquipmentRef, MeleeEligibility
 from aidm.hit_chart_repository import load_monster_hit_chart
+from aidm.spatial_config import SpatialDataRequired
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 
@@ -288,7 +289,6 @@ def main(argv=None):
     parser.add_argument("--server",default="PEQUOD")
     parser.add_argument("--driver",default="ODBC Driver 18 for SQL Server")
     parser.add_argument("--port",type=int,default=8000)
-    parser.add_argument("--minimum-ready",type=int,choices=(2,5),default=5)
     args=parser.parse_args(argv)
     try:
         reader,sha=_local_reader(args.server,args.driver)
@@ -308,15 +308,18 @@ def main(argv=None):
         config=reviewed_reference_config(json.loads(args.review.read_text(encoding="utf-8")))
         chart,results=prepare_reviewed_battles(reader,config)
         fixtures=tuple(r.fixture for r in results if r.status=="READY")
+        for r in results:
+            print(r.source_id,"SOURCE",r.status,",".join(r.blockers))
+        print(f"SOURCE REVIEWS READY {len(fixtures)}/{len(results)} CHECKOUT {sha}")
+        if len(fixtures)<len(results):
+            print("BLOCKED REVIEWED_FIXTURES_NOT_READY")
+            return 1
+        # DES-018.7.4: source readiness is not playability. All five and the reference need reviewed movement.
         from aidm.movement_live import prepare_playable_fixtures
         playable=prepare_playable_fixtures(reader,config,fixtures)
-        for r in results:
-            print(r.source_id,r.status,",".join(r.blockers))
-        print(f"READY {len(fixtures)}/5 SOURCE {sha}")
-        if len(fixtures)<args.minimum_ready:
-            return 1
         for f in playable:
-            print(f.fixture_id,f.status,"MOVEMENT" if f.movement_snapshot is not None else "STATIONARY")
+            print(f.fixture_id,f.status,"MOVEMENT")
+        print(f"SPATIAL READY {len(playable)}/{len(results)+1}")
         # DES-018.2.3: reviewed light for every battle that has positions (read-only reference; fails closed to unlit).
         from aidm.illumination.scenes import attach_reviewed_lighting
         fixtures,lighting_lines=attach_reviewed_lighting(reader,playable)
@@ -333,6 +336,11 @@ def main(argv=None):
         app=create_chat_app(settings=settings,battle_fixtures=fixtures,require_authoritative_rules=True)
         uvicorn.run(app,host="127.0.0.1",port=args.port)
         return 0
+    except SpatialDataRequired as exc:
+        print("BLOCKED",str(exc.issues[0]))
+        for issue in exc.issues:
+            print(*issue.lines(),sep="\n")
+        return 1
     except Exception as exc:
         # Safe local console: no raw SQL/credentials/private guidance.
         print("BLOCKED",type(exc).__name__)

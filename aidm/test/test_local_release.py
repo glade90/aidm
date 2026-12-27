@@ -26,6 +26,11 @@ def spec(tmp_path, **changes):
             "runtime": str(tmp_path / "runtime"), **changes}
 
 
+def complete_review():
+    from aidm.test.test_all_b1_movement import approved, inputs
+    return approved(inputs()[2])
+
+
 def approval_file(tmp_path, **changes):
     receipt = tmp_path / "ci-receipt.md"
     receipt.write_text(f"""# AIDM remote regression
@@ -263,7 +268,7 @@ def test_main_dry_run_has_no_mutations_and_start_has_receipt(monkeypatch,tmp_pat
 @pytest.mark.parametrize("fault", ["missing_path", "missing_file", "invalid_json", "missing_id", "wrong_id", None])
 def test_reviewed_spec_fails_closed_or_preserves_config(tmp_path, fault):
     review = tmp_path / "review.json"
-    data = {"reviews": {key: {} for key in ("S12", "S15", "S16", "S20", "S25")}}
+    data = complete_review()
     if fault == "missing_id":
         del data["reviews"]["S12"]
     if fault == "wrong_id":
@@ -287,7 +292,7 @@ def test_unreviewed_previous_blocked_before_activation(monkeypatch, tmp_path, ca
     root = tmp_path/"data"
     root.mkdir()
     review = tmp_path/"review.json"
-    review.write_text(json.dumps({"reviews": {k: {} for k in ("S12","S15","S16","S20","S25")}}))
+    review.write_text(json.dumps(complete_review()))
     old = old_state(tmp_path)
     old["current"]["spec"]["review"] = str(review.resolve())
     old["previous"] = spec(tmp_path, review=None)
@@ -302,7 +307,7 @@ def test_deploy_inherits_review_and_driver_before_preflight(monkeypatch, tmp_pat
     root = tmp_path/"data"
     root.mkdir()
     review = tmp_path/"review.json"
-    review.write_text(json.dumps({"reviews": {k: {} for k in ("S12","S15","S16","S20","S25")}}))
+    review.write_text(json.dumps(complete_review()))
     old = old_state(tmp_path)
     old["current"]["spec"].update(review=str(review.resolve()), driver="reviewed driver")
     deploy.save_json(root/"current.json", old)

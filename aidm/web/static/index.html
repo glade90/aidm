@@ -12,9 +12,9 @@
 </head>
 <body>
   <div class="app-layout app-layout--battlefield">
-  <aside id="trace-sidebar" hidden aria-label="Private operator diagnostics" class="trace-sidebar">
-    <button id="trace-toggle" type="button" aria-expanded="true" aria-controls="trace-body">◀ Hide trace</button>
-    <div id="trace-body" class="trace-body">
+  <aside id="trace-sidebar" hidden aria-label="Private operator diagnostics" class="trace-sidebar is-collapsed">
+    <button id="trace-toggle" type="button" aria-expanded="false" aria-controls="trace-body">▶ Show trace</button>
+    <div id="trace-body" class="trace-body" hidden>
       <div class="trace-export">
         <button id="trace-new" type="button">Start New Trace</button>
         <label for="trace-export-session">Export trace session</label>

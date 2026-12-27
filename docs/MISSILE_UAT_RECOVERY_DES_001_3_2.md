@@ -71,7 +71,8 @@ A committed throw uses one dagger, hit or miss. A refused throw or a stab uses n
 2. Fill in and run `Database/tables/migrations/RaltOccupancy_20261227_DRAFT.sql` with separate authorisation. It refuses to run without approved values, and previews by default.
 3. Draft the review: `python -m aidm.movement_review_draft --ralt --review <current file> --output <new draft>`. The original is not changed and every new receipt is empty.
 4. BON reviews the scene, equipment, coins and shots and records real receipts, then sets `appearance_record_date` to the version from step 2.
-5. Confirm with `python -m aidm.b1_live check --review <file>`, then install the file by the [DES-018.7.3 procedure](B1_ALL_MOVEMENT_DES_018_7_3.md#activation-and-rollback).
+5. `python -m aidm.movement_review_draft --check --review <file>` lists anything still missing. Once the entry is in the file it must be complete: an unfinished one blocks every battle at startup, so keep it in the draft until it is approved.
+6. Confirm with `python -m aidm.b1_live check --review <file>`, then install the file by the [DES-018.7.3 procedure](B1_ALL_MOVEMENT_DES_018_7_3.md#activation-and-rollback).
 
 **Rollback:** builds without this change refuse a file that contains `movement_review_ralt`. Restore the previous file first, then the previous build.
 
