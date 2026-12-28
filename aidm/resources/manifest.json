@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.38.0",
+  "revision": "1.40.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -215,9 +215,9 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.11.0",
+      "revision": "1.12.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "a263c51c04cdeff912aeec0d22646770c2a315c9a692b79be5684f246371f4f2",
+      "sha256": "54a967044a536071ba1ba5352b16a04e888ee0cdbc7e75a72c0b6ad8632e4f75",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -231,25 +231,26 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.13.0",
+      "revision": "1.15.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "d824e02a25c179a367579e00436f050c9b0ec22bd2a285d1f0c61fa9145e75c0",
+      "sha256": "110f072e919dd8ae01b1c562bc5bc05e9886a6b7f97274cf2db6202b4314ba3c",
       "owner": "AIDM",
       "status": "approved",
-      "purpose": "DES-004.3.13 scoped NPC standing-order proposals",
+      "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
       "allowed_tasks": [
         "DM-01"
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.11.0",
+        "TASK-DM-01@1.12.0",
         "PER-01@1.1.0",
         "SK-03@1.2.0",
         "SK-04@1.1.0",
         "SK-05@1.2.0",
-        "FRAG-NPC-ORDER-CONTRACT@1.1.0"
+        "FRAG-NPC-ORDER-CONTRACT@1.1.0",
+        "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0"
       ],
-      "approval": "Owner directive 22 Dec / DES-004.3.13 UAT recovery"
+      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
     },
     {
       "id": "TASK-CB-01",
@@ -811,6 +812,22 @@
         "PER-02@1.1.0"
       ],
       "approval": "PENDING OWNER APPROVAL (AIDM-DES-006.3)"
+    },
+    {
+      "id": "FRAG-WEAPON-SWITCH-CONTRACT",
+      "type": "fragment",
+      "revision": "1.1.0",
+      "path": "tasks/dm/fragments/weapon_switch_contract.md",
+      "sha256": "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac",
+      "owner": "AIDM",
+      "status": "approved",
+      "purpose": "DES-004.3.14 managed standalone zero-time weapon switch",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
     }
   ]
 }

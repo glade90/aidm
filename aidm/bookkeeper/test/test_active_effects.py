@@ -514,6 +514,16 @@ def test_e09_what_cannot_be_expressed_is_refused_unless_the_caller_handles_that_
     assert reader.requests[-1][1]["effects"][0]["handled_elsewhere"] == ["glows with a pale steady light"]
 
 
+def test_a_combatant_that_cannot_act_cannot_change_weapons_either():
+    """DES-004.3.14 added a weapon change before initiative. It takes no time, but it is still something one does."""
+    engine, _, _, _ = fight()
+    held = engine._wielded_refs["exp-0"]
+    assert engine.equip_player_weapon(actor_id="exp-0", weapon_ref=held)
+    engine.apply_effect(effect("GLOAMHUSK"), "ev-1")
+    with pytest.raises(CombatError):
+        engine.equip_player_weapon(actor_id="exp-0", weapon_ref=held)
+
+
 def test_the_caller_says_which_words_of_the_text_mean_the_effects_source():
     """BON's v0.4.0 run: nothing told the model that "the one who spoke" had created the effect."""
     engine, _, reader, _ = fight()

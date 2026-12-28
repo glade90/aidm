@@ -82,6 +82,10 @@ class ResponsesBraiderRuntime:
                     and isinstance(trusted.get("facts",{}).get("lighting"), dict)):
                 from aidm.dm.combat_queries import lit_variant    # DES-018.2.3: lit encounters only
                 schema=lit_variant(schema)
+            if (self._response_schema_name=="dm_combat_conversation"
+                    and "weapon_switch_context" in trusted.get("facts",{})):
+                from aidm.dm.combat_queries import weapon_switch_variant
+                schema=weapon_switch_variant(schema)
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, COLLECTIVE_SCHEMA
                 schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else

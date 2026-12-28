@@ -165,7 +165,8 @@ def test_the_model_is_given_only_what_it_may_propose_and_the_schema_gains_one_fi
         table.say("Explorer 0 lights the lantern")
         wire = table.dm.calls[0]["text"]["format"]["schema"]
         assert wire["properties"]["light_commands"] == LIT_ROUND_SCHEMA["properties"]["light_commands"]
-        assert wire["required"] == [*ROUND_SCHEMA["required"], "light_commands"]
+        assert wire["required"] == [*ROUND_SCHEMA["required"], "light_commands", "weapon_switch"]
+        assert "WEAPON_SWITCH" in wire["properties"]["route"]["enum"]
         facts = table.facts()["lighting"]
         assert facts["directable_actor_ids"] == ["exp-0"] and facts["party_actor_ids"] == ["exp-0", "exp-1"]
         assert facts["known_source_ids"] == ["l1"] and facts["mode"] == "COMBAT" and facts["ambient"] == "DARKNESS"

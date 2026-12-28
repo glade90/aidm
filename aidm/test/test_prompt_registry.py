@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "21b88b5bd93afb25ecb0d42adfbc27edd00aa832"
 # Preserve the original exact parity proof and explicitly pin the new DM text.
 PRE_CONVERSATION_FIX = "05021b5ff8cf660591ad29388ac8eb2233853e74"
-DM_CONVERSATION_HASH = "6fad56f6c5fe78793d7be5486954c4b1ea232020cfe54894db7834e89e1976c2"
+DM_CONVERSATION_HASH = "257dc6a414a6b52a7c40ef1646395ad4bd4d3b5b543bd303cf3e2886933a7e5f"
 DM_LEGACY_SCHEMA_HASH = "e962a88037167ae41c40664aea1bc6d5fcb3f1b43f12ae2272a2989ac007cbc6"
 DM_STATISTIC_SELECTION_SCHEMA_HASH = "80d1f485acf5b0be3651e32661e5151ceb24b50731289505bb2c65fbf5b754a1"
 CB_INDEPENDENT_PLAN_HASH = "e069e19f190cf1c76f50fdb71e7af2beaf00bd43e6b4b85f065342807e65f649"
@@ -35,7 +35,8 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.13.0" and b.prompt.revision == "1.11.0"
+            assert b.revision == "1.15.0" and b.prompt.revision == "1.12.0"
+            assert sha256(fragment_for(task,"weapon_switch_contract").encode()).hexdigest() == "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac"
             assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":

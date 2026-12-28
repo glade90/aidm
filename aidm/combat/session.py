@@ -33,8 +33,8 @@ from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
                                     required_ids, independent_plan, validate_order, options_for, order_dict,
-                                    ground_intent_updates, _ordinary_order)
-from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
+                                    ground_intent_updates, ground_weapon_switch, _ordinary_order)
+from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, WeaponSwitch, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
 from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
@@ -49,7 +49,7 @@ from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
 from braider import ModelTransportUnavailable
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
-    CombatCommand, CombatEngine, CombatError, CombatStatus,
+    CombatCommand, CombatEngine, CombatError, CombatStatus, WeaponSwitchRefusal,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
 )
 from aidm.combat.fixtures import canonical_three_vs_three
@@ -1084,6 +1084,56 @@ class CombatSessionService:
         return self._result(request, active, body, message=answer,
             status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False, response_speaker=reply)
 
+    def _weapon_switch(self, request, active, body, text, action_id, speaker, scoped, decision, history):
+        """Commit only equipment; neither planner nor round scheduler is called."""
+        engine = active.engine
+        switch = decision.weapon_switch
+        try:
+            if (not isinstance(switch, WeaponSwitch) or decision.intent_updates or decision.light_commands
+                    or decision.npc_order is not None or decision.reply_actor_id is not None
+                    or decision.answer or decision.evidence):
+                raise PlanError("INVALID_WEAPON_SWITCH")
+            ident, ref = ground_weapon_switch(engine, scoped, text, switch,
+                selected_speaker=speaker["actor_id"] if speaker else None)
+            previous_ref = engine._wielded_refs[ident]
+            label = engine.equip_player_weapon(actor_id=ident, weapon_ref=ref)
+        except WeaponSwitchRefusal as exc:
+            # This reason was computed only after the authorised actor and
+            # carried, class-eligible weapon were established by the engine.
+            return self._result(request, active, body,
+                message=f"{exc} No equipment or intention was changed.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        except (PlanError, CombatError):
+            return self._result(request, active, body,
+                message="I couldn't verify that weapon switch for an authorised player character. No equipment or intention was changed.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+        # Remove the old provisional weapon grant, not other actors' grants.
+        previous_choice = active.round_weapon_choices.pop(ident, None)
+        actor = engine._actors[ident]
+        answer = f"{actor.display_name} now wields {label}. The round has not started."
+        own = next((o for o in active.round_draft if o.actor_id == ident), None)
+        conflict = own is None and ((previous_choice is not None and previous_choice != ref)
+            or (previous_ref != ref and active.round_focus == ident and active.round_question is not None))
+        if own is not None:
+            try:
+                # An explicit attack with a different weapon is not permission
+                # to choose a new attack mode, target or approach automatically.
+                validate_order(engine, own, allowed=(ident,), history=tuple(active.round_history))
+            except PlanError:
+                conflict = True
+                active.round_draft = tuple(o for o in active.round_draft if o.actor_id != ident)
+        if conflict:
+            question = f"{actor.display_name}: what do you intend to do this round with {label} equipped?"
+            active.round_focus = ident
+            active.round_question = question
+            answer += " Your previous intention needs clarification with the new weapon. " + question
+        active.seen_actions.add(action_id)
+        active.round_token = "declare-" + uuid4().hex
+        active.conversation_token = active.round_token
+        active.conversation = [*history, self._conversation_entry(text, answer, speaker)][-4:]
+        return self._result(request, active, body, message=answer,
+                            status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+
     @traced("request","body")
     def _declare(self, request, active, body):
         engine = active.engine
@@ -1165,14 +1215,19 @@ class CombatSessionService:
                                    for t in prompt["allowed_targets"] if t in public_names],
                 "earlier_player_text": context_inputs,
             }
+            facts["weapon_switch_context"] = {
+                "contract": fragment_for("DM-01", "weapon_switch_contract"),
+                "actors": facts["intent_scope"]["actors"],
+            }
             try:
                 decision = self._conversation_agent.interpret(text=text, facts=facts,
                     history=history, trace_id=request.correlation_id)
                 reply_routes = ("INFORMATION", "NPC_ORDER", "UNSUPPORTED", "CLARIFY") if "npc_order_context" in facts else ("INFORMATION",)
                 if (not isinstance(decision, ConversationDecision) or decision.route not in (
-                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER")
+                    "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER", "WEAPON_SWITCH")
                     or (decision.reply_actor_id is not None and decision.route not in reply_routes)
-                    or (decision.route != "NPC_ORDER" and decision.npc_order is not None)):
+                    or (decision.route != "NPC_ORDER" and decision.npc_order is not None)
+                    or (decision.route != "WEAPON_SWITCH" and decision.weapon_switch is not None)):
                     raise ValueError("Invalid DM route")
             except ModelTransportUnavailable:
                 return self._provider_before_commit(request, active, body)
@@ -1180,6 +1235,8 @@ class CombatSessionService:
                 return self._result(request, active, body,
                     message="I couldn't interpret that reliably. No action was taken.",
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+            if decision.route == "WEAPON_SWITCH":
+                return self._weapon_switch(request, active, body, text, action_id, speaker, scoped, decision, history)
             if decision.route == "NPC_ORDER":
                 return self._npc_order(request, active, body, text, action_id, speaker, decision, history)
             if decision.route in ("INFORMATION","UNKNOWN") or (speaker and decision.route in ("UNSUPPORTED","CLARIFY")):
