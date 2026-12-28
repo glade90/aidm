@@ -14,21 +14,23 @@ updated: "2026-11-17T17:52:18Z"
 
 **Type:** Engineering / Project Management standard
 
-Version: 2.0
+Version: 2.1
 
 **Owner:** BON (technical documentation); ALEK (programme reports)
 
 **Status:** Active — initial AIDM-DES-029 baseline
 
-Last updated: 20 December 2026
+Last updated: 28 December 2026
 
-**Approved by:** Project Owner through DES-029 design approval
+**Approved by:** Project Owner through DES-029 design approval and 28 December 2026 document-creation direction
 
 **Purpose:** Supply reusable document structures while avoiding duplicate requirements, unnecessary explanations and ceremonial documentation.
 
 ## 1. Documentation Governance
 
 Keep one authoritative location for each artifact. GitHub is authoritative for migrated AIDM governance, requirements, engineering policies, architecture, maintained engineering prompts, source, tests, setup, executable configuration and code-coupled specifications. Airtable is authoritative for live Stories, assignments, acceptance evidence, Test Results and concise Story Release Notes. OneNote remains the home of sprint plans, other Golden Braid strands and archival material not yet migrated.
+
+**New standalone maintained documents require explicit Project Owner approval before creation.** Update or consolidate into existing canonical documents by default. A Story assignment is not permission to create a separate document. Propose new documents and consolidation in the existing Story; record approval before creation. The [Documentation Review Standard (GB-STD-DOC-REVIEW-001)](documentation-review.md) defines the recurring checklist, approval, exceptions and evidence. This policy supersedes any older instruction implying a new document is routinely required for a Story. Keep normally authorised plan/release and generated evidence artifacts in their established formats.
 
 Use references between sources rather than copying the same authoritative text into multiple places. Update documents when material behaviour, interfaces, decisions, requirements or operations change; do not rewrite merely for ceremony. Historical baselines must remain identifiable. A normal Developer Story does **not** require its own technical document: the Story, code/docstrings, tests, Test Results and Release Notes usually suffice.
 
@@ -154,3 +156,6 @@ Braiders start from their assigned role and Story, open the short Router on firs
 `docs/READ_FIRST.md` is the mandatory AIDM entry point and `docs/INDEX.md` is the single repository document map. Category indices under `docs/standards/`, `docs/requirements/` and `docs/prompts/`, plus `docs/database/INDEX.md`, are generated from repository contents by `python scripts/update_doc_indices.py`.
 
 ALEK is accountable for index currency. BON and developers update or identify affected source documents as part of delivery. Every iteration close-out must run the generator and `python scripts/update_doc_indices.py --check`, update routing prompts when locations or authority change, and commit source documents and indices together. CI runs the same check on every pull request. The detailed gate is `docs/process/iteration-closeout.md`.
+
+
+**Document control:** 2026-12-28 | ALEK | v2.1 — owner approval gate for new standalone documents; consolidation-first recurring review under GB-STD-DOC-REVIEW-001.

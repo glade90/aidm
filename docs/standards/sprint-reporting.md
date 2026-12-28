@@ -14,13 +14,13 @@ updated: "2026-11-17T17:51:06Z"
 
 **Document Type:** Reporting Standard
 
-Version: 1.4
+Version: 1.5
 
 **Owner:** ALEK
 
 **Status:** Active — consolidated from ALEK prompt, with Sprint closure format added under AIDM-DES-029
 
-Last Updated: 20 November 2026
+Last Updated: 28 December 2026
 
 **Authority:** Project Owner; maintained under Engineering Standards §7
 
@@ -299,3 +299,8 @@ A Sprint baseline or iteration-transition PLAN Task is **not ready for approval/
 **Reference example:** Iteration 2.2 — Plan v1.0 — Browser Gate and Combat Readiness (including its inline critical-path PNG). The example illustrates style and completeness; new diagrams MUST represent their own current Stories rather than merely copying the example.
 
 **Document control:** 2026-11-20 | ALEK | **v1.4** — Project Owner made rendered, continuously updated critical-path/dependency diagrams mandatory for Sprint plans, every revision and every iteration transition. Four planning components now required; diagram publication, editable source, OneNote embedding, Airtable PLAN linkage and review gates added. Previous v1.3 change history remains valid.
+
+
+## 6. Recurring housekeeping evidence — v1.5 addendum, 28 December 2026
+
+For every ordinary iteration, identify the scheduled housekeeping Story and estimated capacity in the existing plan/diagram, with the iteration checkpoint depending on its disposition. At transition report the completed slot, acceptance and evidence link/PR/SHA (or no-change evidence), remaining work and explicit owner-approved carry-forward, and next scheduled slot. Apply [iteration close-out](../process/iteration-closeout.md); do not create a separate plan/report solely for housekeeping. Existing release and capacity gates remain unchanged.

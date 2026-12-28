@@ -33,6 +33,10 @@ When sources conflict, stop and identify the conflict. Do not silently choose th
 - `docs/database/INDEX.md` — generated map of committed database SQL.
 - `docs/process/` — lifecycle and documentation-maintenance procedures.
 
+## Document creation and housekeeping
+
+Update existing canonical documents by default. Do not create a new standalone maintained document without explicit Project Owner approval; propose additions and consolidation in the existing Story. Follow [Documentation Standards](standards/documentation.md) and the [Documentation Review Standard](standards/documentation-review.md). Each ordinary iteration has an explicitly scheduled housekeeping slot; ALEK follows [iteration close-out](process/iteration-closeout.md), including the [Performance Review and Optimisation Standard](standards/performance-review.md) in performance slots.
+
 ## When documentation changes
 
 Run:
