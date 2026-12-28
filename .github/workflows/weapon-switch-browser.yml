@@ -1,0 +1,63 @@
+# Focused real-browser test for the immediate equipment/GeoGraph contract.
+# Separate from release certification and the stable Windows required check.
+name: AIDM weapon switch browser regression
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'aidm/dm/combat_queries.py'
+      - 'aidm/combat/session.py'
+      - 'aidm/combat/party_plan.py'
+      - 'aidm/combat/engine.py'
+      - 'aidm/resources/tasks/dm/combat-conversation.*'
+      - 'aidm/resources/tasks/dm/fragments/weapon_switch_contract.md'
+      - 'aidm/web/static/**'
+      - 'aidm/combat/test/test_immediate_weapon_switch.py'
+      - 'aidm/web/test/test_geoviewer_browser.py'
+      - '.github/workflows/weapon-switch-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    name: COMBAT-014 real Chromium regression
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check exact source
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          Write-Output "Tested SHA: $sha"
+          if ($sha -ne $env:EXPECTED_SHA) { throw "Source SHA mismatch" }
+      - name: Install test dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-dev.txt playwright==1.57.0
+          if ($LASTEXITCODE -ne 0) { throw "Test dependencies failed" }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw "Chromium install failed" }
+      - name: Require real browser execution (no skipped test)
+        shell: pwsh
+        run: |
+          python -m pytest aidm/web/test/test_geoviewer_browser.py::test_combat014_immediate_weapon_switch_repaints_without_round_or_reload -q -rs --junitxml=browser-result.xml
+          if ($LASTEXITCODE -ne 0) { throw "COMBAT-014 browser regression failed" }
+          [xml]$result = Get-Content browser-result.xml
+          if ([int]$result.testsuites.testsuite.tests -ne 1 -or [int]$result.testsuites.testsuite.skipped -ne 0) { throw "Browser test did not execute" }
+      - name: Preserve browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: combat014-chromium-${{ github.run_id }}
+          path: browser-result.xml
+          if-no-files-found: warn
+          retention-days: 30

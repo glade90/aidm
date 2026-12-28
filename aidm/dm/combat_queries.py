@@ -145,6 +145,15 @@ def lit_variant(schema):
 def weapon_switch_variant(schema):
     variant = deepcopy(schema)
     variant["properties"]["route"]["enum"].append("WEAPON_SWITCH")
+    # A deferred ACTION with a weapon but no resolved attack or alternatives
+    # is otherwise indistinguishable from a standalone equipment command.
+    # Require the model to distinguish a real round order/clarification.
+    deferred = variant["properties"]["intent_updates"]["items"]["anyOf"][2]
+    deferred["required"].extend(("weapon_choice_purpose", "round_action_quote"))
+    deferred["properties"]["weapon_choice_purpose"] = {
+        "type": ["string", "null"], "enum": ["ROUND_ORDER", "PENDING_WEAPON_ANSWER", None],
+    }
+    deferred["properties"]["round_action_quote"] = {"type": ["string", "null"]}
     variant["required"].append("weapon_switch")
     variant["properties"]["weapon_switch"] = {"anyOf": [
         {"type": "null"},
@@ -419,6 +428,11 @@ def validate_decision(raw: str, facts: dict):
                 # actual actor, utterance and immutable accepted history.
                 parsed.append(ContinuationUpdate(**row))
                 continue
+            purpose = action_quote = None
+            if isinstance(row, dict) and "weapon_switch_context" in facts:
+                row = dict(row)
+                purpose = row.pop("weapon_choice_purpose", None)
+                action_quote = row.pop("round_action_quote", None)
             if (not isinstance(row, dict) or set(row) not in (
                     set(IntentUpdate.__dataclass_fields__),set(IntentUpdate.__dataclass_fields__)-{"target_alternatives"})
                     or not isinstance(row["actor_id"], str)
@@ -434,6 +448,29 @@ def validate_decision(raw: str, facts: dict):
                     or len(set(alternatives)) != len(alternatives)
                     or (alternatives and (len(alternatives)<2 or row["ordinary_attack"]))):
                 raise DecisionError("INVALID_TARGET_ALTERNATIVES")
+            if "weapon_switch_context" in facts:
+                deferred_choice = (not row["ordinary_attack"] and not alternatives
+                                   and (row["weapon_ref"] is not None or row["weapon_quote"] is not None))
+                if deferred_choice:
+                    # Do not allow ambiguous provisional equipment choices to
+                    # enter CB-01 and masquerade as an accepted equip. Repair
+                    # with WEAPON_SWITCH or grounded evidence of a round order.
+                    scope = facts.get("scope", {})
+                    if purpose == "ROUND_ORDER":
+                        weapon_quote = row["weapon_quote"]
+                        if (not isinstance(action_quote, str) or not action_quote.strip()
+                                or action_quote not in row["quote"]
+                                or not isinstance(weapon_quote, str) or not weapon_quote.strip()
+                                or action_quote in weapon_quote or weapon_quote in action_quote):
+                            raise DecisionError("WEAPON_CHOICE_DISPOSITION_REQUIRED")
+                    elif purpose == "PENDING_WEAPON_ANSWER":
+                        if (action_quote is not None or not scope.get("clarification_question")
+                                or scope.get("pending_actor") != row["actor_id"]):
+                            raise DecisionError("WEAPON_CHOICE_DISPOSITION_REQUIRED")
+                    else:
+                        raise DecisionError("WEAPON_CHOICE_DISPOSITION_REQUIRED")
+                elif purpose is not None or action_quote is not None:
+                    raise DecisionError("INVALID_WEAPON_CHOICE_DISPOSITION")
             parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
         if len({u.actor_id for u in parsed}) != len(parsed):
             raise DecisionError("DUPLICATE_INTENT_ACTOR")

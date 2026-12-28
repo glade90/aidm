@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.38.0",
+  "revision": "1.39.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -214,9 +214,9 @@
     {
       "id": "TASK-DM-01",
       "type": "task",
-      "revision": "1.11.0",
+      "revision": "1.12.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "a263c51c04cdeff912aeec0d22646770c2a315c9a692b79be5684f246371f4f2",
+      "sha256": "c1610b025dbad4c7fbb8984958962cbef632482563123ae85ecba8410203e155",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -230,9 +230,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.14.0",
+      "revision": "1.15.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "afac635a42db5bcf5675cef479b9f48535075f26156ab4a0633baf7c30e9500e",
+      "sha256": "110f072e919dd8ae01b1c562bc5bc05e9886a6b7f97274cf2db6202b4314ba3c",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
@@ -241,13 +241,13 @@
       ],
       "role": "PER-01",
       "dependencies": [
-        "TASK-DM-01@1.11.0",
+        "TASK-DM-01@1.12.0",
         "PER-01@1.1.0",
         "SK-03@1.2.0",
         "SK-04@1.1.0",
         "SK-05@1.2.0",
         "FRAG-NPC-ORDER-CONTRACT@1.1.0",
-        "FRAG-WEAPON-SWITCH-CONTRACT@1.0.0"
+        "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0"
       ],
       "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
     },
@@ -780,9 +780,9 @@
     {
       "id": "FRAG-WEAPON-SWITCH-CONTRACT",
       "type": "fragment",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/dm/fragments/weapon_switch_contract.md",
-      "sha256": "1ab4890f323533c7a6f362ed9a787e3dc1659b2d77297afd61da2936b13827f1",
+      "sha256": "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.14 managed standalone zero-time weapon switch",

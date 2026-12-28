@@ -305,14 +305,15 @@ def test_weapon_switch_with_different_damage_die_and_read_only_query():
     d=replace(d,party=replace(d.party,side=replace(d.party.side,members=(a,*d.party.members[1:]))))
     from aidm.combat.test.test_read_only_queries import Transport as DMTransport
     dm=DMTransport([{"route":"ACTION","answer":None,"evidence":[],"intent_updates":[
-        {"actor_id":"alho","quote":"Alho switches to his handaxe","weapon_ref":"handaxe",
-         "weapon_quote":"handaxe","ordinary_attack":False,"target_id":None}]}])
+        {"actor_id":"alho","quote":"Alho switches to his handaxe and attacks","weapon_ref":"handaxe",
+         "weapon_quote":"handaxe","ordinary_attack":False,"target_id":None,
+         "weapon_choice_purpose":"ROUND_ORDER","round_action_quote":"attacks"}]}])
     app,svc,t,source,policy,_=make([plan(replace(ALHO,weapon_ref="handaxe"),SHO)],prototype=d,
                                   conversation=dm.agent())
     with TestClient(app) as client:
         v=start(client); active=svc._sessions["s1"]; engine=active.engine
         assert engine.dice.damage["alho"].sides==8
-        result=declare(client,v,"Alho switches to his handaxe and Sho attacks.")
+        result=declare(client,v,"Alho switches to his handaxe and attacks; Sho attacks.")
         assert result["combat"]["current_round"]==2
         assert engine.dice.damage["alho"].sides==6
         assert next(x for x in engine.player_query_actors() if x["actor_id"]=="alho")["wielded_weapon"]=="Handaxe"

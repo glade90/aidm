@@ -204,3 +204,66 @@ def test_selected_pc_first_person_and_cross_pc_refusal():
         r=say(client,r["combat"],other,"sho-rembo","cross-pc")
         assert "No equipment" in r["message"] and e._wielded_refs["alho"]=="shortbow"
         assert (e.snapshot(),e.journal())==saved and not planning.calls
+
+
+def misrouted_switch(words, weapon="Shortbow", ref="shortbow"):
+    """COMBAT-014: the actual DM-01 response form from ESTER's failed UAT."""
+    return {**dm_action(update("alho", words, weapon=ref, weapon_quote=weapon)),
+            "statistic_refs": [], "weapon_switch": None}
+
+
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+def test_combat014_misrouted_equip_repairs_or_refuses_before_cb01(repair_succeeds):
+    words = "Alho switches to her Shortbow"
+    back = "Alho switches to her Flail"
+    hold = row("sho-rembo", None, action="HOLD", approach=False)
+    wrong = misrouted_switch(words)
+    dm = DMTransport([dm_action(update("sho-rembo", "Hold position.")), wrong,
+        *([switch(words, "Shortbow"), misrouted_switch(back, "Flail", "flail"),
+           switch(back, "Flail", "flail")] if repair_succeeds else [wrong, wrong])])
+    app, svc, f, planning, dice, mods = reviewed([
+        proposal(hold)
+    ], dm)
+
+    def say(client, view, utterance, speaker, ident):
+        d = view["next_decision"]
+        return client.post("/api/turn", json={"session_id": "s1", "message": utterance,
+            "speaker_actor_id": speaker, "correlation_id": "corr-" + ident, "combat": {
+                "kind": "DECLARE", "encounter_id": view["encounter_id"], "actor_id": d["actor_id"],
+                "decision_token": d["decision_token"], "expected_encounter_version": view["state_version"],
+                "client_action_id": ident, "log_since_sequence": view["log_next_cursor"]}}).json()
+
+    with TestClient(app) as client:
+        v = start(client, f)
+        a = svc._sessions["s1"]
+        e = a.engine
+        v = say(client, v, "Hold position.", "sho-rembo", "hold")["combat"]
+        assert a.round_draft == (hold,)
+        before = immutable_mechanics(e, dice)
+        old = v
+        initial_relations = relationships(v, "alho")
+        assert detail(v, "alho")["weapon"] == "Flail"
+        r = say(client, v, words, None, "bow")
+        v = r["combat"]
+        assert r["status"] == "NEEDS_PLAYER_INPUT"
+        assert len(planning.calls) == 1 and a.round_draft == (hold,)
+        assert immutable_mechanics(e, dice) == before
+        assert "WEAPON_CHOICE_DISPOSITION_REQUIRED" in json.dumps(dm.calls[2])
+        if repair_succeeds:
+            assert detail(v, "alho")["weapon"] == "Shortbow"
+            assert e._wielded_refs["alho"] == "shortbow"
+            assert v["state_version"] > old["state_version"]
+            assert relationships(v, "alho") != initial_relations
+            r = say(client, v, back, None, "flail")
+            assert e._wielded_refs["alho"] == "flail"
+            assert detail(r["combat"], "alho")["weapon"] == "Flail"
+            assert relationships(r["combat"], "alho") == initial_relations
+            assert len(events(e, "WEAPON_EQUIPPED")) == 2
+        else:
+            assert "No action was taken" in r["message"]
+            assert detail(v, "alho")["weapon"] == "Flail"
+            assert v["state_version"] == old["state_version"]
+            assert relationships(v, "alho") == initial_relations
+            assert not events(e, "WEAPON_EQUIPPED")
+        assert len(planning.calls) == 1 and a.round_draft == (hold,)
+        assert immutable_mechanics(e, dice) == before
