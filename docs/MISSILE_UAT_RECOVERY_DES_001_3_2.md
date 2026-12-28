@@ -1,0 +1,105 @@
+# DES-001.3.2 — Missile UAT recovery: COMBAT-012, COMBAT-013 and Ralt
+
+BON's UAT of 27 Dec 2026 on v0.3.6 (`978544d`), trace `20261227-184732-649ada9aef5e`.
+
+## 1. COMBAT-013: no missile attack from inside a melee
+
+**Owner rule (27 Dec 2026):** a combatant engaged in melee cannot make a missile attack, whoever the target is.
+
+**Cause.** The engine checked the distance to the *target* only. Nothing asked whether the *shooter* was in melee.
+
+**Now.** `CombatEngine._engaging_opponents` reads the current graph. A combatant is engaged when a living opponent that has not withdrawn and can act is in melee contact with it, in either direction. The rule covers players, NPCs and monsters, bows and thrown weapons.
+
+| When | What happens |
+|---|---|
+| Declaration | The order is refused. The player is told who holds the character in melee and is asked for that character only. Other characters keep their orders. |
+| Moment of the shot | Checked again after movement, kills and withdrawals. If the shooter is now engaged, the shot is lost: no attack or damage roll, no ammunition. |
+
+Melee, a fighting withdrawal and retreat stay legal. An opponent the party cannot see is never named, and does not cause a refusal at declaration, because that would reveal it. It still counts at the moment of the shot.
+
+**A consequence to expect.** A shot that was legal when declared is lost if an opponent reaches the shooter first. In BON's round 1, Goblin 1 closed to 5 ft before Alho's shot (seq 25). That shot would now be lost too.
+
+Authored test fixtures without computed geometry count contact only at an authored distance of 5 ft or less.
+
+## 2. COMBAT-012: choosing a weapon puts the old one away
+
+**Cause.** Two faults, neither in the hands rule:
+
+1. The models were told how many hands the *currently wielded* weapon takes. With the bow chosen and the flail in hand they read "one hand free, two needed", and refused.
+2. The refused order was forgotten. "Alho drops the lantern" removed the only obstacle, but the shot had to be ordered again.
+
+**Now.**
+
+- Hands are counted with the chosen weapon in use and the old one put away. An equipped shield and carried lights still count, so a real conflict is still refused.
+- A plain attack that was refused stays pending. If the player's next message only removes the obstacle with a light command, the attack goes ahead exactly as ordered. Any other instruction for that character replaces it.
+- When Python knows why an attack is refused, Python writes the question. A question about a state that has since changed is not repeated.
+- "Throws" and "stabs" are different orders for a dagger. A refused throw is never turned into a stab.
+
+The separate free weapon switch before initiative (DES-004.3.14) is not part of this.
+
+## 3. The three failed DM-01 calls
+
+| Recorded DM-01 calls | Reasoning tokens (limit 800, effort medium) |
+|---|---|
+| 35 that completed | 35 to 408 |
+| 6 that ran out (two messages, three attempts each) | 669 to 800 |
+
+In both messages that failed, the packet held a pending question that contradicted the facts beside it: here "her flail still occupies one hand" next to a chosen shortbow, and on 23 Dec "extinguishing is not available" next to a finished light action. The retries sent the same contradiction again, so they failed the same way.
+
+The fixes in section 2 remove the contradiction seen here. No prompt, token limit, effort or retry count was changed. That this prevents the exhaustion is an inference from the traces; only live use can confirm it. If it recurs, test a lower effort for DM-01 in the Prompt Lab before raising the limit.
+
+## 4. Ralt: S25 with a party of four
+
+Selector: **B1 S25 with Ralt (party of four)**, id `reviewed-s25-ralt-v1`. It is offered only when the private review holds `movement_review_ralt`. The six existing battles are unchanged.
+
+| Fact | Source |
+|---|---|
+| Abilities, sex, race, class, level, 4 HP | Active `Character` and `CharacterLevel` rows, read exactly |
+| Base AC 9, so AC 8 with Dexterity 14 | `Character.BaseAC`; Dexterity from the pinned rules |
+| Four daggers | `CharacterExpedition` B1/12: "four daggers, including his distinctive ornate" one |
+| Dagger 1d4, one hand, thrown 10/20/30 ft | Pinned equipment reference |
+| No proficiency bonus | Both `CharacterWeaponProficiency` rows are NarrativeOnly |
+| Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. No spell can be cast yet |
+| Token | Made from his canonical B1 portrait |
+| Occupied width 5 ft, depth 5 ft, height 6 ft | Owner, 28 Dec 2026; entered by the owner in `CharacterAppearance` (B1). Not yet read back by COSTA |
+
+A committed throw uses one dagger, hit or miss. A refused throw or a stab uses none. After the last throw he has no dagger to stab with. The Bookkeeper keeps the count, so a later fight of the same expedition cannot refill it.
+
+### Activation
+
+1. Read Ralt's active row, and note its `RecordDate`:
+
+   ```sql
+   SELECT RecordDate, Active, OccupiedD1Feet, OccupiedD2Feet, OccupiedZFeet, OccupancyApprovalReference
+   FROM characters.CharacterAppearance WHERE CharacterName = N'Ralt' AND Adventure = N'B1';
+   ```
+
+   Exactly one row must be active, with 5, 5, 6 and an approval reference that is not empty.
+2. Draft the review: `python -m aidm.movement_review_draft --ralt --review <current file> --output <new draft>`. The original is not changed and every new receipt is empty.
+3. BON reviews the scene, equipment, coins and shots and records real receipts, then sets `appearance_record_date` to the `RecordDate` from step 1.
+4. `python -m aidm.movement_review_draft --check --review <file>` lists anything still missing. Once the entry is in the file it must be complete: an unfinished one blocks every battle at startup, so keep it in the draft until it is approved.
+5. Confirm with `python -m aidm.b1_live check --review <file>`, then install the file by the [DES-018.7.3 procedure](B1_ALL_MOVEMENT_DES_018_7_3.md#activation-and-rollback).
+
+**Rollback:** builds without this change refuse a file that contains `movement_review_ralt`. Restore the previous file first, then the previous build.
+
+### Start positions (feet)
+
+Alho (2,14), Sho-Rembo (12,14), Evro (13,25), Ralt (4,25). Goblins 1 to 6: (25,3), (28,14), (26,25), (38,8), (40,20), (38,32).
+
+Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
+
+- Alho to Goblin 2 passes directly over Sho-Rembo and is clear (the approved short-creature rule).
+- Ralt to Goblin 3 passes through Evro and is blocked.
+- Ralt to Goblin 2 is clear at 26.4 ft, long range. Goblin 1, at 30.4 ft, is out of dagger range.
+
+**Limit for BON's vertical tests.** Creature obstruction uses the approved "taller observer over a halfling or dwarf" rule on a flat plan. It is not a measured height of the arrow's path, and it gives clear or blocked, never partial cover. This Story does not change that.
+
+## 5. What BON can inspect
+
+- **Trace:** `CombatEngine._shot_record` for every shot, resolved or refused: distance, range band, each modifier, target mobility, line of sight, cover, graph version, positions, dice, and ammunition before and after.
+- **Battlefield panel:** each character's remaining arrows or daggers, and who holds them in melee.
+- **Conversation:** "How many daggers does Ralt have left?" is answered from the same count.
+
+## 6. Evidence
+
+`aidm/combat/test/test_missile_uat_recovery.py`, with SQL and model doubles. The real database, review file and live model have not been used.

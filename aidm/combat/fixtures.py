@@ -137,6 +137,19 @@ def canonical_three_vs_three() -> FixtureDefinition:
     return FixtureDefinition("owner-canonical-3v3-fixture-v1", encounter, initial_game_seconds=4500)
 
 
+def ralt_gaither(side_id: str = "party-3v3") -> Combatant:
+    """Fourth integration-party member (DES-001.3.2): the canonical identity from Character_Ralt_Insert.sql.
+
+    A roster template only. A reviewed battle replaces every source value with the exact active database rows and takes
+    his equipment, positions and approved dimensions from the private review; he has no default dimensions.
+    """
+    return Combatant("ralt", "Ralt", side_id, Origin.CHARACTER, "owner.character.ralt", Controller.HUMAN, 4, 4,
+                     class_level_ref="human.magic-user.1", ability_scores=_abilities(11, 18, 7, 9, 14, 10),
+                     equipped_items=(EquipmentRef("dagger", "Dagger", "characters.CharacterExpedition:Ralt:B1:12",
+                                                  "CANDIDATE_UNVERIFIED", "1d4"),),
+                     attack_profiles=("dagger.candidate",), unarmoured_base_ac=9, prepared_spells=("MAGIC_MISSILE",))
+
+
 def variable_three_vs_four() -> FixtureDefinition:
     """F13–F17 structure: 3 party/4 creatures in 2 groups, 3 explicit zones."""
     raw = canonical_three_vs_three()

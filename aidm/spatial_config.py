@@ -163,6 +163,9 @@ def spatial_issues(config) -> tuple[SpatialIssue, ...]:
         # still supported.
         issues += _review_issues("movement_review", config["movement_review"], source_id=None,
                                  rosters=rosters, party=party)
+    if "movement_review_ralt" in config:        # DES-001.3.2: optional, but complete once it is present
+        issues += _review_issues("movement_review_ralt", config["movement_review_ralt"], source_id="S25",
+                                 rosters=rosters, party=(*party, "ralt"))
     return tuple(issues)
 
 

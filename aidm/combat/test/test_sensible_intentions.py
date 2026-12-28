@@ -314,7 +314,8 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back(typed_continua
             assert e._wielded_refs["alho"]==weapon
             assert e.ammunition_snapshot()[("alho","shortbow")]==ammo
             if index==4:
-                assert "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE" in reply["message"]
+                # She stands in contact with Goblin 1, so repeating the shot is refused for that reason first (COMBAT-013).
+                assert "Alho is engaged in melee with Goblin 1 and cannot shoot" in v["next_decision"]["prompt"]
                 assert (e.snapshot(),e.journal(),dice.cursor)==before
         assert len(events(e,"MISSILE_RESOLVED"))==2
         assert len(events(e,"SIDE_INITIATIVE"))==5
