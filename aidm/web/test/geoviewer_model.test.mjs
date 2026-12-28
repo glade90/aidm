@@ -192,20 +192,25 @@ test("every non-colour cue exists: pattern, short legend words and spoken words"
 
 test("distance labels: confirmed facts show the distance alone; unknowns always carry words", () => {
   const label = (state, distance) => Model.lineLabel({ state, distanceFt: distance });
-  assert.equal(label("MELEE_IN_REACH", 5), "5 ft");
-  assert.equal(label("MISSILE_CLEAR", 42), "42 ft");
-  assert.equal(label("MISSILE_BLOCKED", 30), "30 ft");
-  assert.equal(label("OUT_OF_RANGE", 7.0710678), "7.07 ft");
+  assert.equal(label("MELEE_IN_REACH", 5), "5.0 ft");
+  assert.equal(label("MISSILE_CLEAR", 42), "42.0 ft");
+  assert.equal(label("MISSILE_BLOCKED", 30), "30.0 ft");
+  assert.equal(label("OUT_OF_RANGE", 7.0710678), "7.1 ft");
   assert.equal(label("NOT_DISCLOSED", 12.5), "12.5 ft");
-  assert.equal(label("UNKNOWN_LOS", 12), "12 ft · LOS unknown");
+  assert.equal(label("UNKNOWN_LOS", 12), "12.0 ft · LOS unknown");
   assert.equal(label("UNKNOWN_RANGE", null), "? ft · range unknown");
-  assert.equal(label("UNKNOWN_WEAPON", 5), "5 ft · weapon unknown");
+  assert.equal(label("UNKNOWN_WEAPON", 5), "5.0 ft · weapon unknown");
 });
 
-test("formatDistance never invents a number", () => {
-  assert.equal(Model.formatDistance(5), "5 ft");
-  assert.equal(Model.formatDistance(7.0710678), "7.07 ft");
-  assert.equal(Model.formatDistance(0), "0 ft");
+test("formatDistance displays one decimal including zeros and never invents a number", () => {
+  assert.equal(Model.formatDistance(25), "25.0 ft");
+  assert.equal(Model.formatDistance(25.04), "25.0 ft");
+  assert.equal(Model.formatDistance(25.06), "25.1 ft");
+  assert.equal(Model.formatDistance(7.049), "7.0 ft");
+  assert.equal(Model.formatDistance(7.051), "7.1 ft");
+  assert.equal(Model.formatDistance(5), "5.0 ft");
+  assert.equal(Model.formatDistance(7.0710678), "7.1 ft");
+  assert.equal(Model.formatDistance(0), "0.0 ft");
   assert.equal(Model.formatDistance(null), "? ft");
   assert.equal(Model.formatDistance(undefined), "? ft");
   assert.equal(Model.formatDistance(Number.POSITIVE_INFINITY), "? ft");
@@ -218,9 +223,9 @@ test("linesFor returns lines for the selected combatant only, using the server's
   const scene = parsed();
   const alho = Model.linesFor(scene, "alho");
   assert.deepEqual(alho.map((l) => [l.id, l.fromId, l.state, l.distanceFt, l.label]), [
-    ["orc-01", "alho", "MELEE_IN_REACH", 5, "5 ft"],
-    ["orc-02", "alho", "OUT_OF_RANGE", 7.0710678, "7.07 ft"],
-    ["orc-03", "alho", "OUT_OF_RANGE", 11.18033989, "11.18 ft"],
+    ["orc-01", "alho", "MELEE_IN_REACH", 5, "5.0 ft"],
+    ["orc-02", "alho", "OUT_OF_RANGE", 7.0710678, "7.1 ft"],
+    ["orc-03", "alho", "OUT_OF_RANGE", 11.18033989, "11.2 ft"],
   ]);
   assert.ok(alho.every((l) => l.drawable));
   assert.deepEqual(Model.linesFor(scene, "sho-rembo"), [], "no relation row, no lines");
@@ -233,7 +238,7 @@ test("selecting an opponent shows distance-only lines; it never reveals what it 
   const scene = parsed();
   const lines = Model.linesFor(scene, "orc-01");
   assert.deepEqual(lines.map((l) => [l.id, l.state, l.label]), [
-    ["alho", "NOT_DISCLOSED", "5 ft"], ["evro", "NOT_DISCLOSED", "7.07 ft"],
+    ["alho", "NOT_DISCLOSED", "5.0 ft"], ["evro", "NOT_DISCLOSED", "7.1 ft"],
   ]);
   assert.equal(Model.describeSelection(scene, "orc-01").rows, null);
 });
@@ -290,7 +295,7 @@ test("a downed party member shows Status first; conditions are humanised", () =>
 test("describeSelection gives a plain-language sentence for the live text alternative", () => {
   const scene = parsed();
   const sentence = Model.describeSelection(scene, "alho").sentence;
-  assert.equal(sentence, "Alho: 3 living enemies. Orc 1 5 ft (melee in reach); Orc 2 7.07 ft (out of range); Orc 3 11.18 ft (out of range).");
+  assert.equal(sentence, "Alho: 3 living enemies. Orc 1 5.0 ft (melee in reach); Orc 2 7.1 ft (out of range); Orc 3 11.2 ft (out of range).");
   assert.equal(Model.describeSelection(scene, "sho-rembo").sentence, "Sho-Rembo: no living, visible enemies.");
   assert.equal(Model.describeSelection(scene, "ghost"), null);
   const down = parsed({ combatants: [party("alho", "Alho", 0, 0, { status: "DOWN" })], relations: [] });

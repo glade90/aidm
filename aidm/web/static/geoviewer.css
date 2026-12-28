@@ -76,6 +76,7 @@
 .geo-btn:hover:not(:disabled) { background: #5d5245; }
 .geo-btn:active:not(:disabled) { background: #3a352f; }
 .geo-btn--text { padding: 0 9px; font-size: 12px; }
+.geo-distance-toggle[aria-pressed="true"] { background: var(--geo-gold); color: var(--geo-ink); border-color: #7a5a10; }
 
 .geo-view {
   position: relative; flex: 1 1 0; min-height: 150px; overflow: hidden;
@@ -92,7 +93,8 @@
   font: 700 11px/1 system-ui, -apple-system, "Segoe UI", sans-serif; fill: #26231f;
   text-anchor: middle; pointer-events: none;
 }
-.geo-line.is-label-hidden .geo-line-tag, .geo-line.is-label-hidden .geo-line-text { display: none; }
+.geo-line.is-label-hidden .geo-line-tag, .geo-line.is-label-hidden .geo-line-text,
+.geo-lines.is-distance-hidden .geo-line-tag, .geo-lines.is-distance-hidden .geo-line-text { display: none; }
 
 /* Names (never counter numbers). Role shown by border colour AND a shape glyph. */
 .geo-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }

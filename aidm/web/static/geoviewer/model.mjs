@@ -241,7 +241,7 @@ export function acceptScene(current, raw) {
 // ── Presentation helpers ─────────────────────────────────────────────────────
 export function formatDistance(feet) {
   if (typeof feet !== "number" || !Number.isFinite(feet)) return "? ft";
-  return `${Number(feet.toFixed(2))} ft`;
+  return `${feet.toFixed(1)} ft`;
 }
 
 export function styleFor(state) {
