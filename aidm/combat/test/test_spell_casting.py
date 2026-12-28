@@ -658,6 +658,7 @@ def test_u06_a_spot_in_the_dark_or_out_of_sight_is_refused_and_an_unknown_kind_n
     engine, _, dice = battle("u06-sleep", *PARTY_FIRST)
     refused(engine, spell("SLEEP", point_ft=(100.0, 40.0)), "DESTINATION_NOT_SEEN", source=dice)
     refused(engine, spell("SLEEP", cover=("goblin-4",)), "TARGET_NOT_SEEN", source=dice)
+    refused(engine, spell("SLEEP", cover=("goblin-1", "goblin-4")), "TARGET_NOT_SEEN", source=dice)     # not quietly dropped
     refused(engine, spell("SLEEP"), "PLACE_REQUIRED", source=dice)
 
     def unsettled(packet, answer):
