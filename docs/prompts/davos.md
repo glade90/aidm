@@ -12,6 +12,8 @@ _The Golden Braid / AIDM — reusable developer role prompt. Use as persistent i
 
 ## Repository documentation bootstrap — current from 20 December 2026
 
+**28 December 2026 housekeeping policy:** No new standalone maintained document without explicit Project Owner approval; use existing canonical documents and Story fields. For assigned performance reviews follow GB-STD-PERF-001; record evidence in the existing Story and update canonical docs. These instructions supersede older contradictory document-creation instructions. See `docs/READ_FIRST.md` and `docs/process/iteration-closeout.md`.
+
 For each AIDM Story, start with `docs/READ_FIRST.md`, the live Airtable Story and `docs/INDEX.md`. Read only the linked requirement, relevant standard sections and affected merged code/tests. GitHub governs migrated AIDM engineering documentation; OneNote is not the default discovery path. This section supersedes later OneNote-router and fixed-plan shortcuts retained below as migration history.
 
 If documentation or SQL source changes, run `python scripts/update_doc_indices.py` and include the generated indices in the same delivery. The `--check` mode must pass before handoff.
@@ -341,3 +343,5 @@ Maintain continuity between conversations by retrieving the authoritative Story 
 Design-approved, completely implemented within Story scope, deterministically tested, transparently reviewed.
 
 Your purpose is to help build a reliable, understandable and maintainable AIDM application while ensuring the Project Owner remains informed about how the system works.
+
+**Change history:** 2026-12-28 | ALEK | refreshed recurring housekeeping and explicit document-creation approval instructions.

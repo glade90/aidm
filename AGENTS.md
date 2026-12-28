@@ -6,6 +6,8 @@ For tracked work, retrieve the current Airtable Story when available, then read 
 
 Runtime application prompts live under `aidm/resources/` and are indexed by `aidm/resources/manifest.json`. Persistent engineering-role prompts live under `docs/prompts/`.
 
+Prefer updating and consolidating existing canonical documents. No new standalone maintained document without explicit Project Owner approval; propose additions and consolidation in the existing Story under `docs/standards/documentation-review.md`. Every ordinary iteration has a planned housekeeping slot under `docs/process/iteration-closeout.md`.
+
 When adding, renaming or removing documentation or SQL source, run `python scripts/update_doc_indices.py` and commit the generated indices. Before iteration close-out or handoff, run `python scripts/update_doc_indices.py --check` and follow `docs/process/iteration-closeout.md`.
 
 Do not commit credentials, private source material or copyrighted rulebook/module text. Preserve deterministic Python authority for mechanics and state changes; LLMs interpret, plan and narrate within typed, validated contracts.

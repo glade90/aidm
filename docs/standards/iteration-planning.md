@@ -8,7 +8,7 @@ updated: "2026-11-17T11:10:05.588Z"
 
 Sprint and Iteration Planning Rules
 
-Version: 0.2 — iteration-diagram requirement adopted 20 November 2026; original v0.1 process proposed 17 November 2026
+Version: 0.4 — recurring housekeeping phase added 28 December 2026; earlier v0.2/v0.3 requirements retained
 
 **Owner:** ALEK · **Approval:** Project Owner
 
@@ -163,3 +163,8 @@ At each ordinary iteration transition, refresh the dependency graph, complete re
 Accepted work is closed in the iteration in which it was completed; only genuinely unfinished work carries forward. Before ALEK closes an iteration, the team updates every affected GitHub requirement, standard, persistent prompt, implementation guide and SQL source, then runs `python scripts/update_doc_indices.py` followed by `python scripts/update_doc_indices.py --check`. The source changes and generated indices are committed together and the commit/PR is cited in the closure evidence. See `docs/process/iteration-closeout.md`.
 
 This gate does not move sprint/iteration plans into GitHub and does not add a new planning ceremony. It makes documentation and index currency part of the existing transition/close-out task.
+
+
+## 11. Recurring engineering housekeeping phase — v0.4 addendum, 28 December 2026
+
+Every ordinary iteration includes a distinct planned and budgeted housekeeping Story before the internal version checkpoint. Maintain the current owner-approved cycle of performance review and upgrades, documentation review and code health/refactor (4.7 performance, 4.8 documentation, 4.9 refactor, 4.10 performance, 4.11 documentation, 4.12 refactor). Continue across Sprint boundaries unless the owner explicitly changes the cadence. ALEK links the applicable standard and Story to the checkpoint and records acceptance or explicit owner-approved carry-forward, including the next scheduled slot. Apply [iteration close-out](../process/iteration-closeout.md), [GB-STD-DOC-REVIEW-001](documentation-review.md) and [GB-STD-PERF-001](performance-review.md). This is a work allocation and completion gate, not a new queue or separate ceremony. Preserve I0 and END roles; ordinary Story documentation updates remain mandatory.
