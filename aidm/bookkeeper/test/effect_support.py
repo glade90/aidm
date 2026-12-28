@@ -67,7 +67,9 @@ def fight(*, lit=False, dice=(*PARTY_FIRST, *([10] * 60)), reader=None, points=N
 
 
 def effect(name, subject="exp-0", ident=None, **changes):
+    described = SAMPLES[name][1].get("source_described_as", ()) if changes.get("source_actor_id") else ()
     return EffectProposal(**{**dict(effect_id=ident or f"fx-{name.lower()}", label=name, subject=subject,
+                                    source_described_as=described,
                                     criteria=criteria(name), ruleset_ref="synthetic-rules"), **changes})
 
 

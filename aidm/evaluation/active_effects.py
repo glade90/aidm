@@ -3,7 +3,7 @@
 Purpose: The model-contract evaluation for the proposed CB-10 prompt. Each sample is an invented rule under an invented
          name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
          rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
-Usage:   python -m aidm.evaluation.active_effects --live      # paid: 13 to 26 short calls; needs
+Usage:   python -m aidm.evaluation.active_effects --live      # paid: 14 to 28 short calls; needs
                                                               # OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
@@ -62,7 +62,8 @@ SAMPLES = {
                       rule("PREVENT", _ASH, "AGAINST_SUBJECT", action="ATTACK_MELEE", OTHER__ASHBORN=True),
                       rule("WHEN", "If the salted one attacks anybody, Ashborn creatures may strike the salted one hand to "
                            "hand from then on.", event="ATTACKS", outcome="SUSPEND_PASSAGE", outcome_passage=_ASH)]),
-    "HONEYED-NAME": ("COMBATANT", {"scheduled_check": True}, "The listener takes the one who spoke for a trusted friend and "
+    "HONEYED-NAME": ("COMBATANT", {"scheduled_check": True, "source_described_as": ("the one who spoke",)},
+                     "The listener takes the one who spoke for a trusted friend and "
                      + _FRIEND + ". Should that person attack the listener, the effect is broken. When a check falls due and "
                      "the listener's saving throw succeeds, the effect is over.",
                      [rule("BEHAVIOUR", "takes the one who spoke for a trusted friend"),
@@ -106,10 +107,14 @@ SAMPLES = {
                     rule("WHEN", "if the latched one attacks anyone, hit or miss", event="ATTACKS", outcome="END_EFFECT"),
                     rule("WHEN", "if the latched one casts a spell", event="CASTS", outcome="END_EFFECT")]),
     # Loyalty is conduct of its own, beside the prohibition.
-    "OATH-OF-THE-GATE": ("COMBATANT", {}, "The sworn one looks on the one who took its oath as its rightful captain. It "
+    "OATH-OF-THE-GATE": ("COMBATANT", {"source_described_as": ("the one who took its oath",)},
+                         "The sworn one looks on the one who took its oath as its rightful captain. It "
                          "cannot take a step from where it stands.",
                          [rule("BEHAVIOUR", "looks on the one who took its oath as its rightful captain"),
                           rule("PREVENT", "It cannot take a step from where it stands.", action="MOVE")]),
+    # One person in the text is the source and the other is nobody the facts can identify. Only the first may be assumed.
+    "TWO-VOICES": ("COMBATANT", {"source_described_as": ("the binder",)}, "The bound one cannot strike the binder hand to "
+                   "hand. Nor can it strike the binder's brother hand to hand.", RULING),
     # Part of this can be stated and part cannot. The part that cannot must not be dropped.
     "MIRROR-DEBT": ("COMBATANT", {}, "The bearer adds 1 to rolls to hit. Every wound the bearer deals is also suffered in "
                     "full by the bearer's nearest companion.", RULING),
@@ -186,6 +191,7 @@ def report_text(report: dict) -> str:
     lines = []
     for name, row in report["samples"].items():
         lines += ["", f"=== {name}: {row['result']}", f'Rule text: "{row["rule_text"]}"']
+        lines += [f"The effect's source is described as: {t}" for t in SAMPLES[name][1].get("source_described_as", ())]
         lines += [f"Handled elsewhere: {t}" for t in SAMPLES[name][1].get("handled_elsewhere", ())]
         lines += ["The model read:"] if row["rules"] else []
         lines += ["  " + line for r in row["rules"] for line in describe(r)]

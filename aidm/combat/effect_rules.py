@@ -9,6 +9,7 @@ Usage:   agent = EffectInterpreter(policy)
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's v0.3.0 run: one table says where each fact may be used, for the validator and the
                                model alike; every fault of a reply is named by rule; refused replies are kept for review.
+            2026-12-28 COSTA — BON's v0.4.0 run: the caller states which words of the text mean the effect's source.
 
 Why rules with facts, not answers: an answer ("minus one now") goes stale and has to be asked for again; a rule ("minus
 one when ATTACK.MISSILE is false") does not. A clock tick, a move or a redraw therefore never calls the model. The text is
@@ -118,13 +119,15 @@ class EffectText:
     scheduled_check: bool = False
     covers_an_area: bool = False
     handled_elsewhere: tuple[str, ...] = ()     # verbatim passages the trusted caller administers itself
+    source_described_as: tuple[str, ...] = ()   # verbatim words by which the text means the one who created the effect
 
     def packet(self) -> dict:
         return {"effect_id": self.effect_id, "label": self.label, "source_id": self.criteria.source_ref,
                 "source_version": self.criteria.source_version, "overlay_refs": list(self.overlay_refs),
                 "rule_text": self.criteria.text, "rests_on": self.rests_on, "parameters": dict(self.parameters),
                 "limited_uses": self.limited_uses, "scheduled_check": self.scheduled_check,
-                "covers_an_area": self.covers_an_area, "handled_elsewhere": list(self.handled_elsewhere)}
+                "covers_an_area": self.covers_an_area, "handled_elsewhere": list(self.handled_elsewhere),
+                "source_described_as": list(self.source_described_as)}
 
 
 def _obj(properties):

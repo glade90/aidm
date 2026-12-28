@@ -44,7 +44,9 @@ A rule is about the affected party, or about someone acting against it. If a tex
 
 **Where a fact may be used.** `FACT_USES` in `effect_rules.py` lists the kinds of rule each fact can apply to. Python checks against it and the model receives the same list as `use_in`. A rule with a fact that could never have a value there is refused, because it would otherwise be accepted and never apply. For example, `PREVENT ATTACK_MISSILE` already names the kind of attack, so it takes no `ATTACK` fact.
 
-**Conduct reaches the planner.** The request that plans a combatant's actions carries `active_effects`: the full rule text, `conduct_to_follow` (the `BEHAVIOUR` passages), `prevented_actions` and `created_by`. `created_by` is empty when that combatant could not know who it was.
+**Who the text means by the source.** A text says "the caster" or "the one who spoke", and only the caller knows that this is the combatant who created the effect. The caller quotes those words in `source_described_as`. They must be in the rule text, and the effect must have a source. The model may not assume that any other person a text mentions is the source.
+
+**Conduct reaches the planner.** The request that plans a combatant's actions carries `active_effects`: the full rule text, `conduct_to_follow` (the `BEHAVIOUR` passages), `prevented_actions`, `created_by` and `source_described_as`. `created_by` is empty when that combatant could not know who it was.
 
 **Rereading.** A text is read again only if the text, its parameters or the available facts change, or if the model declared a dependency (surroundings, subject's facts, other effects) that changed. A failed rereading pauses the combat; `retry_effects()` resumes it. Committed results stand.
 
@@ -91,15 +93,15 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 
 ## Prompt and evaluation
 
-Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.4.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.5.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
 
 ```
 python -m aidm.evaluation.active_effects --live
 ```
 
-It reads thirteen invented rules, each in its own call. It costs 13 to 26 short calls and needs `OPENAI_API_KEY` in the environment.
+It reads fourteen invented rules, each in its own call. It costs 14 to 28 short calls and needs `OPENAI_API_KEY` in the environment.
 
-The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. If a reply was not accepted, the report shows the exact reply and every fault in it, even when the correction then succeeded. One sample must be answered with a request for a ruling, and one has a misleading name.
+The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. If a reply was not accepted, the report shows the exact reply and every fault in it, even when the correction then succeeded. Two samples must be answered with a request for a ruling, and one has a misleading name.
 
 ## Evidence
 

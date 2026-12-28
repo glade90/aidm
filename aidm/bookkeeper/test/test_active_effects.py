@@ -514,6 +514,30 @@ def test_e09_what_cannot_be_expressed_is_refused_unless_the_caller_handles_that_
     assert reader.requests[-1][1]["effects"][0]["handled_elsewhere"] == ["glows with a pale steady light"]
 
 
+def test_the_caller_says_which_words_of_the_text_mean_the_effects_source():
+    """BON's v0.4.0 run: nothing told the model that "the one who spoke" had created the effect."""
+    engine, _, reader, _ = fight()
+    engine.apply_effect(effect("HONEYED-NAME", subject="wild-0", source_actor_id="exp-0", first_check_seconds=600), "ev-1")
+    assert reader.requests[-1][1]["effects"][0]["source_described_as"] == ["the one who spoke"]
+    told, = plan_context(engine, ("wild-0",), human=False)["actors"][0]["active_effects"]
+    assert (told["created_by"], told["source_described_as"]) == ("exp-0", ["the one who spoke"])
+    # The same text with other words declared is a different question, so it is read again, never answered from memory.
+    engine.apply_effect(effect("HONEYED-NAME", subject="wild-1", ident="fx-2", source_actor_id="exp-0",
+                               first_check_seconds=600, source_described_as=()), "ev-2")
+    assert len(reader.requests) == 2 and reader.requests[-1][1]["effects"][0]["source_described_as"] == []
+
+
+@pytest.mark.parametrize("source, words, reason", [
+    ("exp-0", ("the wizard",), "quoted exactly"), ("exp-0", ("  ",), "quoted exactly"),
+    ("exp-0", "the one who spoke", "quoted exactly"), (None, ("the one who spoke",), "source that the effect does not have")])
+def test_words_for_the_source_must_be_in_the_text_and_mean_a_real_combatant(source, words, reason):
+    engine, _, reader, _ = fight()
+    before = state(engine)
+    with pytest.raises(EffectError, match=reason):
+        engine.apply_effect(effect("HONEYED-NAME", source_actor_id=source, source_described_as=words), "ev-1")
+    assert state(engine) == before and not reader.requests
+
+
 def test_an_opponent_that_an_effect_stops_from_acting_holds_nobody_in_melee():
     engine, _, _, _ = fight()
     assert engine._engaging_opponents("exp-0") == ("wild-0",)

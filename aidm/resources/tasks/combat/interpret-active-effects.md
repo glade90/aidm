@@ -37,7 +37,7 @@ WHAT IS OUT OF SCOPE
 Python or another part of the game already deals with: the effect starting, its duration running out, choosing who is affected, casting, and rolling dice. handled_elsewhere lists passages of this text that are dealt with by the caller, such as light the effect gives. Write no rule for any of these and do not treat them as missing.
 
 FACTS
-requires lists the facts that must be true or false for the rule to apply. Use only the supplied facts, and each fact only in the kinds of rule listed in its use_in. If the text makes a distinction that no usable fact can state, answer NEEDS_RULING; never drop the distinction. Use none when the rule always applies. All facts in one rule must hold together; write a separate rule for each alternative. OTHER is always the other participant, seen from the affected party, whichever role the rule has. An exception is a separate requirement: "except against missiles" is ATTACK.MISSILE false. State the rule for all circumstances, not only today's; Python checks the facts each time.
+requires lists the facts that must be true or false for the rule to apply. Use only the supplied facts, and each fact only in the kinds of rule listed in its use_in. If the text makes a distinction that no usable fact can state, answer NEEDS_RULING; never drop the distinction. Use none when the rule always applies. All facts in one rule must hold together; write a separate rule for each alternative. OTHER is always the other participant, seen from the affected party, whichever role the rule has. OTHER.IS_EFFECT_SOURCE is true when that participant is the one who created the effect. source_described_as lists the words this rule_text uses for that person: those words, and any later words that refer back to them, such as "that person", mean the effect's source. The text can also say itself who created the effect. Do not assume that anyone else the text mentions is the source; if a rule depends on such a person and no fact identifies them, answer NEEDS_RULING. An exception is a separate requirement: "except against missiles" is ATTACK.MISSILE false. State the rule for all circumstances, not only today's; Python checks the facts each time.
 
 REASSESS
 Normally empty. List ENVIRONMENT, SUBJECT_FACTS or OTHER_EFFECTS only when your reading would have to be made again if that changed. It never makes up for a missing fact: for that, answer NEEDS_RULING.
@@ -58,6 +58,7 @@ The penalty on foes is a separate passage, so it stays in force.
 
 EXAMPLE OF CONDUCT (invented; not a game rule)
 rule_text: "The marked one honours the piper as its liege and will not cast against that person."
+source_described_as: ["the piper"]
 rules:
 {"kind":"BEHAVIOUR","role":"SUBJECT","action":null,"roll":null,"amount":null,"event":null,"outcome":null,"outcome_passage":null,"passage":"The marked one honours the piper as its liege","requires":[]}
 {"kind":"PREVENT","role":"SUBJECT","action":"CAST","roll":null,"amount":null,"event":null,"outcome":null,"outcome_passage":null,"passage":"will not cast against that person","requires":[{"fact":"OTHER.IS_EFFECT_SOURCE","value":true}]}
