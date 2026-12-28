@@ -188,8 +188,8 @@ def test_the_managed_runtime_never_serves_a_live_game_without_the_review_file():
         local_runtime._compose_app(SimpleNamespace(live_llm=True), None, None, "driver", None)
 
 
-@pytest.mark.parametrize("settings", [dict(live_llm=False), dict(live_llm=True, lighting_lab=True)])
-def test_the_offline_smoke_and_the_explicit_lighting_lab_still_start_without_a_review(monkeypatch, settings):
+@pytest.mark.parametrize("settings", [dict(live_llm=False), dict(live_llm=True, lighting_lab=True), dict(live_llm=True, spell_lab=True)])
+def test_the_offline_smoke_and_the_explicit_labs_still_start_without_a_review(monkeypatch, settings):
     from aidm.web import app
     monkeypatch.setattr(app, "create_chat_app", lambda **kw: kw)
     served = local_runtime._compose_app(SimpleNamespace(**settings), None, None, "driver", None)

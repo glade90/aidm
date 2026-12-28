@@ -310,6 +310,8 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
             raise PlanError("ORDER_FIELDS")
         row=dict(row)
         spell=_spell_order(row) if spells else None
+        if spell is not None and row["provenance"]=="INHERITED":     # the same spell once more is a new casting
+            row["provenance"],row["inherit_round"]="EXPLICIT",None
         if movement_enabled:
             movement=row.pop("movement")
             if (type(row["approach"]) is not bool or type(row["target_only"]) is not bool
@@ -1208,10 +1210,8 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
             raise PlanError("AGENT_PROVENANCE", ident)
         if order.delay_source is not None and order.delay_source not in source_guidance(engine, bundles, ident):
             raise PlanError("UNAUTHORISED_DELAY_SOURCE", ident)
-    if order.action in MAGIC_ACTIONS and (
-            not human or order.weapon_ref is not None or move is not None or target_only or getattr(order,"approach",False)
-            or order.provenance != "EXPLICIT" or order.spell is None or (order.spell.actor_id, order.spell.action,
-                order.spell.target_id) != (ident, order.action, order.target_id)):
+    if order.action in MAGIC_ACTIONS and (not human or order.weapon_ref is not None or move is not None or target_only
+                                          or order.spell is None):
         raise PlanError("SPELL_IS_THE_WHOLE_ACTION", ident)
     try:
         intent = engine.preflight_attack(ident, order.action, order.weapon_ref,
@@ -1337,8 +1337,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         context["active_speaker"] = active_speaker
         context["speaker_scope"] = "I/me/my refer to active_speaker; cover only the supplied actor. Other player rows are retained by the host."
     if human:
-        _offer_spells(engine, context, addressed_actors, {*(ordinary_attacks or {}), *(target_alternatives or {}),
-                                                          *(continuation_rounds or {})}, (clarification or {}).get("actor_id"))
+        repeated={o.actor_id for n, rows in history for o in rows
+                  if (continuation_rounds or {}).get(o.actor_id)==n and o.action not in MAGIC_ACTIONS}
+        _offer_spells(engine, context, addressed_actors, {*(ordinary_attacks or {}), *(target_alternatives or {}), *repeated},
+                      (clarification or {}).get("actor_id"))
     elif engine.casting is not None and any("active_effects" in row for row in context["actors"]):
         context["active_effects_contract"]=engine.casting.texts.effects
     context_ms=(perf_counter()-started)*1000

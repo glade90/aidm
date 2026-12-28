@@ -6,11 +6,11 @@ double that answers from the reviewed readings; everything after the reading is 
 from dataclasses import replace
 import pytest
 
-from aidm.combat.casting import CastRefused
+from aidm.battle_registry import NotPlayable
 from aidm.combat.engine import CombatCommand, CombatError
 from aidm.combat.rules_reference import UnsupportedRule
-from aidm.combat.spell_lab import SILENT_ROOM, SPELLS
-from aidm.combat.spell_rules import SpellError, SpellUnavailable
+from aidm.combat.spell_lab import SILENT_ROOM
+from aidm.combat.spell_rules import Lasts, SpellError
 from aidm.combat.test.spell_support import *
 from aidm.combat.test import spell_support as support
 from aidm.movement import MoveIntent
@@ -92,6 +92,28 @@ def test_u01_harmful_magic_from_the_caster_breaks_the_charm_too():
     play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-1")})
     play(engine, {"ralt": spell("MAGIC_MISSILE", way="release-at-once", target_id="orc-1")})
     assert states(engine, "orc-1") == [] and hp(engine, "orc-1") == 8 - 2
+
+
+def test_u01_only_harmful_magic_counts_as_an_attack():
+    def harmless(packet, answer):
+        for way in answer["ways"] if packet["spell"]["code"] == "MAGIC_MISSILE" else ():
+            way["harmful"] = False
+    engine, _, _ = battle(support.scene("u01-charm", prepared=("CHARM_PERSON", "MAGIC_MISSILE")), *PARTY_FIRST, 2,
+                          *PARTY_FIRST, 1, model=RulesModel(change=harmless))
+    play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-1")})
+    play(engine, {"ralt": spell("MAGIC_MISSILE", way="release-at-once", target_id="orc-1")})
+    assert states(engine, "orc-1") == ["CHARMED"]           # the reading says it, not the spell's name or its damage
+
+
+def test_u01_a_charmed_person_is_not_charmed_again_and_an_unsettled_kind_needs_a_ruling():
+    engine, _, _ = battle(support.scene("u01-charm", prepared=("CHARM_PERSON", "CHARM_PERSON")), *PARTY_FIRST, 2)
+    play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-1")})
+    assert "already under Charm Person" in refused(engine, spell("CHARM_PERSON", target_id="orc-1"), "ALREADY_IN_EFFECT").text
+
+    def unsettled(packet, answer):
+        next(k for k in answer["creatures"] if k["kind_id"] == "orc").update(can_be_affected=None, saves_again=None)
+    engine, _, dice = battle("u01-charm", *PARTY_FIRST, model=RulesModel(change=unsettled))
+    assert "needs a ruling" in refused(engine, spell("CHARM_PERSON", target_id="orc-1"), "SPELL_NEEDS_RULING", source=dice).text
 
 
 @pytest.mark.parametrize("kind, interval, seconds", [("rival", "DAY", 86400), ("goblin", "WEEK", 604800), ("orc", "MONTH", None)])
@@ -180,6 +202,27 @@ def test_u02_a_light_in_the_eyes_blinds_after_a_failed_save_and_shines_behind_af
     assert "Orc 2 withstands Light; it appears behind" in public(engine)
 
 
+def test_u02_a_higher_level_makes_it_burn_longer_and_a_round_is_shorter_than_a_turn():
+    fixture = support.build(support.scene("u02-light"))
+    caster, = fixture.casting.casters
+    fixture = replace(fixture, casting=replace(fixture.casting, casters=(replace(caster, level=3),)))
+    engine, _, _ = battle("u02-light", *PARTY_FIRST, fixture=fixture)
+    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
+    light, = engine.effects.conditions.active_effects()
+    assert light.expiry_at_game_seconds - light.applied_at_game_seconds == (6 + 3) * 600
+    assert engine.casting._seconds(Lasts(3, 1, 0, 0, "ROUND"), 2, None) == ((3 + 2) * 10, ())
+
+
+def test_u02_a_destination_behind_something_is_refused_for_every_kind_of_aim(monkeypatch):
+    engine, _, dice = battle("u02-light", *PARTY_FIRST)
+    real = engine.point_facts
+    monkeypatch.setattr(engine, "point_facts", lambda *a: {**real(*a), "line_of_sight": False})
+    for order in (dict(way="at-the-eyes", target_id="orc-1"), dict(way="at-a-place", point_ft=(20.0, -4.0)),
+                  dict(way="on-an-object", target_id="alho")):
+        found = engine.cast_refusal(spell("LIGHT", **order))
+        assert found.code == "DESTINATION_BLOCKED" and "no clear line of sight" in found.text and dice.cursor == 0
+
+
 @pytest.mark.parametrize("order, code", [
     (dict(way="at-the-eyes", target_id="orc-3"), "OUT_OF_RANGE"),
     (dict(way="at-the-eyes", target_id="orc-4"), "TARGET_NOT_SEEN"),
@@ -248,6 +291,27 @@ def test_u03_a_shielded_target_saves_against_the_missile(faces, damage, line):
     assert row.details["missiles_stopped"] == (damage == 0) and engine.casting.ready("ralt") == ("Magic Missile",)
 
 
+def test_u03_a_blow_before_the_release_neither_stops_it_nor_costs_the_other_missile():
+    """Only a casting can be interrupted. What is already cast and kept is let go, and nothing else is lost."""
+    engine, _, dice = battle("u07-rules", *PARTY_FIRST, *FOES_FIRST, HIT, 1, 4)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", **KEEP)})
+    play(engine, {"ralt": spell("MAGIC_MISSILE", release=True, target_id="orc-1"), "orc-1": attack("ralt")})
+    assert events(engine, "MELEE_RESOLVED")[0].details["hit"] and events(engine, "SPELL_SPOILED") == []
+    assert hp(engine, "orc-1") == 16 - 5 and engine.casting.ready("ralt") == ("Sleep", "Magic Missile")
+
+
+def test_u03_from_an_unseen_caster_the_party_learns_only_who_was_hurt():
+    from aidm.combat.casting import CasterSetup
+    from aidm.combat.spell_lab import prepared, spellbook
+    fixture = support.build(support.scene("u02-light"))
+    casters = (*fixture.casting.casters, CasterSetup("orc-4", 1, spellbook("Orc 4"), prepared("orc-4", ("MAGIC_MISSILE",))))
+    engine, _, _ = battle("u02-light", *PARTY_FIRST, 4, fixture=replace(fixture, casting=replace(fixture.casting, casters=casters)))
+    assert not seen(engine, "orc-4")                            # he stands in the dark; Ralt stands in the torchlight
+    play(engine, {"orc-4": spell("MAGIC_MISSILE", by="orc-4", target_id="ralt", **NOW)})
+    assert hp(engine, "ralt") == 30 - 5 and "An unseen attacker hits Ralt for 5 damage" in public(engine)
+    assert not any("Orc 4" in line or "Magic Missile" in line for line in public(engine))
+
+
 def test_u03_what_is_out_of_reach_or_behind_somebody_is_refused_before_the_round():
     engine, _, dice = battle("u03-missile", *PARTY_FIRST)
     assert "150.0 ft away; Magic Missile reaches 150 ft" in refused(
@@ -306,6 +370,17 @@ def test_u04_it_lasts_six_turns_and_does_not_stop_a_magic_missile():
     row = events(engine, "SPELL_RESOLVED")[-1]
     assert (row.details["damage"], row.details["protection_saves"], dice.cursor) == (6, [], 5)
     refused(engine, spell("PROTECTION_FROM_EVIL"), "SPELL_NOT_PREPARED")
+
+
+def test_u04_what_is_verified_about_a_creature_is_never_changed_by_a_later_reading():
+    engine, _, _ = battle("u04-protection", *PARTY_FIRST)
+    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL")})
+    enchanted = {a: a == "statue-1" for a in engine._actors}
+    engine.effects.classify("ENCHANTED", enchanted)                               # the same again is no contradiction
+    with pytest.raises(UnsupportedRule, match="already established differently"):
+        engine.effects.classify("ENCHANTED", {**enchanted, "orc-1": True})
+    with pytest.raises(UnsupportedRule, match="covers every combatant"):
+        engine.effects.classify("GIANT", {"orc-1": True})
 
 
 # ---- U05 Shield ------------------------------------------------------------------------------------------------------------
@@ -387,6 +462,15 @@ def test_u06_the_smallest_fall_asleep_first_and_nobody_partly():
         assert engine.effect_denial(i, "MOVE") and engine.effect_denial(i, "ATTACK_MELEE", "alho") and not engine.can_declare(i)
 
 
+@pytest.mark.parametrize("keep, rolls", [((3,), (1, 1)), ((3, 5), (1, 1, 1, 1, 1, 1))])      # the ogre; with the unseen goblin
+def test_u06_the_same_words_when_nobody_falls_asleep_and_when_nobody_sees_who_did(keep, rolls):
+    foes = support.scene("u06-sleep").foes
+    engine, _, dice = battle(support.scene("u06-sleep", foes=tuple(foes[n] for n in keep)), *PARTY_FIRST, *rolls)
+    play(engine, {"ralt": spell("SLEEP", point_ft=(70.0, 5.0))})
+    assert states(engine, "ogre-1") == [] and dice.cursor == 2 + len(rolls)
+    assert "Sleep has no effect that anyone can see" in public(engine) and "Asleep" not in " ".join(public(engine))
+
+
 def test_u06_the_ogre_sleeps_when_enough_is_left_for_all_of_it():
     engine, _, _ = battle("u06-sleep", *PARTY_FIRST, 4, 4, 1, 1, 1, 1)
     play(engine, {"ralt": spell("SLEEP", cover=FOES)})
@@ -401,6 +485,17 @@ def test_u06_the_players_are_never_told_of_somebody_nobody_sees():
     assert not any("Goblin 4" in line for line in public(engine))
     told = [e for e in engine.journal() if e.details.get("player_visible") and "goblin-4" in str((e.actor_id, e.details.get("subject_id")))]
     assert told == []
+
+
+def test_u06_the_end_of_an_unseen_sleep_is_not_told_either():
+    """240 rounds later all wake at once: the three goblins in the light are named, the one in the dark is not."""
+    engine, _, _ = battle("u06-sleep", *PARTY_FIRST, 3, 4, 1, 1, 1, 1, *(PARTY_FIRST * 240))
+    play(engine, {"ralt": spell("SLEEP", cover=FOES)})
+    wait(engine, 238)
+    assert states(engine, "goblin-4") == ["ASLEEP"]
+    wait(engine, 1)
+    assert all(states(engine, i) == [] for i in (*FOES, "goblin-4"))
+    assert [line for line in public(engine) if "Asleep ends" in line] == [f"Goblin {n}: Asleep ends" for n in (1, 2, 3)]
 
 
 def far_scene(*foes):
@@ -431,6 +526,15 @@ def test_u06_equal_hit_dice_are_taken_from_the_centre_outwards_and_sleepers_are_
     assert sorted(second["not_affected"]) == [["orc-2", "ALREADY_IN_EFFECT"], ["orc-3", "ALREADY_IN_EFFECT"]]
 
 
+def test_u06_creatures_at_the_same_distance_are_taken_in_the_order_of_the_encounter():
+    foes = tuple((f"orc-{n}", f"Orc {n}", "orc", 100, y, 8, 6, *support.scene("u06-sleep").foes[0][7:]) for n, y in ((1, 8), (2, -8)))
+    engine, _, _ = battle(far_scene(*foes), *PARTY_FIRST, 1, 1, 1, 1, 1, 1)
+    monkey = engine.casting._judged
+    engine.casting._judged = lambda reading, actor: replace(monkey(reading, actor), hit_dice=2)     # room for one of them
+    play(engine, {"ralt": spell("SLEEP", point_ft=(100.0, 0.0))})
+    assert events(engine, "SPELL_CAST")[0].details["affected"] == ["orc-1"]
+
+
 @pytest.mark.parametrize("weapon, face, left, awake", [("longsword", 1, 0, True), ("flail", 1, 17, True), ("longsword", None, 18, False)])
 def test_u06_a_blow_wakes_and_an_edged_one_kills_whatever_the_hit_points(weapon, face, left, awake):
     lab = support.scene("u06-sleep")
@@ -445,6 +549,17 @@ def test_u06_a_blow_wakes_and_an_edged_one_kills_whatever_the_hit_points(weapon,
     blow, = events(engine, "MELEE_RESOLVED")
     assert hp(engine, "ogre-1") == left and (states(engine, "ogre-1") == []) is awake
     assert ("killing_blow" in blow.details) is (left == 0) and blow.details["damage"] == (face or 0)
+
+
+def test_u06_in_a_tie_the_edged_blow_kills_the_sleeper_too():
+    lab = support.scene("u06-sleep")
+    from aidm.combat.spell_lab import SWORD
+    alho = (*lab.people[1][:3], 66, 19, *lab.people[1][5:7], SWORD)
+    engine, _, _ = battle(replace(lab, people=(lab.people[0], alho), foes=lab.foes[3:4]), *PARTY_FIRST, 8, 8, 1, 1, 1, 1, *TIE, HIT, 1)
+    play(engine, {"ralt": spell("SLEEP", cover=("ogre-1",), point_ft=(66.0, -4.0))})
+    play(engine, {"alho": attack("ogre-1")})
+    blow, = events(engine, "MELEE_RESOLVED")
+    assert blow.details["simultaneous"] is True and blow.details["damage"] == 1 and hp(engine, "ogre-1") == 0
 
 
 def with_alho_at(x, y, **changes):
@@ -507,6 +622,23 @@ def test_u07_casting_can_be_switched_off_or_prevented_by_the_places_own_text():
     engine, model, dice = battle("u07-silent-room", *PARTY_FIRST)
     assert "Something here prevents" in refused(engine, spell("SHIELD"), "CASTING_PREVENTED", source=dice).text
     assert model.requests[0]["in_force"] == [{"text_id": SILENT_ROOM.text_id, "text": SILENT_ROOM.text}]
+
+
+def test_u07_hands_that_are_both_full_and_an_action_already_used_are_said_before_the_round():
+    from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
+    from aidm.illumination.ledger import LightSeed, LightState
+    torch = LightSeed("ralt-torch", "TORCH", "Torch", LightState.LIT, None, "ralt", None, None, frozenset({"expedition"}))
+    engine, model, dice = battle(support.scene("u05-shield", lights=(torch,)), *PARTY_FIRST)
+    found = refused(engine, spell("SHIELD"), "CASTING_PREVENTED", source=dice)
+    assert found.text == "Ralt cannot cast now. Both of the caster's hands are full: Dagger, Torch."
+    assert model.requests[0]["caster_facts"] == ["Both of the caster's hands are full: Dagger, Torch."]
+    tools = LightToolbox(engine, role=ToolRole.PLAYER, actors=("ralt",), namespace="t")
+    assert tools.call("drop_light", {"actor_id": "ralt", "source_id": "ralt-torch"}).accepted      # that is free
+    assert engine.cast_refusal(spell("SHIELD")) is None
+    assert [r["caster_facts"] for r in model.requests if r["task"] == "READ_SPELL"][1:] == [[]]
+    done = tools.call("extinguish_light", {"actor_id": "ralt", "source_id": "ralt-torch"})
+    assert done.accepted and done.consumed_action
+    assert "already used this round's action on a light" in refused(engine, spell("SHIELD"), "ACTION_ALREADY_USED", source=dice).text
 
 
 @pytest.mark.parametrize("face, spoiled", [(HIT, True), (MISS, False)])
@@ -574,6 +706,34 @@ def test_u07_in_a_tie_missiles_come_first_then_all_magic_together_then_melee():
     assert engine.casting.ready("ralt") == () == engine.casting.ready("orc-1")
 
 
+def two_casters(name, own, other, other_id="orc-1"):
+    """The lab battle with these spells for Ralt and for one more combatant."""
+    fixture = rival_caster(name, *other) if other_id == "orc-1" else support.build(support.scene(name))
+    from aidm.combat.casting import CasterSetup
+    from aidm.combat.spell_lab import prepared, spellbook
+    casters = [replace(c, prepared=prepared("ralt", own)) if c.actor_id == "ralt" else c for c in fixture.casting.casters]
+    if other_id != "orc-1":
+        casters.append(CasterSetup(other_id, 1, spellbook(other_id), prepared(other_id, other)))
+    return replace(fixture, casting=replace(fixture.casting, casters=tuple(casters)))
+
+
+def test_u07_in_a_tie_nothing_lasting_begins_on_a_caster_who_falls_at_the_same_moment():
+    engine, _, _ = battle("u05-shield", *TIE, 6, fixture=two_casters("u05-shield", ("SHIELD",), ("MAGIC_MISSILE",)))
+    engine._hp["ralt"] = 7
+    play(engine, {"ralt": spell("SHIELD"), "orc-1": spell("MAGIC_MISSILE", by="orc-1", target_id="ralt", **NOW)})
+    assert hp(engine, "ralt") == 0 and states(engine, "ralt") == [] and engine.casting.ready("ralt") == ()
+    assert not any("takes effect" in line for line in public(engine)) and engine.snapshot()["status"] != "NEEDS_RULING"
+
+
+def test_u07_a_foe_struck_down_by_two_spells_at_once_falls_once():
+    engine, _, _ = battle("u05-shield", *TIE, 6, 6, fixture=two_casters("u05-shield", ("MAGIC_MISSILE",), ("MAGIC_MISSILE",), "alho"))
+    engine._hp["orc-1"] = 7
+    both = dict(target_id="orc-1", **NOW)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", **both), "alho": spell("MAGIC_MISSILE", by="alho", **both)})
+    rows = events(engine, "SPELL_RESOLVED")
+    assert [r.details["fell"] for r in rows] == [True, False] and hp(engine, "orc-1") == 0
+
+
 def test_u07_the_same_command_never_casts_twice():
     engine, _, dice = battle("u07-rules", *PARTY_FIRST, 4)
     targets = declare(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW)})
@@ -588,7 +748,34 @@ def test_u07_the_same_command_never_casts_twice():
     after = everything(engine)
     with pytest.raises(CombatError):
         engine.submit(command)
+    assert everything(engine) == after
+    d, after = engine.next_decision(), everything(engine)       # nor may its number stand for somebody else's action
+    with pytest.raises(CombatError, match="Duplicate command"):
+        engine.submit(CombatCommand("once", engine.session_id, d.actor_id, d.version, d.token, engine.declared_action(d.actor_id)))
     assert everything(engine) == after and dice.cursor == 3 and hp(engine, "orc-1") == 11 and targets["ralt"] == "orc-1"
+
+
+def test_u07_the_phases_are_the_same_where_nobody_can_move():
+    """A stationary battle with bows in it uses the older phase cursor: every phase is opened once for both sides."""
+    from aidm.combat.missile import CoverFact, MissileScene
+    lab = support.build(support.scene("u05-shield", prepared=("MAGIC_MISSILE",)))
+    still = replace(lab, movement_allowances=None, missile_scene=None, profile=replace(lab.profile, stationary_fixture=True))
+    arrows = MissileScene((("goblin-1", "shortbow", 20),), (CoverFact("goblin-1", "ralt", 0),))
+    engine, _, _ = battle("u05-shield", *PARTY_FIRST, 4, MISS, fixture=still,
+                          missile_context_factory=lambda definition, fixture: (None, arrows))
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "orc-1": attack("ralt")})
+    assert [(e.kind, e.phase) for e in engine.journal() if e.kind in ("SPELL_CAST", "MELEE_RESOLVED")] == [
+        ("SPELL_CAST", "MAGIC"), ("MELEE_RESOLVED", "MELEE")]
+    opened = [e.phase for e in engine.journal() if e.kind == "PHASE_CHECKPOINT" and e.round_index == 1]
+    assert opened == [p for p in ("MONSTER_NPC_MORALE", "MOVEMENT", "MISSILE", "MAGIC", "MELEE") for _ in range(2)], opened
+
+
+def test_u07_a_battle_without_spell_orders_refuses_a_cast_command():
+    from aidm.combat.test.test_engine import make_engine
+    engine, _ = make_engine((6, 3))
+    d = engine.next_decision()
+    with pytest.raises(CombatError, match="No verified spell order"):
+        engine.submit(CombatCommand("c", engine.session_id, d.actor_id, d.version, d.token, "CAST", None))
 
 
 def test_u07_missing_dice_pause_the_fight_and_spend_nothing():
@@ -616,6 +803,19 @@ def test_u07_casting_is_the_whole_action_without_a_weapon_a_move_or_a_missing_de
     with pytest.raises(UnsupportedRule, match="exactly its own details"):
         engine.accept_managed_round(intents, dict.fromkeys(engine._actors), original_text="t", correlation_id="t")
     assert everything(engine) == before and dice.cursor == 0
+
+
+def test_u07_a_battle_with_an_incomplete_magic_setup_is_never_offered():
+    fixture = support.build(support.scene("u05-shield"))
+    with pytest.raises(NotPlayable, match="complete setup"):
+        replace(fixture, casting=replace(fixture.casting, kind_of=fixture.casting.kind_of[:-1]))
+    with pytest.raises(NotPlayable, match="Authored arrows"):
+        replace(fixture, movement_allowances=None)
+    with pytest.raises(SpellError):
+        replace(fixture.casting, creatures=fixture.casting.creatures[:1])         # somebody's kind is not described
+    engine, _, _ = battle("u05-shield", *PARTY_FIRST)
+    with pytest.raises(SpellError, match="effect desk"):
+        engine.casting.attach(engine)                                              # one desk serves one battle, once
 
 
 def test_u07_the_end_of_the_fight_hands_over_what_was_spent_and_what_is_left():

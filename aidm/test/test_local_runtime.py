@@ -234,7 +234,8 @@ def test_reviewed_runtime_hands_the_battles_to_the_lighting_step_with_the_same_r
         served = runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
     assert seen == [(reader, base)], "the same reader, the five reviewed battles"
     assert [f.fixture_id for f in served] == [f.fixture_id for f in base] and all(f.lit for f in served)
-    assert logged.lines == ["LIGHTING ACTIVE (double)"]
+    assert logged.lines[0] == "LIGHTING ACTIVE (double)"
+    assert [x.split(":")[0] for x in logged.lines[1:]] == ["SPELLCASTING NOT ACTIVE"]      # DES-001.4.2, texts not approved
 
 
 def test_reviewed_runtime_logs_that_lighting_is_not_active_and_serves_the_battles_unchanged(monkeypatch, tmp_path):
@@ -242,4 +243,4 @@ def test_reviewed_runtime_logs_that_lighting_is_not_active_and_serves_the_battle
     with _Lines() as logged:
         served = runtime._compose_app(SimpleNamespace(live_llm=True), None, review, "driver", None)
     assert served == base and all(a is b for a, b in zip(served, base))
-    assert len(logged.lines) == 1 and logged.lines[0].startswith("LIGHTING NOT ACTIVE: the reviewed reference could not be read")
+    assert len(logged.lines) == 2 and logged.lines[0].startswith("LIGHTING NOT ACTIVE: the reviewed reference could not be read")

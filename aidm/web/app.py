@@ -32,6 +32,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.catalogue import RowReader
 from aidm.hit_chart_repository import load_monster_hit_chart
 from aidm.combat import CombatAgent
+from aidm.combat.casting import CastingHost
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.state import EncounterDefinition
@@ -188,7 +189,14 @@ def create_chat_app(
                 from aidm.illumination.lab import lighting_lab_fixtures
                 present = {f.fixture_id for f in battle_fixtures}
                 battle_fixtures = (*battle_fixtures, *(f for f in lighting_lab_fixtures() if f.fixture_id not in present))
-        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
+        # DES-001.4.2: casting needs the configured model, and its texts approved by the owner or this host's test opt-in.
+        spell_lab = (settings if settings is not None else load_config()).spell_lab
+        casting_host = CastingHost.for_intent_policy(intent_policy, acceptance_test=spell_lab) if managed else None
+        if casting_host is not None and spell_lab and not require_authoritative_rules:
+            from aidm.combat.spell_lab import spell_lab_fixtures
+            present = {f.fixture_id for f in battle_fixtures}
+            battle_fixtures = (*battle_fixtures, *(f for f in spell_lab_fixtures() if f.fixture_id not in present))
+        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures, casting_host=casting_host,
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
                                        condition_runtime_factory=condition_runtime_factory,
                                        whole_party=managed, missile_context_factory=missile_context_factory,

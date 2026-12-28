@@ -51,21 +51,22 @@ class MagicPhase:
         """Why this order to cast or release cannot be accepted now (a CastRefused), or None. Reads only."""
         from .casting import CastRefused
         with self._lock:
+            if self.light_action_spent(order.actor_id):
+                return CastRefused("ACTION_ALREADY_USED", f"{self._actors[order.actor_id].display_name} has already used "
+                                   "this round's action on a light.")
             try:
                 self.casting.check(order)
             except CastRefused as exc:
                 return exc
             return None
 
-    def _accept_spells(self, spells, declared, targets, moving) -> dict:
+    def _accept_spells(self, spells, declared, targets) -> dict:
         """Every declared cast or release with its verified details, or a refusal before anything is accepted."""
         orders = {o.actor_id: o for o in spells}
         wanted = {i: x.action for i, x in declared.items() if x.action in MAGIC_ACTIONS}
         if len(orders) != len(spells) or {i: o.action for i, o in orders.items()} != wanted:
             raise UnsupportedRule("Every spell order needs exactly its own details")
         for ident, order in orders.items():
-            if ident in moving:
-                raise UnsupportedRule("Casting or releasing a spell allows no movement in the same round")
             if targets[ident] != order.target_id:
                 raise UnsupportedRule("The spell's target differs from the declaration")
             self.preflight_attack(ident, order.action, None, provenance=declared[ident].provenance)

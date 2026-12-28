@@ -71,6 +71,16 @@ class Ruling:
     value: float
     text: str
 
+    @classmethod
+    def lasts(cls, ruling_id: str, turns: int) -> "Ruling":
+        return cls(ruling_id, "DURATION", turns,
+                   f"Owner's ruling: the spell lasts {turns} turn{'s' if turns != 1 else ''}, not the printed time.")
+
+    @classmethod
+    def circle(cls, ruling_id: str, radius_ft: float) -> "Ruling":
+        return cls(ruling_id, "AREA", radius_ft,
+                   f"Owner's ruling: the area is a circle with a radius of {radius_ft:g} ft, not the printed area.")
+
 
 @dataclass(frozen=True, slots=True)
 class CreatureKind:
@@ -230,7 +240,8 @@ class SpellReading:
     creatures: dict = field(hash=False)         # kind id -> KindReading
     classes: dict = field(hash=False)           # class -> {kind id: bool}
     spoiled_by: dict = field(hash=False)        # event -> passage
-    barred: str | None                          # why this caster cannot cast now
+    barred: str | None                          # why this caster cannot cast now, in the model's words: referee only
+    barred_by_fact: str | None                  # the caster fact that prevents it, in the host's own words, if it is one
     protections: dict = field(hash=False)       # protecting text id -> Protection
 
     def way(self, name: str) -> Way | None:
@@ -511,7 +522,8 @@ def parse(raw: str, q: SpellQuestion) -> SpellReading:
         raise SpellError("; ".join(dict.fromkeys(c.faults)))
     return SpellReading(q.spell.key.code, q.key, ways, creatures, classes,
                         {e["event"]: e["passage"] for e in row["spoiled_by"]},
-                        None if barred is None else barred["reason"].strip()[:200] or "The rules prevent it", protections)
+                        None if barred is None else barred["reason"].strip()[:200] or "The rules prevent it",
+                        barred["passage"] if barred is not None and barred["text_id"] is None else None, protections)
 
 
 @contextmanager
@@ -541,6 +553,7 @@ class SpellReader:
     """CB-11. One bounded call for each spell and set of circumstances that is new; never one per round or redraw."""
 
     MAX_OUTPUT_TOKENS = 4096            # the ceiling CB-06 and CB-10 already have
+    EFFORT = "low"                      # part of what the owner approves: the reply is long and must arrive in 15 seconds
 
     def __init__(self, policy, *, instructions: str, guidance: Guidance, max_attempts: int = 2) -> None:
         self._policy, self._instructions, self.guidance, self._max = policy, instructions, guidance, max_attempts
@@ -553,6 +566,10 @@ class SpellReader:
 
     def known(self, question: SpellQuestion) -> SpellReading | None:
         return self._readings.get(question.key)
+
+    def answered(self, question: SpellQuestion) -> bool:
+        """Read, or refused: either way it is not asked again in this battle."""
+        return question.key in self._readings or question.key in self._refused
 
     def read_all(self, questions: list[SpellQuestion]):
         """A context in which these questions are answered while the caller does something else; leaving it waits for all.
@@ -592,7 +609,8 @@ class SpellReader:
                 try:
                     raw = self._policy._invoke(instructions=self._instructions,
                         input_text=json.dumps(packet, separators=(",", ":")), response_schema=SCHEMA,
-                        response_schema_name="spell_reading", max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000)
+                        response_schema_name="spell_reading", max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000,
+                        reasoning_effort=self.EFFORT)
                 except (ProviderResponseError, ModelResponseInvalid):
                     domain_validation("REJECTED", "SPELL_READING")
                     fault, refused = "The reply could not be read", None

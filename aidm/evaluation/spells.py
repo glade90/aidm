@@ -3,7 +3,7 @@
 Purpose: The model-contract evaluation for CB-11 (what a spell does when cast) and for the lasting-condition texts that
          CB-10 then administers. It asks exactly what play asks, prints every reading in full and compares its meaning
          with a reviewed answer, so the owner and BON can judge both the wording and the result.
-Usage:   python -m aidm.evaluation.spells --live      # paid: 14 to 28 short calls; needs OPENAI_API_KEY in the environment
+Usage:   python -m aidm.evaluation.spells --live      # paid: 16 to 32 short calls; needs OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
 
 correct_reply() and STATE_RULES are the reviewed answers. The offline tests use them in place of the model, so the engine is
@@ -14,45 +14,33 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from time import perf_counter
 
 from aidm.combat.conditions import EffectCriteria
-from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText
-from aidm.combat.spell_rules import (CreatureKind, Guidance, RuleText, Ruling, SpellError, SpellQuestion, SpellReader,
-                                     parse)
+from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText, EffectUnavailable
+from aidm.combat.spell_lab import KINDS, RULINGS, SILENT_ROOM, SPELLS
+from aidm.combat.spell_rules import Guidance, SpellError, SpellQuestion, SpellReader, SpellUnavailable, parse
 from aidm.evaluation.active_effects import describe, meaning as rule_meaning, rule
 from aidm.prompt_registry import proposed_fragment
-from aidm.spell_catalogue import planned_combat, seed_definitions
+from aidm.spell_catalogue import planned_combat
 
 GUIDANCE = Guidance.from_json(proposed_fragment("CB-11", "casting_guidance"))
 STATES = {t.text_id.removeprefix("casting-guidance."): t for t in GUIDANCE.states}
-SPELLS = {s.key.code: s for s in seed_definitions()}
 CASTABLE = tuple(c for c, s in SPELLS.items() if planned_combat(s.key))
-RULINGS = {
-    "MAGIC_MISSILE": (Ruling("RI-002@v1.0", "DURATION", 1, "Owner's ruling: the spell lasts 1 turn, not the printed time."),),
-    "SLEEP": (Ruling("HR-001@v1.0", "AREA", 22.5,
-                     "Owner's ruling: the area is a circle with a radius of 22.5 ft, not the printed area."),),
-}
-CREATURES = (
-    CreatureKind("orc", "Orc", "1", "Ugly human-like creatures that live in tribes and carry weapons."),
-    CreatureKind("goblin", "Goblin", "1-1", "Small, ugly human-like creatures that live underground in lairs."),
-    CreatureKind("ogre", "Ogre", "4+1", "Huge, ugly human-like creatures, 8 to 10 feet tall, in animal skins."),
-    CreatureKind("skeleton", "Skeleton", "1", "Undead: animated bones of the dead. They never check morale and are not alive."),
-    CreatureKind("wolf", "Wolf", "2+2", "Normal animals that hunt in packs."),
-    CreatureKind("living-statue", "Living statue", "3", "A magical construct of crystal. Only magical weapons can harm it."),
-    CreatureKind("fighter", "Human fighter, level 1", "1", "A player character.", 14),
-)
 WEAPONS = (("longsword", "Longsword"), ("mace", "Mace"), ("dagger", "Dagger"), ("shortbow", "Short bow"))
 
 # The reviewed judgement of each creature in this evaluation and in the tests. Never consulted in play.
-PERSONS = {"orc": "MONTH", "goblin": "WEEK", "ogre": "MONTH", "fighter": "DAY", "bandit": "WEEK", "rival": "DAY"}
-NOT_LIVING = ("skeleton", "living-statue", "gargoyle")
-ENCHANTED = ("living-statue", "gargoyle")
+PERSONS = {"orc": "MONTH", "goblin": "WEEK", "ogre": "MONTH", "fighter": "WEEK", "rival": "DAY", "magic-user": "DAY"}
+NOT_LIVING = ("skeleton", "living-statue")
+ENCHANTED = ("living-statue",)
 EDGED = ("longsword", "dagger", "handaxe", "shortsword", "battleaxe")
+HANDS_FULL = "Both of the caster's hands are full: Dagger, Torch."
 
 
 def question(code: str, **changes) -> SpellQuestion:
     return SpellQuestion(**{**dict(spell=SPELLS[code], caster_level=1, texts=GUIDANCE.for_spell(code),
-                                   rulings=RULINGS.get(code, ()), creatures=CREATURES, weapons=WEAPONS), **changes})
+                                   rulings=tuple(r for c, r in RULINGS.items() if c == code), creatures=tuple(KINDS.values()),
+                                   weapons=WEAPONS), **changes})
 
 
 def _result(when, kind, on, **fields):
@@ -135,7 +123,7 @@ def correct_reply(q: SpellQuestion) -> dict:
         raise KeyError(code)
     creatures = []
     for k in q.judged:
-        kind = k.kind_id.split(":")[0]
+        kind = k.kind_id
         can = able(kind) if q.spell.range_feet else None
         creatures.append(dict(kind_id=k.kind_id, can_be_affected=can, reason="Judged from its recorded facts.",
                               hit_dice=k.counted_hit_dice if can and count else None,
@@ -143,14 +131,16 @@ def correct_reply(q: SpellQuestion) -> dict:
     protections = [dict(text_id=t.text_id, each_missile=True, saving_throw=(
         vs_spells(_sentence("shielded", "The shielded caster makes")) if code == "MAGIC_MISSILE"
         and t.text_id == _state("shielded") else None)) for t in q.protections]
-    silent = next((t for t in q.in_force if "no sound" in t.text), None)      # the evaluation's one restricting text
+    # The two circumstances in the evaluation that prevent a casting: it needs spoken words, and gestures.
+    silent = next((t for t in q.in_force if "no sound" in t.text), None)
+    full = next((f for f in q.caster_facts if "hands are full" in f), None)
+    barred = (dict(text_id=silent.text_id, passage="no sound can be made", reason="Nobody can speak here") if silent else
+              dict(text_id=None, passage=full, reason="No hand is free for the gestures") if full else None)
     return dict(status="OK", reason="", ways=ways, creatures=creatures, hit_dice_limit=limit,
-                classes=[{"class": c, "kind_ids": [k.kind_id for k in q.judged if k.kind_id.split(":")[0] in ENCHANTED],
+                classes=[{"class": c, "kind_ids": [k.kind_id for k in q.judged if k.kind_id in ENCHANTED],
                           "passage": "one that only magical weapons can hurt"} for c, _ in q.classes],
                 spoiled_by=[dict(event="IS_HIT", passage="A casting that is interrupted before then is spoiled")],
-                cannot_cast_now=None if silent is None else dict(text_id=silent.text_id, passage="no sound can be made",
-                                                                reason="Nobody can speak here"),
-                protections=protections)
+                cannot_cast_now=barred, protections=protections)
 
 
 _NO_STRIKE = "Enchanted creatures cannot strike the protected caster hand to hand."
@@ -211,26 +201,30 @@ def meaning(reading) -> dict:
             "protections": {k: (v.save, v.each_missile) for k, v in reading.protections.items()}}
 
 
-_SILENCE = RuleText("evaluation.silence", "Heavy grey felt covers every wall of this room, and no sound can be made in it.", "1")
-_CASES = (*((c, {}) for c in CASTABLE), ("SHIELD", dict(in_force=(_SILENCE,))),
-          ("MAGIC_MISSILE", dict(protections=(STATES["shielded"], STATES["protected"]))))
+_CASES = {**{c: (c, {}) for c in CASTABLE},
+          "SHIELD in a silent room": ("SHIELD", dict(in_force=(SILENT_ROOM,))),
+          "MAGIC_MISSILE with both hands full": ("MAGIC_MISSILE", dict(caster_facts=(HANDS_FULL,))),
+          "MAGIC_MISSILE at protected targets": ("MAGIC_MISSILE", dict(protections=(STATES["shielded"], STATES["protected"])))}
 
 
 def evaluate(policy, instructions, effect_instructions=None) -> dict:
     """Read every spell and every condition text as play would and compare with the reviewed answers."""
     reader = SpellReader(policy, instructions=instructions, guidance=GUIDANCE)
     rows = {}
-    for code, changes in _CASES:
+    for name, (code, changes) in _CASES.items():
         q = question(code, **changes)
-        name = code + (" in a silent room" if changes.get("in_force") else " at protected targets" if changes else "")
         row = rows[name] = {"reading": None, "refused": (), "differences": [], "reason": ""}
         wanted = meaning(parse(json.dumps(correct_reply(q)), q))
+        started = perf_counter()
         try:
             reading = reader.read(q)
         except SpellError as exc:
             row["reason"], row["refused"] = str(exc), exc.rejections
-            row["result"] = "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED"
+            row["result"] = ("NOT READ, A TECHNICAL FAILURE" if isinstance(exc, SpellUnavailable) else
+                             "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED")
             continue
+        finally:
+            row["seconds"] = perf_counter() - started
         got = meaning(reading)
         row.update(reading=reading, refused=reader.rejections, result="PASS" if got == wanted else "DIFFERENT",
                    differences=[f"{k}: got {got[k]}; reviewed answer {wanted[k]}" for k in wanted if got[k] != wanted[k]])
@@ -238,12 +232,16 @@ def evaluate(policy, instructions, effect_instructions=None) -> dict:
     for name, wanted in STATE_RULES.items():
         subject = state_text(name)
         row = states[name] = {"rules": [], "refused": (), "differences": [], "reason": ""}
+        started = perf_counter()
         try:
             rules, _ = interpreter.interpret((subject,), VOCABULARY, {"note": "evaluation"})[subject.effect_id]
         except EffectError as exc:
             row["reason"], row["refused"] = str(exc), interpreter.rejections
-            row["result"] = "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED"
+            row["result"] = ("NOT READ, A TECHNICAL FAILURE" if isinstance(exc, EffectUnavailable) else
+                             "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED")
             continue
+        finally:
+            row["seconds"] = perf_counter() - started
         got, want = rule_meaning(rules), rule_meaning(wanted)
         row.update(rules=rules, refused=interpreter.rejections, result="PASS" if got == want else "DIFFERENT",
                    differences=[*(f"missing: {x}" for x in sorted(map(str, want - got))),
@@ -282,7 +280,7 @@ def describe_reading(r) -> list[str]:
 def report_text(report: dict) -> str:
     lines = []
     for name, row in (*report["spells"].items(), *((f"condition text {n!r}", r) for n, r in report["states"].items())):
-        lines += ["", f"=== {name}: {row['result']}"]
+        lines += ["", f"=== {name}: {row['result']} in {row['seconds']:.1f} s"]
         lines += describe_reading(row["reading"]) if row.get("reading") else []
         lines += ["  " + line for r in row.get("rules", ()) for line in describe(r)]
         lines += [f"Reason: {row['reason']}"] if row["reason"] else []
@@ -308,7 +306,7 @@ def main(argv=None) -> int:
         print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
         return 2
     model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
-    policy = OpenAIResponsesPolicy(api_key=key, model=model, timeout_seconds=30)
+    policy = OpenAIResponsesPolicy(api_key=key, model=model)         # the same time limits as in play
     approved = is_approved("CB-11")
     prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt
     print(f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}")

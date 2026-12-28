@@ -39,9 +39,8 @@ JUST_PAST = 0.0078125                    # a distance the computer holds exactly
 SPELLS = {s.key.code: s for s in seed_definitions()}
 # The owner's decisions for these two spells, as the rules profile gives them for a reviewed battle.
 RULINGS = {
-    "MAGIC_MISSILE": Ruling("RI-002@v1.0", "DURATION", 1, "Owner's ruling: the spell lasts 1 turn, not the printed time."),
-    "SLEEP": Ruling("HR-001@v1.0", "AREA", 22.5,
-                    "Owner's ruling: the area is a circle with a radius of 22.5 ft, not the printed area."),
+    "MAGIC_MISSILE": Ruling.lasts("RI-002@v1.0", 1),
+    "SLEEP": Ruling.circle("HR-001@v1.0", 22.5),
 }
 KINDS = {k.kind_id: k for k in (
     CreatureKind("orc", "Orc", "1", "Ugly human-like creatures that live in tribes and carry weapons."),
@@ -107,8 +106,8 @@ SCENES = (
          _foe("orc-3", "Orc 3", "orc", 5, 10), _foe("skeleton-1", "Skeleton 1", "skeleton", 40, -30))),
     SpellScene(
         LAB_PREFIX + "u02-light", "U02 · Light",
-        "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 is close to "
-        "Alho, Orc 2 stands exactly 120.0 ft away and Orc 3 a hair beyond. Orc 4 and Orc 5 stand in the dark: a light "
+        "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 stands in "
+        "Alho's torchlight, Orc 2 exactly 120.0 ft away and Orc 3 a hair beyond. Orc 4 and Orc 5 stand in the dark: a light "
         "at the spot (20, -12) shows Orc 4, exactly 15.0 ft from it, and not Orc 5, a hair further.",
         ("LIGHT",), (RALT, ALHO),
         (_foe("orc-1", "Orc 1", "orc", 22, -4), _foe("orc-2", "Orc 2", "orc", 120, 0),
@@ -176,7 +175,7 @@ def build(scene: SpellScene, reference=None) -> BattleFixture:
     rows = (*scene.people, *scene.foes)
     dark = bool(scene.lights)
     fixture = build_lab_fixture(LabScenario(
-        scene.fixture_id, scene.title, scene.purpose, (),
+        scene.fixture_id, scene.title, scene.purpose, (scene.title.split(" ")[0],),
         party=tuple((x, y, "HUMAN", *items) for _, _, _, x, y, _, _, *items in scene.people),
         foes=tuple((x, y) for _, _, _, x, y, *_ in scene.foes), sources=scene.lights,
         ambient=AMBIENT_DARKNESS if dark else AMBIENT_DAYLIGHT, mobile=True,

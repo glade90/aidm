@@ -2375,7 +2375,7 @@ class CombatEngine(MagicPhase):
                 self.preflight_move(move,declared[move.actor_id],grants)
             selected = dict(self.dice.damage)
             wielded = dict(self._wielded_refs)
-            spell_orders = self._accept_spells(spells, declared, targets, set(move_by_actor))
+            spell_orders = self._accept_spells(spells, declared, targets)
             for ident, intent in declared.items():
                 if not self.can_declare(ident) and intent.action != "HOLD":
                     raise UnsupportedRule("Actor is not entitled to act")

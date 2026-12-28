@@ -76,7 +76,7 @@ class LabScenario:
     fixture_id: str
     title: str
     purpose: str
-    uat_items: tuple[int, ...]
+    uat_items: tuple[int | str, ...]
     party: tuple[tuple, ...]                 # (x, y, vision profile, equipment...) in id order exp-0, exp-1, ...
     foes: tuple[tuple[float, float], ...]    # positions in id order wild-0, wild-1, ...
     sources: tuple[LightSeed, ...] = ()
@@ -213,6 +213,8 @@ def is_lab_fixture_id(fixture_id: object) -> bool:
 
 
 def build_lab_fixture(scenario: LabScenario, reference: LightingReference) -> BattleFixture:
+    """One test battle from its description. The spell lab (DES-001.4.2) builds its scenes here too; the panel names both."""
+    _BY_ID[scenario.fixture_id] = scenario
     profile = RuleProfile(stationary_fixture=not scenario.mobile, fixture_loadout_confirmed=True,
                           house_rule_overlays=scenario.overlays)
     abilities = tuple(AbilityValue(k, 12) for k in ("STR", "INT", "WIS", "CON", "DEX", "CHA"))
@@ -387,7 +389,6 @@ class LightingLab:
             "sources": sources, "combatants": combatants, "sight": sight, "audit": self._audit(names, party_side),
             "deferred": ["Free-text in-combat light actions (prompt registry release)",
                          "Inventory persistence, tinderbox and flask carrying beyond the fixture",
-                         "Light spell casting, saving throw and its blindness effect",
                          "Wall, door and furniture occlusion (planar open space only)"],
         }
 

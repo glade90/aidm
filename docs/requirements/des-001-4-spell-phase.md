@@ -468,3 +468,78 @@ Release of a previously cast, still-valid Magic Missile counts as the caster's c
 U03 add fixed-dice cases: (a) immediate cast/release: one action, one memory spend, one damage resolution; (b) cast/hold R1, release R2: R1 consumes preparation, R2 consumes action but not memory, no additional dagger attack; (c) attempted release+dagger declaration refused/clarified before initiative without spending the pending missile, unaffected intentions preserved; (d) expiry and duplicate release cannot roll or damage again; (e) legal Shield saving throw remains per missile. This is design acceptance criteria, not executed UAT.
 
 The [House Rules and Interpretations register](../standards/house-rules.md) records the new external-destination visibility/LOS rule (R3) and delayed Magic Missile release action rule (R6) separately from source-backed adjudication, existing RI-002 and HR-001. New approved decisions await governed SQL reference persistence/profile selection; no SQL migration or activation here. Final DES-001.4.11 acceptance still depends on DES-001.3.2 and ALEK review.
+
+## Implementation — DES-001.4.2 (28 December 2026)
+
+**Status:** built, waiting for UAT. The prompt CB-11, the referee guidance and three planner texts are **proposed**: the owner has not approved them. Until then only a test server with `AIDM_SPELL_LAB=1` can cast spells. Every other server plays exactly as before.
+
+### How a spell is cast
+
+1. The player says it in the ordinary combat conversation, for one character or for the whole party.
+2. The round planner turns the words into a typed order: the spell, the way it is aimed, and a creature, a carrier or a spot. It is given only what this caster can cast now.
+3. Python checks the order: prepared, allowed here, line of sight, sight, range, kind of creature, own side. A refusal says why. When one detail is missing, only that detail is asked for, and the other characters' orders are kept.
+4. The round is accepted and initiative is rolled. In the magic phase of the caster's side Python checks everything again.
+5. Every die is rolled before anything changes. Then the spell is spent, and hit points, saving throws, lasting effects and the journal follow in one step.
+6. The GameClock ends what lasts. The Geometry service and the light ledger carry the light. At the end of the fight each spent spell is handed back once.
+
+| Question | Who answers it |
+|---|---|
+| What does this spell do, whom can it affect, what interrupts it, can it be cast here? | The model, once for each spell and set of circumstances (CB-11, `aidm.combat.spell_rules`) |
+| What does the condition it leaves behind mean? | The model, once for each text (CB-10, [Active effects](../ACTIVE_EFFECTS_DES_006_3.md)) |
+| Is the reading proven? | Python: each quotation, number, creature and approved ruling |
+| May it be cast now, at what, and with which result? | Python: `aidm.combat.casting`, and `aidm.combat.magic_phase` in the engine |
+| Which spells are prepared, and what was spent? | The synthetic Expedition hand-off of DES-001.4.1 |
+
+**No spell, condition or creature is named in the rules code.** Names occur only in data: the catalogue, the guidance texts, the test preparations and the reviewed answers of the evaluation.
+
+### Orders
+
+- `CAST` and `RELEASE` are the whole action of the round: no movement, no weapon, no light handling.
+- For an area the player names the creatures to reach, or an exact spot. The host picks a visible spot that reaches as many of them as it can and never the caster's own side. The player can accept that a companion is reached.
+- Only players order spells. Foes do not cast by themselves yet.
+
+### Test battles for UAT
+
+Start a server with a live model and `AIDM_SPELL_LAB=1` in the process environment. No review file is needed. "Select Battle" then lists eight short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells.
+
+| Battle | Prepared | Exact facts to use |
+|---|---|---|
+| U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 is beside Alho; a skeleton is not a person |
+| U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5 |
+| U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands behind his own Shield |
+| U04 Protection from Evil | Protection from Evil | An orc and a living statue stand beside Ralt; only magical weapons hurt the statue |
+| U05 Shield | Shield | An orc beside Ralt and a goblin with a bow 40 ft away; Ralt's armour class is 9 |
+| U06 Sleep | Sleep | Dark. Three goblins, an ogre (4+1) and a skeleton in torchlight, and one goblin nobody sees |
+| U07 Rules of casting | Sleep, and Magic Missile twice | Shield and Hold Portal are known but not prepared; Charm Person is not in the book; Orc 1 can interrupt |
+| U07 Silent room | Shield | The module's text says that no sound can be made here |
+
+In the reviewed S25 battle Ralt casts the spell his private review names: his real Magic Missile. This needs the same switch and the approved spell records in PEQUOD.
+
+### Decisions taken while building, for the owner and BON to judge
+
+- **What interrupts a casting.** The rule text names no list. The reviewed reading is that an attack which hits the caster before the magic phase spoils the spell; a miss does not. A caster who is stopped before starting keeps the spell.
+- **Full hands.** A spell needs gestures. The reviewed reading is that a caster with a dagger in one hand and a torch in the other cannot cast.
+- **Sleep, equal Hit Dice.** Nearest to the centre first, then the order of the encounter. Creatures already asleep are not counted again.
+- **A target that is gone.** The spell is not cast and not lost. Nobody is chosen instead.
+- **A light that a creature resists** appears at the far edge of that creature's own space, on the line from the caster.
+- **Light in the dark.** A spot the caster cannot see cannot be chosen (R3). A thing the caster carries always can; a companion's thing only when the caster sees that companion.
+- **Character Hit Dice.** A first-level character counts as 1. Other levels are not reviewed, so an area spell that would reach one is refused.
+- **Charm.** The next saving throw after a day or a week is on the clock. A month has no agreed length, so the host must say when it has passed.
+
+### Limits
+
+- The live model has not read these spells yet. The automated tests use reviewed answers in its place. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment.
+- Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
+- START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
+- R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
+- Not built: shaking a sleeper awake, giving orders to a charmed creature, walls that stop an area, more than one missile at different targets, and any other spell.
+
+### Evidence
+
+| Suite | Tests |
+|---|---|
+| U01–U07, rules, dice, clock and light | `aidm/combat/test/test_spell_casting.py` |
+| Ordinary conversation, browser route, test server | `aidm/combat/test/test_spell_conversation.py` |
+| Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
+| The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
+| The live evaluation, offline | `aidm/test/test_evaluation_spells.py` |

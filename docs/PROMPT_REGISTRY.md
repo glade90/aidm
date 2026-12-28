@@ -51,12 +51,13 @@ separate semantic change. No quality fixes or context changes here.
 | CB-08 | REPAIR_MODIFIER_JSON or RETRY_MODIFIER_INTERPRETATION | combat/repair-legacy-modifiers |
 | CB-09 | SAVING_THROW | combat/interpret-saving-throw |
 | CB-10 | INTERPRET_ACTIVE_EFFECTS (status in the DES-006.3 addendum) | combat/interpret-active-effects |
+| CB-11 | READ_SPELL (proposed; see the DES-001.4.2 addendum) | combat/read-spell |
 | LG-01 | Direct intent compatibility | legacy/direct-intent |
 | LG-02 | Direct narration compatibility | legacy/direct-narration |
 
 The manifest holds the current revision and approval of every resource; this table does not repeat them.
 
-**Contract fragments in the context.** Some instructions are sent with the facts and not in the instruction text, so requests that do not need them stay unchanged: `movement_contract` (CB-01 in movement battles), `npc_light_contract` (CB-02 in lit battles), and `npc_order_contract` and `weapon_switch_contract` (DM-01).
+**Contract fragments in the context.** Some instructions are sent with the facts and not in the instruction text, so requests that do not need them stay unchanged: `movement_contract` (CB-01 in movement battles), `npc_light_contract` (CB-02 in lit battles), and `npc_order_contract` and `weapon_switch_contract` (DM-01). Proposed: `spell_contract` (CB-01, DM-01) and `active_effects_contract` (CB-01, CB-02).
 
 ST-01 is the synthetic demonstration, with its original test-only inline
 instruction; ST-02 is the non-invoking gateway placeholder. Neither is an
@@ -74,6 +75,7 @@ bindings. Changing one needs owner approval, a test that pins it, and an entry h
 | Setting | Applies to | Value | Approval |
 |---|---|---|---|
 | `reasoning.effort` | CB-02, hostile collective plan only, first attempt and repairs (`round_agent.HOSTILE_PLAN_REASONING_EFFORT`) | `low` | DES-035.8, ALEK / Owner, 25 Dec 2026 ([evidence](PERFORMANCE_ROUND_1_035_8.md)) |
+| `reasoning.effort` | CB-11, both attempts (`spell_rules.SpellReader.EFFORT`) | `low` | **Pending**, with the prompt (DES-001.4.2) |
 
 Every other request, including CB-01, the allied and stationary CB-02 plans and the CB-02S movement steps, sends no
 `reasoning` field and so runs at the provider's default. No resource, revision or hash changed for this setting.
@@ -161,3 +163,21 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 **0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. BON tested it live on 28 Dec 2026; the result belongs in the Airtable Story DES-006.3.
 
 **A later change** of text, schema, effort or token limit needs a new evaluation run, a new revision and owner approval. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
+
+## DES-001.4.2 addendum — reading spells (CB-11, proposed 28 Dec 2026)
+
+New task CB-11 `read-spell`, revision 0.1.0: one spell's printed rule, the owner's rulings and the referee guidance in; typed data out. It states the ways to aim the spell, its saving throw, dice, results and duration, which creatures it can affect, what interrupts a casting and whether it can be cast now. Response ceiling 4,096 tokens (the same as CB-06 and CB-10), effort `low`, at most two attempts. Python checks every quotation and number.
+
+**Status: proposed. The owner has not approved it.** `instructions_for` and `fragment_for` refuse all of the following, and only a host with `AIDM_SPELL_LAB=1` uses them:
+
+| Text | Goes to | Purpose |
+|---|---|---|
+| `TASK-CB-11` 0.1.0 | CB-11 | The instructions |
+| `FRAG-CASTING-GUIDANCE` 0.1.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
+| `FRAG-SPELL-CONTRACT` 0.1.0 | CB-01 context, only when the player speaks about a caster | How to order a spell |
+| `FRAG-DM-SPELL-CONTRACT` 0.1.0 | DM-01 context, only when a listed character is a caster | A spell is a round order, never an ordinary attack |
+| `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.1.0 | CB-01 and CB-02 context, only when a listed actor is under an effect | Follow the conduct an effect asks for |
+
+No approved instruction text, schema, ceiling or effort changed. A plan without a caster sends the same request as before. A plan with one uses a schema variant with a `spell` object in each order. Bindings: CB-01 1.17.0, CB-02 1.19.0, DM-01 1.16.0; manifest 1.42.0.
+
+**To approve:** run `python -m aidm.evaluation.spells --live`, review the texts, then change the six `proposed` rows of the manifest to `approved`, move `CB-11` from `PROPOSED_TASK_IDS` to `TASK_IDS` and pin its hash. No other code changes. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).

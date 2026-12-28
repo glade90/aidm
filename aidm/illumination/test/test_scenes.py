@@ -411,7 +411,7 @@ def test_the_b1_launcher_reports_active_lighting_in_check_mode_and_serves_the_li
     assert "LIGHTING ACTIVE (" in out and "reviewed light attached to 2 of 2 battles" in out
     assert "LIGHTING b1.stock.25 attached:" in out and "LIGHTING reviewed-movement-v1 attached:" in out
     served = {}
-    monkeypatch.setattr(config_module, "load_config", lambda **kw: SimpleNamespace(live_llm=True))
+    monkeypatch.setattr(config_module, "load_config", lambda **kw: SimpleNamespace(live_llm=True, spell_lab=False))
     monkeypatch.setattr(web_app, "create_chat_app", lambda **kw: served.update(kw) or "app")
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: served.update(ran=app))
     assert b1_live.main(["serve", *argv]) == 0
@@ -430,7 +430,7 @@ def test_the_b1_launcher_says_plainly_when_the_reference_is_not_active_and_serve
     out = capsys.readouterr().out
     assert "LIGHTING NOT ACTIVE: the reviewed reference could not be read" in out and "LIGHTING b1" not in out
     served = {}
-    monkeypatch.setattr(config_module, "load_config", lambda **kw: SimpleNamespace(live_llm=True))
+    monkeypatch.setattr(config_module, "load_config", lambda **kw: SimpleNamespace(live_llm=True, spell_lab=False))
     monkeypatch.setattr(web_app, "create_chat_app", lambda **kw: served.update(kw) or "app")
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
     assert b1_live.main(["serve", *argv]) == 0

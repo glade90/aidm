@@ -35,10 +35,11 @@ from .conditions import ConditionInstance, EffectCriteria, EffectSubject, Overla
 from .dice import Die, RawDieResult
 from .effect_rules import EffectError, EffectInterpreter, EffectUnavailable, SharedInterpreter
 from .initiative import CAST, MAGIC_ACTIONS, RELEASE
+from .live_policy import OpenAIResponsesPolicy
 from .rules_reference import UnsupportedRule
 from .save_agent import effect_modifiers, save_actor
-from .spell_rules import (ALWAYS, BEHIND_TARGET, CREATURE, DAMAGE, HOLD, LIGHT, OBJECT, PLACE, SAVE_FAILS, SAVE_SUCCEEDS,
-                          SELF, STATE, CreatureKind, Guidance, KindReading, Lasts, Result, RuleText, Ruling, SpellError,
+from .spell_rules import (ALWAYS, BEHIND_TARGET, CREATURE, DAMAGE, HOLD, OBJECT, PLACE, SAVE_FAILS, SAVE_SUCCEEDS, SELF,
+                          STATE, CreatureKind, Guidance, KindReading, Lasts, Result, RuleText, Ruling, SpellError,
                           SpellQuestion, SpellReader, SpellReading, SpellUnavailable, Way)
 
 RULESET = "MentzerBECMI"
@@ -131,6 +132,12 @@ class CastingHost:
         return cls(policy, CastingTexts(prompt("CB-11"), Guidance.from_json(text("CB-11", "casting_guidance")),
                                         text("CB-01", "spell_contract"), text("CB-01", "active_effects_contract"),
                                         text("DM-01", "spell_contract")))
+
+    @classmethod
+    def for_intent_policy(cls, intent_policy, *, acceptance_test: bool) -> "CastingHost | None":
+        """The host for the model a service already uses; None for a scripted service, which cannot read a rule text."""
+        policy = getattr(getattr(intent_policy, "_runtime", None), "_policy", intent_policy)
+        return cls.open(policy, acceptance_test=acceptance_test) if isinstance(policy, OpenAIResponsesPolicy) else None
 
     def effect_desk(self, runtime, setup: CastingSetup) -> EffectDesk:
         return EffectDesk(runtime, self.interpreter, sources={(t.text_id, t.version): t.text
@@ -328,7 +335,7 @@ class CastingDesk:
     def question(self, actor_id: str, code: str) -> SpellQuestion:
         """What the model is asked about this spell for this caster now. The same circumstances give the same question."""
         e, effects = self.engine, self.engine.effects
-        weapons = {i.item_ref: i.label for a in e.definition.members for i in a.equipped_items if not e.is_shield(i.item_ref)}
+        weapons = {i.item_ref: i.label for a in e.definition.members for i in a.equipped_items if self._is_weapon(i.item_ref)}
         active = effects.conditions.active_effects()
         own = {x.criteria.source_ref for x in active if x.actor_id == actor_id == x.source_actor_id}   # the caster's own magic
         bearing = {x.criteria.source_ref: x.criteria for x in active
@@ -342,6 +349,12 @@ class CastingDesk:
                              tuple(sorted(weapons.items())),
                              (*here, *texts(c for c in effects.governing_text(actor_id) if c.source_ref not in own)),
                              texts(bearing.values()), self._hands_fact(actor_id))
+
+    def _is_weapon(self, item_ref: str) -> bool:
+        try:
+            return bool(self.engine.provider.weapon(item_ref, self.engine.profile))
+        except UnsupportedRule:
+            return False
 
     @staticmethod
     def _bears_on_spells(result: Result) -> bool:
@@ -366,15 +379,16 @@ class CastingDesk:
     def menu(self, actor_id: str) -> dict:
         """What the planner needs to turn the player's words into an order. Player knowledge only; it decides nothing."""
         codes = tuple(dict.fromkeys(p.spell.code for p in self._unspent(actor_id))) if self.setup.enabled else ()
-        ready = []
+        asked, ready = {c: self.question(actor_id, c) for c in codes}, []
+        with self.reader.read_all([q for q in asked.values() if not self.reader.answered(q)]):
+            pass                                            # what has changed since the last look is read at the same time
+        if not all(map(self.reader.answered, asked.values())):
+            raise SpellUnavailable("The caster's spells could not be read just now")
         for code in codes:
             d, row = self._spells[code], {"spell": code, "name": self._spells[code].name}
-            try:
-                reading = self.reading(actor_id, code)
-            except SpellUnavailable:
-                raise
-            except SpellError:
-                ready.append({**row, "ways": []})           # it cannot be read: naming it brings the referee's reason
+            reading = self.reader.known(asked[code])
+            if reading is None:
+                ready.append({**row, "ways": []})           # it cannot be used: naming it brings the referee's reason
                 continue
             ready.append({**row, "range_ft": d.range_feet, "what_it_does": d.effect_text, "ways": [
                 {"way": w.way, "choose_when": w.choose_when, "aim": w.aim,
@@ -422,7 +436,8 @@ class CastingDesk:
         except SpellError:
             raise CastRefused("SPELL_NEEDS_RULING", f"{name} needs a ruling before it can be cast.") from None
         if reading.barred and order.action == CAST:
-            raise CastRefused("CASTING_PREVENTED", f"Something here prevents {who} from casting now.")
+            raise CastRefused("CASTING_PREVENTED", f"{who} cannot cast now. {reading.barred_by_fact}" if reading.barred_by_fact
+                              else f"Something here prevents {who} from casting now.")
         way = self._way(order, reading, kept, name, who)
         aim = Aim(definition, reading, way, prepared, kept)
         aim = {SELF: self._at_self, CREATURE: self._at_creature, OBJECT: self._at_object, PLACE: self._at_place}[way.aim](

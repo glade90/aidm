@@ -11,8 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aidm.bookkeeper.test.test_light_completion_live import also_reported
+from aidm.combat.round_agent import CombatRoundAgent
+from aidm.combat.spell_lab import SCENES
 from aidm.combat.party_plan import (MOVEMENT_SCHEMA, SPELL_MOVEMENT_SCHEMA, MovementOrder, PlanError, order_dict, parse_proposal,
-                                    spell_plan_variant)
+                                    spell_plan_variant, validate_order)
 from aidm.combat.test.spell_support import *
 from aidm.combat.test import spell_support as support
 from aidm.combat.test.test_combat_session import FakeLogger
@@ -20,6 +22,7 @@ from aidm.combat.test.test_party_plan import declare as send, start
 from aidm.combat.test.test_read_only_queries import Transport as DMTransport, reply as dm_reply
 from aidm.combat.test.test_target_reassessment import OfferedOptionsTransport
 from aidm.config import load_config
+from aidm.evaluation.spells import question
 from aidm.web.app import create_chat_app
 
 FOES = ["goblin-1", "goblin-2", "goblin-3"]
@@ -76,7 +79,7 @@ class Planner(OfferedOptionsTransport):
 class Table:
     """One lab battle behind the real web app."""
 
-    def __init__(self, where, plans, *, dm=None, dice=(), model=None, spoken=("ralt", "alho"), fixture=None):
+    def __init__(self, where, plans, *, dm=None, dice=(), model=None, spoken=("ralt", "alho"), fixture=None, **service):
         self.fixture = fixture or support.build(support.scene(where) if isinstance(where, str) else where)
         self.model, self.planner = model or RulesModel(), Planner(plans)
         self.dm = DMTransport([])
@@ -85,7 +88,7 @@ class Table:
         self.svc = support.CombatSessionService(
             whole_party=True, party_plan_agent=self.planner.agent(), conversation_agent=self.dm.agent(),
             intent_policy=support.NarrationPolicy(), roll_source_factory=lambda: self.dice, battle_fixtures=(self.fixture,),
-            casting_host=self.model.host())
+            casting_host=self.model.host(), **service)
         self.app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}), logger=FakeLogger(),
                                    combat_session_handler=self.svc)
         self.said = 0
@@ -226,8 +229,12 @@ def test_what_the_rules_refuse_is_explained_and_the_caster_is_asked_again(where,
         assert table.engine.awaiting_round_declaration() and len(table.planner.asked()) == 1       # never a second guess
 
 
-def test_a_release_with_a_dagger_blow_is_not_accepted_as_one_action():
-    both = cast("MAGIC_MISSILE", target="orc-1", release=True, approach=True)
+@pytest.mark.parametrize("extra, code", [
+    (dict(approach=True), "ORDER_FIELDS"), (dict(weapon_ref="dagger"), "SPELL_IS_THE_WHOLE_ACTION"),
+    (dict(target_only=True), "SPELL_IS_THE_WHOLE_ACTION"),
+    (dict(movement={"destination": [0, -10, 0], "maneuver": "NORMAL"}), "SPELL_IS_THE_WHOLE_ACTION")])
+def test_a_release_with_a_dagger_blow_or_a_step_is_not_accepted_as_one_action(extra, code):
+    both = cast("MAGIC_MISSILE", target="orc-1", release=True, **extra)
     table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "keep-ready"), hold()), plan(both, hold()),
                                 plan(hold(), ask=("ralt", "Does Ralt release Magic Missile or attack with his dagger?"))],
                   dice=PARTY_FIRST)
@@ -236,7 +243,7 @@ def test_a_release_with_a_dagger_blow_is_not_accepted_as_one_action():
         rolled = table.dice.cursor
         out = table.say("Ralt releases the missile at Orc 1 and stabs it. Alho holds.")
         assert out["message"].endswith("Does Ralt release Magic Missile or attack with his dagger?")
-        assert table.planner.asked()[-1]["request"]["repair_reason"]["code"] in ("SPELL_IS_THE_WHOLE_ACTION", "ORDER_FIELDS")
+        assert table.planner.asked()[-1]["request"]["repair_reason"]["code"] == code
         assert table.dice.cursor == rolled and support.kept(table.engine) == [("MAGIC_MISSILE", 1)]
         assert table.planner.asked()[-1]["actors"][0]["spells"]["kept_ready"] == [
             {"spell": "MAGIC_MISSILE", "name": "Magic Missile", "missiles": 1, "seconds_left": 590}]
@@ -315,6 +322,77 @@ def test_a_technical_failure_while_reading_a_spell_changes_nothing_and_can_be_re
         assert states(table.engine, "ralt") == ["SHIELDED"]
 
 
+def test_a_foe_that_falls_to_a_spell_is_told_once_and_one_that_stands_is_not_said_to_fall():
+    lab = support.scene("u07-rules", foes=(support.scene("u07-rules").foes[1], support.scene("u01-charm").foes[2]))
+    table = Table(lab, [plan(cast("MAGIC_MISSILE", "release-at-once", "goblin-1"), hold()),
+                        plan(cast("MAGIC_MISSILE", "release-at-once", "orc-3"), hold())], dice=(4, *PARTY_FIRST, 4))
+    with table.open():
+        told = table.say("Ralt casts Magic Missile at Goblin 1. Alho holds.")["message"]
+        assert "💀 Magic Missile hits Goblin 1 for 5 damage. Goblin 1 falls." in told and told.count("Goblin 1 falls") == 1
+        told = table.say("Ralt casts Magic Missile at Orc 3. Alho holds.")["message"]
+        assert "⚔️ Magic Missile hits Orc 3 for 5 damage." in told and "Orc 3 falls" not in told
+
+
+def test_what_is_kept_ready_is_in_the_characters_facts():
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "keep-ready"), hold()), plan(hold("ralt"), hold())], dice=PARTY_FIRST)
+    with table.open():
+        table.say("Ralt casts Magic Missile and keeps it. Alho holds.")
+        assert "kept_ready" not in table.facts()["actor:ralt"]
+        table.say("Both hold.")
+        ralt = table.facts()["actor:ralt"]
+        assert ralt["kept_ready"] == ["Magic Missile"] and ralt["prepared_spells"] == ["Sleep", "Magic Missile"]
+
+
+def test_the_round_narrator_gets_the_spell_lines_the_players_were_told(monkeypatch):
+    table, heard = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())]), []
+    monkeypatch.setattr(table.svc._policy, "narrate_on_round_complete", True, raising=False)
+    monkeypatch.setattr(table.svc._policy, "narrate", lambda *, verified_events, **_: heard.append(verified_events) or "Aye.")
+    with table.open():
+        table.say("Ralt casts Shield. Alho holds.")
+        assert "Ralt casts Shield" in heard[-1] and "Ralt: Shielded takes effect" in heard[-1]
+
+
+def test_an_ordinary_attack_of_the_caster_looks_at_no_spell():
+    words = "Ralt stabs Orc 1. Alho guards him."
+    settled = {**also_reported("ralt", words), "ordinary_attack": True, "target_id": "orc-1"}
+    table = Table("u07-rules", [plan(hold())], dice=(1,),
+                  dm=[{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [settled, also_reported("alho", words)]}])
+    with table.open():
+        table.say(words)
+        asked, = table.planner.asked()
+        assert all("spells" not in a for a in asked["actors"]) and "spell_contract" not in asked
+        assert len(events(table.engine, "MELEE_RESOLVED")) == 1 and events(table.engine, "SPELL_CAST") == []
+
+
+def test_a_casting_that_the_planner_calls_repeated_is_a_new_casting():
+    again = cast("MAGIC_MISSILE", "release-at-once", "orc-1")
+    table = Table("u07-rules", [plan(again, hold()), plan({**again, "provenance": "INHERITED", "inherit_round": 1}, hold())],
+                  dice=(4, *PARTY_FIRST, 4))
+    with table.open():
+        table.say("Ralt casts Magic Missile at Orc 1. Alho holds.")
+        table.say("Ralt casts Magic Missile at Orc 1. Alho holds.")
+        assert len(events(table.engine, "SPELL_CAST")) == 2 and table.engine.casting.ready("ralt") == ("Sleep",)
+        assert table.svc._sessions["s1"].round_history[-1][1][0].provenance == "EXPLICIT"
+
+
+def test_mending_a_companions_walk_cannot_change_the_spell():
+    far = hold(movement={"destination": [0, 100, 0], "maneuver": "NORMAL"})
+    near = hold(movement={"destination": [0, 20, 0], "maneuver": "NORMAL"})
+    sleep = cast("SLEEP", "sleep", cover=FOES)
+    other = cast("SLEEP", "sleep", cover=FOES[:1])
+    table = Table("u07-rules", [plan(sleep, far), plan(other, near)])
+    with table.open():
+        out = table.say("Ralt casts Sleep on the goblins. Alho walks away.")
+        reasons = [(c["request"].get("repair_reason") or {}).get("code") for c in table.planner.asked()]
+        assert reasons == [None, "MOVEMENT_PATH_REJECTED"] and events(table.engine, "SPELL_CAST") == []
+        assert "The round was not accepted (MOVEMENT_REPAIR_CHANGED_ACTION)" in out["message"]
+        assert table.engine.casting.ready("ralt")[0] == "Sleep" and table.dice.cursor == 0
+    table = Table("u07-rules", [plan(sleep, far), plan(sleep, near)], dice=(3, 4, 1, 1, 1, 1))
+    with table.open():
+        table.say("Ralt casts Sleep on the goblins. Alho walks away.")
+        assert [states(table.engine, f) for f in FOES] == [["ASLEEP"]] * 3
+
+
 def test_the_browsers_repeated_request_is_not_a_second_spell():
     table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())])
     with table.open():
@@ -335,6 +413,14 @@ def test_a_malformed_spell_order_is_never_used(change):
         parse_proposal(raw, movement_enabled=True, spells=True)
 
 
+def test_no_autonomous_combatant_can_be_given_a_spell_order():
+    engine, _, _ = support.battle("u07-rules")
+    order = MovementOrder("ralt", "CAST", None, "orc-1", "AGENT", None, None,
+                          spell=spell("MAGIC_MISSILE", way="release-at-once", target_id="orc-1"))
+    with pytest.raises(PlanError, match="SPELL_IS_THE_WHOLE_ACTION"):
+        validate_order(engine, order, allowed=("ralt",), human=False)
+
+
 def test_magic_can_be_ordered_only_where_it_was_offered():
     raw = json.dumps(plan(cast("SLEEP", "sleep", cover=FOES)))
     assert parse_proposal(raw, movement_enabled=True, spells=True).orders[0].spell.cover == tuple(FOES)
@@ -342,3 +428,93 @@ def test_magic_can_be_ordered_only_where_it_was_offered():
         with pytest.raises(PlanError):
             parse_proposal(raw, **options)
     assert spell_plan_variant({"other": 1}) == {"other": 1}
+
+
+# ---- the test server ---------------------------------------------------------------------------------------------------------
+def lab_app(**environ):
+    """The chat app as a live server composes it, with the injected transport in place of the provider."""
+    model = RulesModel()
+    policy = CombatRoundAgent.from_live_policy(model.policy())
+    settings = load_config(environ={"AIDM_MODE": "test", **environ})
+    return create_chat_app(settings=settings, logger=FakeLogger(), intent_policy=policy), model
+
+
+def test_the_spell_lab_offers_its_eight_battles_only_on_a_server_that_asked_for_them():
+    app, _ = lab_app()
+    with TestClient(app) as client:
+        assert "spell-lab-" not in client.get("/chat").text
+    app, model = lab_app(AIDM_SPELL_LAB="1")
+    with TestClient(app) as client:
+        page = client.get("/chat").text
+        for scene in SCENES:
+            assert page.count(f'value="{scene.fixture_id}"') == 1 and scene.label in page
+        view = client.post("/api/turn", json={"session_id": "s1", "combat": {
+            "kind": "START", "fixture_id": "spell-lab-u03-missile"}}).json()["combat"]
+        assert view["fixture_status"] == "TEST_ONLY" and "Magic not resolved" not in str(view["deferred_labels"])
+        assert model.count("READ_SPELL") == 2            # the rival's Shield, already up, and Ralt's own Magic Missile
+        panel = client.get("/api/lighting-lab/state", params={"session_id": "s1"}).json()
+        assert "exactly 150.0 ft away" in str(panel) and "U03" in str(panel)
+
+
+def test_once_the_owner_approves_the_texts_every_server_can_cast_but_shows_no_test_battles(monkeypatch):
+    from aidm.combat import casting
+    from aidm.prompt_registry import proposed_fragment, proposed_instructions
+    model = RulesModel()
+    assert casting.CastingHost.open(model.policy(), acceptance_test=False) is None                       # today
+    monkeypatch.setattr(casting, "is_approved", lambda task: task == "CB-11")
+    monkeypatch.setattr(casting, "fragment_for", proposed_fragment)
+    monkeypatch.setattr(casting, "instructions_for", proposed_instructions)
+    host = casting.CastingHost.open(model.policy(), acceptance_test=False)
+    assert host.texts.guidance == support.GUIDANCE and host.texts.planner.startswith("SPELLS")
+    app, _ = lab_app()
+    with TestClient(app) as client:
+        assert "spell-lab-" not in client.get("/chat").text
+
+
+def test_when_circumstances_change_the_remaining_spells_are_read_once_more_and_only_once():
+    """Ralt takes a torch in his free hand: both spells he has left are asked about again, then never again."""
+    table = Table("u07-rules", [])
+    with table.open():
+        desk, seen = table.engine.casting, len(table.model.requests)
+        desk._hands_fact = lambda actor: ("Both of the caster's hands are full: Dagger, Torch.",)
+        for _ in range(2):
+            assert [w["name"] for w in desk.menu("ralt")["can_cast"]] == ["Sleep", "Magic Missile"]
+        assert [r["spell"]["code"] for r in table.model.requests[seen:]] == ["SLEEP", "MAGIC_MISSILE"]
+
+
+def test_a_spell_whose_reading_is_refused_stays_on_the_list_with_its_reason():
+    broken = {**support.correct_reply(question("SHIELD")), "status": "NEEDS_RULING", "reason": "Two texts disagree"}
+    table = Table("u05-shield", [plan(cast("SHIELD"), hold())], model=RulesModel(broken))
+    with table.open():
+        out = table.say("Ralt casts Shield. Alho holds.")
+        assert out["message"].endswith("Shield needs a ruling before it can be cast. What does Ralt do instead?")
+        assert table.planner.asked()[0]["actors"][0]["spells"]["can_cast"] == [{"spell": "SHIELD", "name": "Shield", "ways": []}]
+        assert table.model.count("READ_SPELL") == 1 and table.engine.casting.ready("ralt") == ("Shield",)
+
+
+def test_with_the_live_connection_a_battle_starts_with_every_spell_read_at_the_same_time(monkeypatch):
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    monkeypatch.setattr(OpenAIResponsesPolicy, "allows_parallel_planning", property(lambda self: True))
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "release-at-once", "orc-1"), hold())], dice=(4,))
+    with table.open():
+        assert sorted(r["spell"]["code"] for r in table.model.requests if r["task"] == "READ_SPELL") == ["MAGIC_MISSILE", "SLEEP"]
+        before = len(table.model.requests)
+        assert "Magic Missile hits Orc 1 for 5 damage" in table.say("Ralt casts Magic Missile at Orc 1. Alho holds.")["message"]
+        assert len(table.model.requests) == before
+
+
+def test_a_scripted_server_has_no_casting_because_nothing_can_read_the_rules():
+    app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test", "AIDM_SPELL_LAB": "1"}), logger=FakeLogger())
+    with TestClient(app) as client:
+        assert "spell-lab-" not in client.get("/chat").text
+
+
+def test_a_battle_whose_opening_spell_cannot_be_read_does_not_start_and_can_be_tried_again():
+    fixture = support.build(support.scene("u03-missile"))
+    table = Table("u03-missile", [], model=RulesModel(OSError("down")), fixture=fixture)
+    with TestClient(table.app) as client:
+        body = {"session_id": "s1", "combat": {"kind": "START", "fixture_id": fixture.fixture_id}}
+        first = client.post("/api/turn", json=body).json()
+        assert first["error"]["code"] == "DEPENDENCY_UNAVAILABLE" and first["combat"] is None
+        assert client.post("/api/turn", json=body).json()["combat"]["party_status"][0]["conditions"] == []
+        assert states(table.engine, "rival") == ["SHIELDED"]

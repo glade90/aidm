@@ -56,7 +56,7 @@ class Settings:
 
     __slots__ = ("mode", "debug", "log_level", "request_timeout_seconds",
                  "live_llm", "llm_model", "modifier_max_attempts", "trace_next_turn", "trace_full_payload", "html_trace",
-                 "lighting_lab", "_secrets")
+                 "lighting_lab", "spell_lab", "_secrets")
 
     def __init__(
         self,
@@ -73,6 +73,7 @@ class Settings:
         trace_full_payload: bool = False,
         html_trace: bool = False,
         lighting_lab: bool = False,
+        spell_lab: bool = False,
     ) -> None:
         self.mode = mode
         self.debug = debug
@@ -97,6 +98,10 @@ class Settings:
         if type(lighting_lab) is not bool or (lighting_lab and mode == "production"):
             raise ConfigError("AIDM_LIGHTING_LAB")
         self.lighting_lab = lighting_lab
+        # DES-001.4.2: the spell test preparations, and spellcasting with texts the owner has not approved yet.
+        if type(spell_lab) is not bool or (spell_lab and mode == "production"):
+            raise ConfigError("AIDM_SPELL_LAB")
+        self.spell_lab = spell_lab
         self._secrets = dict(secrets)
 
     def get_secret(self, key: str) -> str | None:
@@ -234,6 +239,7 @@ def load_config(
     html_trace = _bool(source.get("AIDM_HTML_TRACE", "false"), "AIDM_HTML_TRACE")
     # Host-owned like html_trace (process environment only). Off by default; refused in production.
     lighting_lab = _bool(source.get("AIDM_LIGHTING_LAB", "false"), "AIDM_LIGHTING_LAB")
+    spell_lab = _bool(source.get("AIDM_SPELL_LAB", "false"), "AIDM_SPELL_LAB")
 
     try:
         modifier_max_attempts = int(effective.get(
@@ -264,4 +270,5 @@ def load_config(
         trace_full_payload=trace_full_payload,
         html_trace=html_trace,
         lighting_lab=lighting_lab,
+        spell_lab=spell_lab,
     )

@@ -16,7 +16,9 @@ AIDM is a **playable combat prototype**, not yet a complete game. The declared v
 
 **Works today:** a browser battle between a party and monsters under 1983 Mentzer Basic rules and approved house rules. The player writes in ordinary language. A live model interprets intentions, plans for monsters and allies, and narrates. Python alone decides legality, rolls dice, does the arithmetic and keeps hit points, positions, time and light. This includes initiative, movement, melee, missile fire, morale, conditions, torchlight and darkness, an interactive 3D battlefield, and five reviewed encounters from module B1 plus a reference battle.
 
-**Not yet:** casting spells, exploration, durable saved state, character and dungeon building, and generated artwork. Game state is held in memory and is lost when the server restarts.
+**In acceptance testing:** six first-level Magic-User spells in combat, on a test server only.
+
+**Not yet:** exploration, durable saved state, character and dungeon building, and generated artwork. Game state is held in memory and is lost when the server restarts.
 
 ## How AI is/will be used
 

@@ -1,0 +1,64 @@
+"""AIDM-DES-001.4.2 — the CB-11 evaluation judges readings by their meaning; its reviewed answers pass the real parser."""
+import json
+
+import pytest
+
+from aidm.combat.test.spell_support import RulesModel
+from aidm.evaluation import spells as evaluation
+from aidm.prompt_registry import proposed_instructions
+
+
+def run(model):
+    return evaluation.evaluate(model.policy(), proposed_instructions("CB-11"))
+
+
+def test_the_reviewed_answers_pass_and_the_report_shows_them_in_full():
+    report = run(RulesModel())
+    text = evaluation.report_text(report)
+    assert f"TOTAL: {len(evaluation._CASES) + 7} of {len(evaluation._CASES) + 7} PASS, 16 model calls" in text
+    for line in ("=== SLEEP: PASS in ", "aim PLACE, harmful, no saving throw, radius 22.5 ft, 2d8 Hit Dice of creatures",
+                 "ALWAYS: STATE on TARGET; ASLEEP; lasts 0 + 0 per level + 4d4 TURN; kills outright: dagger, longsword",
+                 "ogre: can be affected, counts 4", "living-statue: cannot be affected", "ENCHANTED: living-statue",
+                 "the caster cannot cast now: Nobody can speak here",
+                 "the caster cannot cast now: No hand is free for the gestures", "protection casting-guidance.shielded: saving throw",
+                 'interrupted when the caster IS_HIT: "A casting that is interrupted before then is spoiled"'):
+        assert line in text, line
+
+
+def test_a_wrong_but_well_formed_reading_is_shown_as_different():
+    def undead_sleep(packet, answer):
+        if packet["spell"]["code"] == "SLEEP":
+            next(k for k in answer["creatures"] if k["kind_id"] == "skeleton").update(can_be_affected=True, hit_dice=1)
+    report = run(RulesModel(change=undead_sleep))
+    row = report["spells"]["SLEEP"]
+    assert row["result"] == "DIFFERENT" and "skeleton" in row["differences"][0]
+    assert "Different: creatures:" in evaluation.report_text(report)
+
+
+def test_refused_unread_and_undecided_answers_are_told_apart():
+    ruling = {**evaluation.correct_reply(evaluation.question("CHARM_PERSON")), "status": "NEEDS_RULING", "reason": "Two texts disagree"}
+    report = run(RulesModel(ruling, "not json", "not json", OSError("down")))
+    results = [r["result"] for r in report["spells"].values()]
+    assert results[:3] == ["ASKED FOR A RULING", "REFUSED", "NOT READ, A TECHNICAL FAILURE"]
+    assert "Reply 1 was not accepted" in evaluation.report_text(report)
+
+
+def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, capsys):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert evaluation.main(["--live"]) == 2 and "Nothing was sent" in capsys.readouterr().out
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    import aidm.combat.live_policy as live
+    monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
+    assert evaluation.main(["--live"]) == 0
+    assert "CB-11 0.1.0 (PROPOSED, sha256 " in capsys.readouterr().out
+    monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())
+    assert evaluation.main(["--live"]) == 1
+    with pytest.raises(SystemExit):
+        evaluation.main([])
+
+
+def test_an_unknown_spell_has_no_reviewed_answer():
+    from aidm.combat.spell_lab import SPELLS
+    with pytest.raises(KeyError):
+        evaluation.correct_reply(evaluation.SpellQuestion(SPELLS["READ_MAGIC"], 1, ()))
+    assert json.dumps(evaluation.correct_reply(evaluation.question("SHIELD")))
