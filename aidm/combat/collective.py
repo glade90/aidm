@@ -35,7 +35,8 @@ def collective_context(engine, required, context, grants):
             row.update({"can_declare":engine.can_declare(ident),
                         "group_id":actor.group_id,"source_ref":actor.tactical_source_ref,
                         "special_action_refs":list(actor.special_action_refs),
-                        "allowance_ft":grants[ident].feet if ident in grants else None})
+                        "allowance_ft":grants[ident].feet if ident in grants
+                            and engine.effect_denial(ident,"MOVE") is None else None})
         actors.append(row)
     objects=[]
     for obj in snap.objects:

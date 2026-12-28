@@ -235,12 +235,12 @@ class CombatEngine:
     """
 
     def _is_dead(self, actor_id):
-        return self._hp[actor_id]<=0 or bool(self._condition_state and any(
-            c.code=="DEAD" for c in self._condition_state.get_active(actor_id).active))
+        return self._hp[actor_id]<=0 or bool(self._condition_state and self._condition_state.named(actor_id, "DEAD"))
 
     def _melee_eligible(self, actor_id: str, target_id: str) -> bool:
         """Contact AND sight: an attacker cannot strike what it cannot see (DES-018.2.3)."""
-        return self._melee_contact(actor_id, target_id) and self._observer_sees(actor_id, target_id)
+        return (self._melee_contact(actor_id, target_id) and self._observer_sees(actor_id, target_id)
+                and self.effect_denial(actor_id, "ATTACK_MELEE", target_id) is None)
 
     def _melee_contact(self, actor_id: str, target_id: str) -> bool:
         """Geometric melee contact with line of sight; the pre-illumination eligibility, unchanged."""
@@ -253,6 +253,183 @@ class CombatEngine:
             return self.spatial_provider.get_relation(actor_id, target_id).melee_eligible
         except SpatialError:
             return False
+
+    # ------------------------------------------------------------------------------------------------------------
+    # DES-006.3 active effects. The effect desk (aidm.bookkeeper.effects) holds each effect with its own rule text and
+    # answers what follows from it; the engine asks at its existing checkpoints and never judges an effect by its name.
+    # Without a desk, or with no active effect, every helper answers "nothing changes" and no journal entry is added.
+    # ------------------------------------------------------------------------------------------------------------
+    def _init_effects(self, effects) -> None:
+        from aidm.bookkeeper.effects import EffectDesk, EffectWorld
+        if not isinstance(effects, EffectDesk) or effects.runtime is not self.condition_runtime:
+            raise CombatError("The effect desk must share this combat's condition runtime")
+
+        def within(where, radius_ft):
+            query = getattr(self.spatial_provider, "within", None)
+            if query is None:
+                raise UnsupportedRule("Area effects need computed positions")
+            return query(where, radius_ft)
+
+        def place(where):
+            if isinstance(where, str):
+                if where not in {n.entity_id for n in self.spatial_provider.snapshot().nodes}:
+                    raise UnsupportedRule("That entity is not in the scene")
+            else:
+                try:
+                    within(where, 1)
+                except SpatialError as exc:
+                    raise UnsupportedRule(str(exc)) from None
+        effects.attach(EffectWorld(
+            {a.encounter_actor_id: a.side_id for a in self.definition.members},
+            lambda ident: not self._is_dead(ident) and not (self._morale and ident in self._morale.escaped_actor_ids),
+            within, place, lambda: dict(self.lighting_environment_facts())), bookkeeper=self._bookkeeper)
+        self.effects = effects
+
+    def effect_denial(self, actor_id: str, action: str, other_id: str | None = None):
+        """Why an active effect prevents this action now (a Denial), or None. CAST is answered for the casting build."""
+        return None if self.effects is None else self.effects.denial(actor_id, action, other_id)
+
+    def _incapacitated_by_effect(self, actor_id: str) -> bool:
+        denied = self.effect_denial(actor_id, "HOLD")      # no rule names HOLD: only "no action at all" matches
+        return denied is not None
+
+    def defence_against(self, target: Combatant, attacker_id: str | None, attack: str):
+        """Armour class for one incoming attack: the better of the normal value and what an effect gives. Never stored."""
+        ac, entries = self.provider.effective_ac(target, self.profile)
+        given = None if self.effects is None else self.effects.armour_class(target.encounter_actor_id, attacker_id, attack)
+        if given is None or given[0] >= ac:
+            return ac, entries
+        value, why = given
+        return value, (*entries, ModifierContribution(why.source_ref, "ARMOR_CLASS", value - ac,
+                                                      f"ActiveEffect:{why.effect_id}"))
+
+    def _attack_adjustments(self, attacker_id: str, target_id: str, attack: str):
+        return () if self.effects is None else self.effects.adjustments(attacker_id, target_id, attack)
+
+    def point_facts(self, observer_id: str, point) -> dict[str, Any]:
+        """Distance, line of sight and visibility from a combatant to an entity or a bare point. Changes nothing.
+
+        A bare point can be seen only in light or daylight: infravision shows warm creatures, not places.
+        """
+        with self._lock:
+            distance, clear = self.spatial_provider.point_facts(observer_id, point)
+            visible = clear is True and self._can_observe(observer_id)
+            if visible and self._lighting is not None:
+                visible = (self._observer_sees(observer_id, point) if isinstance(point, str) and point in self._actors
+                           else self._lighting_model().field.at(
+                               self._light_positions()[point] if isinstance(point, str) else point).lit)
+            return {"distance_ft": distance, "line_of_sight": clear, "visible": visible,
+                    "graph_snapshot_version": self.spatial_provider.snapshot().graph_snapshot_version}
+
+    def area_members(self, centre, radius_ft: float) -> tuple[str, ...]:
+        """Everyone within the radius, seen or not. For the referee side only: never show it to a player as is."""
+        with self._lock:
+            return self.spatial_provider.within(centre, radius_ft)
+
+    def _commit_effects(self, change) -> tuple:
+        """Run one trusted change and bring everything that depends on it up to date in the same step."""
+        with self._lock:
+            if self.effects is None:
+                raise UnsupportedRule("This combat does not administer effects")
+            if self._outcome or self._blocked_reason:
+                raise CombatError("Combat is terminal or paused")
+            changes = change()
+            self._settle_effects()
+            self._journal_effects(changes)
+            return changes
+
+    def _settle_effects(self) -> None:
+        """Follow the GameClock. Effects that ended while time passed outside a combat event are journaled here, once."""
+        if self.effects is None:
+            return
+        self.effects.reconcile()
+        fresh = self.effects.expiries_since(self._effect_expiry_cursor)
+        self._effect_expiry_cursor += len(fresh)
+        self._journal_effects(fresh)
+
+    def _journal_effects(self, changes) -> None:
+        fresh = [c for c in changes if c not in self._effect_changes_seen]
+        if not fresh:
+            return
+        self._effect_changes_seen.extend(fresh)
+        before = self._version
+        self._version += 1
+        for c in fresh:
+            actor = self._actors.get(c.subject_id)
+            shown = actor is not None and self._player_visible(actor)
+            label = c.label.replace("_", " ").replace("-", " ").capitalize()
+            text = None
+            if shown and c.kind in ("APPLIED", "ENDED", "EXPIRED"):
+                text = f"{actor.display_name}: {label} " + ("takes effect" if c.kind == "APPLIED" else "ends")
+            self._append(self._active_phase, "EFFECT_" + c.kind, actor.side_id if actor else None,
+                         c.subject_id if actor else None,
+                         {"effect_id": c.effect_id, "subject_id": c.subject_id, "label": c.label, "reason": c.reason,
+                          "game_seconds": c.game_seconds, "remaining_uses": c.remaining_uses,
+                          "player_visible": shown}, text, before=before)
+        if self._pending is not None:
+            # The decision on offer was computed before this change: offer the same combatant a fresh one.
+            self._pending = None
+            self._queue_index -= 1
+
+    def apply_effect(self, proposals, event_id: str) -> tuple:
+        """Trusted boundary (never a model or browser value): apply one effect, or several as one step."""
+        return self._commit_effects(lambda: self.effects.apply(proposals, event_id))
+
+    def end_effect(self, effect_id: str, reason: str, event_id: str) -> tuple:
+        return self._commit_effects(lambda: self.effects.end(effect_id, reason, event_id))
+
+    def spend_effect_use(self, effect_id: str, quantity: int, event_id: str) -> tuple:
+        return self._commit_effects(lambda: self.effects.spend_use(effect_id, quantity, event_id))
+
+    def record_effect_check(self, effect_id: str, due_at: int, succeeded: bool, event_id: str, **later) -> tuple:
+        return self._commit_effects(lambda: self.effects.record_check(effect_id, due_at, succeeded, event_id, **later))
+
+    def _effects_react(self, reactions, event_id: str) -> None:
+        """Tell the desk what just happened, after it is committed. A failure pauses; it never undoes the event."""
+        if self.effects is None or self._blocked_reason:
+            return
+        try:
+            for event, actor_id, other_id, attack in reactions:
+                self._journal_effects(self.effects.react(event, actor_id, other_id, event_id, attack=attack))
+        except (UnsupportedRule, SpatialError):
+            self._effect_failure()
+
+    def _effects_after_attack(self, event: CombatEvent) -> None:
+        if self.effects is None:
+            return
+        attacker, target = event.actor_id, event.details["target_id"]
+        attack = "ATTACK_MISSILE" if event.kind == "MISSILE_RESOLVED" else "ATTACK_MELEE"
+        rows = [("ATTACKS", attacker, target, attack), ("IS_ATTACKED", target, attacker, attack)]
+        if event.details["hit"]:
+            rows.append(("IS_HIT", target, attacker, attack))
+        if event.details["damage"] > 0:
+            rows.append(("IS_DAMAGED", target, attacker, attack))
+        if event.details["hp_before"] > 0 and event.details["hp_after"] == 0:
+            rows.append(("FALLS", target, attacker, attack))
+        self._effects_react(rows, f"{self.definition.encounter_id}:event:{event.seq}")
+
+    def _effect_failure(self) -> None:
+        self._blocked_reason = "An active effect needs a ruling"
+        self._append(self._active_phase, "EFFECT_ADMINISTRATION_BLOCKED", None, None, {"player_visible": False})
+
+    def _refresh_effects(self) -> bool:
+        """At a checkpoint: read again only an effect whose declared dependencies changed. Normally does nothing."""
+        if self.effects is None:
+            return True
+        try:
+            self.effects.refresh()
+            return True
+        except UnsupportedRule:
+            self._effect_failure()
+            return False
+
+    def retry_effects(self) -> bool:
+        """After a paused interpretation: try once more. Committed results stand either way."""
+        with self._lock:
+            if self._blocked_reason != "An active effect needs a ruling":
+                return False
+            self._blocked_reason = None
+            return self._refresh_effects()
 
     # ------------------------------------------------------------------------------------------------------------
     # DES-018.2.3 illumination and visibility.
@@ -400,6 +577,8 @@ class CombatEngine:
 
     def _observer_sees(self, observer_id: str, target_id: str) -> bool:
         """This observer, by its own sight, can see the target now. Unmodelled lighting never restricts."""
+        if self.effect_denial(observer_id, "OBSERVE") is not None:
+            return False
         model = self._lighting_model()
         return True if model is None else model.sees(observer_id, target_id)
 
@@ -469,8 +648,9 @@ class CombatEngine:
         for other in self.definition.members:
             ident = other.encounter_actor_id
             if (other.side_id == actor.side_id or self._is_dead(ident) or ident in fled
-                    or (self._condition_state is not None and any(c.code in ("ASLEEP", "CONTROLLED", "DEAD")
-                        for c in self._condition_state.get_active(ident).active))):
+                    or (self._condition_state is not None
+                        and self._condition_state.named(ident, "ASLEEP", "CONTROLLED", "DEAD"))
+                    or self._incapacitated_by_effect(ident)):
                 continue
             if known_only and not (self._player_visible(other) if actor.side_id == self._party
                                    else self._side_sees(actor_id, ident)):
@@ -626,6 +806,7 @@ class CombatEngine:
 
     def _sync_lighting(self) -> int:
         bookkeeper, runtime = self._bookkeeper, self._lighting
+        self._settle_effects()
         if bookkeeper is None:
             return 0
         try:
@@ -675,7 +856,7 @@ class CombatEngine:
 
     def _source_row(self, source, positions) -> dict[str, Any] | None:
         runtime = self._lighting
-        profile = runtime.reference.light(source.profile_code)
+        profile = runtime.ledger.profile(source)
         point = runtime.source_point(source, positions)
         if point is None:
             return None
@@ -714,7 +895,7 @@ class CombatEngine:
             available = runtime.hands_available(actor_id)
             held = []
             for source in ledger.held_by(actor_id):
-                profile = runtime.reference.light(source.profile_code)
+                profile = runtime.ledger.profile(source)
                 held.append({"source_id": source.source_id, "label": source.label, "state": source.state.value,
                              "emission": profile.emission, "radius_ft": profile.radius_ft,
                              "remaining_seconds": ledger.remaining_at(source)})
@@ -930,7 +1111,7 @@ class CombatEngine:
             return True
         weapon_hands = intent.hands_required or self._weapon_hands_assumed.get(intent.weapon_ref, 0)
         return (weapon_hands + self._shield_hands(receiver) + runtime.ledger.hands_used_by_lights(proposal.to_actor_id)
-                + runtime.reference.hands_required(source.profile_code)) > available
+                + runtime.ledger.hands_required(source)) > available
 
     def light_action_spent(self, actor_id: str) -> bool:
         """True when this combatant has already spent its one action this round handling a light (read only).
@@ -1069,7 +1250,10 @@ class CombatEngine:
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
                  fixture_target_immobile=None, reviewed_movement=None,
-                 lighting=None) -> None:
+                 lighting=None, effects=None) -> None:
+        self.effects = None
+        self._effect_expiry_cursor = 0
+        self._effect_changes_seen: list = []
         if not isinstance(surprise, SurpriseResult):
             raise CombatError("Resolved surprise input is required")
         definition = definition.encounter if isinstance(definition, FixtureDefinition) else definition
@@ -1294,6 +1478,8 @@ class CombatEngine:
             self._record_morale_events(self._morale.journal(), initial=True)
         if lighting is not None:
             self._init_lighting(lighting)
+        if effects is not None:
+            self._init_effects(effects)
 
     @property
     def version(self) -> int:
@@ -1456,9 +1642,9 @@ class CombatEngine:
             if self._reviewed_movement is not None:
                 # Current HP and committed verified conditions, not whether
                 # the target elected to hold or had a stationary declaration.
-                immobile=self._hp[target_id]<=0 or bool(self._condition_state and any(
-                    c.code in ("ASLEEP","DEAD")
-                    for c in self._condition_state.get_active(target_id).active))
+                immobile=(self._hp[target_id]<=0
+                          or bool(self._condition_state and self._condition_state.named(target_id,"ASLEEP","DEAD"))
+                          or self.effect_denial(target_id,"MOVE") is not None)
             else:
                 immobile=(self._fixture_target_immobile(self._round,target_id)
                           if self._fixture_target_immobile is not None else None)
@@ -1474,7 +1660,8 @@ class CombatEngine:
             return False
         try:
             self._current_shot_facts(actor_id,target_id,intent.weapon_ref)
-            return self._observer_sees(actor_id,target_id)
+            return (self._observer_sees(actor_id,target_id)
+                    and self.effect_denial(actor_id,"ATTACK_MISSILE",target_id) is None)
         except UnsupportedRule:
             return False
 
@@ -1663,8 +1850,8 @@ class CombatEngine:
                 (self._morale and actor_id in self._morale.escaped_actor_ids) or
                 (self._opening and actor.side_id != self.surprise.surprising_side_id)):
             return False
-        return not (self._condition_state and any(c.code in ("ASLEEP", "CONTROLLED", "DEAD")
-                    for c in self._condition_state.get_active(actor_id).active))
+        return not (self._condition_state and self._condition_state.named(actor_id, "ASLEEP", "CONTROLLED", "DEAD")
+                    or self._incapacitated_by_effect(actor_id))
 
     @traced("actor_id","action","weapon_ref","delay_source","provenance")
     def preflight_attack(self, actor_id: str, action: str, weapon_ref: str | None,
@@ -1677,6 +1864,9 @@ class CombatEngine:
             return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
+        denied = self.effect_denial(actor_id, action)
+        if denied is not None:
+            raise UnsupportedRule(f"{denied.label}: {denied.passage}")
         if (self._modifier_required and not self._batch_modifier_enabled and weapon_ref != actor.selected_weapon_ref
                 and not (self._reviewed_movement is not None and action=="ATTACK_MISSILE"
                          and actor.origin is Origin.CHARACTER)):
@@ -1734,8 +1924,8 @@ class CombatEngine:
                    for a in self.definition.members)
 
     def _verified_unable_to_observe(self, actor_id):
-        return bool(self._condition_state is not None and any(c.code in ("ASLEEP","DEAD")
-                    for c in self._condition_state.get_active(actor_id).active))
+        return bool(self._condition_state is not None and self._condition_state.named(actor_id,"ASLEEP","DEAD")
+                    or self.effect_denial(actor_id,"OBSERVE") is not None)
 
     @traced("intent","prospective")
     def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
@@ -1751,6 +1941,8 @@ class CombatEngine:
                          (self._movement_enabled and actor.side_id==self._party)) and not self._player_visible(target))):
                 continue
             try:
+                if self.effect_denial(intent.actor_id,intent.action,ident) is not None:
+                    continue
                 if prospective and self._movement_enabled and actor.controller is Controller.AGENT:
                     if not self.side_observes(intent.actor_id,ident):
                         continue
@@ -1764,7 +1956,7 @@ class CombatEngine:
                         self._current_shot_facts(intent.actor_id,ident,intent.weapon_ref)
                         if not self._observer_sees(intent.actor_id,ident):
                             continue
-                ac, _ = self.provider.effective_ac(target, self.profile)
+                ac, _ = self.defence_against(target, intent.actor_id, intent.action)
                 self.provider.attack_target(actor, ac)
             except UnsupportedRule:
                 continue
@@ -1855,6 +2047,9 @@ class CombatEngine:
         if (actor_id is not None and self._lighting is not None and self._geometry_allows(actor_id, target_id, melee)
                 and not self._observer_sees(actor_id, target_id)):
             return "TARGET_NOT_VISIBLE"
+        if (actor_id is not None and self._geometry_allows(actor_id, target_id, melee)
+                and self.effect_denial(actor_id, "ATTACK_MELEE" if melee else "ATTACK_MISSILE", target_id)):
+            return "TARGET_PROTECTED_BY_EFFECT"
         return "TARGET_NOT_IN_CONTACT" if melee else "TARGET_NOT_IN_RANGE_OR_SIGHT"
 
     def _ranked_alternatives(self, actor_id, candidates):
@@ -1883,6 +2078,7 @@ class CombatEngine:
         return {"TARGET_DEFEATED":"has fallen","TARGET_WITHDRAWN":"has withdrawn",
                 "TARGET_NOT_IN_CONTACT":"is no longer in reach",
                 "TARGET_NOT_IN_RANGE_OR_SIGHT":"can no longer be targeted",
+                "TARGET_PROTECTED_BY_EFFECT":"cannot be attacked now",
                 "TARGET_NOT_VISIBLE":"can no longer be seen"}[reason]
 
     def _missile_checks(self, actor_id):
@@ -2101,6 +2297,8 @@ class CombatEngine:
         if (not self._movement_enabled or not isinstance(move,MoveIntent)
                 or move.actor_id!=intent.actor_id or not self.can_declare(move.actor_id)):
             raise CombatError("Movement not entitled")
+        if self.effect_denial(move.actor_id,"MOVE") is not None:
+            raise CombatError("An active effect prevents movement")
         if move.maneuver=="RETREAT" and intent.action!="HOLD":
             raise CombatError("Retreat cannot attack")
         if move.maneuver=="DEFEND_POSITION" and intent.action!="ATTACK_MELEE":
@@ -2236,6 +2434,8 @@ class CombatEngine:
                 for move in moves:
                     if move.actor_id not in self._declared:
                         raise CombatError("Unknown movement actor")
+                    if self.effect_denial(move.actor_id,"MOVE") is not None:
+                        continue        # prevented since it was accepted: the movement checkpoint skips it, the round goes on
                     self.preflight_move(move,self._declared[move.actor_id],grants)
                 self._movement_plan=(moves,grants)
                 if self._reviewed_movement is not None:
@@ -2416,7 +2616,7 @@ class CombatEngine:
                 continue
             if (self._round,i.actor_id) in self._movement_done:
                 raise CombatError("Movement already consumed")
-            if not self.can_declare(i.actor_id):
+            if not self.can_declare(i.actor_id) or self.effect_denial(i.actor_id,"MOVE") is not None:
                 # Pre-initiative plans are frozen, not guaranteed execution.
                 # Earlier committed casualties, conditions and morale can
                 # revoke eligibility before this actor's movement checkpoint.
@@ -2504,6 +2704,8 @@ class CombatEngine:
                          {"receipts":[asdict(r) for r in receipts],
                           "graph_snapshot_version":self.spatial_provider.snapshot().graph_snapshot_version,
                           "player_visible":False},before=before)
+            self._effects_react([("MOVES",r.actor_id,None,None) for r in receipts if r.actual_feet>0],
+                                f"{self.definition.encounter_id}:event:{self._events[-1].seq}")
             for receipt in receipts:
                 if receipt.actual_feet>0:
                     moved.add(receipt.actor_id)
@@ -2794,8 +2996,15 @@ class CombatEngine:
                     self._append(Phase.DM_END, "CONDITION_EXPIRED_PUBLIC", None, None, {}, message)
         except Exception:
             self._condition_failure(event)
+        if not self._blocked_reason:
+            self._settle_effects()              # lights of effects that just expired go out before the ledger is synced
         if self._lighting is not None and not self._blocked_reason:
             self._sync_lighting()
+        if self.effects is not None and event.kind == "ENCOUNTER_TERMINAL":
+            left = self.effects.open_effects()
+            if left:
+                self._append(Phase.DM_END, "EFFECTS_STILL_ACTIVE", None, None,
+                             {"effects": list(left), "player_visible": False})
 
     def _next_round(self) -> None:
         self._append(Phase.DM_END, "ROUND_COMPLETED", None, None,
@@ -2861,6 +3070,7 @@ class CombatEngine:
         self._hp = after_hp
         self._refresh_dead_occupancy()
         committed_attacks = []
+        attacks = []
         for effect in effects:
             actor_id = effect["actor_id"]
             actor = self._actors[actor_id]
@@ -2874,6 +3084,7 @@ class CombatEngine:
                 self._append(phase, phase.value + "_RESOLVED", actor.side_id, actor_id,
                              details, effect["public_message"], before=before_version)
                 resolved = self._events[-1]
+                attacks.append(resolved)
                 if effect.get("unseen_notice") is not None:
                     # A tied exchange reports a fall once, at the commit; each landed unseen blow is reported once here.
                     self._append_unseen_damage(resolved, self._actors[target], effect["unseen_notice"], effect["damage"],
@@ -2901,6 +3112,10 @@ class CombatEngine:
             self._after_committed_melee(event)
             if self._blocked_reason:
                 return
+        for event in attacks:           # every roll of the exchange is already committed; only now may effects change
+            self._effects_after_attack(event)
+            if self._blocked_reason:
+                return
         if totals:
             self._observe_morale(f"combat{len(self._events)}")
         # The caller checks the terminal outcome exactly once after this batch.
@@ -2921,7 +3136,7 @@ class CombatEngine:
                 return None
             self._refresh_dead_occupancy()
             self._check_outcome()
-            if self._outcome:
+            if self._outcome or not self._refresh_effects():
                 return None
             while True:
                 if not self._round_started:
@@ -2951,9 +3166,10 @@ class CombatEngine:
                     fled = self._morale.escaped_actor_ids if self._morale else frozenset()
                     verified_incap = ()
                     if self._condition_state is not None:
-                        verified_incap = tuple(c.code for c in
-                            self._condition_state.get_active(actor_id).active
-                            if c.code in ("ASLEEP","CONTROLLED","DEAD"))
+                        verified_incap = self._condition_state.named(actor_id,"ASLEEP","CONTROLLED","DEAD")
+                        denied = self.effect_denial(actor_id,"HOLD")
+                        if denied is not None:
+                            verified_incap = (*verified_incap,denied.label)
                     if self._hp[actor_id] <= 0 or actor_id in fled or verified_incap:
                         reason = ("MORALE_ESCAPED" if actor_id in fled else
                                   "HP_ZERO" if self._hp[actor_id] <= 0 else
@@ -2966,6 +3182,17 @@ class CombatEngine:
                                       and self._player_visible(self._actors[actor_id]) else None))
                         continue
                     actor = self._actors[actor_id]
+                    kind = self._declared[actor_id].action if actor_id in self._declared else "ATTACK_MELEE"
+                    denied = None if kind == "HOLD" else self.effect_denial(actor_id, kind)
+                    if denied is not None:
+                        # The order was legal when given; an effect that came since prevents it. Nothing is rolled.
+                        visible = self._player_visible(actor)
+                        self._append(self._active_phase, "ACTION_PREVENTED_BY_EFFECT", actor.side_id, actor_id,
+                                     {"action": kind, "effect_id": denied.effect_id, "label": denied.label,
+                                      "private_passage": denied.passage, "dice_consumed": False, "ammo_spent": False,
+                                      "player_visible": visible},
+                                     f"{actor.display_name} can no longer attack" if visible else None)
+                        continue
                     if self._active_phase is Phase.MISSILE and self._declared[actor_id].action == "ATTACK_MISSILE":
                         # DES-001.3.2 (COMBAT-013): movement, a kill or a withdrawal since the declaration decides here.
                         engaging = self._engaging_opponents(actor_id)
@@ -3052,10 +3279,13 @@ class CombatEngine:
         for actor in self.definition.members:
             statuses: tuple[str, ...] = ()
             if self._condition_state is not None:
-                active = self._condition_state.get_active(actor.encounter_actor_id).active
+                active = tuple(c for c in self._condition_state.get_active(actor.encounter_actor_id).active
+                               if c.criteria is None)
                 # Other conditions are NOT synonymous with being unable to act.
                 statuses = tuple(c.code for c in active
                                  if c.code in ("ASLEEP", "CONTROLLED", "DEAD"))
+            if "CONTROLLED" not in statuses and self._incapacitated_by_effect(actor.encounter_actor_id):
+                statuses = (*statuses, "CONTROLLED")      # the morale processor's generic "cannot act at present"
             facts.append(MoraleActor(
                 actor.encounter_actor_id, actor.origin.value,
                 self._initial_hp[actor.encounter_actor_id],
@@ -3329,7 +3559,8 @@ class CombatEngine:
                 validate_shield(actor, weapon.hands_required, self.provider)
                 if weapon.hands_required == 2 and self._round_intentions is None and not self._opening:
                     raise UnsupportedRule("Two-handed attack requires pre-initiative declaration")
-                defender_ac, ac_items = self.provider.effective_ac(target, self.profile)
+                defender_ac, ac_items = self.defence_against(target, command.actor_id, "ATTACK_MELEE")
+                adjusted = self._attack_adjustments(command.actor_id, command.target_id, "ATTACK_MELEE")
                 required, table_ref = self.provider.attack_target(actor, defender_ac)
                 hit_bonus = self.provider.strength_modifier(actor, "MELEE_TO_HIT")
                 damage_bonus = self.provider.strength_modifier(actor, "MELEE_DAMAGE")
@@ -3383,11 +3614,13 @@ class CombatEngine:
                 raise CombatError("Unrequested modifier payload for baseline encounter")
             special_hit = modifier_plan.total("MELEE_TO_HIT") if modifier_plan else 0
             special_damage = modifier_plan.total("MELEE_DAMAGE") if modifier_plan else 0
+            effect_hit = sum(a.amount for a in adjusted if a.roll == "TO_HIT")
+            effect_damage = sum(a.amount for a in adjusted if a.roll == "DAMAGE")
             # For fixed queue the d20 is consumed first, and the damage die is
             # requested ONLY after an actual hit, never on miss.
             raw_hit = self.roller.roll(d20, roll_id=f"{self.session_id}:r{self._round}:hit:{command.command_id}",
                                        correlation_id=command.command_id)
-            modified = raw_hit.face + hit_bonus.amount + special_hit
+            modified = raw_hit.face + hit_bonus.amount + special_hit + effect_hit
             hit = modified >= required
             raw_damage: RawDieResult | None = None
             damage = 0
@@ -3395,7 +3628,7 @@ class CombatEngine:
                 # If this source is exhausted, no HP, version or event changes.
                 raw_damage = self.roller.roll(damage_die, roll_id=f"{self.session_id}:r{self._round}:damage:{command.command_id}",
                                               correlation_id=command.command_id)
-                damage = max(0, raw_damage.face + damage_bonus.amount + special_damage)
+                damage = max(0, raw_damage.face + damage_bonus.amount + special_damage + effect_damage)
             before = self._version
             hp_before = self._hp[target.encounter_actor_id]
             hp_after = max(0, hp_before - damage)
@@ -3441,6 +3674,8 @@ class CombatEngine:
                 "rules_profile_ref": self.profile.profile_id,
                 "house_rule_overlays": list(self.profile.house_rule_overlays),
             }
+            if adjusted:
+                details["effect_adjustments"] = [asdict(a) for a in adjusted]
             if self.condition_runtime is not None:
                 details["private_original_player_text"] = command.original_player_text
                 details["private_correlation_id"] = command.correlation_id or command.command_id
@@ -3483,6 +3718,7 @@ class CombatEngine:
                 self._append_unseen_damage(resolved, target, unseen, damage, delivery="MELEE", simultaneous=False,
                                            fell=hp_before > 0 and hp_after == 0, before=before)
             self._after_committed_melee(resolved)
+            self._effects_after_attack(resolved)
             if hp_before != hp_after and not self._blocked_reason:
                 self._observe_morale(f"combat{len(self._events)}")
             if not self._blocked_reason:
@@ -3510,14 +3746,17 @@ class CombatEngine:
             fact, cover, band, range_modifier = self._current_shot_facts(
                 command.actor_id,command.target_id,intent.weapon_ref)
             dex = dexterity(actor, self.provider)
-            ac, ac_items = self.provider.effective_ac(target, self.profile)
+            ac, ac_items = self.defence_against(target, command.actor_id, "ATTACK_MISSILE")
+            adjusted = self._attack_adjustments(command.actor_id, command.target_id, "ATTACK_MISSILE")
             required, table_ref = self.provider.attack_target(actor, ac)
             damage_die = self.dice.damage[command.actor_id]
             if damage_die.sides != weapon.sides or self._ammo.get(key, 0) <= 0:
                 raise UnsupportedRule("Missing selected missile die or ammunition")
         except UnsupportedRule as exc:
             raise CombatError(str(exc)) from None
-        total_modifier = dex.amount + range_modifier + cover.penalty
+        effect_hit = sum(a.amount for a in adjusted if a.roll == "TO_HIT")
+        effect_damage = sum(a.amount for a in adjusted if a.roll == "DAMAGE")
+        total_modifier = dex.amount + range_modifier + cover.penalty + effect_hit
         before = self._version
         try:
             raw_hit = self.roller.roll(self.dice.attack[command.actor_id],
@@ -3531,7 +3770,7 @@ class CombatEngine:
             self._append(Phase.MISSILE, "MISSILE_SOURCE_UNAVAILABLE", actor.side_id, command.actor_id,
                          {"player_visible": False, "command_id": command.command_id})
             raise CombatError(self._blocked_reason) from None
-        damage = raw_damage.face if raw_damage else 0
+        damage = max(0, raw_damage.face + effect_damage) if raw_damage else 0
         hp_before = self._hp[command.target_id]
         hp_after = max(0, hp_before - damage)
         ammo_before = self._ammo[key]
@@ -3552,8 +3791,10 @@ class CombatEngine:
             "hit_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_TO_HIT", total_modifier, SOURCE)),
             "hit_components": [asdict(dex),
                 asdict(ModifierContribution(SOURCE, "MISSILE_RANGE", range_modifier, "BASIC83-PM59-RANGE")),
-                asdict(ModifierContribution(self._missile_scene.source_ref, "MISSILE_COVER", cover.penalty, "BASIC83-PM60-COVER"))],
-            "damage_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_DAMAGE", 0, SOURCE)) if hit else None,
+                asdict(ModifierContribution(self._missile_scene.source_ref, "MISSILE_COVER", cover.penalty, "BASIC83-PM60-COVER")),
+                *(asdict(ModifierContribution(a.source_ref, "ACTIVE_EFFECT", a.amount, f"ActiveEffect:{a.effect_id}"))
+                  for a in adjusted if a.roll == "TO_HIT")],
+            "damage_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_DAMAGE", effect_damage, SOURCE)) if hit else None,
             "distance_ft": fact.distance_ft, "range_band": band, "graph_snapshot_version": fact.graph_snapshot_version,
             "line_of_sight": fact.has_line_of_sight, "cover_penalty": cover.penalty,
             "target_immobile": cover.target_immobile, "shooter_engaged_in_melee": False,
@@ -3564,6 +3805,8 @@ class CombatEngine:
             "private_correlation_id": command.correlation_id or command.command_id,
             "private_original_player_text": command.original_player_text,
         }
+        if adjusted:
+            details["effect_adjustments"] = [asdict(a) for a in adjusted]
         self._shot_record(command.actor_id, command.target_id, {"outcome": "RESOLVED", **{k: details[k] for k in (
             "weapon_id", "distance_ft", "range_band", "line_of_sight", "cover_penalty", "target_immobile",
             "shooter_engaged_in_melee", "hit_roll", "hit_components", "modified_hit", "needed_hit", "hit", "damage",
@@ -3590,9 +3833,11 @@ class CombatEngine:
             if hp_before>0 and hp_after==0:
                 self._refresh_dead_occupancy()
             self._append(Phase.MISSILE, "MISSILE_RESOLVED", actor.side_id, command.actor_id, details, msg, before=before)
+            shot = self._events[-1]
             if unseen is not None:
                 self._append_unseen_damage(self._events[-1], target, unseen, damage, delivery="MISSILE",
                                            simultaneous=False, fell=hp_before > 0 and hp_after == 0, before=before)
+            self._effects_after_attack(shot)
             if hp_after != hp_before:
                 self._observe_morale(f"combat{len(self._events)}")
             if not self._blocked_reason:

@@ -39,6 +39,7 @@ from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
 from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
 from aidm.bookkeeper.service import Bookkeeper, CombatLighting
+from aidm.bookkeeper.effects import EffectDesk
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -283,6 +284,7 @@ class CombatSessionService:
         modifier_context_factory: Callable[[CombatCommand, CombatEngine], ModifierContext] | None = None,
         fixture_modifier_policy: ModifierPolicy | None = None,
         condition_runtime_factory: Callable[[EncounterDefinition, IntentPolicy], CombatConditionRuntime] | None = None,
+        effect_desk_factory: Callable[[EncounterDefinition, CombatConditionRuntime], EffectDesk] | None = None,
         conversation_agent=None,
         missile_context_factory: Callable | None = None,
         whole_party: bool = False,
@@ -341,6 +343,10 @@ class CombatSessionService:
         if condition_runtime_factory is not None and not callable(condition_runtime_factory):
             raise ValueError("Condition runtime factory must be server-controlled")
         self._condition_runtime_factory = condition_runtime_factory
+        if effect_desk_factory is not None and not callable(effect_desk_factory):
+            raise ValueError("Effect desk factory must be server-controlled")
+        # DES-006.3: off unless the host supplies it. It then serves every encounter, lit or unlit.
+        self._effect_desk_factory = effect_desk_factory
         if missile_context_factory is not None and not callable(missile_context_factory):
             raise ValueError("Missile context factory must be trusted")
         self._missile_context_factory = missile_context_factory
@@ -821,13 +827,16 @@ class CombatSessionService:
         if expedition is not None:
             if runtime is not None or selected is None:
                 raise ValueError("An expedition can only host a plain reviewed or fixture encounter")
-            authority = expedition.clock_authority
-            clock_runtime = CombatClockRuntime(definition, clock=expedition.clock, clock_authority=authority)
+            authority, clock = expedition.clock_authority, expedition.clock
         elif runtime is None:
             authority = ClockEventAuthority()
             clock = GameClock.create_clock(encounter_id, MENTZER_BASIC_1983, authority,
                                            initial_game_seconds=initial_game_seconds)
+        if authority is not None and self._effect_desk_factory is not None:
+            runtime = CombatConditionRuntime(definition, clock=clock, clock_authority=authority)
+        elif authority is not None:
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
+        effects = self._effect_desk_factory(definition, runtime) if self._effect_desk_factory is not None else None
         lighting, bookkeeper, host = None, None, None
         if selected is not None and selected.lighting is not None:
             try:
@@ -862,7 +871,7 @@ class CombatSessionService:
             lighting=lighting,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
-            clock_runtime=clock_runtime,
+            clock_runtime=clock_runtime, effects=effects,
             modifier_required=resolver is not None,
             provider=(selected.rules_snapshot if selected is not None and selected.rules_snapshot is not None
                       else PrototypeReferenceProvider(
@@ -953,7 +962,7 @@ class CombatSessionService:
                     or body["encounter_id"] != current.encounter_id):
                 return safe_failure(request, ErrorCode.UNAUTHORISED, status=ResultStatus.BLOCKED)
             with current.lock, trace_positions(current.engine, after=lambda: self._sessions[request.session_id].engine):
-                if current.engine.condition_runtime is not None:
+                if current.engine.condition_runtime is not None and current.engine.effects is None:
                     # A campaign clock/ledger cannot be discarded by browser RESET.
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 try:
@@ -1789,7 +1798,8 @@ class CombatSessionService:
             if defender is None or defender.side_id == actor.side_id:
                 continue
             try:
-                ac, _ = engine.provider.effective_ac(defender, engine.profile)
+                ac, _ = engine.defence_against(defender, actor.encounter_actor_id, engine.declared_action(
+                    actor.encounter_actor_id) or "ATTACK_MELEE")
                 engine.provider.attack_target(actor, ac)
             except UnsupportedRule:
                 continue

@@ -123,7 +123,8 @@ def test_an_opponent_that_cannot_fight_holds_nobody_in_melee(contact, why, monke
         monkeypatch.setattr(engine, "_morale", SimpleNamespace(escaped_actor_ids=frozenset({G[0]})))
     else:
         rows = lambda ident: SimpleNamespace(active=[SimpleNamespace(code="ASLEEP")] if ident == G[0] else [])
-        monkeypatch.setattr(engine, "_condition_state", SimpleNamespace(get_active=rows))
+        monkeypatch.setattr(engine, "_condition_state", SimpleNamespace(
+            get_active=rows, named=lambda ident, *codes: tuple(c.code for c in rows(ident).active if c.code in codes)))
     assert engine._engaging_opponents("alho") == ()
     assert engine.preflight_attack("alho", "ATTACK_MISSILE", "shortbow").action == "ATTACK_MISSILE"
 

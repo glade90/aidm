@@ -249,7 +249,7 @@ class IlluminationRuntime:
             if point is None:
                 unresolved.append(source.source_id)
                 continue
-            profile = self.reference.light(source.profile_code)
+            profile = self.ledger.profile(source)
             found.append(Emitter(source.source_id, profile.emission, point, float(profile.radius_ft)))
         return tuple(found), tuple(unresolved)
 

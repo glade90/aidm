@@ -296,8 +296,8 @@ class BookkeeperLightHost:
         runtime, ledger = bookkeeper.runtime, bookkeeper.ledger
         bookkeeper.sync()
         carried = [{"source_id": s.source_id, "label": s.label, "state": s.state.value,
-                    "emission": runtime.reference.light(s.profile_code).emission,
-                    "radius_ft": runtime.reference.light(s.profile_code).radius_ft,
+                    "emission": runtime.ledger.profile(s).emission,
+                    "radius_ft": runtime.ledger.profile(s).radius_ft,
                     "remaining_seconds": ledger.remaining_at(s)} for s in ledger.held_by(actor_id)]
         equipment = (world.equipment_hands if world is not None and world.equipment_hands is not None
                      else bookkeeper.equipment_hands()).get(actor_id)

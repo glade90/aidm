@@ -12,6 +12,8 @@ Usage:   bookkeeper = Bookkeeper.open(setup, clock=game_clock, actor_sides={...}
          bookkeeper.end_combat("enc-1", opposition=..., fallen=..., positions=..., equipment_hands=...)   # state stays
 Change Log: 2026-12-22 COSTA — AIDM-DES-018.2.3 integration: new. The light ledger left the combat engine, which now
                                calls this service. The GameClock is passed in, never re-seeded at combat start or end.
+            2026-12-28 COSTA — AIDM-DES-006.3: an effect may give off light. The effect desk opens and closes it here;
+                               it takes no hands, no fuel and no action, and sync() lets effects expire first.
             2026-12-23 COSTA — AIDM-DES-018.2.3 final corrections: release_fallen() puts a fallen carrier's lights on the
                                ground where it fell, still burning, the moment it falls (not only when the fight ends).
 
@@ -41,7 +43,8 @@ from typing import Any
 
 from aidm.illumination.geometry import AMBIENTS
 from aidm.illumination.ledger import (
-    CommandKind, ExpiryReceipt, HandsContext, LightCommand, LightContext, LightingError, LightLedger, LightSource,
+    CommandKind, EffectLight, ExpiryReceipt, HandsContext, LightCommand, LightContext, LightingError, LightLedger, LightSeed,
+    LightSource, LightState,
 )
 from aidm.illumination.runtime import ActorLightFacts, IlluminationRuntime, LightingScene, LightingSetup
 from aidm.timekeeping.clock import GameClock
@@ -158,6 +161,7 @@ class Bookkeeper:
         self._equipment: dict[str, int | None] = dict(equipment_hands or {})
         self._receipts: dict[str, tuple[LightCommand, LightReceipt]] = {}
         self._journal: list[ExpiryEntry] = []
+        self.effects = None                 # DES-006.3: the effect desk serving the open combat, when there is one
         self._fuel_seeded: set[str] = {actor for actor, _ in runtime.scene.fuel_flasks}
         self._munitions: dict[tuple[str, str], int] = {}
         self.sync()
@@ -231,6 +235,8 @@ class Bookkeeper:
     def sync(self) -> tuple[ExpiryEntry, ...]:
         """Bring the ledger up to the GameClock. Returns the burn-outs this call found (also journaled)."""
         with self._lock:
+            if self.effects is not None:
+                self.effects.reconcile()
             now = self.clock_seconds
             ledger = self.runtime.ledger
             if now == ledger.now:
@@ -254,6 +260,31 @@ class Bookkeeper:
             raise BookkeeperError("Invalid expiry cursor")
         with self._lock:
             return tuple(self._journal[cursor:])
+
+    # ---- the light of an administered effect (DES-006.3) ------------------------------------------------------------
+    def _effect_light(self, ledger: LightLedger, effect_id: str, label: str, radius_ft: int, seconds: int,
+                      source_reference: str, anchor_id: str | None, position: Point | None,
+                      known_to_sides: frozenset[str]) -> str:
+        code = "effect-" + effect_id
+        ledger.add_effect_light(
+            EffectLight(code, radius_ft, seconds, source_reference),
+            LightSeed(code, code, label[:60], LightState.LIT, None, None, anchor_id, position, known_to_sides))
+        return code
+
+    def preview_effect_light(self, **light) -> None:
+        """Raise if this light could not be opened; nothing changes."""
+        with self._lock:
+            self._effect_light(LightLedger.restore(self.ledger.snapshot(), self.runtime.reference), **light)
+
+    def open_effect_light(self, **light) -> str:
+        """Open the light of a committed effect, from the present game second. Not an action, no hands, no fuel."""
+        with self._lock:
+            self.sync()
+            return self._effect_light(self.ledger, **light)
+
+    def close_effect_light(self, source_id: str) -> bool:
+        with self._lock:
+            return self.ledger.remove_effect_light(source_id)
 
     # ---- mode transitions ---------------------------------------------------------------------------------------
     def begin_encounter(self) -> GameMode:

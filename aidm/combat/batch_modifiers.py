@@ -339,7 +339,8 @@ class BatchModifierLedger:
             state=engine._condition_state
             if state is None:
                 return list(engine._actors[ident].status_tags)
-            active=state.get_active(ident).active
+            # Effects with their own rule text are read by CB-10 and applied by the engine: never judged here as well.
+            active=tuple(c for c in state.get_active(ident).active if c.criteria is None)
             codes={c.code for c in active}
             facts.update({prefix+code:code in codes for code in state._definitions})
             return [asdict(c) for c in active]

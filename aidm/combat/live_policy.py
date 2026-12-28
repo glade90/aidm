@@ -117,7 +117,7 @@ class OpenAIResponsesPolicy:
                 reasoning_effort: str | None = None) -> str:
         if reasoning_effort not in (None, "low"):    # DES-035.8: only an owner-approved effort; None sends no field
             raise ValueError("Unapproved reasoning effort")
-        batch = response_schema_name == "batch_melee_modifiers" and response_schema is not None
+        batch = response_schema_name in ("batch_melee_modifiers", "active_effect_rules") and response_schema is not None
         batch = batch or (response_schema_name=="combat_round_plan" and response_schema is not None
                           and "assessment" in response_schema.get("properties",{}))
         if (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= (4096 if batch else 1200)
