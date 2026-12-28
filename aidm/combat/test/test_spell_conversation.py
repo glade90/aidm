@@ -162,6 +162,29 @@ def test_a_spell_is_cast_from_ordinary_words_and_the_party_is_told_what_happened
         assert table.facts()["actor:ralt"]["prepared_spells"] == []
 
 
+@pytest.mark.parametrize("where, order, dice, lines, holder, state", [
+    ("u01-charm", cast("CHARM_PERSON", "charm", "orc-1"), (15,), ("Ralt casts Charm Person at Orc 1", "Orc 1: Charmed takes effect"),
+     "orc-1", ["CHARMED"]),
+    ("u02-light", cast("LIGHT", "at-the-eyes", "orc-1"), (15,), ("Ralt casts Light at Orc 1", "Orc 1: Blinded takes effect"),
+     "orc-1", ["BLINDED"]),
+    ("u02-light", cast("LIGHT", "at-a-place", point=[20, -12]), (), ("Ralt casts Light at a spot 23 ft away",), "orc-4", []),
+    ("u03-missile", cast("MAGIC_MISSILE", "release-at-once", "orc-1"), (4,), ("Magic Missile hits Orc 1 for 5 damage",), "orc-1", []),
+    ("u04-protection", cast("PROTECTION_FROM_EVIL", "protect"), (), ("Ralt: Protected from evil takes effect",), "ralt",
+     ["PROTECTED FROM EVIL"]),
+    ("u05-shield", cast("SHIELD", "shield"), (), ("Ralt: Shielded takes effect",), "ralt", ["SHIELDED"]),
+    ("u06-sleep", cast("SLEEP", "sleep", cover=FOES), (3, 4, 1, 2, 3, 4), ("Goblin 1: Asleep takes effect",), "goblin-1", ["ASLEEP"])])
+def test_each_of_the_six_goes_from_the_players_words_to_the_players_log(where, order, dice, lines, holder, state):
+    table = Table(where, [plan(order, hold())], dice=dice)
+    with table.open():
+        out = table.say("Ralt casts his spell. Alho holds.")
+        assert all(line in out["message"] for line in lines), out["message"]
+        assert states(table.engine, holder) == state and table.dice.cursor == 2 + len(dice)
+        assert len(events(table.engine, "SPELL_CAST")) == 1 and out["combat"]["current_round"] == 2
+        if where == "u02-light" and not dice:               # the new light also shows on the battlefield, with the foe in it
+            assert "orc-4" in {c["actor_id"] for c in out["combat"]["geoviewer"]["combatants"]}
+            assert "orc-5" not in json.dumps(out)
+
+
 def test_a_spell_already_read_costs_no_further_call_in_the_round():
     table = Table("u06-sleep", [plan(cast("SLEEP", "sleep", cover=FOES), hold())], dice=(3, 4, 1, 2, 3, 4))
     with table.open():

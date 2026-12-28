@@ -69,7 +69,7 @@ def test_without_the_owners_approval_or_the_test_switch_nothing_is_read_and_noth
 
 
 def test_ralt_brings_the_one_spell_his_review_names(s25, reader):
-    others = tuple(f for f in ralt_support.battles() if f.fixture_id != s25.fixture_id)
+    others = tuple(f for f in ralt_support.battles() if not any(a.prepared_spells for a in f.definition.party.members))
     fixtures, lines = attach_reviewed_casting(reader, (*others, s25), acceptance_test=True)
     setup = fixtures[-1].casting
     caster, = setup.casters

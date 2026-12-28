@@ -202,6 +202,19 @@ def test_u02_a_light_in_the_eyes_blinds_after_a_failed_save_and_shines_behind_af
     assert "Orc 2 withstands Light; it appears behind" in public(engine)
 
 
+def test_u02_light_and_blindness_end_after_seven_turns_and_the_dark_returns():
+    engine, _, _ = battle(support.scene("u02-light", prepared=("LIGHT", "LIGHT")), *PARTY_FIRST, *PARTY_FIRST, 15, *(PARTY_FIRST * 420))
+    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
+    play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-2")})
+    wait(engine, 417)
+    assert len(magic_lights(engine)) == 1 and seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED"]
+    wait(engine, 1)                                         # the first light has burned 4200 seconds, the second spell 4190
+    assert not magic_lights(engine) and not seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED"]
+    wait(engine, 1)
+    assert states(engine, "orc-2") == [] and engine.effect_denial("orc-2", "ATTACK_MELEE", "alho") is None
+    assert not seen(engine, "orc-2") and "Orc 2: Blinded ends" not in public(engine)    # the torches have burned out by now
+
+
 def test_u02_a_higher_level_makes_it_burn_longer_and_a_round_is_shorter_than_a_turn():
     fixture = support.build(support.scene("u02-light"))
     caster, = fixture.casting.casters
@@ -312,6 +325,15 @@ def test_u03_from_an_unseen_caster_the_party_learns_only_who_was_hurt():
     assert not any("Orc 4" in line or "Magic Missile" in line for line in public(engine))
 
 
+def test_u03_without_the_owners_interpretation_a_kept_missile_lasts_the_printed_round():
+    fixture = support.build(support.scene("u03-missile"))
+    fixture = replace(fixture, casting=replace(fixture.casting, rulings=()))        # RI-002 not selected
+    engine, _, _ = battle("u03-missile", *PARTY_FIRST, fixture=fixture)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", **KEEP)})
+    ready, = [e for e in engine.journal() if e.kind == "SPELL_CAST"]
+    assert ready.details["lasting"][0]["seconds"] == 10 and kept(engine) == []
+
+
 def test_u03_what_is_out_of_reach_or_behind_somebody_is_refused_before_the_round():
     engine, _, dice = battle("u03-missile", *PARTY_FIRST)
     assert "150.0 ft away; Magic Missile reaches 150 ft" in refused(
@@ -370,6 +392,18 @@ def test_u04_it_lasts_six_turns_and_does_not_stop_a_magic_missile():
     row = events(engine, "SPELL_RESOLVED")[-1]
     assert (row.details["damage"], row.details["protection_saves"], dice.cursor) == (6, [], 5)
     refused(engine, spell("PROTECTION_FROM_EVIL"), "SPELL_NOT_PREPARED")
+
+
+def test_u04_after_six_turns_the_dice_and_the_barrier_are_as_before():
+    engine, _, _ = battle("u04-protection", *(PARTY_FIRST * 361))
+    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL")})
+    wait(engine, 358)
+    assert engine.effect_denial("statue-1", "ATTACK_MELEE", "ralt")
+    assert [a.amount for a in engine.effects.adjustments("orc-1", "ralt", "ATTACK_MELEE")] == [-1]
+    wait(engine, 1)
+    assert states(engine, "ralt") == [] and engine.effect_denial("statue-1", "ATTACK_MELEE", "ralt") is None
+    assert engine.effects.adjustments("orc-1", "ralt", "ATTACK_MELEE") == ()
+    assert engine.casting.save("ralt", SaveCategory.RODS_STAVES_SPELLS, "test.trap", "A trap.", None, "t-9").request.modifiers == ()
 
 
 def test_u04_what_is_verified_about_a_creature_is_never_changed_by_a_later_reading():
@@ -496,6 +530,17 @@ def test_u06_the_end_of_an_unseen_sleep_is_not_told_either():
     wait(engine, 1)
     assert all(states(engine, i) == [] for i in (*FOES, "goblin-4"))
     assert [line for line in public(engine) if "Asleep ends" in line] == [f"Goblin {n}: Asleep ends" for n in (1, 2, 3)]
+
+
+def test_u06_without_the_owners_circle_the_printed_square_is_never_replaced_by_one():
+    """HR-001 not selected: the reading that still says 22.5 ft is refused, because no text it was given says so."""
+    fixture = support.build(support.scene("u06-sleep"))
+    fixture = replace(fixture, casting=replace(fixture.casting, rulings=()))
+    engine, model, dice = battle("u06-sleep", *PARTY_FIRST, fixture=fixture)
+    refused(engine, spell("SLEEP", cover=FOES), "SPELL_NEEDS_RULING", source=dice)
+    assert model.requests[0]["rulings"] == []
+    assert "area: the passage is not copied exactly from one supplied text" in model.requests[1]["corrections_needed"]
+    assert engine.casting.ready("ralt") == ("Sleep",)
 
 
 def far_scene(*foes):
