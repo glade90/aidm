@@ -716,6 +716,9 @@ def test_the_live_evaluation_reads_every_sample_and_notices_a_wrong_reading():
         "BRITTLE-CALM": "DIFFERENT", "THREE-EMBERS": "ASKED FOR A RULING", "MIRROR-DEBT": "DIFFERENT"}
     shown = evaluation.report_text(report)
     assert 'SUSPENDS: "The salted one adds 1 to every saving throw."' in shown and "NONE: no ongoing combat rule" in shown
+    reader.answers[criteria("HOLLOW-BELL").text] = (SAMPLES["HOLLOW-BELL"][3], ["ENVIRONMENT"])
+    assert "Read again if these change: ENVIRONMENT" in evaluation.report_text(
+        evaluation.evaluate(policy, proposed_instructions("CB-10")))
     assert "part of the text was dropped" in shown and "Shared wounds cannot be expressed" in shown
     assert f"{len(SAMPLES) - 7} of {len(SAMPLES)} PASS" in shown
 

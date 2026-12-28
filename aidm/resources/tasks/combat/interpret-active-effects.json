@@ -1,7 +1,7 @@
 {
   "task_id": "CB-10",
-  "revision": "0.2.0",
-  "prompt": "TASK-CB-10@0.2.0",
+  "revision": "0.3.0",
+  "prompt": "TASK-CB-10@0.3.0",
   "persona": "PER-02@1.1.0",
   "skills": [],
   "repair_skills": [],

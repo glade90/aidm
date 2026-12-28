@@ -86,15 +86,15 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 
 ## Prompt and evaluation
 
-Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.2.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.3.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
 
 ```
 python -m aidm.evaluation.active_effects --live
 ```
 
-It reads ten invented rules, each in its own call. It costs ten to twenty short calls and needs `OPENAI_API_KEY` in the environment.
+It reads eleven invented rules, each in its own call. It costs 11 to 22 short calls and needs `OPENAI_API_KEY` in the environment.
 
-The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. One sample must be answered with a request for a ruling.
+The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. One sample must be answered with a request for a ruling, and one has a misleading name.
 
 ## Evidence
 

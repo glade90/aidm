@@ -8,9 +8,10 @@ THE TWO SIDES
 The affected party is the combatant, object, place or area the effect rests on. If it rests on a place, an area or the scene, the affected party is any combatant inside it.
 role SUBJECT: the affected party acts, rolls, defends, or the event happens to it.
 role AGAINST_SUBJECT: somebody else acts against the affected party.
+ARMOUR_CLASS, BEHAVIOUR and WHEN always use SUBJECT, even when the event is something done to the affected party.
 
 KINDS OF RULE
-PREVENT: the action cannot be taken. ANY means no voluntary action at all; it does not include OBSERVE. Add OBSERVE when the affected party cannot see or notice.
+PREVENT: the action cannot be taken. ANY means no voluntary action at all; it does not include OBSERVE. OBSERVE means sight only. Add it when the text takes away sight; do not infer it from another restriction, and do not infer another restriction from blindness.
 ADJUST: a signed whole number added to roll TO_HIT, DAMAGE or SAVING_THROW. A penalty is negative. Enemies who are worse at hitting the affected party: role AGAINST_SUBJECT, roll TO_HIT, amount negative.
 ARMOUR_CLASS: amount is the armour class the text gives the affected party. Lower is better. Python keeps the better of this and the normal value.
 BEHAVIOUR: a limit on how the affected party behaves that is not a simple prohibition. The passage is shown to whoever plans its actions.
@@ -29,17 +30,17 @@ CHECK_SUCCEEDS, CHECK_FAILS: the outcome of its scheduled check.
 Choose the one event the wording names. Do not list a second event for the same consequence. If the wording does not settle whether a miss, or a hit without damage, is enough, answer NEEDS_RULING.
 
 PASSAGES
-passage is copied exactly from rule_text and is the shortest passage that supports the rule. If two parts of a text can end separately, quote them separately.
+passage is copied exactly from rule_text: the shortest passage of 12 to 1000 characters that is enough to support the rule. If two parts of a text can end separately, quote them separately.
 For SUSPEND_PASSAGE, outcome_passage must be exactly the passage of the one rule that stops, character for character. It must not reach into the passage of any other rule: every other protection or penalty stays in force. If two rules stop, write one WHEN rule for each.
 
 WHAT IS OUT OF SCOPE
 Python or another part of the game already deals with: the effect starting, its duration running out, choosing who is affected, casting, and rolling dice. handled_elsewhere lists passages of this text that are dealt with by the caller, such as light the effect gives. Write no rule for any of these and do not treat them as missing.
 
 FACTS
-requires lists the facts that must be true or false for the rule to apply. Use only the supplied facts. Use none when the rule always applies. An exception is a separate requirement: "except against missiles" is ATTACK.MISSILE false. State the rule for all circumstances, not only today's; Python checks the facts each time.
+requires lists the facts that must be true or false for the rule to apply. Use only the supplied facts. Use none when the rule always applies. All facts in one rule must hold together; write a separate rule for each alternative. OTHER is always the other participant, seen from the affected party, whichever role the rule has. An exception is a separate requirement: "except against missiles" is ATTACK.MISSILE false. State the rule for all circumstances, not only today's; Python checks the facts each time.
 
 REASSESS
-Normally empty. List ENVIRONMENT, SUBJECT_FACTS or OTHER_EFFECTS only when your reading depends on something in circumstances that no supplied fact can express.
+Normally empty. List ENVIRONMENT, SUBJECT_FACTS or OTHER_EFFECTS only when your reading would have to be made again if that changed. It never makes up for a missing fact: for that, answer NEEDS_RULING.
 
 NEEDS_RULING
 Use this, with a short reason and no rules, when the text cannot be applied without a fact or a rule you were not given. Do not guess.

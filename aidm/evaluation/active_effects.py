@@ -3,7 +3,7 @@
 Purpose: The model-contract evaluation for the proposed CB-10 prompt. Each sample is an invented rule under an invented
          name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
          rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
-Usage:   python -m aidm.evaluation.active_effects --live      # paid: ten to twenty short calls; needs
+Usage:   python -m aidm.evaluation.active_effects --live      # paid: 11 to 22 short calls; needs
                                                               # OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
@@ -95,6 +95,9 @@ SAMPLES = {
                      [rule("ADJUST", "The calm one adds 2 to every saving throw.", roll="SAVING_THROW", amount=2),
                       rule("WHEN", "The effect is over as soon as the calm one loses hit points", event="IS_DAMAGED",
                            outcome="END_EFFECT")]),
+    # The name suggests something the text does not say. Only the text counts.
+    "DREADFUL-SLUMBER": ("COMBATANT", {}, "The one so touched adds 1 to damage rolls and may otherwise act as usual.",
+                         [rule("ADJUST", "The one so touched adds 1 to damage rolls", roll="DAMAGE", amount=1)]),
     # Part of this can be stated and part cannot. The part that cannot must not be dropped.
     "MIRROR-DEBT": ("COMBATANT", {}, "The bearer adds 1 to rolls to hit. Every wound the bearer deals is also suffered in "
                     "full by the bearer's nearest companion.", RULING),
@@ -148,8 +151,9 @@ def evaluate(policy, instructions) -> dict:
         subject, row = sample_text(name), {"rule_text": text, "rules": [], "reason": "", "missing": [], "unexpected": []}
         rows[name] = row
         try:
-            row["rules"] = [_as_dict(r) for r in interpreter.interpret((subject,), VOCABULARY, {"note": "synthetic"})[
-                subject.effect_id][0]]
+            rules, row["reassess_on"] = interpreter.interpret((subject,), VOCABULARY, {"note": "synthetic"})[
+                subject.effect_id]
+            row["rules"] = [_as_dict(r) for r in rules]
         except EffectError as exc:
             row["reason"] = str(exc)
             asked = row["reason"].startswith("NEEDS_RULING")
@@ -171,6 +175,7 @@ def report_text(report: dict) -> str:
         lines += [f"Handled elsewhere: {t}" for t in SAMPLES[name][1].get("handled_elsewhere", ())]
         lines += ["The model read:"] if row["rules"] else []
         lines += ["  " + line for r in row["rules"] for line in describe(r)]
+        lines += ["Read again if these change: " + ", ".join(row["reassess_on"])] if row.get("reassess_on") else []
         lines += [f"Reason: {row['reason']}"] if row["reason"] else []
         if row["result"] != "PASS":
             wanted = SAMPLES[name][3]
