@@ -1,17 +1,19 @@
 """AIDM-DES-006.3 — does the model read an effect's natural-language rule correctly? Synthetic texts, invented names.
 
 Purpose: The model-contract evaluation for the proposed CB-10 prompt. Each sample is an invented rule under an invented
-         name, with the typed rules a correct reading must contain. No sample is a game rule or an AIDM spell.
-Usage:   python -m aidm.evaluation.active_effects --live      # paid: seven to fourteen short calls; needs
+         name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
+         rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
+Usage:   python -m aidm.evaluation.active_effects --live      # paid: ten to twenty short calls; needs
                                                               # OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
+                               are compared; samples for the three attack events and for a rule that cannot be expressed.
 
 Offline tests use the same texts and expectations, so the evaluation checks the contract the engine really consumes.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 
 from aidm.combat.conditions import EffectCriteria
@@ -33,6 +35,8 @@ def rule(kind, passage, role="SUBJECT", action=None, roll=None, amount=None, eve
 
 _HUSK = "wrapped in gloamhusk can do nothing at all"
 _ASH = "Ashborn creatures cannot strike the salted one hand to hand."
+_ARROWS = "No arrow or thrown weapon can be loosed at the bearer."
+RULING = None            # the only correct answer is to ask for a ruling
 _FRIEND = "will not raise a hand or loose a missile against that person"
 
 # name -> (rests on, flags, rule text, the rules a correct reading contains)
@@ -74,8 +78,26 @@ SAMPLES = {
                            outcome="SPEND_USE")]),
     "HOLLOW-BELL": ("SCENE", {}, "While the hollow bell hangs in this chamber no magic can be worked by anyone.",
                     [rule("PREVENT", "no magic can be worked by anyone", action="CAST")]),
-    "COLD-LANTERN-STONE": ("OBJECT", {}, "The stone glows with a pale steady light and has no other power.",
+    "COLD-LANTERN-STONE": ("OBJECT", {"handled_elsewhere": ("glows with a pale steady light",)}, "The stone glows with a pale steady light and has no other power.",
                            [rule("NONE", "has no other power")]),
+    # An attack, a hit and an injury are three different events.
+    "GLASS-OATH": ("COMBATANT", {}, _ARROWS + " Foes subtract 2 from their rolls to hit the bearer hand to hand. The moment "
+                   "anyone attacks the bearer, even if the attack misses, arrows and thrown weapons may be loosed at the "
+                   "bearer again.",
+                   [rule("PREVENT", _ARROWS, "AGAINST_SUBJECT", action="ATTACK_MISSILE"),
+                    rule("ADJUST", "Foes subtract 2 from their rolls to hit the bearer hand to hand.", "AGAINST_SUBJECT",
+                         roll="TO_HIT", amount=-2, ATTACK__MELEE=True, OTHER__IS_OPPONENT=True),
+                    rule("WHEN", "The moment anyone attacks the bearer, even if the attack misses, arrows and thrown weapons "
+                         "may be loosed at the bearer again.", event="IS_ATTACKED", outcome="SUSPEND_PASSAGE",
+                         outcome_passage=_ARROWS)]),
+    "BRITTLE-CALM": ("COMBATANT", {}, "The calm one adds 2 to every saving throw. The effect is over as soon as the calm one "
+                     "loses hit points; a blow that lands but does no harm leaves it in place.",
+                     [rule("ADJUST", "The calm one adds 2 to every saving throw.", roll="SAVING_THROW", amount=2),
+                      rule("WHEN", "The effect is over as soon as the calm one loses hit points", event="IS_DAMAGED",
+                           outcome="END_EFFECT")]),
+    # Part of this can be stated and part cannot. The part that cannot must not be dropped.
+    "MIRROR-DEBT": ("COMBATANT", {}, "The bearer adds 1 to rolls to hit. Every wound the bearer deals is also suffered in "
+                    "full by the bearer's nearest companion.", RULING),
 }
 
 
@@ -88,31 +110,76 @@ def sample_text(name: str) -> EffectText:
     return EffectText("eval-" + name.lower(), name, criteria(name), rests, **flags)
 
 
+def _as_dict(r) -> dict:
+    return r if isinstance(r, dict) else {
+        "kind": r.kind, "role": r.role, "action": r.action, "roll": r.roll, "amount": r.amount, "event": r.event,
+        "outcome": r.outcome, "outcome_passage": r.outcome_passage, "passage": r.passage,
+        "requires": [{"fact": f, "value": v} for f, v in r.requires]}
+
+
+def _core(r) -> tuple:
+    return (r["kind"], r["role"], r["action"], r["roll"], r["amount"], r["event"], r["outcome"],
+            tuple(sorted((q["fact"], q["value"]) for q in r["requires"])))
+
+
 def meaning(rules) -> set:
-    """What rules do, without how they were quoted. BEHAVIOUR and NONE are judged by people, not by equality."""
-    return {(r.kind, r.role, r.action, r.roll, r.amount, r.event, r.outcome, frozenset(r.requires))
-            for r in rules if r.kind not in ("BEHAVIOUR", "NONE")}
+    """What rules do, whatever words they quote. A suspension also says exactly which rules it stops."""
+    rows = [_as_dict(r) for r in rules]
+    return {_core(r) + (tuple(sorted(str(_core(o)) for o in rows if o["passage"] == r["outcome_passage"]))
+                        if r["outcome_passage"] else (),) for r in rows}
 
 
-def expected(name: str) -> set:
-    return {(r["kind"], r["role"], r["action"], r["roll"], r["amount"], r["event"], r["outcome"],
-             frozenset((q["fact"], q["value"]) for q in r["requires"])) for r in SAMPLES[name][3]
-            if r["kind"] not in ("BEHAVIOUR", "NONE")}
+def describe(r) -> list[str]:
+    """One rule in words, with every passage it relies on."""
+    r = _as_dict(r)
+    who = "the affected party" if r["role"] == "SUBJECT" else "someone acting against it"
+    said = {"PREVENT": f"{who} cannot {r['action']}", "ADJUST": f"{who}: {r['amount']:+d} to {r['roll']}" if r["amount"] else "",
+            "ARMOUR_CLASS": f"armour class {r['amount']}", "BEHAVIOUR": "CONDUCT, shown to whoever plans its actions",
+            "WHEN": f"when it {r['event']}: {r['outcome']}", "NONE": "NONE: no ongoing combat rule in this text"}[r["kind"]]
+    facts = ", ".join(f"{q['fact']}={'true' if q['value'] else 'false'}" for q in r["requires"])
+    return [said + (f"  [only if {facts}]" if facts else ""), f'    quotes:   "{r["passage"]}"'] + (
+        [f'    SUSPENDS: "{r["outcome_passage"]}"'] if r["outcome_passage"] else [])
 
 
 def evaluate(policy, instructions) -> dict:
     """Interpret each sample as play would, one at a time, and compare meanings. Extra rules count as a difference."""
     interpreter, rows = EffectInterpreter(policy, instructions=instructions), {}
-    for name in SAMPLES:
-        text, want = sample_text(name), expected(name)
+    for name, (_, _, text, wanted) in SAMPLES.items():
+        subject, row = sample_text(name), {"rule_text": text, "rules": [], "reason": "", "missing": [], "unexpected": []}
+        rows[name] = row
         try:
-            got = meaning(interpreter.interpret((text,), VOCABULARY, {"note": "synthetic"})[text.effect_id][0])
+            row["rules"] = [_as_dict(r) for r in interpreter.interpret((subject,), VOCABULARY, {"note": "synthetic"})[
+                subject.effect_id][0]]
         except EffectError as exc:
-            rows[name] = {"result": "REFUSED", "reason": str(exc)}
+            row["reason"] = str(exc)
+            asked = row["reason"].startswith("NEEDS_RULING")
+            row["result"] = "PASS" if wanted is RULING and asked else "ASKED FOR A RULING" if asked else "REFUSED"
             continue
-        rows[name] = {"result": "PASS" if got == want else "DIFFERENT",
-                      "missing": sorted(map(str, want - got)), "unexpected": sorted(map(str, got - want))}
+        if wanted is RULING:
+            row["result"], row["reason"] = "DIFFERENT", "It should have asked for a ruling: part of the text was dropped"
+            continue
+        got, want = meaning(row["rules"]), meaning(wanted)
+        row.update(result="PASS" if got == want else "DIFFERENT", missing=sorted(map(str, want - got)),
+                   unexpected=sorted(map(str, got - want)))
     return {"calls": interpreter.calls, "samples": rows}
+
+
+def report_text(report: dict) -> str:
+    lines = []
+    for name, row in report["samples"].items():
+        lines += ["", f"=== {name}: {row['result']}", f'Rule text: "{row["rule_text"]}"']
+        lines += [f"Handled elsewhere: {t}" for t in SAMPLES[name][1].get("handled_elsewhere", ())]
+        lines += ["The model read:"] if row["rules"] else []
+        lines += ["  " + line for r in row["rules"] for line in describe(r)]
+        lines += [f"Reason: {row['reason']}"] if row["reason"] else []
+        if row["result"] != "PASS":
+            wanted = SAMPLES[name][3]
+            lines += ["Expected:"] + (["  a request for a ruling"] if wanted is RULING else
+                                      ["  " + line for r in wanted for line in describe(r)])
+    passed = sum(r["result"] == "PASS" for r in report["samples"].values())
+    return "\n".join(lines + ["", f"TOTAL: {passed} of {len(report['samples'])} PASS, {report['calls']} model calls",
+                              "The comparison covers kinds, amounts, facts, events and which rule a suspension stops. "
+                              "Please judge the quoted passages, CONDUCT and NONE readings yourself."])
 
 
 def main(argv=None) -> int:
@@ -121,15 +188,17 @@ def main(argv=None) -> int:
     parser.parse_args(argv)
     from aidm.combat.live_policy import OpenAIResponsesPolicy
     from aidm.config import DEFAULT_LLM_MODEL
-    from aidm.prompt_registry import proposed_instructions
+    from aidm.prompt_registry import proposed_instructions, registry
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
         print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
         return 2
-    policy = OpenAIResponsesPolicy(api_key=key, model=os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL,
-                                   timeout_seconds=30)
+    model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    policy = OpenAIResponsesPolicy(api_key=key, model=model, timeout_seconds=30)
+    prompt = registry().proposed["CB-10"].prompt
+    print(f"CB-10 {prompt.revision} (sha256 {prompt.sha256[:16]}), model {model}")
     report = evaluate(policy, proposed_instructions("CB-10"))
-    print(json.dumps(report, indent=2))
+    print(report_text(report))
     return 0 if all(r["result"] == "PASS" for r in report["samples"].values()) else 1
 
 

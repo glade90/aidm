@@ -14,12 +14,26 @@ PREVENT: the action cannot be taken. ANY means no voluntary action at all; it do
 ADJUST: a signed whole number added to roll TO_HIT, DAMAGE or SAVING_THROW. A penalty is negative. Enemies who are worse at hitting the affected party: role AGAINST_SUBJECT, roll TO_HIT, amount negative.
 ARMOUR_CLASS: amount is the armour class the text gives the affected party. Lower is better. Python keeps the better of this and the normal value.
 BEHAVIOUR: a limit on how the affected party behaves that is not a simple prohibition. The passage is shown to whoever plans its actions.
-WHEN: an event changes the effect. event is seen from the affected party: ATTACKS, IS_ATTACKED, IS_HIT, IS_DAMAGED, MOVES, CASTS, FALLS, CHECK_SUCCEEDS, CHECK_FAILS. outcome END_EFFECT ends it. SUSPEND_PASSAGE stops one passage and leaves the rest; copy that passage into outcome_passage. SPEND_USE spends one limited use.
-NONE: the text changes nothing that these rules can express.
+WHEN: an event changes the effect; see EVENTS. outcome END_EFFECT ends it. SUSPEND_PASSAGE stops one passage and leaves the rest. SPEND_USE spends one limited use.
+NONE: the text has no in-scope ongoing combat rule at all. Use it alone, never beside another rule.
 Set every field a kind does not use to null.
+
+EVENTS
+event is seen from the affected party. An attack, a hit and an injury are different events:
+ATTACKS: the affected party makes an attack, whether it hits or misses.
+IS_ATTACKED: somebody makes an attack against the affected party, whether it hits or misses.
+IS_HIT: an attack against the affected party hits, whether or not it does damage.
+IS_DAMAGED: the affected party loses hit points.
+MOVES, CASTS, FALLS: it changes place, casts, or drops to no hit points.
+CHECK_SUCCEEDS, CHECK_FAILS: the outcome of its scheduled check.
+Choose the one event the wording names. Do not list a second event for the same consequence. If the wording does not settle whether a miss, or a hit without damage, is enough, answer NEEDS_RULING.
 
 PASSAGES
 passage is copied exactly from rule_text and is the shortest passage that supports the rule. If two parts of a text can end separately, quote them separately.
+For SUSPEND_PASSAGE, outcome_passage must be exactly the passage of the one rule that stops, character for character. It must not reach into the passage of any other rule: every other protection or penalty stays in force. If two rules stop, write one WHEN rule for each.
+
+WHAT IS OUT OF SCOPE
+Python or another part of the game already deals with: the effect starting, its duration running out, choosing who is affected, casting, and rolling dice. handled_elsewhere lists passages of this text that are dealt with by the caller, such as light the effect gives. Write no rule for any of these and do not treat them as missing.
 
 FACTS
 requires lists the facts that must be true or false for the rule to apply. Use only the supplied facts. Use none when the rule always applies. An exception is a separate requirement: "except against missiles" is ATTACK.MISSILE false. State the rule for all circumstances, not only today's; Python checks the facts each time.
@@ -28,13 +42,15 @@ REASSESS
 Normally empty. List ENVIRONMENT, SUBJECT_FACTS or OTHER_EFFECTS only when your reading depends on something in circumstances that no supplied fact can express.
 
 NEEDS_RULING
-Use this, with a short reason and no rules, when the text cannot be applied without a fact or a rule you were not given. Do not guess. The end of a stated duration is handled by the clock: do not report it, and do not write a rule for it.
+Use this, with a short reason and no rules, when the text cannot be applied without a fact or a rule you were not given. Do not guess.
+Also use it when a material ongoing consequence is in scope but cannot be stated with these kinds of rule and the supplied facts. Name that consequence in the reason. Never leave it out silently, and never use NONE for it, even if you can state the rest of the text.
 
 If corrections_needed is not empty, answer only the effects supplied and correct the stated fault.
 
 EXAMPLE (invented; not a game rule)
-rule_text: "The bearer of the glass bell cannot run or walk. Foes suffer a penalty of 2 when striking the bearer hand to hand. If the bearer strikes anyone, the bell falls silent and the magic ends."
+rule_text: "The bearer of the glass bell cannot run or walk. Foes suffer a penalty of 2 when striking the bearer hand to hand. If the bearer attacks anyone, hit or miss, the bearer can run and walk again."
 rules:
 {"kind":"PREVENT","role":"SUBJECT","action":"MOVE","roll":null,"amount":null,"event":null,"outcome":null,"outcome_passage":null,"passage":"The bearer of the glass bell cannot run or walk.","requires":[]}
 {"kind":"ADJUST","role":"AGAINST_SUBJECT","action":null,"roll":"TO_HIT","amount":-2,"event":null,"outcome":null,"outcome_passage":null,"passage":"Foes suffer a penalty of 2 when striking the bearer hand to hand.","requires":[{"fact":"ATTACK.MELEE","value":true},{"fact":"OTHER.IS_OPPONENT","value":true}]}
-{"kind":"WHEN","role":"SUBJECT","action":null,"roll":null,"amount":null,"event":"ATTACKS","outcome":"END_EFFECT","outcome_passage":null,"passage":"If the bearer strikes anyone, the bell falls silent and the magic ends.","requires":[]}
+{"kind":"WHEN","role":"SUBJECT","action":null,"roll":null,"amount":null,"event":"ATTACKS","outcome":"SUSPEND_PASSAGE","outcome_passage":"The bearer of the glass bell cannot run or walk.","passage":"If the bearer attacks anyone, hit or miss, the bearer can run and walk again.","requires":[]}
+The penalty on foes is a separate passage, so it stays in force.

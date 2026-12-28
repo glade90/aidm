@@ -89,13 +89,14 @@ class EffectText:
     limited_uses: bool = False
     scheduled_check: bool = False
     covers_an_area: bool = False
+    handled_elsewhere: tuple[str, ...] = ()     # verbatim passages the trusted caller administers itself
 
     def packet(self) -> dict:
         return {"effect_id": self.effect_id, "label": self.label, "source_id": self.criteria.source_ref,
                 "source_version": self.criteria.source_version, "overlay_refs": list(self.overlay_refs),
                 "rule_text": self.criteria.text, "rests_on": self.rests_on, "parameters": dict(self.parameters),
                 "limited_uses": self.limited_uses, "scheduled_check": self.scheduled_check,
-                "covers_an_area": self.covers_an_area}
+                "covers_an_area": self.covers_an_area, "handled_elsewhere": list(self.handled_elsewhere)}
 
 
 def _obj(properties):
@@ -212,6 +213,14 @@ def parse(raw: str, subjects: tuple[EffectText, ...], vocabulary) -> tuple[dict,
             rules = tuple(_rule(r, subject, vocabulary) for r in row["rules"])
             if len(set(rules)) != len(rules):
                 raise EffectError("Duplicate rule")
+            if len(rules) > 1 and any(r.kind == "NONE" for r in rules):
+                raise EffectError("NONE stands alone: it cannot be used beside another rule")
+            for passage in {r.outcome_passage for r in rules if r.outcome_passage is not None}:
+                stops = [r for r in rules if r.passage == passage]
+                if not stops or any(r.passage != passage and (r.passage in passage or passage in r.passage)
+                                    for r in rules):
+                    raise EffectError("outcome_passage must be exactly the passage of the rule that stops, "
+                                      "and touch no other rule's passage")
             good[subject.effect_id] = (rules, tuple(sorted(set(row["reassess_on"]))))
         except (EffectError, TypeError, KeyError) as exc:
             bad[subject.effect_id] = str(exc) if isinstance(exc, EffectError) else "Malformed effect row"

@@ -30,9 +30,15 @@ A generic engine for temporary effects. It knows no effect, condition or spell b
 | `ARMOUR_CLASS` | An armour class against some or all attacks. The better of it and the normal value counts |
 | `BEHAVIOUR` | A limit on conduct, quoted to whoever plans the combatant's actions |
 | `WHEN` | An event ends the effect, stops one passage of it, or spends a use |
-| `NONE` | Nothing the engine can express |
+| `NONE` | The text has no ongoing combat rule in scope. It stands alone |
 
 A rule is about the affected party, or about someone acting against it. If a text cannot be applied without a missing fact, the model answers `NEEDS_RULING` and the effect is refused.
+
+**Nothing is dropped silently.** If part of a text matters and cannot be stated as a rule, the whole effect is refused with `NEEDS_RULING`, naming that part. When the caller carries out such a part itself, it lists the exact passage in `handled_elsewhere`. Examples are light, or releasing a stored use.
+
+**An attack, a hit and an injury are different events.** `IS_ATTACKED` includes a miss. `IS_HIT` includes a hit that does no damage. `IS_DAMAGED` needs lost hit points.
+
+**Suspending one passage.** The suspended passage must be exactly the passage of the rule that stops. Python refuses a reading that touches any other rule's passage.
 
 **Facts.** Attack kind, saving throw category, whether the other party is the effect's source or an opponent, whether the source is still in the fight, the surroundings, and any classification the host has verified for every combatant. A classification that is missing for one combatant is not offered at all, so it cannot be guessed.
 
@@ -74,18 +80,21 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 - An area is measured by distance alone. Obstructions do not shelter anyone.
 - An effect that gives light must have a duration.
 - No fact yet says whether an attacker's weapon is magical.
+- **For DES-001.4.2:** some spell texts contain consequences these rules cannot state, such as a single blow that kills a sleeper. Such a spell will be refused until casting either handles that passage itself or a new kind of rule is added.
 - When a combat closes, remaining effects are reported in the journal. They are not carried into the next one.
 - The Dungeon Master conversation (DM-01) shows effect names but cannot explain them.
 
 ## Prompt and evaluation
 
-Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.1.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.2.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
 
 ```
 python -m aidm.evaluation.active_effects --live
 ```
 
-It reads seven invented rules, each in its own call, and compares the meaning. It costs seven to fourteen short calls and needs `OPENAI_API_KEY` in the environment. Every sample must say `PASS`.
+It reads ten invented rules, each in its own call. It costs ten to twenty short calls and needs `OPENAI_API_KEY` in the environment.
+
+The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. One sample must be answered with a request for a ruling.
 
 ## Evidence
 
@@ -97,9 +106,9 @@ It reads seven invented rules, each in its own call, and compares the meaning. I
 | E04 | No action, no sight, no movement, no melee, no casting; late arrival; planners and execution agree |
 | E05 | Armour class by attack kind against base 9, 3 and 1; expiry; a real blow and a real shot |
 | E06 | Penalty on enemies only; barrier against one kind; the existing saving throw, counted once |
-| E07 | One passage dropped; only the named party breaks it; scheduled check once; uses and expiry |
+| E07 | Attack, hit and injury told apart; one passage dropped; only the named party breaks it; scheduled check once; uses and expiry |
 | E08 | Exact edge of light; moving bearer; early end; inclusive areas; area that moves |
-| E09 | Fifteen faulty replies; ruling; outage; rereading; missing classification; unseen opponent |
+| E09 | Eighteen faulty replies; a consequence that cannot be expressed; ruling; outage; rereading; missing classification; unseen opponent |
 | E10 | Same journal and dice with an idle desk; snapshot and restore; full regression |
 
 The model in these tests is a stand-in at the network boundary. It answers only from the rule text it finds in the request, through the real adapter, schema and parser. All names are invented.

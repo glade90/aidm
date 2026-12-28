@@ -477,6 +477,50 @@ def test_e03_time_spent_outside_a_round_ends_effects_and_their_light_once():
     assert not engine.bookkeeper.ledger.lit_sources() and events(engine, "LIGHT_SOURCE_EXPIRED") == []
 
 
+@pytest.mark.parametrize("name, face, changed", [
+    ("GLASS-OATH", MISS, True), ("BRITTLE-CALM", MISS, False), ("BRITTLE-CALM", 20, True)])
+def test_e07_an_attack_a_hit_and_an_injury_are_different_events(name, face, changed):
+    engine, desk, _, _ = fight(dice=(3, 6, face, 1, *([MISS] * 9)))
+    engine.apply_effect(effect(name), "ev-1")
+    assert (engine.effect_denial("wild-1", "ATTACK_MISSILE", "exp-0") is not None) == (name == "GLASS-OATH")
+    play_round(engine, {"wild-0": "exp-0"})
+    if name == "GLASS-OATH":
+        assert engine.effect_denial("wild-1", "ATTACK_MISSILE", "exp-0") is None
+        assert [a.amount for a in desk.adjustments("wild-1", "exp-0", "ATTACK_MELEE")] == [-2]     # the rest stands
+    else:
+        assert (desk.open_effects() == ()) is changed
+
+
+def test_e07_a_hit_that_does_no_harm_is_a_hit_but_not_an_injury():
+    reader, sources, soft = custom("soft-1", "Blows against the marked one do 5 less damage than they should.", rule(
+        "ADJUST", "do 5 less damage than they should", "AGAINST_SUBJECT", roll="DAMAGE", amount=-5))
+    engine, desk, _, _ = fight(reader=reader, sources=sources, dice=(3, 6, 20, 1, *([MISS] * 9)))
+    engine.apply_effect((soft, effect("BRITTLE-CALM"), effect("GLOAMHUSK", ident="husk", stacking_group="husk")), "ev-1")
+    play_round(engine, {"wild-0": "exp-0"})
+    blow, = events(engine, "MELEE_RESOLVED")
+    assert blow.details["hit"] and blow.details["damage"] == 0
+    assert {e["effect_id"] for e in desk.open_effects()} == {"fx-gloamhusk", "fx-brittle-calm"}     # only the husk went
+
+
+def test_e09_what_cannot_be_expressed_is_refused_unless_the_caller_handles_that_exact_passage():
+    engine, _, reader, _ = fight()
+    before = state(engine)
+    with pytest.raises(EffectError, match="Shared wounds cannot be expressed"):
+        engine.apply_effect(effect("MIRROR-DEBT"), "ev-1")
+    assert state(engine) == before and len(reader.requests) == 1
+    with pytest.raises(EffectError, match="quoted exactly"):
+        engine.apply_effect(effect("COLD-LANTERN-STONE", handled_elsewhere=("It also sings.....",)), "ev-2")
+    engine.apply_effect(effect("COLD-LANTERN-STONE", handled_elsewhere=("glows with a pale steady light",)), "ev-3")
+    assert reader.requests[-1][1]["effects"][0]["handled_elsewhere"] == ["glows with a pale steady light"]
+
+
+def test_an_opponent_that_an_effect_stops_from_acting_holds_nobody_in_melee():
+    engine, _, _, _ = fight()
+    assert engine._engaging_opponents("exp-0") == ("wild-0",)
+    engine.apply_effect(effect("GLOAMHUSK", subject="wild-0"), "ev-1")
+    assert engine._engaging_opponents("exp-0") == ()
+
+
 # ---- E08 places, areas and light -----------------------------------------------------------------------------------------------------
 def test_e08_light_has_an_exact_edge_follows_its_object_and_goes_out_on_time():
     points = {**POINTS, "wild-0": (20.0, 0.0), "wild-1": (35.0, 0.0), "exp-1": (0.0, 60.0)}
@@ -544,6 +588,10 @@ HUSK = SAMPLES["GLOAMHUSK"][3]
     _reply("GLOAMHUSK", rule("ADJUST", "The first blow that lands", roll="TO_HIT", amount=9)),
     _reply("GLOAMHUSK", rule("ARMOUR_CLASS", "The first blow that lands", amount=-40)),
     _reply("GLOAMHUSK", {**HUSK[0], "damage": 40}),
+    _reply("GLOAMHUSK", HUSK[0], rule("NONE", "is blind to everything around it")),
+    _reply("GLOAMHUSK", *HUSK[:2], {**HUSK[2], "outcome": "SUSPEND_PASSAGE", "outcome_passage": "the effect is over."}),
+    _reply("GLOAMHUSK", *HUSK[:2], {**HUSK[2], "outcome": "SUSPEND_PASSAGE",
+                                    "outcome_passage": HUSK[0]["passage"] + " and " + HUSK[1]["passage"]}),
 ])
 def test_e09_a_bad_reply_is_corrected_once_or_refused_without_a_trace(fault):
     engine, _, reader, _ = fight(reader=Reader(fault))
@@ -653,14 +701,29 @@ def test_the_live_evaluation_reads_every_sample_and_notices_a_wrong_reading():
     policy = OpenAIResponsesPolicy(api_key="offline", model="offline", transport=reader)
     report = evaluation.evaluate(policy, proposed_instructions("CB-10"))
     assert {r["result"] for r in report["samples"].values()} == {"PASS"} and report["calls"] == len(SAMPLES)
-    reader.answers[criteria("HOLLOW-BELL").text] = ([rule("NONE", "no magic can be worked by anyone")], [])
-    reader.answers[criteria("GLOAMHUSK").text] = ([], [])
-    rows = evaluation.evaluate(policy, proposed_instructions("CB-10"))["samples"]
-    assert rows["HOLLOW-BELL"]["result"] == "DIFFERENT" and rows["GLOAMHUSK"]["result"] == "REFUSED"
+    ward = [dict(r) for r in SAMPLES["WARD-OF-SALT"][3]]
+    ward[-1]["outcome_passage"] = "The salted one adds 1 to every saving throw."          # stops the wrong protection
+    named = SAMPLES["HONEYED-NAME"][3]
+    calm = [dict(r) for r in SAMPLES["BRITTLE-CALM"][3]]
+    calm[-1]["event"] = "IS_HIT"
+    for name, rules in {"HOLLOW-BELL": [rule("NONE", "no magic can be worked by anyone")], "GLOAMHUSK": [],
+                        "WARD-OF-SALT": ward, "HONEYED-NAME": named[1:], "BRITTLE-CALM": calm, "THREE-EMBERS": None,
+                        "MIRROR-DEBT": [rule("ADJUST", "The bearer adds 1 to rolls to hit.", roll="TO_HIT", amount=1)]}.items():
+        reader.answers[criteria(name).text] = (rules, [])
+    report = evaluation.evaluate(policy, proposed_instructions("CB-10"))
+    assert {n: r["result"] for n, r in report["samples"].items() if r["result"] != "PASS"} == {
+        "HOLLOW-BELL": "DIFFERENT", "GLOAMHUSK": "REFUSED", "WARD-OF-SALT": "DIFFERENT", "HONEYED-NAME": "DIFFERENT",
+        "BRITTLE-CALM": "DIFFERENT", "THREE-EMBERS": "ASKED FOR A RULING", "MIRROR-DEBT": "DIFFERENT"}
+    shown = evaluation.report_text(report)
+    assert 'SUSPENDS: "The salted one adds 1 to every saving throw."' in shown and "NONE: no ongoing combat rule" in shown
+    assert "part of the text was dropped" in shown and "Shared wounds cannot be expressed" in shown
+    assert f"{len(SAMPLES) - 7} of {len(SAMPLES)} PASS" in shown
 
 
 def test_every_sample_reading_passes_the_contract():
     for name, (_, _, _, rules) in SAMPLES.items():
+        if rules is evaluation.RULING:
+            continue
         text = sample_text(name)
         raw = json.dumps({"effects": [{"effect_id": text.effect_id, "status": "OK", "reason": "", "rules": rules,
                                        "reassess_on": []}]})

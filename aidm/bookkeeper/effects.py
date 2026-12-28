@@ -67,6 +67,9 @@ class EffectProposal:
     area_radius_ft: int | None = None
     light_radius_ft: int | None = None
     expected_version: int | None = None
+    # Verbatim passages the caller carries out itself (light, a release, a killing blow). The model is told not to treat
+    # them as missing; anything else it cannot express is refused with NEEDS_RULING, never dropped.
+    handled_elsewhere: tuple[str, ...] = ()
 
     @property
     def subject_id(self) -> str:
@@ -120,6 +123,7 @@ class EffectDesk:
         self._events: dict[str, tuple[object, tuple[EffectChange, ...]]] = {}
         self._lights: dict[str, str] = {}
         self._expiries: list[EffectChange] = []
+        self._elsewhere: dict[str, tuple[str, ...]] = {}
 
     # ---- composition ---------------------------------------------------------------------------------------------
     def attach(self, world: EffectWorld, *, bookkeeper=None) -> None:
@@ -251,10 +255,10 @@ class EffectDesk:
             return rows
 
     # ---- interpretation --------------------------------------------------------------------------------------------
-    def _text(self, effect_id, label, criteria, subject, parameters, overlays, uses, check, area) -> EffectText:
+    def _text(self, effect_id, label, criteria, subject, parameters, overlays, uses, check, area, elsewhere) -> EffectText:
         rests = subject.kind if isinstance(subject, EffectSubject) else "COMBATANT"
         return EffectText(effect_id, label, criteria, rests, parameters, overlays, uses is not None, check is not None,
-                          area is not None)
+                          area is not None, elsewhere)
 
     def _key(self, text: EffectText, vocabulary) -> str:
         packet = {**text.packet(), "effect_id": None, "digest": text.criteria.digest, "facts": sorted(vocabulary)}
@@ -305,7 +309,8 @@ class EffectDesk:
                 if held.dependencies != self._dependencies(held.reassess_on, e.actor_id, e.instance_id):
                     stale.append((self._text(e.instance_id, e.code, e.criteria, self.conditions.subject(e.actor_id),
                                              e.parameters, e.house_overlay_refs, e.remaining_uses,
-                                             e.next_check_at_game_seconds, e.area_radius_ft), e.actor_id))
+                                             e.next_check_at_game_seconds, e.area_radius_ft,
+                                             self._elsewhere[e.instance_id]), e.actor_id))
             if stale:
                 self._readings.update(self._interpret(stale))
             return len(stale)
@@ -360,7 +365,8 @@ class EffectDesk:
                     raise EffectError("Two effects of one group in one step need an independent overlap policy")
                 seen.add(p.effect_id)
                 wanted.append((self._text(p.effect_id, p.label, p.criteria, p.subject, p.parameters, p.overlay_refs,
-                                          p.uses, p.first_check_seconds, p.area_radius_ft), p.subject_id))
+                                          p.uses, p.first_check_seconds, p.area_radius_ft, p.handled_elsewhere),
+                               p.subject_id))
             readings = self._interpret(wanted)
             now, requests = self.now, []
             for i, p in enumerate(batch):
@@ -378,6 +384,7 @@ class EffectDesk:
                 if isinstance(p.subject, EffectSubject):
                     self.conditions.admit_subject(p.subject)
                 self._readings[p.effect_id] = readings[p.effect_id]
+                self._elsewhere[p.effect_id] = p.handled_elsewhere
                 self.conditions.apply(request())
                 if p.light_radius_ft is not None:
                     self._lights[p.effect_id] = self._bookkeeper.open_effect_light(**self._light(p))
@@ -391,6 +398,9 @@ class EffectDesk:
             raise EffectError("Typed effect proposal required")
         if self._sources.get((p.criteria.source_ref, p.criteria.source_version)) != p.criteria.text:
             raise EffectError("The rule text is not the approved text of that source and version")
+        if not isinstance(p.handled_elsewhere, tuple) or any(
+                not isinstance(t, str) or len(t) < 12 or t not in p.criteria.text for t in p.handled_elsewhere):
+            raise EffectError("What the caller handles must be quoted exactly from the rule text")
         sides = self._world.sides
         if isinstance(p.subject, EffectSubject):
             if p.subject.kind != "SCENE":

@@ -39,7 +39,9 @@ class Reader:
         else:
             text = json.dumps({"effects": [
                 {"effect_id": e["effect_id"], "status": "OK", "reason": "", "rules": self.answers[e["rule_text"]][0],
-                 "reassess_on": self.answers[e["rule_text"]][1]} for e in packet["effects"]]})
+                 "reassess_on": self.answers[e["rule_text"]][1]} if self.answers[e["rule_text"]][0] is not None else
+                {"effect_id": e["effect_id"], "status": "NEEDS_RULING", "reason": "Shared wounds cannot be expressed",
+                 "rules": [], "reassess_on": []} for e in packet["effects"]]})
         return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
 
     def interpreter(self):

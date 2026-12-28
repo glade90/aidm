@@ -780,12 +780,12 @@
     {
       "id": "TASK-CB-10",
       "type": "task",
-      "revision": "0.1.0",
+      "revision": "0.2.0",
       "path": "tasks/combat/interpret-active-effects.md",
-      "sha256": "4efb9c1bf3f14551131878a4e8803b749a33879864475a66785e35b150990230",
+      "sha256": "cdfcbb452284098eecd5d0c3284febdc02edeaac2ed827ec389223bf39c8e1d2",
       "owner": "AIDM",
       "status": "proposed",
-      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
+      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules; BON review of 28 Dec",
       "allowed_tasks": [
         "CB-10"
       ],
@@ -796,18 +796,18 @@
     {
       "id": "BIND-CB-10",
       "type": "binding",
-      "revision": "0.1.0",
+      "revision": "0.2.0",
       "path": "tasks/combat/interpret-active-effects.json",
-      "sha256": "72b2fd8d8924663ced212e198d2d0bf59f0fee9b82d040e184056ddcb3d67e13",
+      "sha256": "62a4b616fd9c759b06ec3085f8c18a3efaa321e7b9cfc2264cccbd56f85fff70",
       "owner": "AIDM",
       "status": "proposed",
-      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
+      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules; BON review of 28 Dec",
       "allowed_tasks": [
         "CB-10"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-10@0.1.0",
+        "TASK-CB-10@0.2.0",
         "PER-02@1.1.0"
       ],
       "approval": "PENDING OWNER APPROVAL (AIDM-DES-006.3)"
