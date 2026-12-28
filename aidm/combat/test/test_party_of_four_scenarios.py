@@ -159,6 +159,11 @@ def test_the_page_offers_each_battle_and_shows_ralts_portrait_daggers_and_prepar
 
 # --- approvals ------------------------------------------------------------------------------------------------------
 
+def test_the_start_positions_are_the_ones_submitted_for_review():
+    # A change here needs a new BON review: the scene receipts were given before Ralt was added.
+    assert RALT_STARTS == {"S12": (-5, 21), "S15": (-7, 24), "S16": (-6, 7), "S20": (-4, 22)}
+
+
 def test_no_receipt_or_private_fact_is_invented_for_the_added_battles():
     _, _, config = ralt_inputs()
     scene, party = config["movement_reviews"]["S12"], config["movement_review_ralt"]
