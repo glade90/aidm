@@ -512,7 +512,7 @@ AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 python -m uvicorn aidm.web.app:create_chat_app 
 | Battle | Prepared | Exact facts to use |
 |---|---|---|
 | U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 is beside Alho; a skeleton is not a person |
-| U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5 |
+| U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5. A spare torch lies at Ralt's feet |
 | U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands behind his own Shield |
 | U04 Protection from Evil | Protection from Evil | An orc and a living statue stand beside Ralt; only magical weapons hurt the statue |
 | U05 Shield | Shield | An orc beside Ralt and a goblin with a bow 40 ft away; Ralt's armour class is 9 |

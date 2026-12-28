@@ -711,6 +711,19 @@ def test_u07_hands_that_are_both_full_and_an_action_already_used_are_said_before
     assert "already used this round's action on a light" in refused(engine, spell("SHIELD"), "ACTION_ALREADY_USED", source=dice).text
 
 
+def test_u07_with_the_torch_from_the_ground_in_his_free_hand_he_cannot_cast_the_next_round():
+    from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
+    engine, _, dice = battle("u02-light", *PARTY_FIRST)
+    on_dagger = spell("LIGHT", way="on-an-object", target_id="ralt")
+    assert engine.cast_refusal(on_dagger) is None
+    tools = LightToolbox(engine, role=ToolRole.PLAYER, actors=("ralt",), namespace="t")
+    assert tools.call("pick_up_light", {"actor_id": "ralt", "source_id": "spare-torch"}).accepted
+    refused(engine, on_dagger, "ACTION_ALREADY_USED", source=dice)
+    wait(engine, 1)
+    assert refused(engine, on_dagger, "CASTING_PREVENTED").text == (
+        "Ralt cannot cast now. Both of the caster's hands are full: Dagger, Spare torch.")
+
+
 @pytest.mark.parametrize("face, spoiled", [(HIT, True), (MISS, False)])
 def test_u07_a_hit_before_the_magic_phase_spoils_the_casting_and_loses_the_spell_once(face, spoiled):
     engine, _, dice = battle("u07-rules", *FOES_FIRST, face, *((1,) if face == HIT else ()), *((4,) if face == MISS else ()))

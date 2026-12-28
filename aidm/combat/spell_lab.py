@@ -87,8 +87,8 @@ RALT = _person("ralt", "Ralt", "magic-user", 0, 0, DAGGER)
 ALHO = _person("alho", "Alho", "fighter", 0, 10, SWORD, ac=4)
 
 
-def _torch(source_id, x, y):
-    return LightSeed(source_id, "TORCH", "Torch on the ground", LightState.LIT, None, None, None, (float(x), float(y), 0.0),
+def _torch(source_id, x, y, label="Torch on the ground", state=LightState.LIT):
+    return LightSeed(source_id, "TORCH", label, state, None, None, None, (float(x), float(y), 0.0),
                      frozenset({"expedition"}))
 
 
@@ -108,13 +108,14 @@ SCENES = (
         LAB_PREFIX + "u02-light", "U02 · Light",
         "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 stands in "
         "Alho's torchlight, Orc 2 exactly 120.0 ft away and Orc 3 a hair beyond. Orc 4 and Orc 5 stand in the dark: a light "
-        "at the spot (20, -12) shows Orc 4, exactly 15.0 ft from it, and not Orc 5, a hair further.",
+        "at the spot (20, -12) shows Orc 4, exactly 15.0 ft from it, and not Orc 5, a hair further. A spare torch lies at "
+        "Ralt's feet: with it in his free hand he cannot make the gestures of a spell.",
         ("LIGHT",), (RALT, ALHO),
         (_foe("orc-1", "Orc 1", "orc", 22, -4), _foe("orc-2", "Orc 2", "orc", 120, 0),
          _foe("orc-3", "Orc 3", "orc", 117.8, 22.97), _foe("orc-4", "Orc 4", "orc", 32, -21),
          _foe("orc-5", "Orc 5", "orc", 10.9953125, -24.00625)),
         lights=(LightSeed("alho-torch", "TORCH", "Torch", LightState.LIT, None, "alho", None, None, frozenset({"expedition"})),
-                _torch("far-torch", 110, 0))),
+                _torch("far-torch", 110, 0), _torch("spare-torch", 0, -3, "Spare torch", LightState.UNLIT))),
     SpellScene(
         LAB_PREFIX + "u03-missile", "U03 · Magic Missile",
         "Ralt has two Magic Missiles. In daylight Orc 1 stands exactly 150.0 ft away and Orc 2 a hair beyond 150 ft. The rival "
