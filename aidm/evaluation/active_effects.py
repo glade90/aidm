@@ -3,7 +3,7 @@
 Purpose: The model-contract evaluation for the proposed CB-10 prompt. Each sample is an invented rule under an invented
          name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
          rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
-Usage:   python -m aidm.evaluation.active_effects --live      # paid: 11 to 22 short calls; needs
+Usage:   python -m aidm.evaluation.active_effects --live      # paid: 13 to 26 short calls; needs
                                                               # OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
@@ -98,6 +98,18 @@ SAMPLES = {
     # The name suggests something the text does not say. Only the text counts.
     "DREADFUL-SLUMBER": ("COMBATANT", {}, "The one so touched adds 1 to damage rolls and may otherwise act as usual.",
                          [rule("ADJUST", "The one so touched adds 1 to damage rolls", roll="DAMAGE", amount=1)]),
+    # Two independent triggers, one consequence.
+    "TWIN-LATCH": ("COMBATANT", {}, "Foes subtract 1 from damage rolls against the latched one. The effect is over if the "
+                   "latched one attacks anyone, hit or miss, or if the latched one casts a spell.",
+                   [rule("ADJUST", "Foes subtract 1 from damage rolls against the latched one.", "AGAINST_SUBJECT",
+                         roll="DAMAGE", amount=-1, OTHER__IS_OPPONENT=True),
+                    rule("WHEN", "if the latched one attacks anyone, hit or miss", event="ATTACKS", outcome="END_EFFECT"),
+                    rule("WHEN", "if the latched one casts a spell", event="CASTS", outcome="END_EFFECT")]),
+    # Loyalty is conduct of its own, beside the prohibition.
+    "OATH-OF-THE-GATE": ("COMBATANT", {}, "The sworn one looks on the one who took its oath as its rightful captain. It "
+                         "cannot take a step from where it stands.",
+                         [rule("BEHAVIOUR", "looks on the one who took its oath as its rightful captain"),
+                          rule("PREVENT", "It cannot take a step from where it stands.", action="MOVE")]),
     # Part of this can be stated and part cannot. The part that cannot must not be dropped.
     "MIRROR-DEBT": ("COMBATANT", {}, "The bearer adds 1 to rolls to hit. Every wound the bearer deals is also suffered in "
                     "full by the bearer's nearest companion.", RULING),
@@ -150,12 +162,14 @@ def evaluate(policy, instructions) -> dict:
     for name, (_, _, text, wanted) in SAMPLES.items():
         subject, row = sample_text(name), {"rule_text": text, "rules": [], "reason": "", "missing": [], "unexpected": []}
         rows[name] = row
+        row["refused_replies"] = ()
         try:
             rules, row["reassess_on"] = interpreter.interpret((subject,), VOCABULARY, {"note": "synthetic"})[
                 subject.effect_id]
             row["rules"] = [_as_dict(r) for r in rules]
+            row["refused_replies"] = interpreter.rejections
         except EffectError as exc:
-            row["reason"] = str(exc)
+            row["reason"], row["refused_replies"] = str(exc), interpreter.rejections
             asked = row["reason"].startswith("NEEDS_RULING")
             row["result"] = "PASS" if wanted is RULING and asked else "ASKED FOR A RULING" if asked else "REFUSED"
             continue
@@ -177,6 +191,11 @@ def report_text(report: dict) -> str:
         lines += ["  " + line for r in row["rules"] for line in describe(r)]
         lines += ["Read again if these change: " + ", ".join(row["reassess_on"])] if row.get("reassess_on") else []
         lines += [f"Reason: {row['reason']}"] if row["reason"] else []
+        for r in row["refused_replies"]:
+            if all(why.startswith("NEEDS_RULING") for why in r.reasons.values()):
+                continue                    # an answer, not a fault: it is shown as the reason above
+            lines += [f"Reply {r.attempt} was not accepted: {why}" for why in r.reasons.values()]
+            lines += [f"  the model sent: {r.reply if r.reply is not None else '(nothing readable)'}"]
         if row["result"] != "PASS":
             wanted = SAMPLES[name][3]
             lines += ["Expected:"] + (["  a request for a ruling"] if wanted is RULING else

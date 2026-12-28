@@ -236,7 +236,10 @@ class EffectDesk:
             return tuple({e.criteria.source_ref: e.criteria for e in self._on(actor_id)}.values())
 
     def briefing(self, actor_id: str) -> list[dict]:
-        """What whoever plans this combatant's actions needs: the rule text and what it prevents now. No identities."""
+        """What whoever plans this combatant's actions needs: the rule text, its conduct and what it prevents now.
+
+        `created_by` is private to the caller, which must drop it when the combatant could not know who that is.
+        """
         with self._lock:
             rows = []
             for effect in self._on(actor_id):
@@ -247,7 +250,8 @@ class EffectDesk:
                              "passages_no_longer_in_force": list(effect.suspended_passages),
                              "prevented_actions": sorted({r.action for r in rules if r.kind == "PREVENT"
                                                           and not r.requires}),
-                             "behaviour": [r.passage for r in applicable(
+                             "created_by": effect.source_actor_id,
+                             "conduct_to_follow": [r.passage for r in applicable(
                                  (r for r in rules if r.kind == "BEHAVIOUR"), facts)],
                              "seconds_remaining": (None if effect.expiry_at_game_seconds is None
                                                    else effect.expiry_at_game_seconds - self.now),

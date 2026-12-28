@@ -7,6 +7,8 @@ Usage:   agent = EffectInterpreter(policy)
          rules = agent.interpret((EffectSubjectText("effect-1", criteria, ...),), vocabulary, circumstances)["effect-1"]
          rules = applicable(rules, facts, suspended=())
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-28 COSTA — BON's v0.3.0 run: one table says where each fact may be used, for the validator and the
+                               model alike; every fault of a reply is named by rule; refused replies are kept for review.
 
 Why rules with facts, not answers: an answer ("minus one now") goes stale and has to be asked for again; a rule ("minus
 one when ATTACK.MISSILE is false") does not. A clock tick, a move or a redraw therefore never calls the model. The text is
@@ -47,8 +49,34 @@ FACT_MEANINGS = {
 }
 
 
+# Where a fact can have a value at all. SELF, SOURCE and ENVIRONMENT facts always do. Anywhere else the rule could never
+# apply, so it is refused rather than accepted and silently dead. The same table goes to the model with every request.
+_ATTACK_EVENTS = tuple(f"WHEN {e}" for e in ("ATTACKS", "IS_ATTACKED", "IS_HIT", "IS_DAMAGED", "FALLS"))
+_ATTACK_USES = ("ADJUST TO_HIT", "ADJUST DAMAGE", "ARMOUR_CLASS", *_ATTACK_EVENTS)
+FACT_USES = {"ATTACK": _ATTACK_USES,
+             "SAVE": ("ADJUST SAVING_THROW",),
+             "OTHER": ("PREVENT ATTACK_MELEE", "PREVENT ATTACK_MISSILE", "PREVENT CAST", "ADJUST SAVING_THROW",
+                       "WHEN CASTS", *_ATTACK_USES)}
+
+
+def fact_uses(fact: str) -> tuple[str, ...]:
+    return FACT_USES.get(fact.split(".")[0], ("ANY RULE",))
+
+
 class EffectError(UnsupportedRule):
-    """Fail closed; the message is safe to show a reviewer. Nothing was changed."""
+    """Fail closed; the message is safe to show a reviewer. Nothing was changed.
+
+    `rejections` holds the refused replies behind it, for diagnosis only: never show them to a player.
+    """
+    rejections: tuple = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """One reply that was not accepted: what was wrong, by effect, and exactly what the model sent."""
+    attempt: int
+    reasons: Mapping[str, str]
+    reply: str | None
 
 
 class EffectUnavailable(EffectError):
@@ -140,6 +168,15 @@ _FIELDS = {"PREVENT": {"action"}, "ADJUST": {"roll", "amount"}, "ARMOUR_CLASS": 
            "WHEN": {"event", "outcome"}, "NONE": set()}
 
 
+def _use(raw) -> str:
+    """Which kind of rule this is, in the words of FACT_USES. Only known words, whatever the model sent."""
+    if type(raw) is not dict or raw.get("kind") not in KINDS:
+        return "unknown kind"
+    detail = {"PREVENT": ("action", ACTIONS), "ADJUST": ("roll", ROLLS), "WHEN": ("event", EVENTS)}.get(raw["kind"])
+    named = raw.get(detail[0]) if detail else None
+    return f"{raw['kind']} {named}" if detail and named in detail[1] else raw["kind"]
+
+
 def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
     if type(raw) is not dict or set(raw) != set(_RULE["required"]) or raw["kind"] not in KINDS:
         raise EffectError("Malformed rule")
@@ -181,11 +218,17 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
                 or item["fact"] not in vocabulary or item["fact"] in dict(requires)):
             raise EffectError("A rule may only depend on the supplied facts, each once")
         requires.append((item["fact"], item["value"]))
-    names = {f for f, _ in requires}
-    attack = names & {"ATTACK.MELEE", "ATTACK.MISSILE"}
-    if (attack and not (kind in ("ARMOUR_CLASS", "WHEN") or raw["roll"] in ("TO_HIT", "DAMAGE"))) or (
-            any(n.startswith("SAVE.") for n in names) and raw["roll"] != "SAVING_THROW"):
-        raise EffectError("That fact does not exist for this kind of rule")
+    use = _use(raw)
+    for fact, _ in requires:
+        allowed = fact_uses(fact)
+        if allowed != ("ANY RULE",) and use not in allowed:
+            if fact.startswith("ATTACK.") and use in ("PREVENT ATTACK_MELEE", "PREVENT ATTACK_MISSILE"):
+                hint = "The action already names the kind of attack, so remove the fact"
+            elif kind == "BEHAVIOUR":
+                hint = "Conduct has no other participant: quote the passage without the fact; the planner is told who the source is"
+            else:
+                hint = "It can be used only in: " + ", ".join(allowed)
+            raise EffectError(f"the fact {fact} cannot be used in this kind of rule. {hint}")
     return EffectRule(kind, raw["role"], raw["action"], raw["roll"], amount, raw["event"], raw["outcome"],
                       raw["outcome_passage"], raw["passage"], tuple(requires))
 
@@ -210,7 +253,15 @@ def parse(raw: str, subjects: tuple[EffectText, ...], vocabulary) -> tuple[dict,
                 raise EffectError("NEEDS_RULING: " + str(row["reason"])[:300])
             if not 1 <= len(row["rules"]) <= 16:
                 raise EffectError("State at least one rule, or one NONE rule when the text changes nothing here")
-            rules = tuple(_rule(r, subject, vocabulary) for r in row["rules"])
+            rules, faults = [], []
+            for n, r in enumerate(row["rules"], 1):
+                try:
+                    rules.append(_rule(r, subject, vocabulary))
+                except EffectError as exc:
+                    faults.append(f"Rule {n} ({_use(r)}): {exc}")
+            if faults:                      # every fault at once, so one correction can mend them all
+                raise EffectError("; ".join(faults))
+            rules = tuple(rules)
             if len(set(rules)) != len(rules):
                 raise EffectError("Duplicate rule")
             if len(rules) > 1 and any(r.kind == "NONE" for r in rules):
@@ -227,6 +278,16 @@ def parse(raw: str, subjects: tuple[EffectText, ...], vocabulary) -> tuple[dict,
     return good, bad
 
 
+def _proposed_rules(raw: str, pending) -> dict[str, list]:
+    """The rules of a refused reply by effect, to send back with the correction. Nothing in them is trusted."""
+    try:
+        rows = json.loads(raw)["effects"]
+        wanted = {s.effect_id for s in pending}
+        return {r["effect_id"]: r["rules"] for r in rows if r["effect_id"] in wanted and type(r["rules"]) is list}
+    except (TypeError, ValueError, KeyError):
+        return {}
+
+
 class EffectInterpreter:
     """CB-10. One bounded call for every rule text that is new; never a call per attack, tick or redraw."""
 
@@ -237,14 +298,17 @@ class EffectInterpreter:
         self._instructions = instructions if instructions is not None else instructions_for("CB-10")
         self._policy, self._max = policy, max_attempts
         self.calls = 0
+        self.rejections: tuple[Rejection, ...] = ()     # of the latest interpret(), also when a correction succeeded
 
     def interpret(self, subjects: tuple[EffectText, ...], vocabulary: Mapping[str, str],
                   circumstances: Mapping) -> dict:
-        pending, done, failures = tuple(subjects), {}, {}
+        pending, done, failures, refused = tuple(subjects), {}, {}, {}
+        self.rejections = ()
         for attempt in range(1, self._max + 1):
             packet = {"task": "INTERPRET_ACTIVE_EFFECTS", "effects": [s.packet() for s in pending],
-                      "facts": [{"fact": k, "meaning": v} for k, v in sorted(vocabulary.items())],
-                      "circumstances": dict(circumstances), "corrections_needed": failures}
+                      "facts": [{"fact": k, "meaning": v, "use_in": list(fact_uses(k))}
+                                for k, v in sorted(vocabulary.items())],
+                      "circumstances": dict(circumstances), "corrections_needed": failures, "refused_rules": refused}
             begin_attempt(attempt)
             self.calls += 1
             with provider_task("INTERPRET_ACTIVE_EFFECTS"):
@@ -255,7 +319,8 @@ class EffectInterpreter:
                         max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000)
                 except (ProviderResponseError, ModelResponseInvalid):
                     domain_validation("REJECTED", "ACTIVE_EFFECT")
-                    failures = {s.effect_id: "The reply could not be read" for s in pending}
+                    failures, refused = {s.effect_id: "The reply could not be read" for s in pending}, {}
+                    self.rejections += (Rejection(attempt, dict(failures), None),)
                     continue
                 except Exception:
                     domain_validation("ERROR", "ACTIVE_EFFECT")
@@ -265,10 +330,14 @@ class EffectInterpreter:
             done.update(good)
             if not failures:
                 return done
+            self.rejections += (Rejection(attempt, dict(failures), raw),)
             if all(f.startswith("NEEDS_RULING") for f in failures.values()):
                 break                       # asking again does not create a missing rule
             pending = tuple(s for s in pending if s.effect_id in failures)
-        raise EffectError("; ".join(sorted(set(failures.values()))))
+            refused = _proposed_rules(raw, pending)
+        error = EffectError("; ".join(sorted(set(failures.values()))))
+        error.rejections = self.rejections
+        raise error
 
 
 def holds(rule: EffectRule, facts: Mapping[str, bool | None]) -> bool:

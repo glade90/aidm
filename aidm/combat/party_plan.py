@@ -643,6 +643,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                "options": options_for(engine, ident)}
         if engine.effects is not None:
             in_force=engine.effects.briefing(ident)
+            for effect in in_force:                 # conduct towards "the one who did this" needs to say who that is
+                if effect["created_by"] not in names:
+                    effect["created_by"]=None
             if in_force:
                 row["active_effects"]=in_force      # the rule texts this combatant must act under, and what they prevent
         if engine.lighting_enabled:

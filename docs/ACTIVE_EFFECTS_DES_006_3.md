@@ -42,6 +42,10 @@ A rule is about the affected party, or about someone acting against it. If a tex
 
 **Facts.** Attack kind, saving throw category, whether the other party is the effect's source or an opponent, whether the source is still in the fight, the surroundings, and any classification the host has verified for every combatant. A classification that is missing for one combatant is not offered at all, so it cannot be guessed.
 
+**Where a fact may be used.** `FACT_USES` in `effect_rules.py` lists the kinds of rule each fact can apply to. Python checks against it and the model receives the same list as `use_in`. A rule with a fact that could never have a value there is refused, because it would otherwise be accepted and never apply. For example, `PREVENT ATTACK_MISSILE` already names the kind of attack, so it takes no `ATTACK` fact.
+
+**Conduct reaches the planner.** The request that plans a combatant's actions carries `active_effects`: the full rule text, `conduct_to_follow` (the `BEHAVIOUR` passages), `prevented_actions` and `created_by`. `created_by` is empty when that combatant could not know who it was.
+
 **Rereading.** A text is read again only if the text, its parameters or the available facts change, or if the model declared a dependency (surroundings, subject's facts, other effects) that changed. A failed rereading pauses the combat; `retry_effects()` resumes it. Committed results stand.
 
 ## Interface for DES-001.4.2
@@ -80,21 +84,22 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 - An area is measured by distance alone. Obstructions do not shelter anyone.
 - An effect that gives light must have a duration.
 - No fact yet says whether an attacker's weapon is magical.
+- **The planning prompts (CB-01, CB-02) do not mention `active_effects` yet.** The information reaches them, but no instruction tells them to follow it. That is a change to approved prompts, so it needs the owner's approval, and belongs with DES-001.4.2.
 - **For DES-001.4.2:** some spell texts contain consequences these rules cannot state, such as a single blow that kills a sleeper. Such a spell will be refused until casting either handles that passage itself or a new kind of rule is added.
 - When a combat closes, remaining effects are reported in the journal. They are not carried into the next one.
 - The Dungeon Master conversation (DM-01) shows effect names but cannot explain them.
 
 ## Prompt and evaluation
 
-Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.3.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.4.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
 
 ```
 python -m aidm.evaluation.active_effects --live
 ```
 
-It reads eleven invented rules, each in its own call. It costs 11 to 22 short calls and needs `OPENAI_API_KEY` in the environment.
+It reads thirteen invented rules, each in its own call. It costs 13 to 26 short calls and needs `OPENAI_API_KEY` in the environment.
 
-The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. One sample must be answered with a request for a ruling, and one has a misleading name.
+The report shows, for every sample, the rule text, each rule the model read, the passage it quoted and any passage it suspends. `PASS` means the kinds, amounts, facts, events and suspended rules match. People must still judge the quoted passages, the conduct (`BEHAVIOUR`) and the `NONE` readings. If a reply was not accepted, the report shows the exact reply and every fault in it, even when the correction then succeeded. One sample must be answered with a request for a ruling, and one has a misleading name.
 
 ## Evidence
 
@@ -108,7 +113,7 @@ The report shows, for every sample, the rule text, each rule the model read, the
 | E06 | Penalty on enemies only; barrier against one kind; the existing saving throw, counted once |
 | E07 | Attack, hit and injury told apart; one passage dropped; only the named party breaks it; scheduled check once; uses and expiry |
 | E08 | Exact edge of light; moving bearer; early end; inclusive areas; area that moves |
-| E09 | Eighteen faulty replies; a consequence that cannot be expressed; ruling; outage; rereading; missing classification; unseen opponent |
+| E09 | Eighteen faulty replies; facts used where they cannot apply; refused replies kept for review; a consequence that cannot be expressed; ruling; outage; rereading; missing classification; unseen opponent |
 | E10 | Same journal and dice with an idle desk; snapshot and restore; full regression |
 
 The model in these tests is a stand-in at the network boundary. It answers only from the rule text it finds in the request, through the real adapter, schema and parser. All names are invented.

@@ -142,7 +142,7 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
 
 ## DES-006.3 addendum — reading active effects (CB-10, proposed 28 Dec 2026)
 
-New task CB-10 `interpret-active-effects`, revision 0.3.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
+New task CB-10 `interpret-active-effects`, revision 0.4.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
 
 **Status: proposed. It cannot run live.** The registry now accepts resources marked `proposed` for the ids in `PROPOSED_TASK_IDS`. `instructions_for("CB-10")` refuses with `PROMPT_NOT_APPROVED`. `proposed_instructions` returns the text for offline tests and the evaluation only.
 
@@ -150,6 +150,8 @@ New task CB-10 `interpret-active-effects`, revision 0.3.0: one effect's rule tex
 
 **0.3.0 (same review):** which kinds always use SUBJECT; `OBSERVE` is sight only; `OTHER` is relative to the affected party; facts in one rule are joined by AND; passage length; `reassess_on` never replaces a missing fact.
 
-BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). 0.2.0 and 0.3.0 have not been run live. No version is approved.
+BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0.3.0 once the same day: 9 of 11 samples, 12 calls. 0.2.0 was not run. No version is approved.
+
+**0.4.0 (after the 0.3.0 run):** relationships, attitudes, loyalties and duties are always their own `BEHAVIOUR` rule, with an example. Each fact arrives with the kinds of rule it may be used in. Several independent triggers give one `WHEN` rule each. A correction request now names every fault by rule and returns the refused rules. Not run live yet.
 
 **To approve:** the owner reviews the text and the evaluation result. Then move `CB-10` to `TASK_IDS`, set its two manifest rows to `approved` with the approval reference, and set the revision to 1.0.0. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).

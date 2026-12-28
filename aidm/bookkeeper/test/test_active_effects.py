@@ -375,7 +375,7 @@ def test_e07_only_the_named_party_breaks_it_and_only_that_instance_ends(attacker
     engine.apply_effect((effect("HONEYED-NAME", source_actor_id="wild-0", first_check_seconds=86400),
                          effect("TIN-SAINTS-COAT")), "ev-1")
     assert engine.effect_denial("exp-0", "ATTACK_MELEE", "wild-0") and not engine.effect_denial("exp-0", "ATTACK_MELEE", "wild-1")
-    assert desk.briefing("exp-0")[0]["behaviour"] == ["takes the one who spoke for a trusted friend"]
+    assert desk.briefing("exp-0")[0]["conduct_to_follow"] == ["takes the one who spoke for a trusted friend"]
     play_round(engine, {attacker: "exp-0"})
     assert {e["effect_id"] for e in desk.open_effects()} == (
         {"fx-tin-saints-coat"} if ends else {"fx-tin-saints-coat", "fx-honeyed-name"})
@@ -732,6 +732,106 @@ def test_every_sample_reading_passes_the_contract():
                                        "reassess_on": []}]})
         good, bad = parse(raw, (text,), VOCABULARY)
         assert not bad and len(good[text.effect_id][0]) == len(rules), (name, bad)
+
+
+def _oath_with(fact):
+    rows = [json.loads(json.dumps(r)) for r in SAMPLES["GLASS-OATH"][3]]
+    rows[0]["requires"] = [{"fact": fact, "value": True}]
+    return _reply("GLASS-OATH", *rows)
+
+
+def test_an_attack_fact_on_a_prevented_attack_is_refused_explained_and_mended():
+    """BON's v0.3.0 run: the refusal named neither the rule nor the fact, so the one correction repeated the fault."""
+    engine, _, reader, _ = fight(reader=Reader(_oath_with("ATTACK.MISSILE")))
+    engine.apply_effect(effect("GLASS-OATH"), "ev-1")
+    first, second = (packet for _, packet in reader.requests)
+    fault = second["corrections_needed"]["fx-glass-oath"]
+    assert fault.startswith("Rule 1 (PREVENT ATTACK_MISSILE): the fact ATTACK.MISSILE cannot be used")
+    assert "already names the kind of attack, so remove the fact" in fault
+    assert second["refused_rules"]["fx-glass-oath"] == _oath_with("ATTACK.MISSILE")["effects"][0]["rules"]
+    assert first["refused_rules"] == {} and first["corrections_needed"] == {}
+    uses = {f["fact"]: f["use_in"] for f in first["facts"]}
+    assert "PREVENT ATTACK_MISSILE" not in uses["ATTACK.MISSILE"] and "PREVENT ATTACK_MISSILE" in uses["OTHER.ASHBORN"]
+    assert uses["SOURCE.IS_ACTIVE"] == ["ANY RULE"]
+
+
+def test_a_refusal_keeps_every_reply_for_review_and_names_every_fault():
+    bad = _oath_with("ATTACK.MISSILE")
+    bad["effects"][0]["rules"][2]["event"] = "MOVES"
+    bad["effects"][0]["rules"][2]["requires"] = [{"fact": "ATTACK.MELEE", "value": True}]
+    engine, _, _, _ = fight(reader=Reader(bad, bad))
+    with pytest.raises(EffectError) as caught:
+        engine.apply_effect(effect("GLASS-OATH"), "ev-1")
+    assert "Rule 1 (PREVENT" in str(caught.value) and "Rule 3 (WHEN MOVES)" in str(caught.value)
+    assert [r.attempt for r in caught.value.rejections] == [1, 2]
+    assert json.loads(caught.value.rejections[1].reply) == bad
+
+
+@pytest.mark.parametrize("dead", [
+    rule("BEHAVIOUR", HUSK[0]["passage"], OTHER__IS_EFFECT_SOURCE=True),
+    rule("PREVENT", HUSK[0]["passage"], action="MOVE", OTHER__IS_OPPONENT=True),
+    rule("PREVENT", HUSK[0]["passage"], action="ANY", ATTACK__MELEE=True),
+    rule("WHEN", HUSK[0]["passage"], event="CHECK_FAILS", outcome="END_EFFECT", OTHER__IS_OPPONENT=True),
+    rule("WHEN", HUSK[0]["passage"], event="MOVES", outcome="END_EFFECT", ATTACK__MELEE=True),
+    rule("ADJUST", HUSK[0]["passage"], roll="SAVING_THROW", amount=1, ATTACK__MELEE=True),
+    rule("ADJUST", HUSK[0]["passage"], roll="TO_HIT", amount=1, SAVE__DEATH_RAY_POISON=True)])
+def test_a_rule_that_could_never_apply_is_refused_not_accepted_and_forgotten(dead):
+    text = replace(sample_text("GLOAMHUSK"), effect_id="fx-gloamhusk", scheduled_check=True)
+    good, bad = parse(json.dumps(_reply("GLOAMHUSK", dead)), (text,), VOCABULARY)
+    assert not good and "cannot be used in this kind of rule" in bad["fx-gloamhusk"]
+
+
+@pytest.mark.parametrize("human", [False, True])
+def test_conduct_reaches_the_request_that_plans_the_affected_combatant(human):
+    from aidm.combat.party_plan import tactical_projection
+    subject, source = ("exp-0", "wild-0") if human else ("wild-0", "exp-0")
+    engine, _, _, _ = fight()
+    engine.apply_effect(effect("OATH-OF-THE-GATE", subject=subject, source_actor_id=source), "ev-1")
+    context = plan_context(engine, (subject,), human=human)
+    sent = json.loads(json.dumps(context if human else tactical_projection(context)))     # what goes on the wire
+    row, = (a for a in sent["actors"] if a["actor_id"] == subject)
+    told, = row["active_effects"]
+    assert told["conduct_to_follow"] == ["looks on the one who took its oath as its rightful captain"]
+    assert told["prevented_actions"] == ["MOVE"] and told["created_by"] == source
+    assert told["rule_text"] == criteria("OATH-OF-THE-GATE").text
+
+
+def test_a_planner_is_never_told_of_a_source_its_combatant_cannot_see():
+    engine, _, _, _ = fight(lit=True, vision={"wild-0": "HUMAN", "wild-1": "HUMAN"})    # dark, and no foe has infravision
+    assert not engine.side_observes("wild-0", "exp-1")
+    engine.apply_effect(effect("OATH-OF-THE-GATE", subject="wild-0", source_actor_id="exp-1"), "ev-1")
+    row = plan_context(engine, ("wild-0",), human=False)["actors"][0]
+    assert row["active_effects"][0]["conduct_to_follow"] and row["active_effects"][0]["created_by"] is None
+    assert "exp-1" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("trigger", ["ATTACKS", "CASTS"])
+def test_each_independent_trigger_ends_the_effect_by_itself(trigger):
+    engine, desk, _, _ = fight(dice=(6, 3, *([MISS] * 9)))
+    engine.apply_effect(effect("TWIN-LATCH"), "ev-1")
+    assert [(a.roll, a.amount) for a in desk.adjustments("wild-0", "exp-0", "ATTACK_MELEE")] == [("DAMAGE", -1)]
+    if trigger == "ATTACKS":
+        play_round(engine, {"exp-0": "wild-0"})
+    else:
+        desk.react("CASTS", "exp-0", None, "a-verified-casting")      # the call DES-001.4.2 will make
+    assert desk.open_effects() == ()
+
+
+def test_the_evaluation_shows_what_was_refused_even_when_the_correction_worked():
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    reader = Reader()
+    answer = reader.__call__
+
+    def transport(body, key, timeout):
+        packet = json.loads(json.loads(body)["input"])
+        if packet["effects"][0]["label"] == "GLASS-OATH" and not packet["corrections_needed"]:
+            reader.faults = [{"effects": [{**_oath_with("ATTACK.MISSILE")["effects"][0], "effect_id": "eval-glass-oath"}]}]
+        return answer(body, key, timeout)
+    report = evaluation.evaluate(OpenAIResponsesPolicy(api_key="offline", model="offline", transport=transport),
+                                 proposed_instructions("CB-10"))
+    shown = evaluation.report_text(report)
+    assert report["samples"]["GLASS-OATH"]["result"] == "PASS" and report["calls"] == len(SAMPLES) + 1
+    assert "Reply 1 was not accepted: Rule 1 (PREVENT ATTACK_MISSILE)" in shown and "the model sent: {" in shown
 
 
 def test_the_evaluation_sends_nothing_without_a_key(monkeypatch, capsys):
