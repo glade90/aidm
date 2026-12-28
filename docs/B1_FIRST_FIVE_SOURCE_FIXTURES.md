@@ -1,6 +1,8 @@
 # AIDM-DES-001.7.12.1 — First Five B1 Source Entries (DAVOS developer increment)
 
-STATUS: PROVISIONAL / NOT PLAYABLE / PENDING BON SOURCE APPROVAL (25 November 2026). First build only. Do NOT describe these as five READY battles or executed tests.
+Superseded status, kept as history: the five encounters were later reviewed and are playable with movement ([DES-018.7.3](B1_ALL_MOVEMENT_DES_018_7_3.md)). This page records the first build.
+
+STATUS ON 25 NOVEMBER 2026: PROVISIONAL / NOT PLAYABLE / PENDING BON SOURCE APPROVAL. Do NOT describe these as five READY battles or executed tests.
 
 ## Source and edition
 

@@ -1,8 +1,8 @@
 # DES-018.2.2 — GeoViewer v1 (interactive Three.js battlefield)
 
-**Developer:** COSTA · **Functional UAT:** BON (not yet performed) · **Merge/close:** ALEK only, after owner acceptance.
+**Developer:** COSTA · **Functional UAT:** BON; results are in Airtable.
 
-**Status, stated precisely:** implemented and technically tested by the developer on a draft PR. Functional acceptance is **not** claimed. Rendering on a real GPU (Windows desktop, phone) has not been observed by the developer; automated evidence comes from headless Chromium with software WebGL.
+**Status, stated precisely:** merged (v0.3.6). Acceptance is recorded in Airtable. Rendering on a real GPU (Windows desktop, phone) has not been observed by the developer; automated evidence comes from headless Chromium with software WebGL.
 
 ## What it is
 
@@ -101,7 +101,7 @@ The real-browser tests need `python -m pip install playwright` and `python -m pl
 - **Melee in reach with blocked line of sight** is drawn red like a blocked missile. BON to confirm.
 - **No orc counter art** exists; the fallback disc is used.
 - **Close-range minimums, ammunition and cover** are not shown; Combat owns them.
-- **Lighting** (DES-018.2.3) was not a blocker for this story (owner decision, 21 Dec 2026: worked in Iteration 4.7) and is now built as a separate story: see `docs/ILLUMINATION_018_2_3.md`. It is awaiting BON's functional UAT. The requirement record still lists lighting as a hard predecessor (AC12); BON and ALEK align the record.
+- **Lighting** (DES-018.2.3) was not a blocker for this story (owner decision, 21 Dec 2026: worked in Iteration 4.7) and is now built as a separate story, also merged: see `docs/ILLUMINATION_018_2_3.md`. Its acceptance is recorded in Airtable. The requirement record still lists lighting as a hard predecessor (AC12); BON and ALEK align the record.
 - **Inspector prototype.** The brief refers to an existing rotatable 3D inspector (DAVOS prototype, PR 79). No such code is on `main` (PR 79 is the bounded computed geometry); the viewer was built new. The private trace sidebar's 2D position graph (DES-041.7) is unchanged.
 - **Reuse, no parallel copies** (owner direction, 21 Dec 2026: no code ownership, no duplicate code, edit shared code in place and resolve conflicts at merge). Counter art comes from the existing `aidm/counter_assets.py` registry through one added reader, `counter_image`, which serves only manifest-verified entries. The roster and statistics come from `player_view()` and `player_query_actors()`, and the selected-weapon rule is now one method, `CombatEngine._selected_weapon_ref`, shared with them. Race, class and level come from `class_level_parts` (`aidm/combat/rules_reference.py`), the one parser of the class-level reference, which the rules snapshot (`pequod_rules._actor_class`) also uses, so the player sees what the rules resolve. The private trace graph and the viewer read the same spatial snapshot but share no rendering: the trace shows the operator everything, the viewer only what the player may see.
 - **Scale.** Encounters of 120 combatants render responsively on software WebGL; real-GPU timing is unmeasured.

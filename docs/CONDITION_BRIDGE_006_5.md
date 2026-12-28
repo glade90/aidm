@@ -2,6 +2,8 @@
 
 **COSTA | Functional Build | Sprint 3 | 26 November 2026**
 
+> **Now:** merged and wired into combat. Statements below about missing integration or an open Story describe 26 November. No published poison, nausea or Sleep effect is applied in play yet. See also [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
+
 ## Purpose and implemented scope
 
 The new aidm/combat/condition_bridge.py connects a non-authoritative typed

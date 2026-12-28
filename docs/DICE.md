@@ -1,6 +1,6 @@
 # Raw collectible dice — AIDM-DES-005.2
 
-**Architecture:** Owner's raw-only correction, BON proposed `AIDM-CMB-DICE-001` §10 (v0.4). **Developer:** COSTA. **Review status:** pending BON/Owner acceptance and a new integrated regression for PR #12. This replaces the earlier approved v0.3 implementation; it is a breaking contract change, not a repair of an incorrectly implemented specification.
+**Architecture:** Owner's raw-only correction, BON proposed `AIDM-CMB-DICE-001` §10 (v0.4). **Developer:** COSTA. **Status:** merged and in use. This replaces the earlier approved v0.3 implementation; it is a breaking contract change, not a repair of an incorrectly implemented specification.
 
 ## Responsibilities
 
@@ -66,4 +66,4 @@ python -m pytest aidm/combat/test/test_dice.py -q --cov=aidm.combat.dice --cov-r
 python -m aidm.test_runner
 ```
 
-Keep PR #12 **Draft** until the owner reviews the revised interface, full source-matched regression passes on PEQUOD and BON confirms the contract. Record full source SHA, clean working-tree status, JUnit tests/subtests, coverage, standard run ID and owner-confirmed Actual Time. The existing 0.5-hour estimate is at risk: COSTA notified ALEK of an estimated 1.5 additional hours for this breaking refactor. No BON Functional UAT is required for the Technical Story, but architectural acceptance is still required.
+When this was written: keep PR #12 **Draft** until the owner reviews the revised interface, full source-matched regression passes on PEQUOD and BON confirms the contract. Record full source SHA, clean working-tree status, JUnit tests/subtests, coverage, standard run ID and owner-confirmed Actual Time. The existing 0.5-hour estimate is at risk: COSTA notified ALEK of an estimated 1.5 additional hours for this breaking refactor. No BON Functional UAT is required for the Technical Story, but architectural acceptance is still required.

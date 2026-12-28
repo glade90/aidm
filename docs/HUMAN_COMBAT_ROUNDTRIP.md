@@ -2,6 +2,8 @@
 
 **Story:** AIDM-DES-025.2 · **Class:** Functional · **DAVOS:** Sprint 2 Iteration 2.3 BUILD/TEST · **BON:** independent integrated Functional UAT in Iteration 2.4 (NOT 2.END).
 
+> **Now:** this is the record of the first stationary melee version. Later Stories added whole-party declarations, live planning for monsters and allies, movement, missile fire, morale, conditions and light. Sections that call these deferred, or that describe scripted monster intentions, describe November 2026 or the offline default. Start from [Browser chat](HTML_CHAT.md).
+
 **Source design:** BON AIDM-INT-COMBAT-001 v0.2, tests U01–U13, joint DES-001.2/025.2 acceptance. This is a first, in-memory, **real deterministic melee** integration using COSTA's merged source-backed CombatEngine. It is neither a full Mentzer ruleset nor the persistent Bookkeeper.
 
 ## Launch without API keys

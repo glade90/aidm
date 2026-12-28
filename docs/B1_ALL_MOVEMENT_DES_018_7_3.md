@@ -29,7 +29,9 @@ HP, graph, bounds, nonoverlap, and the existing source-specific modifier
 plan. No new DB schema, movement algorithm, tactics or combat rules.
 No SQL query survives into a selected battle or reset.
 
-## BON — proposal (not yet approved)
+## Preparing the movement reviews
+
+This was the proposal for the first activation. The procedure still applies to a new or changed review.
 
 Run from a clean exact candidate checkout on PEQUOD using the existing
 private review path (shown here as an illustrative filename):

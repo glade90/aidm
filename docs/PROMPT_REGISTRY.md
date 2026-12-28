@@ -50,8 +50,13 @@ separate semantic change. No quality fixes or context changes here.
 | CB-07 | Legacy modifier / morale | combat/interpret-legacy-modifiers |
 | CB-08 | REPAIR_MODIFIER_JSON or RETRY_MODIFIER_INTERPRETATION | combat/repair-legacy-modifiers |
 | CB-09 | SAVING_THROW | combat/interpret-saving-throw |
+| CB-10 | INTERPRET_ACTIVE_EFFECTS (status in the DES-006.3 addendum) | combat/interpret-active-effects |
 | LG-01 | Direct intent compatibility | legacy/direct-intent |
 | LG-02 | Direct narration compatibility | legacy/direct-narration |
+
+The manifest holds the current revision and approval of every resource; this table does not repeat them.
+
+**Contract fragments in the context.** Some instructions are sent with the facts and not in the instruction text, so requests that do not need them stay unchanged: `movement_contract` (CB-01 in movement battles), `npc_light_contract` (CB-02 in lit battles), and `npc_order_contract` and `weapon_switch_contract` (DM-01).
 
 ST-01 is the synthetic demonstration, with its original test-only inline
 instruction; ST-02 is the non-invoking gateway placeholder. Neither is an
@@ -117,9 +122,9 @@ evidence, not evidence of improved semantic behavior. The live baseline's
 failures remain for ALEK/BON separate disposition. No release promotion
 until appropriate quality acceptance; technical handback to ALEK.
 
-## DES-018.2.3 addendum — autonomous light handling (CB-02, proposed 24 Dec 2026)
+## DES-018.2.3 addendum — autonomous light handling (CB-02, approved 24 Dec 2026)
 
-**Status: owner wording approval pending.** BIND-CB-02 is 1.18.0 and the resource set 1.37.0. The only new resource is
+**Status: approved.** The owner approved the exact fragment text on 24 Dec 2026 (Airtable, DES-018.2.3; Git blob `8da344df46dc`) and confirmed it on 28 Dec 2026. It was introduced with BIND-CB-02 1.18.0 and resource set 1.37.0. The only new resource is
 `FRAG-NPC-LIGHT-CONTRACT@1.0.0` (`tasks/combat/fragments/npc_light_contract.md`), bound to CB-02 as the compatibility
 fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already use (`npc_order_contract`,
 `movement_contract`): the host puts the fragment text in the planning **context**, never in the instructions.
@@ -137,8 +142,7 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
 * **Rollback** is the previous resource set: restoring BIND-CB-02 1.17.0 and removing the fragment restores the exact
   earlier behaviour (the code then never finds the fragment and a lit encounter's autonomous plans cannot be planned, so
   roll back the source and its resources together, as for every release).
-* **Owner decision requested:** approve or amend the fragment wording. A wording change is a new fragment revision and
-  manifest hash only; no code changes.
+* **Later wording changes** need a new review: a new fragment revision and manifest hash, no code changes.
 
 ## DES-006.3 addendum — reading active effects (CB-10, proposed 28 Dec 2026)
 
@@ -154,6 +158,6 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 
 **0.4.0 (after the 0.3.0 run):** relationships, attitudes, loyalties and duties are always their own `BEHAVIOUR` rule, with an example. Each fact arrives with the kinds of rule it may be used in. Several independent triggers give one `WHEN` rule each. A correction request now names every fault by rule and returns the refused rules. BON ran it once on 28 Dec 2026: 12 of 13 samples, 13 calls.
 
-**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. Not run live yet.
+**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. BON tested it live on 28 Dec 2026; the result belongs in the Airtable Story DES-006.3.
 
 **To approve:** the owner reviews the text and the evaluation result. Then move `CB-10` to `TASK_IDS`, set its two manifest rows to `approved` with the approval reference, and set the revision to 1.0.0. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).

@@ -35,7 +35,7 @@ Authored test fixtures without computed geometry count contact only at an author
 - When Python knows why an attack is refused, Python writes the question. A question about a state that has since changed is not repeated.
 - "Throws" and "stabs" are different orders for a dagger. A refused throw is never turned into a stab.
 
-The separate free weapon switch before initiative (DES-004.3.14) is not part of this.
+The separate free weapon switch before initiative (DES-004.3.14) is described in the [conversation guide](READ_ONLY_COMBAT_QUERIES_DES_015_5.md#des-004314--immediate-equipment-changes).
 
 ## 3. The three failed DM-01 calls
 

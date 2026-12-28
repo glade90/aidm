@@ -10,7 +10,7 @@ updated: "2026-11-18T00:11:28Z"
 
 **Document:** AIDM-ARCH-RUNTIME-001 · **Story:** AIDM-DES-013 · **Version:** 0.1 (initial accepted baseline) · **Date:** 18 November 2026
 
-**Owner:** BON · **Approval:** Project Owner, 18 November 2026 · **Status:** Design accepted; AIDM-DES-013 Complete. Implementation remains open in 013.1 and 013.2 under Project Backlog / Unprioritized.
+**Owner:** BON · **Approval:** Project Owner, 18 November 2026 · **Status:** Design accepted; AIDM-DES-013 Complete. At approval, implementation was still open in 013.1 and 013.2; both are now Complete ([Meta Service](../META_RUNTIME.md)).
 
 ## 1. Goal and first executable outcome 
 

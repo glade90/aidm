@@ -1,6 +1,6 @@
 # AIDM-DES-001.7.1 — Select Battle, first increment
 
-Status: DAVOS developer BUILD/TEST in Sprint 3 Iteration 3.1. This is **not** full B1 selector acceptance and **not** BON functional UAT.
+Status: merged; record of the first increment. The reviewed runtime now offers six battles ([DES-018.7.3](B1_ALL_MOVEMENT_DES_018_7_3.md), [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)), and an optional S25 battle with Ralt ([DES-001.3.2](MISSILE_UAT_RECOVERY_DES_001_3_2.md)).
 
 ## Aim and boundaries
 

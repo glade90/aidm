@@ -10,6 +10,8 @@ This repository is now the canonical home for AIDM standards, requirements, engi
 4. Inspect the current `main` implementation, tests and open dependency work before changing code.
 5. Use the [database index](database/INDEX.md) to locate SQL source; verify the actual live schema before relying on it.
 
+The implementation guides are mostly records of one Story, written while it was built. Their technical content is maintained, but a line such as "draft", "candidate" or "UAT pending" describes that moment. Airtable has the current stage, and `main` has the current behaviour.
+
 Do not preload the entire documentation tree. Context should be selected by the assigned Story and affected subsystem.
 
 ## Authority by information type

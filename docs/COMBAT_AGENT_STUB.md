@@ -1,6 +1,6 @@
 # AIDM-DES-004.1 — CombatAgent Stub Behind Combat Orchestrator Contract
 
-**Status:** AIDM-DES-042.1 Braider dependency merged through PR #8. This document accompanies the separate AIDM-DES-004.1 CombatAgent implementation PR. The first increment is a synthetic mock, not a combat resolution.
+**Status:** merged. This synthetic mock still answers when no battle is running; real battles use [DES-004.2](COMBAT_AGENT_004_2.md).
 
 ## What is built and why
 

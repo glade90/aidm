@@ -6,7 +6,7 @@
 
 The authoritative clock for a campaign is a single in-memory `GameClock` with one monotonic integer `elapsed_game_seconds` and optimistic `version`. Its supported mutation operations consume only authoritative verified domain-completion events. A browser, LLM, phase transition, attack, or raw player declaration cannot advance clock time.
 
-The implementation is an independently testable **timekeeping primitive**. It is **not yet wired into live Combat/Expedition sessions**. The app's current 3v3 combat behavior is unchanged; the orchestrator must later inject this clock and attest truly completed rounds / battle endings. The `ClockEventAuthority` class is an *in-process capability* supplied to trusted Python domain orchestrators; it is **not a network-authentication system**. Never pass the authority to models, the browser, plugins, or a public API.
+The implementation is an independently testable **timekeeping primitive**. When it was written it was **not yet wired into live sessions**; combat has used it since [DES-017.2.2](COMBAT_CLOCK_017_2_2.md). Exploration does not yet. The app's current 3v3 combat behavior is unchanged; the orchestrator must later inject this clock and attest truly completed rounds / battle endings. The `ClockEventAuthority` class is an *in-process capability* supplied to trusted Python domain orchestrators; it is **not a network-authentication system**. Never pass the authority to models, the browser, plugins, or a public API.
 
 ### Supported typed operations
 

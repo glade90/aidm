@@ -3,14 +3,20 @@
 **Story:** AIDM-DES-030.1  
 **Authority:** Golden Braid Engineering Standards §8  
 **Developer:** COSTA  
-**Status:** Sprint 1 application release target v0.1.0 approved by Project Owner 18 November 2026; root VERSION seeded. This is not a published release.  
-**Change Log:** 2026-11-18 COSTA — first source/build-identity implementation.
+**Status:** in use. Releases published so far: v0.1.0, v0.2.0 and v0.3.0. Later iteration checkpoints are internal and are not published.  
+**Change Log:** 2026-11-18 COSTA — first source/build-identity implementation. 2026-12-28 COSTA — DES-029.1: current version forms and runtime.
 
-## 1. Authoritative VERSION — Sprint 1 target approved
+## 1. Authoritative VERSION
 
-On **18 November 2026**, the Project Owner explicitly approved **v0.1.0** as the Sprint 1 application release target. ALEK's Sprint Plan - 1.2 Transition v1.3 now has an approval addendum preserving that decision. The repository root `VERSION` is seeded to **`0.1.0`** (without a leading v); it is the **only** hand-maintained declared application version.
+The repository root [`VERSION`](../VERSION) is the **only** hand-maintained application version. It has no leading v. ALEK changes it at an iteration checkpoint.
 
-Version approval **does not** mean Sprint 1 is released. A developer checkout remains `development` even if VERSION declares the approved target. Release verification, tagged release publication and Sprint closure are governed by **AIDM-DES-030.2** and **PLAN-010**. No tag or GitHub Release has been created in this Story.
+| Form | Example | Meaning |
+| --- | --- | --- |
+| Internal checkpoint | `0.3.6` | Accepted iteration result, deployed on PEQUOD, not published |
+| Corrective checkpoint | `0.3.5.13` | Correction of an internal checkpoint |
+| Formal release | `0.4.0` | Owner approval, annotated Git tag and GitHub Release |
+
+A version number **does not** prove a release. A developer checkout is always labelled `development`, whatever VERSION says. The checkpoint and release procedure is in [Local release and runtime workflow](LOCAL_RELEASE_DES_030_4.md) and Engineering Standards §8.
 
 Missing or malformed VERSION causes `read_version()` to raise a value-safe `VersionError`; absent version metadata cannot be silently converted into a released version. A Git checkout still exposes its full SHA when Git is available.
 
@@ -24,7 +30,7 @@ print(startup_banner(identity))
 print(diagnostics())  # version, full source_sha, type, build ID/time, dirty
 ```
 
-The future Meta Service (AIDM-DES-013) must print `startup_banner()` during startup, expose the same `diagnostics()` contract through its status API and pass the identity to the browser About/status view (AIDM-DES-014) when those surfaces exist. This Story does **not** create the runtime or browser.
+The Meta Service prints this banner at startup and returns the same identity from `/status`. The browser header shows the version, short SHA and build type.
 
 The immediately available CLI is:
 
@@ -33,7 +39,7 @@ python -m aidm --version
 python -m aidm
 ```
 
-`python -m aidm` prints the banner and explicitly says that the Meta Service is not implemented; it does **not** launch a game.
+Both print the identity only; neither starts the game. (`python -m aidm` still adds that the Meta Service "has not been implemented". That message is out of date and is recorded as a code follow-up.) To start the app, see the [README](../README.md#run-it-locally).
 
 ## 3. Identity precedence and truthfulness
 
@@ -68,6 +74,6 @@ Each JSONL line includes `version`, `source_sha`, `build_type`, `build_id`, `bui
 
 The standard `python -m aidm.test_runner` produces `reports/test-runs/<run-id>/run.json` containing the same central `build_identity` fields. It also stamps every generated JUnit `<testsuite>` with full `aidm.*` identity properties, including failure reports, and prints the identity in `summary.txt`. Reports remain Git-ignored and uniquely identified. Python unit tests mock Git and use synthetic manifests; no live APIs or credentials are used.
 
-## 6. Integration and limitations
+## 6. Related guides
 
-Implementation is an **increment**, not the whole release mechanism. AIDM-DES-030.2 owns release approval/tag/manifest designation; AIDM-DES-013 owns actual service startup and diagnostic endpoint; AIDM-DES-014 owns the future browser view; AIDM-DES-035 owns log format/routing; AIDM-DES-027.1 owns CI. The root VERSION prerequisite is now satisfied by explicit Project Owner approval. Before marking the Technical Story Complete, rerun the full test suite against the exact committed revision and record verifiable results in Airtable. Release publication remains separate under DES-030.2.
+Release approval, tags and deployment: [Local release](LOCAL_RELEASE_DES_030_4.md). Log format and routing: [Logging](LOGGING.md). CI: [Testing](TESTING.md).

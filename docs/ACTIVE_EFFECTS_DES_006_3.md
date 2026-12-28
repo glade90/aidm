@@ -80,7 +80,7 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 ## Limits
 
 - **Python cannot prove that a reading is right.** It proves that each rule quotes the text and uses known facts and allowed numbers. Correct meaning needs an approved prompt, evaluation and review of each spell's text.
-- **No live model call has been made.** The evaluation below is ready to run.
+- **Live evidence is the evaluation below only.** It uses invented rules. No spell text and no battle has been run with the live model.
 - **The model does not plan operations.** Damage, saving throw requests and choice of recipients are Python calls made by the caller. The design lists them as model-proposed operations; that plan format belongs with casting in DES-001.4.2.
 - Durations and checks are whole game seconds. "One month" has no agreed length and cannot be scheduled.
 - An area is measured by distance alone. Obstructions do not shelter anyone.

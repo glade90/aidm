@@ -1,4 +1,4 @@
-# DES-004.3.4 — DM route contract correction
+# DES-004.3.4 — DM route contract correction (descoped; historical)
 
 ## Evidence and limits
 BON combined live PR78 candidate fac5a2a5520203702d7a8a940e111d01ed7eebe9, S25 round 1, 13 Dec 16:14–16:15 UTC. Two declaration correlations turn-a883ca6f-48ed-4b14-aee1-4aaf6f22bca8 and turn-0f36cfa2-972e-4aa3-b06a-68dcd6b2cbbb. Six HTTP200 completed transport-valid DM-01 responses rejected by DM_ROUTE; no CB-01. Prompt 1.4.0. Available evidence omits exact response JSON and validator reason. Existing restricted trace redacts response text by design. No claim that a reconstructed JSON object is an actual captured OpenAI output, nor that the exact live rejection is established. No extra provider calls.
