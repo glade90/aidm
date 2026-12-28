@@ -496,11 +496,18 @@ The [House Rules and Interpretations register](../standards/house-rules.md) reco
 
 - `CAST` and `RELEASE` are the whole action of the round: no movement, no weapon, no light handling.
 - For an area the player names the creatures to reach, or an exact spot. The host picks a visible spot that reaches as many of them as it can and never the caster's own side. The player can accept that a companion is reached.
+- A caster's words about a spell, his answer to a question about one, and an attack while he keeps magic ready always go to the round planner. The host never turns them into a weapon attack.
 - Only players order spells. Foes do not cast by themselves yet.
 
 ### Test battles for UAT
 
-Start a server with a live model and `AIDM_SPELL_LAB=1` in the process environment. No review file is needed. "Select Battle" then lists eight short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells.
+Start the normal chat server with the live model and the switch. `OPENAI_API_KEY` must already be in the process environment. No review file is needed.
+
+```bash
+AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 python -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
+```
+
+"Select Battle" then lists eight short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells.
 
 | Battle | Prepared | Exact facts to use |
 |---|---|---|
@@ -514,6 +521,8 @@ Start a server with a live model and `AIDM_SPELL_LAB=1` in the process environme
 | U07 Silent room | Shield | The module's text says that no sound can be made here |
 
 In the reviewed S25 battle Ralt casts the spell his private review names: his real Magic Missile. This needs the same switch and the approved spell records in PEQUOD.
+
+A fight cannot be waited out in the browser, because a turn is sixty rounds. The end of each spell after its full time is proven by the automated tests.
 
 ### Decisions taken while building, for the owner and BON to judge
 

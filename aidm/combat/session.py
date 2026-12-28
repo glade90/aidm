@@ -1287,7 +1287,7 @@ class CombatSessionService:
             # scoped to the pending round, not to historical conversation.
             try:
                 weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, scoped, text,
-                    decision.intent_updates or (), previous=weapons)
+                    decision.intent_updates or (), previous=weapons, pending=(active.round_focus, active.round_question))
                 if decision.intent_updates is not None:
                     addressed = frozenset(u.actor_id for u in decision.intent_updates)
             except PlanError as exc:

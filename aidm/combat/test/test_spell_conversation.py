@@ -212,6 +212,32 @@ def test_a_missing_target_is_asked_for_alone_and_nothing_starts(first):
         assert len(events(table.engine, "SPELL_CAST")) == 1 and table.engine.casting.ready("ralt") == ()
 
 
+@pytest.mark.parametrize("claim", [dict(ordinary_attack=True, target_id="orc-3"), dict(target_alternatives=["orc-3", "orc-1"]),
+                                   dict(ordinary_attack=True, target_id="orc-3", weapon_ref="dagger", weapon_quote="Orc 3")])
+def test_the_answer_to_a_question_about_a_spell_is_never_taken_for_a_dagger_blow(claim):
+    """The conversation step may see only "Orc 3" and call it an ordinary attack. The question it answers was about magic."""
+    table = Table("u01-charm", [plan(cast("CHARM_PERSON", "charm"), hold()), plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
+    with table.open():
+        table.say("Ralt casts Charm Person and Alho holds.")
+        table.dm.proposals.scripted = [{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [
+            {**also_reported("ralt", "Orc 3"), **claim}]}]
+        out = table.say("Orc 3")
+        assert events(table.engine, "MELEE_RESOLVED") == [] and states(table.engine, "orc-3") == ["CHARMED"], out["message"]
+
+
+def test_letting_a_kept_missile_fly_is_never_taken_for_a_dagger_blow():
+    words = "Ralt lets it fly at Orc 1. Alho holds."
+    claimed = {**also_reported("ralt", words), "ordinary_attack": True, "target_id": "orc-1"}
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "keep-ready"), hold()), plan(cast("MAGIC_MISSILE", target="orc-1", release=True), hold())],
+                  dice=(*PARTY_FIRST, 4))
+    with table.open():
+        table.say("Ralt casts Magic Missile and keeps it. Alho holds.")
+        table.dm.proposals.scripted = [{**dm_reply("ACTION"), "light_commands": [],
+                                        "intent_updates": [claimed, also_reported("alho", words)]}]
+        assert "Ralt releases Magic Missile at Orc 1" in table.say(words)["message"]
+        assert events(table.engine, "MELEE_RESOLVED") == [] and support.kept(table.engine) == []
+
+
 def test_a_spell_on_the_caster_himself_needs_no_target_question():
     table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())])
     with table.open():

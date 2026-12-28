@@ -926,7 +926,7 @@ def ground_weapon_switch(engine, scoped, text, switch, *, selected_speaker=None)
     return ident, switch.weapon_ref
 
 
-def ground_intent_updates(engine, required, text, updates, previous=()):
+def ground_intent_updates(engine, required, text, updates, previous=(), pending=(None, None)):
     """Ground DM observations without making optional model fields mandatory.
 
     A weapon grant requires literal evidence in the latest player statement.
@@ -935,7 +935,14 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
     attack. For the latter, defer interpretation to CB-01 with ONLY the
     selected weapon authorised; never automatically compile the attack.
     A real but conflicting equipment reference still requires resolution.
+
+    `pending` is the open question and whom it was put to. DES-001.4.2: a caster's words about a spell, or his answer to a
+    question about one ("Orc 3"), are never settled here as a weapon or an ordinary attack, whatever they were called:
+    CB-01 reads them together with the question. The same holds for an attack while he keeps magic ready, because "at Orc 3"
+    can mean that.
     """
+    magic = engine.casting
+    asked_about_magic = pending[0] if magic is not None and pending[1] and magic.names_a_spell(pending[1]) else None
     weapons = dict(previous)
     ordinary = {}
     alternatives = {}
@@ -949,8 +956,8 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
         if getattr(u, "inherit_round", None) is not None:
             continuations[ident] = u.inherit_round
             continue
-        if engine.casting is not None and engine.casting.is_caster(ident) and engine.casting.names_a_spell(u.quote):
-            continue        # DES-001.4.2: never a weapon and never an ordinary attack, whatever it was called; CB-01 reads it
+        if magic is not None and magic.is_caster(ident) and (ident == asked_about_magic or magic.names_a_spell(u.quote)):
+            continue
         if u.weapon_ref is not None:
             selected = weapons.get(ident, engine._wielded_refs[ident])
             item = next((i for i in engine._actors[ident].equipped_items
@@ -981,6 +988,8 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
             # that a possibly unsupported choice means a default attack.
             unverified.add(ident)
             LOG.warning("weapon_claim actor=%s disposition=UNIDENTIFIED_WEAPON_DISCARDED",ident)
+        if magic is not None and magic.is_caster(ident) and magic.kept(ident):
+            continue
         if u.ordinary_attack:
             if u.target_id is not None and (u.target_id not in engine._actors
                     or engine._actors[u.target_id].side_id == engine._actors[ident].side_id):
