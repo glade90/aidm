@@ -33,7 +33,7 @@ from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
                                     required_ids, independent_plan, validate_order, options_for, order_dict,
-                                    ground_intent_updates)
+                                    ground_intent_updates, _ordinary_order)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
@@ -248,6 +248,8 @@ class _ActiveEncounter:
     round_inputs: list[str] = field(default_factory=list)
     round_input_speakers: list[str | None] = field(default_factory=list)
     round_weapon_choices: dict[str, str] = field(default_factory=dict)
+    # Plain attacks the player ordered this round that the rules refused at the time (actor -> target or None).
+    round_refused_attacks: dict[str, str | None] = field(default_factory=dict)
     round_bundles: tuple = ()
     modifier_batch: object | None = None
     bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
@@ -454,7 +456,7 @@ class CombatSessionService:
                 if (identity := cls._party_identity(engine, a.encounter_actor_id, human=human)) is not None]
 
     @staticmethod
-    def _lighting_facts(engine, scoped, public_names):
+    def _lighting_facts(engine, scoped, public_names, weapons=()):
         """Player-safe facts a model needs to PROPOSE light handling for the characters this player directs.
 
         Own-side knowledge only (DES-018.2.3): the party's lights, its hands and the legal light actions right now.
@@ -467,11 +469,14 @@ class CombatSessionService:
         party_names = {m.encounter_actor_id: m.display_name for m in engine.definition.members if m.side_id == party}
         directed, known = {}, set()
         for ident in scoped:
-            context = engine.lighting_actor_context(ident)
+            # COMBAT-012: hands are counted with the weapon the player has already chosen, never the one it replaces.
+            chosen = dict(weapons).get(ident)
+            context = engine.lighting_actor_context(ident, weapon_ref=chosen)
             known.update(c["source_id"] for c in context["carried_lights"])
             known.update(a["source_id"] for a in context["legal_light_actions"])
             directed[ident] = {
                 "name": party_names[ident], "hands": context["hands"],
+                "hands_counted_with_weapon": chosen or engine._wielded_refs[ident],
                 "carried_lights": [{k: c[k] for k in ("source_id", "label", "state", "radius_ft")}
                                    for c in context["carried_lights"]],
                 "light_action_used_this_round": context["light_action_used_this_round"],
@@ -529,6 +534,12 @@ class CombatSessionService:
                                 "The round has not started and no initiative was rolled."))
 
     @staticmethod
+    def _hands_fact(engine, ident, item_ref):
+        """For an equipped weapon, whether it fits the hands now with the old weapon put away (COMBAT-012); else nothing."""
+        hands = engine.weapon_hands_facts(ident, item_ref)
+        return {} if hands is None else {"hands_needed": hands["hands_needed"], "fits_hands_now": hands["fits_now"]}
+
+    @staticmethod
     def _settled_by_light(engine, scoped, decision):
         """Characters whose declaration a committed light command has COMPLETED, with the order that stands for each.
 
@@ -553,6 +564,30 @@ class CombatSessionService:
                      if not CombatSessionService._only_the_light(engine, u, words.get(u.actor_id, ()))}
         return {ident: CombatSessionService._finished_order(engine, ident)
                 for ident in scoped if ident not in addressed and engine.light_action_spent(ident)}
+
+    @staticmethod
+    def _freed_by_light(engine, active, plan_scope, decision, weapons, scope_history):
+        """Attacks the player already ordered that a light command in THIS message has just made possible.
+
+        COMBAT-012: "Alho shoots Goblin 1" was rightly refused while she held the lantern. When the player then only says
+        "Alho drops the lantern", the order still stands and the reason against it is gone, so it goes ahead exactly as it
+        was given. Nothing is inferred: the target, weapon and actor are the player's own, any other instruction for that
+        character replaces the old order, and Python must accept the attack in full on the current state.
+        """
+        if decision is None or not decision.light_commands:
+            return {}
+        words = {}
+        for c in decision.light_commands:
+            words.setdefault(c.actor_id, []).append(c.quote)
+        freed = {}
+        for ident, target in active.round_refused_attacks.items():
+            if ident not in plan_scope or ident not in words or any(
+                    u.actor_id == ident and not CombatSessionService._only_the_light(engine, u, words[ident])
+                    for u in decision.intent_updates or ()):
+                continue
+            if _ordinary_order(engine, ident, target, weapons, plan_scope, scope_history) is not None:
+                freed[ident] = target
+        return freed
 
     @staticmethod
     def _finished_order(engine, ident):
@@ -1115,14 +1150,15 @@ class CombatSessionService:
                 for n, orders in active.round_history]
             facts["pending_party_draft"] = [order_dict(o,movement_enabled=engine._movement_enabled)
                                              for o in active.round_draft]
-            lighting_facts = self._lighting_facts(engine, scoped, public_names)
+            lighting_facts = self._lighting_facts(engine, scoped, public_names, weapons)
             if lighting_facts is not None:
                 facts["lighting"] = lighting_facts
             facts["intent_scope"] = {
                 "actors": [{"actor_id": i, "name": public_names[i],
                             "wielded_ref": engine._wielded_refs[i],
                             "pending_weapon_choice": weapons.get(i),
-                            "equipped": [{"weapon_ref": item.item_ref, "label": item.label}
+                            "equipped": [{"weapon_ref": item.item_ref, "label": item.label,
+                                          **self._hands_fact(engine, i, item.item_ref)}
                                          for item in engine._actors[i].equipped_items]}
                            for i in scoped],
                 "target_choices": [{"target_id": t, "name": public_names[t]}
@@ -1185,6 +1221,14 @@ class CombatSessionService:
         scope_draft = tuple(o for o in scope_draft if o.actor_id in plan_scope)
         focus = active.round_focus if active.round_focus in plan_scope else None
         question = active.round_question if not speaker or focus is not None else None
+        lit = {c.actor_id for c in decision.light_commands} if decision is not None else set()
+        if focus in lit:
+            # COMBAT-012: the state that question was about has just changed. Repeating it would argue with the facts.
+            question = None
+        freed = self._freed_by_light(engine, active, plan_scope, decision, weapons, scope_history)
+        ordinary = {**freed, **ordinary}
+        if focus in freed:
+            focus = None
         budget = ProposalBudget()
         try:
             proposal = (ask_plan(self._party_agent, engine, text=text, required=plan_scope,
@@ -1252,6 +1296,9 @@ class CombatSessionService:
             active.round_question = proposal.message
             self._remember_round_input(active, text, speaker_id)
             active.round_weapon_choices = weapons
+            have = {o.actor_id for o in proposal.orders}
+            kept = {i: t for i, t in active.round_refused_attacks.items() if i not in (addressed or ()) or i in lit}
+            active.round_refused_attacks = {i: t for i, t in {**kept, **ordinary}.items() if i not in have}
             # A stale clarification request cannot alter a newer draft.
             active.round_token = "declare-" + uuid4().hex
             # Preserve the clarification exchange across its new decision token.
@@ -1398,6 +1445,7 @@ class CombatSessionService:
         active.round_inputs.clear()
         active.round_input_speakers.clear()
         active.round_weapon_choices.clear()
+        active.round_refused_attacks.clear()
         active.conversation.clear()
         active.conversation_token = None
 

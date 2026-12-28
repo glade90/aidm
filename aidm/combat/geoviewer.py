@@ -251,6 +251,13 @@ def build_scene(engine: Any) -> dict[str, Any]:
                 "weapon_mode": _MODES.get(rule.attack_mode) if rule is not None else None,
                 "conditions": [str(c) for c in entry.get("conditions", ())],
             }
+            # DES-001.3.2: what is left to shoot or throw, and the visible opponents that hold this combatant in melee
+            # (then it can do neither). Both are None where the battle models no missile attacks.
+            stock = stats.get("ammunition")
+            details["ammunition"] = [{"weapon": r["weapon"], "remaining": r["remaining"]} for r in stock] if stock else None
+            details["engaged_with"] = (None if engine._missile_scene is None or down else
+                                       [engine._actors[t].display_name
+                                        for t in engine._engaging_opponents(actor_id, known_only=True)])
         if not down:
             (party_active if party else hostile_active).append(actor_id)
         combatants.append({

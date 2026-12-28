@@ -181,6 +181,16 @@ class CombatEvent:
     public_message: str | None
 
 
+AUTHORED_CONTACT_FEET = 5      # legacy authored relations only; computed scenes decide contact by geometry
+
+
+@dataclass(frozen=True, slots=True)
+class AttackRefusal:
+    """Why a combatant cannot use a weapon it has right now: a stable code and one plain sentence for its own side."""
+    code: str
+    text: str
+
+
 def shield_hands(provider, actor) -> int:
     """One hand when the combatant has a shield equipped, else none (a shield is held, worn armour is not)."""
     is_shield = getattr(provider, "is_shield", None) or SHIELD_REFS.__contains__
@@ -463,6 +473,11 @@ class CombatEngine:
             raise CombatError(f"Invalid lighting setup: {exc}") from None
         runtime = bookkeeper.runtime
         self._bookkeeper = bookkeeper
+        # Arrows and daggers spent earlier in this expedition stay spent; only what is new to it is added.
+        party = {a.encounter_actor_id for a in self.definition.party.members}
+        carried = bookkeeper.munitions()
+        self._ammo = {k: carried.get(k, n) if k[0] in party else n for k, n in self._ammo.items()}
+        self._report_munitions()
         self._lighting = runtime
         self._expiry_cursor = bookkeeper.expiry_cursor
         shown = scene if scene is not None else runtime.scene
@@ -472,6 +487,12 @@ class CombatEngine:
                       "reference_identity": reference.identity, "ambient": runtime.ambient,
                       "source_count": len(shown.sources), "shared_bookkeeper": shared is not None,
                       "player_visible": False})
+
+    def _report_munitions(self) -> None:
+        """Tell the Bookkeeper what the party has left to shoot or throw (nothing to tell when none is modelled)."""
+        if self._bookkeeper is not None:
+            party = {a.encounter_actor_id for a in self.definition.party.members}
+            self._bookkeeper.record_munitions({k: n for k, n in self._ammo.items() if k[0] in party})
 
     @property
     def bookkeeper(self):
@@ -602,6 +623,128 @@ class CombatEngine:
         with self._lock:
             return self._player_visible(self._actors[actor_id])
 
+    # ------------------------------------------------------------------------------------------------------------
+    # DES-001.3.2 (COMBAT-013): a combatant engaged in melee cannot shoot or throw, at anyone.
+    # ------------------------------------------------------------------------------------------------------------
+    def _engaging_opponents(self, actor_id: str, *, known_only: bool = False) -> tuple[str, ...]:
+        """Opponents in melee contact with this combatant on the current graph, in encounter order.
+
+        Contact in either direction counts: whoever can strike the shooter, or be struck by it, holds it in melee. An
+        opponent that is dead, withdrawn or verifiably unable to act holds nobody. `known_only` leaves out opponents the
+        combatant's own side cannot see: an order may not be refused for a reason its owner is not allowed to know. The
+        execution checkpoint always uses the whole truth.
+        """
+        actor = self._actors[actor_id]
+        fled = self._morale.escaped_actor_ids if self._morale else ()
+        found = []
+        for other in self.definition.members:
+            ident = other.encounter_actor_id
+            if (other.side_id == actor.side_id or self._is_dead(ident) or ident in fled
+                    or (self._condition_state is not None
+                        and self._condition_state.named(ident, "ASLEEP", "CONTROLLED", "DEAD"))
+                    or self._incapacitated_by_effect(ident)):
+                continue
+            if known_only and not (self._player_visible(other) if actor.side_id == self._party
+                                   else self._side_sees(actor_id, ident)):
+                continue
+            if self._in_contact(actor_id, ident) or self._in_contact(ident, actor_id):
+                found.append(ident)
+        return tuple(found)
+
+    def _in_contact(self, actor_id: str, target_id: str) -> bool:
+        """Melee contact as a fact about positions. Computed scenes own it; an old authored fixture's melee flag may be
+        set independently of its authored distance, so there it counts only at an authored contact distance."""
+        if not self._melee_contact(actor_id, target_id):
+            return False
+        return (self.definition.battleground.computed_scene is not None
+                or self.spatial_provider.get_relation(actor_id, target_id).distance_ft <= AUTHORED_CONTACT_FEET)
+
+    def _engaged_text(self, actor, engaging) -> str:
+        """One sentence for the shooter's own side; an opponent it cannot see is never named."""
+        shown = [self._actors[t].display_name for t in engaging
+                 if actor.side_id != self._party or self._player_visible(self._actors[t])]
+        names = " and ".join(filter(None, (", ".join(shown[:-1]), shown[-1]))) if shown else ""
+        return (f"{actor.display_name} is engaged in melee" + (f" with {names}" if names else "")
+                + " and cannot shoot or throw a weapon")
+
+    def attack_refusal(self, actor_id: str, action: str, weapon_ref: str | None) -> AttackRefusal | None:
+        """The current reason this combatant cannot make this attack with a weapon it has, or None.
+
+        Read only, own-side knowledge only, no dice. For the conversation and the planners, so that a refusal is
+        explained from the authoritative state and never reasoned out by a model. preflight_attack still decides.
+        """
+        with self._lock:
+            actor = self._actors[actor_id]
+            item = next((i for i in actor.equipped_items if i.item_ref == weapon_ref), None)
+            if item is None or action not in ("ATTACK_MELEE", "ATTACK_MISSILE"):
+                return None
+            try:
+                weapon = self.provider.weapon(weapon_ref, self.profile)
+            except UnsupportedRule:
+                return None
+            if weapon.attack_mode not in ("both", "missile" if action == "ATTACK_MISSILE" else "melee"):
+                return None
+            if action == "ATTACK_MISSILE":
+                if self._missile_scene is None:
+                    return None
+                engaging = self._engaging_opponents(actor_id, known_only=True)
+                if engaging:
+                    return AttackRefusal("SHOOTER_ENGAGED_IN_MELEE", self._engaged_text(actor, engaging) + ".")
+                if self._ammo.get((actor_id, weapon_ref), 0) <= 0:
+                    return AttackRefusal("OUT_OF_AMMUNITION",
+                                         f"{actor.display_name} has nothing left to shoot or throw with the {item.label}.")
+            elif self._thrown_item_exhausted(actor_id, weapon_ref):
+                return AttackRefusal("OUT_OF_AMMUNITION", f"{actor.display_name} has no {item.label} left.")
+            hands = self.weapon_hands_facts(actor_id, weapon_ref)
+            if hands is not None and hands["fits_now"] is False and hands["taken_by_carried_lights"]:
+                carried = ", ".join(s.label for s in self._lighting.ledger.held_by(actor_id))
+                needs = "both hands" if hands["hands_needed"] == 2 else "a free hand"
+                return AttackRefusal("HANDS_OCCUPIED_BY_LIGHT",
+                                     f"{actor.display_name} needs {needs} for the {item.label} and is carrying: {carried}.")
+            return None
+
+    def weapon_hands_facts(self, actor_id: str, weapon_ref: str) -> dict[str, Any] | None:
+        """The hands question for ONE equipped weapon, with the currently wielded weapon already put away.
+
+        COMBAT-012: choosing a weapon replaces the one in hand, so the old weapon never counts against the new one. Only
+        an equipped shield and carried lights do. None when the encounter does not model hands or they are not established.
+        """
+        with self._lock:
+            if self._lighting is None:
+                return None
+            actor = self._actors[actor_id]
+            available = self._lighting.hands_available(actor_id)
+            shield = self._shield_hands(actor)
+            total = equipment_hands(self.provider, self.profile, actor, weapon_ref, self._weapon_hands_assumed)
+            if available is None or total is None:
+                return None
+            lights = self._lighting.ledger.hands_used_by_lights(actor_id)
+            return {"hands_needed": total - shield, "taken_by_shield": shield, "taken_by_carried_lights": lights,
+                    "available": available, "fits_now": total + lights <= available}
+
+    @traced("shooter", "target")
+    def _shot_record(self, shooter, target, evidence):
+        """The complete authoritative evidence of one shot or refused shot, for the private execution trace."""
+        nodes = {n.entity_id: [n.x_ft, n.y_ft, n.z_ft] for n in self.spatial_provider.snapshot().nodes}
+        return {**evidence, "round": self._round, "phase": self._active_phase.value,
+                "graph_version": self.spatial_provider.snapshot().graph_snapshot_version,
+                "rules_profile": self.profile.profile_id,
+                "positions_ft": {k: nodes.get(k) for k in (shooter, target) if k is not None},
+                "remaining_ammunition": {w: n for (a, w), n in self._ammo.items() if a == shooter}}
+
+    def _lose_shot_to_melee(self, actor, engaging) -> None:
+        """The shot is lost at the execution checkpoint: no attack or damage roll, no ammunition, no other effect."""
+        ident = actor.encounter_actor_id
+        weapon = self._declared[ident].weapon_ref
+        named = self._accepted_targets.get(ident)
+        details = {"dice_consumed": False, "ammo_spent": False, "reason": "SHOOTER_ENGAGED_IN_MELEE",
+                   "weapon_id": weapon, "private_target_preference": named,
+                   "private_engaged_with": list(engaging),
+                   "private_ammunition": self._ammo.get((ident, weapon), 0)}
+        self._shot_record(ident, named, {"outcome": "REFUSED", **details})
+        self._append(Phase.MISSILE, "NO_LEGAL_MISSILE_TARGET", actor.side_id, ident, details,
+                     self._engaged_text(actor, engaging) if self._player_visible(actor) else None)
+
     def _geometry_allows(self, actor_id, target_id, melee) -> bool:
         """Contact (melee) or a legal shot (missile) before sight is considered."""
         if melee:
@@ -724,9 +867,11 @@ class CombatEngine:
         return self._bookkeeper.legal_actions(ident, self._light_facts(actor), combat=self._combat_facts(),
                                               allies=allies)
 
-    def lighting_actor_context(self, actor_id: str) -> dict[str, Any]:
+    def lighting_actor_context(self, actor_id: str, *, weapon_ref: str | None = None) -> dict[str, Any]:
         """Authoritative lighting facts for ONE combatant's planning context: its own vision, hands and lights.
 
+        `weapon_ref` is a weapon its player has already chosen for the pending round: the hands are then those with that
+        weapon in use and the old one put away, never the weapon it is about to replace (COMBAT-012).
         Own-side knowledge only. Nothing here names an opponent the side cannot see.
         """
         with self._lock:
@@ -737,7 +882,8 @@ class CombatEngine:
             vision = runtime.vision_for(actor_id)
             standing = self._lighting_model().point_lit(actor_id)
             used = ledger.hands_used_by_lights(actor_id)
-            equipment = self._equipment_hands(actor)
+            equipment = (self._equipment_hands(actor) if weapon_ref is None else
+                         equipment_hands(self.provider, self.profile, actor, weapon_ref, self._weapon_hands_assumed))
             available = runtime.hands_available(actor_id)
             held = []
             for source in ledger.held_by(actor_id):
@@ -1475,13 +1621,12 @@ class CombatEngine:
         with self._lock:
             return dict(self._ammo)
 
-    def _thrown_item_exhausted(self, actor_id, weapon_ref):
+    def _is_thrown(self, weapon_ref):
         check = getattr(self.provider, "is_thrown", None)
-        if callable(check):
-            thrown = check(weapon_ref)
-        else:
-            thrown = weapon_ref == "dagger"  # legacy synthetic harness
-        return thrown and self._ammo.get((actor_id, weapon_ref), 1) <= 0
+        return check(weapon_ref) if callable(check) else weapon_ref == "dagger"  # legacy synthetic harness
+
+    def _thrown_item_exhausted(self, actor_id, weapon_ref):
+        return self._is_thrown(weapon_ref) and self._ammo.get((actor_id, weapon_ref), 1) <= 0
 
     def _current_shot_facts(self, actor_id,target_id,weapon_ref):
         kwargs={}
@@ -1502,6 +1647,8 @@ class CombatEngine:
     def _missile_eligible(self, actor_id: str, target_id: str) -> bool:
         intent = self._declared.get(actor_id)
         if self._is_dead(actor_id) or self._is_dead(target_id) or self._missile_scene is None or intent is None or self._ammo.get((actor_id, intent.weapon_ref), 0) <= 0:
+            return False
+        if self._engaging_opponents(actor_id):
             return False
         try:
             self._current_shot_facts(actor_id,target_id,intent.weapon_ref)
@@ -1556,6 +1703,8 @@ class CombatEngine:
                                           inherent_delay_source=intent.inherent_delay_source)
                 if self._ammo.get((intent.actor_id, intent.weapon_ref), 0) <= 0:
                     raise UnsupportedRule("No mock ammunition available")
+                if self._managed_rounds and self._engaging_opponents(intent.actor_id, known_only=True):
+                    raise UnsupportedRule("Combatant engaged in melee cannot make a missile attack")
             else:
                 selected = (declared_actor(actor, intent.weapon_ref)
                             if (self._missile_scene is not None or self._managed_rounds) and intent.action == "ATTACK_MELEE" else actor)
@@ -1654,6 +1803,8 @@ class CombatEngine:
                                    inherent_delay_source=delay_source)
             if self._ammo.get((actor_id, weapon_ref), 0) <= 0:
                 raise UnsupportedRule("No mock ammunition available")
+            if self._engaging_opponents(actor_id, known_only=True):
+                raise UnsupportedRule("Combatant engaged in melee cannot make a missile attack")
         elif action == "ATTACK_MELEE":
             if self._thrown_item_exhausted(actor_id, weapon_ref):
                 raise UnsupportedRule("Thrown weapon no longer available")
@@ -2967,6 +3118,12 @@ class CombatEngine:
                                       "player_visible": visible},
                                      f"{actor.display_name} can no longer attack" if visible else None)
                         continue
+                    if self._active_phase is Phase.MISSILE and self._declared[actor_id].action == "ATTACK_MISSILE":
+                        # DES-001.3.2 (COMBAT-013): movement, a kill or a withdrawal since the declaration decides here.
+                        engaging = self._engaging_opponents(actor_id)
+                        if engaging:
+                            self._lose_shot_to_melee(actor, engaging)
+                            continue
                     eligible = tuple(target.encounter_actor_id for target in self.definition.members
                                      if target.side_id != actor.side_id and not self._is_dead(target.encounter_actor_id)
                                      and target.encounter_actor_id not in fled
@@ -3543,6 +3700,7 @@ class CombatEngine:
         hp_after = max(0, hp_before - damage)
         ammo_before = self._ammo[key]
         self._ammo[key] -= 1
+        self._report_munitions()
         self._version += 1
         self._processed_ids.add(command.command_id)
         self._pending = None
@@ -3563,6 +3721,8 @@ class CombatEngine:
                   for a in adjusted if a.roll == "TO_HIT")],
             "damage_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_DAMAGE", effect_damage, SOURCE)) if hit else None,
             "distance_ft": fact.distance_ft, "range_band": band, "graph_snapshot_version": fact.graph_snapshot_version,
+            "line_of_sight": fact.has_line_of_sight, "cover_penalty": cover.penalty,
+            "target_immobile": cover.target_immobile, "shooter_engaged_in_melee": False,
             "hp_before": hp_before, "hp_after": hp_after,
             "ammunition": {"before": ammo_before, "after": self._ammo[key],
                            "scope": "MOCK_ENCOUNTER_ONLY", "source_ref": self._missile_scene.source_ref},
@@ -3572,6 +3732,10 @@ class CombatEngine:
         }
         if adjusted:
             details["effect_adjustments"] = [asdict(a) for a in adjusted]
+        self._shot_record(command.actor_id, command.target_id, {"outcome": "RESOLVED", **{k: details[k] for k in (
+            "weapon_id", "distance_ft", "range_band", "line_of_sight", "cover_penalty", "target_immobile",
+            "shooter_engaged_in_melee", "hit_roll", "hit_components", "modified_hit", "needed_hit", "hit", "damage",
+            "ammunition", "delay_sources")}})
         msg = f"{actor.display_name} {'hits' if hit else 'misses'} {target.display_name} with {weapon.weapon_id}"
         if hit:
             msg += f" for {damage} damage"
@@ -3722,11 +3886,21 @@ class CombatEngine:
                 # Recorded party equipment only, never a complete inventory.
                 # A confirmed fixture loadout authorizes its listed equipment;
                 # otherwise expose only explicitly owner-approved item records.
-                known = {}
+                known, ammunition = {}, []
                 for item in actor.equipped_items:
                     if (self.profile.fixture_loadout_confirmed
                             or item.verification.startswith("OWNER_APPROVED")):
-                        known[item.label] = known.get(item.label, 0) + 1
+                        left = self._ammo.get((actor.encounter_actor_id, item.item_ref))
+                        thrown = left is not None and self._is_thrown(item.item_ref)
+                        # A thrown weapon IS its own ammunition: what is left is what the character still carries.
+                        if not thrown or left > 0:
+                            known[item.label] = known.get(item.label, 0) + (left if thrown else 1)
+                        if left is not None:
+                            ammunition.append({"weapon": item.label, "remaining": left, "thrown": thrown})
+                if ammunition:
+                    row["ammunition"] = ammunition
+                if actor.prepared_spells:
+                    row["prepared_spells"] = list(actor.prepared_spells)
                 row["known_equipped_items"] = [
                     {"label": label, "count": count} for label, count in known.items()]
                 if (not actor.equipped_items or row.get("hp_current", 0) <= 0
@@ -3734,7 +3908,7 @@ class CombatEngine:
                     continue
                 selected_ref = self._selected_weapon_ref(actor)
                 item = next((i for i in actor.equipped_items if i.item_ref == selected_ref), None)
-                if item is None:
+                if item is None or self._thrown_item_exhausted(actor.encounter_actor_id, selected_ref):
                     continue
                 try:
                     selected = (declared_actor(actor, selected_ref)

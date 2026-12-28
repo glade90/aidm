@@ -43,6 +43,11 @@ class GeoPosition(_Strict):
         return value
 
 
+class GeoAmmunition(_Strict):
+    weapon: str = Field(min_length=1, max_length=160)
+    remaining: int = Field(ge=0)
+
+
 class GeoDetails(_Strict):
     """Authoritative party-side facts only; never projected for an opponent."""
     race: str | None = Field(default=None, max_length=60)
@@ -54,6 +59,9 @@ class GeoDetails(_Strict):
     weapon: str | None = Field(default=None, max_length=160)
     weapon_mode: Literal["MELEE", "MISSILE", "MELEE_OR_MISSILE"] | None = None
     conditions: list[str] = Field(default_factory=list, max_length=32)
+    # DES-001.3.2: what is left to shoot or throw, and which visible opponents hold this combatant in melee.
+    ammunition: list[GeoAmmunition] | None = Field(default=None, max_length=16)
+    engaged_with: list[str] | None = Field(default=None, max_length=32)
 
 
 class GeoCombatant(_Strict):
