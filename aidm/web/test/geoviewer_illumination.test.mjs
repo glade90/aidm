@@ -93,10 +93,10 @@ test("NOT_SEEN has its own colour, pattern and words, and unknown sight never pa
   const others = Object.entries(Model.LINE_STYLES).filter(([k]) => k !== "NOT_SEEN" && k !== "UNKNOWN_SIGHT");
   assert.ok(others.every(([, s]) => s.color !== seen.color), "colour is unique among confirmed states");
   assert.equal(Model.LINE_STYLES.UNKNOWN_SIGHT.key, "unknown");
-  assert.match(Model.lineLabel({ state: "NOT_SEEN", distanceFt: 40 }), /^40 ft · not seen by this combatant$/);
+  assert.match(Model.lineLabel({ state: "NOT_SEEN", distanceFt: 40 }), /^40\.0 ft · not seen by this combatant$/);
   assert.match(Model.lineLabel({ state: "UNKNOWN_SIGHT", distanceFt: 40 }), /sight unknown/);
-  assert.equal(Model.lineLabel({ state: "MELEE_IN_REACH", distanceFt: 5, sight: "INFRAVISION" }), "5 ft · seen by infravision");
-  assert.equal(Model.lineLabel({ state: "MELEE_IN_REACH", distanceFt: 5, sight: "LIGHT" }), "5 ft");
+  assert.equal(Model.lineLabel({ state: "MELEE_IN_REACH", distanceFt: 5, sight: "INFRAVISION" }), "5.0 ft · seen by infravision");
+  assert.equal(Model.lineLabel({ state: "MELEE_IN_REACH", distanceFt: 5, sight: "LIGHT" }), "5.0 ft");
 });
 
 test("the caption states ambient light and how many lights are active, in the same words every time", () => {
@@ -351,7 +351,7 @@ test("selecting an attacker shows the not-seen line in words and in its own styl
   rig.click("alho");
   const lines = viewer.getState().lines;
   assert.deepEqual(lines.map((l) => [l.id, l.state, l.label]), [
-    ["orc-01", "MELEE_IN_REACH", "5 ft · seen by infravision"], ["orc-02", "NOT_SEEN", "40 ft · not seen by this combatant"]]);
+    ["orc-01", "MELEE_IN_REACH", "5.0 ft · seen by infravision"], ["orc-02", "NOT_SEEN", "40.0 ft · not seen by this combatant"]]);
   assert.equal(lines[1].style.key, "not-seen");
   const card = rig.card().textContent;
   assert.match(card, /not seen by this combatant/);
