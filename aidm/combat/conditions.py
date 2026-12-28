@@ -13,6 +13,7 @@ Change Log: 2026-11-25 COSTA — first technical generic state-engine slice.
                                (EffectCriteria), an explicit overlap policy, remaining uses, a scheduled check, an area
                                and suspended passages. Subjects may be objects, places or the scene. Same ledger, same
                                receipts. An instance with criteria is never judged by its name.
+            2026-12-28 COSTA — AIDM-DES-017.3: DISEASED registered as a status flag.
 
 SECURITY: ConditionEventAuthority is a private in-process capability. It must
 never be given to an LLM, browser or network-exposed tool. Verified mechanics
@@ -132,6 +133,7 @@ DEFAULT_CONDITIONS = (
     ConditionDefinition("POISONED"),
     ConditionDefinition("NAUSEATED"),
     ConditionDefinition("ASLEEP"),
+    ConditionDefinition("DISEASED"),    # DES-017.3: a flag only; cause, course and cure are not decided here
 )
 
 
