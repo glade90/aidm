@@ -1,6 +1,6 @@
 # AIDM-DES-001.7.4 — Narrative-driven generic modifiers (rebaseline)
 
-**COSTA · 29 November 2026 · Draft PR #35 · implementation not yet Functional UAT accepted.**
+**COSTA · 29 November 2026 · merged; acceptance is recorded in Airtable.**
 
 ## Correct responsibility boundary
 

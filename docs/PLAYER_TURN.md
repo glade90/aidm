@@ -1,6 +1,6 @@
 # AIDM-DES-013.2 — Local request-to-mock-tool vertical slice
 
-**Developer:** DAVOS · **20 November 2026** · **Status:** developer BUILD/TEST; independent BON UAT follows.
+**Developer:** DAVOS · **20 November 2026** · **Status:** merged. The mock app below is still available; the real chat uses the same `POST /api/turn` ([Browser chat](HTML_CHAT.md)).
 
 ## How the pieces fit
 

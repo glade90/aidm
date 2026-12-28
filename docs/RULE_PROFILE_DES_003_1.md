@@ -1,4 +1,4 @@
-# DES-003.1 — Versioned approved rules decisions (candidate)
+# DES-003.1 — Versioned approved rules decisions
 
 ## Scope and authority
 DES-003, DES-001.6.3 and DES-037 are accepted. BON's 9 December PEQUOD census verified 19 DnD user tables and no dedicated house-rule table. Remaining metadata/constraint/rights evidence and backup/restore verification are mandatory before migration. This is a candidate physical design for BON/owner review, not permission to change PEQUOD. No equipment schema, attack profiles, character ownership, combat mechanics, SQL writer or automatic startup migration here. DES-001.6.4 owns the replacement of PrototypeReferenceProvider, equipment and pinned source-record integration.

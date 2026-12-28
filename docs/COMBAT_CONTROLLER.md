@@ -1,7 +1,7 @@
 # AIDM deterministic combat controller — AIDM-DES-001.2
 
 **Document ID:** AIDM-CMB-ENGINE-001  
-**Status:** **DRAFT PR — FUNCTIONAL BUILD / BON UAT HANDOFF (separate Design UAT is nonblocking)**  
+**Status:** merged; original record of the first slice (November 2026). Ties, morale, missile fire, movement, conditions and light were added later by their own Stories. See the [index](INDEX.md) for their guides.  
 **Owner:** COSTA  
 **Date:** 20 November 2026  
 **Governing design:** OneNote *AIDM — Mentzer Combat Sequence Design*, AIDM-CMB-SEQ-001 §§7–14. The separate Design Story may still be in **UAT Testing**. Its workflow is **not a blocker on COSTA development**. This Functional Build proceeds to BON independent UAT once developer tests and integration are ready; prototype unit tests do not constitute functional UAT, Bookkeeper persistence, or complete Mentzer Basic rule coverage.

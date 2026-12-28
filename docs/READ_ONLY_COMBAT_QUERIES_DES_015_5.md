@@ -1,4 +1,21 @@
-# DES-015.5 — live semantic DM combat conversation (Round 2 remediation)
+# DES-015.5 — Live DM combat conversation
+
+## Current routes
+
+At each declaration the live conversation model (DM-01) proposes one route. Python checks it before anything changes.
+
+| Route | Effect |
+|---|---|
+| `ACTION` | Declarations go on to combat planning |
+| `INFORMATION`, `UNKNOWN`, `UNSUPPORTED`, `CLARIFY` | A reply only. No state, dice or time is used |
+| `NPC_ORDER` | Sets or clears an ally's standing order ("Evro, protect me") |
+| `WEAPON_SWITCH` | Changes the wielded weapon before initiative, at no cost; see below |
+
+**Standing orders (DES-004.3.13).** The speaker must be one selected character, before initiative, and the ally must be under that character's command. The order must quote the player's own words and name only visible combatants. The ally's acknowledgement is shown only after the order is recorded. It guides later planning for that ally: it is not an immediate action, and it uses no turn, dice or time. A one-off request, or an order combined with the speaker's own action, is refused or clarified. Allied standing orders and their planning use are described in [autonomous mandates](AUTONOMOUS_MANDATES_DES_004_3_9_10.md).
+
+The rest of this page is the original record of the Round 2 correction, followed by later additions.
+
+## Round 2 correction
 
 BON's Round 2 live rejection showed 25 successful provider responses but only
 two accepted routes out of nine utterances. Exact UI choices were incorrectly
@@ -42,7 +59,7 @@ This accepts unrestricted runtime input using the configured HTTPS transport.
 Automated tests use explicit doubles and are not live evidence. No merge until
 fresh independent functional acceptance. Offline mode remains action-only.
 
-## DES-004.3.14 — immediate equipment changes (functional UAT pending)
+## DES-004.3.14 — immediate equipment changes
 
 Managed pre-initiative DM-01 packets advertise a separate, typed `WEAPON_SWITCH` route with a version-pinned context fragment. Standalone explicit requests use the existing equipped-item catalogue, selected-PC/Party authority and verbatim evidence; the engine validates eligibility, class, shield and occupied lighting hands. Only the existing wielded reference and its associated damage die change. The engine records a zero-time equipment receipt and increments the encounter state version; the regular response rebuilds GeoViewer from the same equipped reference and graph snapshot. No plan, initiative, clock, move or attack occurs. A conflicting draft for that PC alone is invalidated and explicitly clarified; unrelated orders and weapon grants survive. The next actual attack still requires ordinary movement, LOS, melee/missile, ammunition and action validation. Existing explicit weapon-and-attack declarations retain their normal route. No VERSION change, deployment or independent UAT acceptance is implied.
 

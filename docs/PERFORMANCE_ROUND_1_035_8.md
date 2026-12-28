@@ -1,6 +1,6 @@
 # DES-035.8 — Performance optimisation, Round 1
 
-**Developer:** COSTA · **Iteration:** 4.7 · **Authority:** ALEK / Owner, 25 December 2026 · **Status:** implemented and technically tested; live UAT not yet run; not functionally accepted.
+**Developer:** COSTA · **Iteration:** 4.7 · **Authority:** ALEK / Owner, 25 December 2026 · **Status:** merged (PR #121, v0.3.6). Acceptance is recorded in Airtable (DES-035.8.2).
 
 ## The change
 

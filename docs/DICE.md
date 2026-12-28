@@ -1,6 +1,6 @@
 # Raw collectible dice — AIDM-DES-005.2
 
-**Architecture:** Owner's raw-only correction, BON proposed `AIDM-CMB-DICE-001` §10 (v0.4). **Developer:** COSTA. **Review status:** pending BON/Owner acceptance and a new integrated regression for PR #12. This replaces the earlier approved v0.3 implementation; it is a breaking contract change, not a repair of an incorrectly implemented specification.
+**Architecture:** Owner's raw-only correction, BON proposed `AIDM-CMB-DICE-001` §10 (v0.4). **Developer:** COSTA. **Status:** merged and in use. This replaces the earlier approved v0.3 implementation; it is a breaking contract change, not a repair of an incorrectly implemented specification.
 
 ## Responsibilities
 

@@ -6,6 +6,8 @@ created: "2026-11-17T14:25:47.216Z"
 updated: "2026-11-17T14:25:47.216Z"
 ---
 
+> **Migration note (28 December 2026):** Imported from OneNote without changing its original approval status. It remains the working component map, but it is a planning proposal and does not describe the implementation. Use Airtable for live Story status and accepted GitHub code/tests for implemented behaviour.
+
 The Golden Braid — AIDM Architecture & Execution Re-baseline
 
 Owner: ALEK (programme planning)

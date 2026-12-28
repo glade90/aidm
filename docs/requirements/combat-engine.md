@@ -371,7 +371,7 @@ Monster attacks: encounter actor supplies its Hit Dice expression; defender effe
 
 Trusted bootstrap uses an exact parameterized read and requires a complete Active/Approved version and consistent source metadata. A missing or invalid configured chart fails closed. Original synthetic harness has a separate TEST_ONLY chart; B1 requires an approved chart plus independent encounter gates. BON independently verifies notation, all 224 printed values, source edition/page and actual PEQUOD reader access before ALEK acceptance. No live deployment, approval or B1 activation asserted.
 
-Code-coupled details: [DES-001.7.14 reference contract](https://github.com/glade90/aidm/blob/davos/docs/MONSTER_HIT_CHART_DES_001_7_14.md).
+Code-coupled details: [DES-001.7.14 reference contract](../MONSTER_HIT_CHART_DES_001_7_14.md).
 
 ### DES-001.7.14 — BON U03 remediation (29 November 2026)
 

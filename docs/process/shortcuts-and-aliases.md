@@ -18,7 +18,7 @@ aidm8005 <PR number> <version>
 aidm8005 105 0.3.5.12
 ```
 
-**Current defaults:** PR #105, version 0.3.5.12.
+**Defaults** are stored in the profile and go out of date; always pass both arguments.
 
 **Behaviour:**
 - Stops the existing runtime on port 8005.

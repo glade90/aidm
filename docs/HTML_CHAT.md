@@ -1,8 +1,10 @@
-# AIDM-DES-014.1 — Local Browser Chat (Stub DM / Combat)
+# AIDM-DES-014.1 — Browser chat
 
 **Classification:** Functional · **Developer:** DAVOS · **Sprint/Iteration:** 2 / 2.2 BUILD+TEST, BON UAT in 2.3.
 
-## What you can actually do now
+**Current state (28 December 2026):** the page now plays real battles: choose a battle, start it, and declare actions in ordinary language for the party or one character. With `AIDM_LIVE_LLM` on, a live model interprets, plans and narrates; Python resolves everything. The sections from "The first increment" to "Known limitations" describe the original stub page of November 2026. It still answers when no battle is running. Later additions are described at the end.
+
+## The first increment (November 2026)
 
 Run **one** existing Meta/FastAPI application, open a small chat page, and send the approved synthetic combat phrase. The browser calls only the existing Meta `POST /api/turn`, not Combat or a new UI backend.
 
@@ -81,7 +83,7 @@ BON's Functional UAT A–G: open `/chat`, submit the period-ending scripted phra
 
 ## Known limitations
 
-No real DM LLM or autonomous intent selection, no combat rolls/HP or authoritative state, no conversation memory or persisted session, no login/multiplayer, no streaming or rich dice/map UI. Current stub supports only the approved synthetic combat statement; unrelated requests are safely blocked. The browser has no offline fallback after a server outage, but it remains usable and reports the error safely; restarting the local server permits another attempt. Later real Combat can replace the injected `CombatAgent.handle` behind the same DM/Meta contract without frontend changes.
+No real DM LLM or autonomous intent selection, no combat rolls/HP or authoritative state, no conversation memory or persisted session, no login/multiplayer, no streaming or rich dice/map UI. Current stub supports only the approved synthetic combat statement; unrelated requests are safely blocked. The browser has no offline fallback after a server outage, but it remains usable and reports the error safely; restarting the local server permits another attempt. Real combat has since been connected behind the same DM/Meta contract ([Human-driven combat](HUMAN_COMBAT_ROUNDTRIP.md)).
 
 **Workflow:** DAVOS developer BUILD+TEST → BON independent Functional UAT Testing in Iteration 2.3 → Complete/ALEK after BON accepts and Owner confirms combined actual hours. Never count the earlier DM-stub Technical tests as this Functional UAT.
 
@@ -93,7 +95,7 @@ An ACTION or DECLARE can carry an optional `speaker_actor_id` alongside the unch
 
 Successful responses may carry validated `player_speaker` and `response_speaker` identities (stable actor ID plus display name). A selected-character information response can be attributed to a current NPC when the model supplies a permitted reply actor. NPCs cannot impersonate human speakers. The browser captures identity at submission, retains each historical label, uses the returned validated reply attribution, and renders all text as plain text. Trace comments preserve the submitted and returned speaker IDs. A reply to a preceding submission is not relabelled when selection changes. Receipt/recovery integration with the separate pending-turn story must preserve these optional fields too.
 
-Actual NPC standing-order interpretation, command authority and persistent protective orders belong to COSTA DES-004.3.13; this increment supplies the identity/context and reply attribution seam, not an alternative authority path or a fabricated acceptance of an unexecuted command. Functional UAT for commands such as “Evro, protect me” requires the integrated NPC command implementation. Tests cover the real offline Meta/DM/Combat route with a controlled model transport, forged identities, scoped drafts, read-only NPC responses, Party mode, and mock-browser selection and pending attribution. Live model/browser acceptance remains BON's responsibility.
+NPC commands and standing orders were added by DES-004.3.13 ([conversation routes](READ_ONLY_COMBAT_QUERIES_DES_015_5.md#current-routes)); this increment supplied the identity/context and reply attribution seam, not an alternative authority path or a fabricated acceptance of an unexecuted command. Tests cover the real offline Meta/DM/Combat route with a controlled model transport, forged identities, scoped drafts, read-only NPC responses, Party mode, and mock-browser selection and pending attribution. Live model/browser acceptance remains BON's responsibility.
 
 ## DES-018.2.2 — GeoViewer battlefield beside the chat
 

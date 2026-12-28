@@ -50,8 +50,13 @@ separate semantic change. No quality fixes or context changes here.
 | CB-07 | Legacy modifier / morale | combat/interpret-legacy-modifiers |
 | CB-08 | REPAIR_MODIFIER_JSON or RETRY_MODIFIER_INTERPRETATION | combat/repair-legacy-modifiers |
 | CB-09 | SAVING_THROW | combat/interpret-saving-throw |
+| CB-10 | INTERPRET_ACTIVE_EFFECTS (**proposed, cannot run live**) | combat/interpret-active-effects |
 | LG-01 | Direct intent compatibility | legacy/direct-intent |
 | LG-02 | Direct narration compatibility | legacy/direct-narration |
+
+The manifest holds the current revision and approval of every resource; this table does not repeat them.
+
+**Contract fragments in the context.** Some instructions are sent with the facts and not in the instruction text, so requests that do not need them stay unchanged: `movement_contract` (CB-01 in movement battles), `npc_light_contract` (CB-02 in lit battles), and `npc_order_contract` and `weapon_switch_contract` (DM-01).
 
 ST-01 is the synthetic demonstration, with its original test-only inline
 instruction; ST-02 is the non-invoking gateway placeholder. Neither is an
@@ -154,6 +159,6 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 
 **0.4.0 (after the 0.3.0 run):** relationships, attitudes, loyalties and duties are always their own `BEHAVIOUR` rule, with an example. Each fact arrives with the kinds of rule it may be used in. Several independent triggers give one `WHEN` rule each. A correction request now names every fault by rule and returns the refused rules. BON ran it once on 28 Dec 2026: 12 of 13 samples, 13 calls.
 
-**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. Not run live yet.
+**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. BON tested it live on 28 Dec 2026; the result belongs in the Airtable Story DES-006.3.
 
 **To approve:** the owner reviews the text and the evaluation result. Then move `CB-10` to `TASK_IDS`, set its two manifest rows to `approved` with the approval reference, and set the revision to 1.0.0. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).

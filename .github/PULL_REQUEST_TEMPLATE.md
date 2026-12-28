@@ -14,7 +14,7 @@ Describe what changed and why.
 None, or identify concrete limitations.
 
 ## Integration checklist
-- [ ] Latest accepted `main` incorporated into my persistent developer branch
+- [ ] Latest accepted `main` incorporated into this Story branch
 - [ ] Relevant tests/regression checks passed (or exceptions documented)
 - [ ] No credentials, private local configuration, or restricted data committed
-- [ ] BON review requested before merge
+- [ ] BON review requested before merge (Functional Stories; Technical Stories go to ALEK)

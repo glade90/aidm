@@ -2,11 +2,11 @@
 
 **Purpose:** single typed Python configuration boundary; no runtime or provider coupling.  
 **Engineering authority:** Golden Braid Engineering Standards §12.  
-**Change log:** 2026-11-17 COSTA — initial loader and developer instructions.
+**Change log:** 2026-11-17 COSTA — initial loader and developer instructions. 2026-12-28 COSTA — DES-029.1: complete setting list and the provider key name.
 
 ## Local development (Windows PowerShell)
 
-1. Clone the private repository and select your persistent development branch.
+1. Clone the private repository ([Repository access](REPOSITORY_ACCESS.md)).
 2. Copy `.env.example` to `.env` in the repository root (`Copy-Item .env.example .env`). The `.env` file is optional; do not commit it or share it.
 3. Add **only local development values** to `.env`. It is plain text: restrict filesystem access and never sync or publish it. Never place a real API key into `.env.example`.
 4. Call `from aidm.config import load_config; settings = load_config()` from the repository root. Importing the module alone does not read the environment or access the network.
@@ -20,11 +20,19 @@
 | --- | --- | --- | --- |
 | `AIDM_MODE` | enum | `development` locally / `ci` when `CI=true` | Process-only; controls whether .env may be read |
 | `AIDM_DEBUG` | boolean | `false` | `true/false`, `yes/no`, `on/off`, `1/0` (case-insensitive) |
-| `AIDM_LOG_LEVEL` | enum | `INFO` | `INFO`, `DEBUG`, `TRACE`; this story does not configure a logger |
-| `AIDM_REQUEST_TIMEOUT_SECONDS` | positive finite float | `45` | Future runtime/provider adapters decide when to use it |
+| `AIDM_LOG_LEVEL` | enum | `INFO` | `INFO`, `DEBUG`, `TRACE` |
+| `AIDM_REQUEST_TIMEOUT_SECONDS` | positive finite float | `45` | How long the server waits for one turn. The work continues after the wait ends |
 | `AIDM_LLM_MODEL` | non-empty model name | `gpt-6-luna` | Live provider model; an explicit value (environment or development `.env`) overrides the default. Does not enable live mode (`AIDM_LIVE_LLM`) |
+| `AIDM_LIVE_LLM` | boolean | `false` | Turns on the live model. `OPENAI_API_KEY` is then required |
+| `AIDM_MODIFIER_MAX_ATTEMPTS` | positive integer | `10` | Total model requests for one modifier decision, including the first |
+| `AIDM_TRACE_NEXT_TURN` | boolean | `false` | One-shot provider trace; see below |
+| `AIDM_TRACE_FULL_PAYLOAD` | boolean | `false` | Full-payload trace; development, debug, live and one-shot trace must all be on |
+| `AIDM_HTML_TRACE` | boolean | `false` | Private HTML trace of each turn ([guide](PATCH_0_3_5_6_TRACE.md)). Process environment only; development only |
+| `AIDM_LIGHTING_LAB` | boolean | `false` | UAT lighting lab; see below. Process environment only; refused in production |
 
-Do not invent or hard-code a live provider API-key name before AIDM-DES-015 selects one.
+The release controller also reads `AIDM_REVIEW_FILE`, `AIDM_ODBC_DRIVER` and `AIDM_PRIVATE_URL` from the process environment; see [Local release](LOCAL_RELEASE_DES_030_4.md).
+
+The live provider is OpenAI and its key is `OPENAI_API_KEY`. The loader requests it only when live mode is on. Never put it in a command line, a document or a chat.
 
 ## Public API / integration handoff
 
@@ -35,7 +43,7 @@ from aidm.config import ConfigError, Settings, load_config
 settings: Settings = load_config()
 print(settings.to_safe_dict())  # safe diagnostics: no secrets
 
-# An authorised future provider adapter requests *only* the key it needs.
+# A provider adapter requests *only* the key it needs.
 # 'DEMO_SERVICE_TOKEN' is a synthetic example, not a selected LLM provider.
 settings = load_config(required_secrets=("DEMO_SERVICE_TOKEN",))
 secret = settings.get_secret("DEMO_SERVICE_TOKEN")
@@ -49,14 +57,14 @@ secret = settings.get_secret("DEMO_SERVICE_TOKEN")
 From repository root, run:
 
 ```powershell
-python -m unittest discover -s aidm/test -p 'test_*.py' -v
+python -m unittest aidm.test.test_config -v
 ```
 
-This temporary dependency-free test command remains available until AIDM-DES-028.1 defines the standard pytest + coverage/report command; the colocated `aidm/test/` suite is also pytest-discoverable. No network access, credentials, LLM or paid APIs are required.
+This runs the configuration tests alone and needs no extra packages. The standard command for the whole suite is `python -m aidm.test_runner` ([Testing](TESTING.md)). No network access, credentials, LLM or paid APIs are required.
 
 Verify ignore behaviour using `git check-ignore -v .env .env.local`; verify **`.env.example` is tracked/trackable** with `git check-ignore .env.example` (expected non-zero/no match) and `git ls-files --error-unmatch .env.example` after committing. This is only an ignore convenience, not a substitute for reviewing diffs for secrets.
 
-If a credential is leaked into Git, a PR, a log, Airtable or a trace: revoke/rotate it immediately; do not assume deleting a file removes history. CI and deployment integrations belong to their separate Stories. The Meta Service (DES-013) consumes this loader, and the provider integration (DES-015) selects and injects appropriate secrets later.
+If a credential is leaked into Git, a PR, a log, Airtable or a trace: revoke/rotate it immediately; do not assume deleting a file removes history. The Meta Service and the live model adapter both use this loader.
 
 ### DES-035.4 one-shot provider trace
 

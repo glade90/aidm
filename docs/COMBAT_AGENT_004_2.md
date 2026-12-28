@@ -1,6 +1,6 @@
 # DES-004.2 — Model-backed specialist CombatAgent (first Sprint 3 increment)
 
-**Status:** Developer candidate, not BON Functional UAT or release approval.
+**Status:** merged and in use; acceptance is recorded in Airtable.
 
 ## Why
 

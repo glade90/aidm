@@ -1,4 +1,4 @@
-# DES-001.6.4 — strategic combat reference preflight (WIP)
+# DES-001.6.4 — Strategic combat reference
 12 Dec 2026. DAVOS. Base 84baf4212703ec787c42814c3bb6bc3ce351b821.
 Approved design: BON DES-001.6.3, 9 Dec addendum; DES-003.1 PR #54.
 Parent technical refactor, 75m; child DES-001.6.4.1 functional DEX AC correction, provisional 15m. Joint delivery permitted, separate evidence and acceptance. No migration or runtime code yet.
