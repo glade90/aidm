@@ -18,6 +18,10 @@ from types import MappingProxyType
 MAX_BYTES = 128 * 1024
 TASK_IDS = frozenset(("DM-01","CB-01","CB-02","CB-03","CB-04","CB-05","CB-06",
                       "CB-07","CB-08","CB-09","LG-01","LG-02"))
+# Reviewed as a file, hashed and testable, but NOT approved for live use: instructions() refuses these until the owner
+# approves them, when the id moves to TASK_IDS and the manifest rows change from "proposed" to "approved".
+PROPOSED_TASK_IDS = frozenset(("CB-10",))
+_ALL_TASK_IDS = TASK_IDS | PROPOSED_TASK_IDS
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _REV = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -158,8 +162,10 @@ class PromptRegistry:
     resource_set: object
     resources: MappingProxyType
     tasks: MappingProxyType
+    proposed: MappingProxyType = MappingProxyType({})
 
     def require_task(self, task_id):
+        _require(not (isinstance(task_id, str) and task_id in self.proposed), "PROMPT_NOT_APPROVED")
         _require(isinstance(task_id, str) and task_id in self.tasks, "UNKNOWN_TASK")
         return self.tasks[task_id]
 
@@ -172,7 +178,7 @@ class PromptRegistry:
         return binding.fragments[name].text
 
     def telemetry(self, task_id, instructions, contract):
-        binding = self.require_task(task_id)
+        binding = self.proposed.get(task_id) or self.require_task(task_id)
         _require(contract == binding.response_contract, "RESPONSE_CONTRACT_MISMATCH")
         _require(isinstance(instructions, str) and instructions == binding.rendered,
                  "INSTRUCTION_MISMATCH")
@@ -214,9 +220,10 @@ def load_registry(root):
         _require(_matches(_ID,row["id"]) and _matches(_REV,row["revision"])
                  and _matches(_HASH,row["sha256"]) and row["type"] in
                  ("task","binding","persona","skill","fragment")
-                 and row["status"] == "approved"
                  and all(isinstance(row[k], str) and row[k] for k in ("owner","purpose","role","approval"))
-                 and _ids(row["allowed_tasks"]) and set(row["allowed_tasks"]) <= TASK_IDS
+                 and _ids(row["allowed_tasks"]) and set(row["allowed_tasks"]) <= _ALL_TASK_IDS
+                 and row["status"] == ("proposed" if row["allowed_tasks"]
+                                       and set(row["allowed_tasks"]) <= PROPOSED_TASK_IDS else "approved")
                  and _ids(row["dependencies"]), "RESOURCE_METADATA")
         _require(isinstance(row["path"], str) and row["id"] not in seen_ids
                  and row["path"].casefold() not in seen_paths, "DUPLICATE_RESOURCE")
@@ -253,7 +260,7 @@ def load_registry(root):
     # here as well, before constructing even an offline model adapter.
     from aidm.provider_audit import _TASKS
     contracts = {task: contract for task, _, _, _, contract in _TASKS.values()}
-    _require(set(contracts) == TASK_IDS, "HOST_TASK_SET_MISMATCH")
+    _require(set(contracts) == _ALL_TASK_IDS, "HOST_TASK_SET_MISMATCH")
     host_ops = frozenset((
         "FACTS_FOR","VALIDATE_DECISION","ROUTE_ACTION","PLAN_CONTEXT",
         "VALIDATE_ORDER","ENGINE_EXECUTE","SOURCE_GUIDANCE","PROPOSE_SCOPED",
@@ -261,7 +268,7 @@ def load_registry(root):
         "CONDITION_RUNTIME","VERIFIED_PUBLIC_EVENTS","PARSE_NARRATION",
         "MELEE_CONTEXT_BUILD","MELEE_PROPOSAL_VALIDATE","MELEE_RESOLVE",
         "MODIFIER_CONTEXT_BUILD","MODIFIER_VALIDATE","SAVE_CONTEXT",
-        "PARSE_SAVE","SAVING_THROW_TOOL"))
+        "PARSE_SAVE","SAVING_THROW_TOOL","EFFECT_CONTEXT","EFFECT_RULES_VALIDATE"))
     family_variants = {r.ref:_variants(r) for r in resources.values()
                        if r.kind in ("persona","skill")}
     tasks = {}
@@ -271,7 +278,7 @@ def load_registry(root):
         b = _json(r.text)
         _require(isinstance(b, dict) and set(b) == _BIND_FIELDS, "BINDING_SHAPE")
         task = b["task_id"]
-        _require(isinstance(task, str) and task in TASK_IDS and task not in tasks
+        _require(isinstance(task, str) and task in _ALL_TASK_IDS and task not in tasks
                  and r.id == "BIND-"+task and b["revision"] == r.revision
                  and r.tasks == (task,) and b["composition"] == "DECOMPOSED_EXACT"
                  and b["model_tools"] == []
@@ -316,9 +323,11 @@ def load_registry(root):
         tasks[task] = Binding(task,r.revision,r,prompt,persona,skills,repair,b["context_contract"],
                               b["response_contract"],tuple(b["host_operations"]),MappingProxyType(fragments),
                               tuple(components),rendered)
-    _require(set(tasks) == TASK_IDS, "INCOMPLETE_TASK_SET")
+    _require(TASK_IDS <= set(tasks), "INCOMPLETE_TASK_SET")
     return PromptRegistry(ResourceIdentity(manifest["resource_set_id"],manifest["revision"],
-                         sha256(raw).hexdigest()),MappingProxyType(resources),MappingProxyType(tasks))
+                         sha256(raw).hexdigest()),MappingProxyType(resources),
+                         MappingProxyType({k:v for k,v in tasks.items() if k in TASK_IDS}),
+                         MappingProxyType({k:v for k,v in tasks.items() if k in PROPOSED_TASK_IDS}))
 
 
 @lru_cache(maxsize=1)
@@ -328,6 +337,13 @@ def registry():
 
 def instructions_for(task_id):
     return ResourceInstruction(registry().instructions(task_id))
+
+
+def proposed_instructions(task_id):
+    """The exact text of an unapproved prompt, for offline evaluation and owner review only. Never a live path."""
+    binding = registry().proposed.get(task_id)
+    _require(binding is not None, "UNKNOWN_TASK")
+    return ResourceInstruction(binding.rendered)
 
 
 def fragment_for(task_id, name):

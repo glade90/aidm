@@ -1,0 +1,105 @@
+# DES-006.3 — Active effects administered from their own rule text
+
+A generic engine for temporary effects. It knows no effect, condition or spell by name. DES-001.4.2 supplies the spells; this build supplies what they stand on.
+
+**Status:** technical candidate. The CB-10 prompt is **proposed, not approved**, so the engine cannot be switched on in the live app yet.
+
+## How it works
+
+1. A trusted caller proposes an effect: who or what it rests on, its exact approved rule text, its duration and any uses.
+2. The model reads the rule text once and states it as typed rules. Each rule quotes its passage and names the true/false facts it depends on.
+3. Python checks the proposal and the reading. Anything unfounded is refused and nothing changes.
+4. The effect joins the existing condition ledger, with its rule text.
+5. At every existing checkpoint Python looks up the current facts and applies the rules that hold. No model call is needed for a move, a clock tick or a redraw.
+
+| Part | Owner |
+|---|---|
+| What the text means | Model, `aidm.combat.effect_rules.EffectInterpreter` (CB-10) |
+| Active effects, uses, checks, suspended passages | `ConditionStateService`, the one existing ledger |
+| Administration, light, queries | `aidm.bookkeeper.effects.EffectDesk` |
+| Time | `GameClock` |
+| Positions, areas, sight | Geometry; light through the Bookkeeper's light ledger |
+| Dice, hit points, order of play | `CombatEngine` |
+
+## What a rule can say
+
+| Kind | Meaning |
+|---|---|
+| `PREVENT` | An action cannot be taken: melee, missile, move, cast, observe, or any action |
+| `ADJUST` | A signed number from -5 to 5 on a hit roll, damage or saving throw |
+| `ARMOUR_CLASS` | An armour class against some or all attacks. The better of it and the normal value counts |
+| `BEHAVIOUR` | A limit on conduct, quoted to whoever plans the combatant's actions |
+| `WHEN` | An event ends the effect, stops one passage of it, or spends a use |
+| `NONE` | Nothing the engine can express |
+
+A rule is about the affected party, or about someone acting against it. If a text cannot be applied without a missing fact, the model answers `NEEDS_RULING` and the effect is refused.
+
+**Facts.** Attack kind, saving throw category, whether the other party is the effect's source or an opponent, whether the source is still in the fight, the surroundings, and any classification the host has verified for every combatant. A classification that is missing for one combatant is not offered at all, so it cannot be guessed.
+
+**Rereading.** A text is read again only if the text, its parameters or the available facts change, or if the model declared a dependency (surroundings, subject's facts, other effects) that changed. A failed rereading pauses the combat; `retry_effects()` resumes it. Committed results stand.
+
+## Interface for DES-001.4.2
+
+```python
+runtime = CombatConditionRuntime(definition, clock=clock, clock_authority=authority)
+desk = EffectDesk(runtime, interpreter, sources={(ref, version): exact_text}, classifications={...})
+engine = CombatEngine(..., condition_runtime=runtime, effects=desk)      # lit or unlit
+```
+
+`CombatSessionService(effect_desk_factory=...)` does the same composition for a session. It is off by default.
+
+| Call on the engine | Purpose |
+|---|---|
+| `apply_effect(proposal or tuple, event_id)` | All or none. The same event returns the first result; different content is refused |
+| `end_effect`, `spend_effect_use`, `record_effect_check` | One verified change each |
+| `effects.checks_due()` | Scheduled checks that have fallen due. Falling due ends nothing: roll the save, then record it |
+| `effect_denial(actor, action, other)` | Why an action is prevented, or nothing. Includes `CAST` |
+| `defence_against`, `effects.adjustments`, `effects.save_adjustments` | Derived values for one event |
+| `area_members(centre, radius)`, `point_facts(observer, point)` | Area membership; distance, line of sight and visibility of a bare point |
+
+`area_members` includes combatants the caster cannot see. It is for the referee side only.
+
+An effect can rest on a combatant, an object (with whoever carries it), a fixed point or the whole scene. It can cover an area and give light. Its light takes no hands, fuel or action, is never daylight, and ends with the effect.
+
+**Overlap** is chosen by the caller: `EXCLUSIVE` (default), `INDEPENDENT` or `REPLACE`. Copies from one source never add up. Different sources do.
+
+**Existing named conditions** (`ASLEEP`, `CONTROLLED`, `DEAD`) still work as before. An effect that carries rule text is never judged by its label, even if the label is `ASLEEP`.
+
+## Limits
+
+- **Python cannot prove that a reading is right.** It proves that each rule quotes the text and uses known facts and allowed numbers. Correct meaning needs an approved prompt, evaluation and review of each spell's text.
+- **No live model call has been made.** The evaluation below is ready to run.
+- **The model does not plan operations.** Damage, saving throw requests and choice of recipients are Python calls made by the caller. The design lists them as model-proposed operations; that plan format belongs with casting in DES-001.4.2.
+- Durations and checks are whole game seconds. "One month" has no agreed length and cannot be scheduled.
+- An area is measured by distance alone. Obstructions do not shelter anyone.
+- An effect that gives light must have a duration.
+- No fact yet says whether an attacker's weapon is magical.
+- When a combat closes, remaining effects are reported in the journal. They are not carried into the next one.
+- The Dungeon Master conversation (DM-01) shows effect names but cannot explain them.
+
+## Prompt and evaluation
+
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.1.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+
+```
+python -m aidm.evaluation.active_effects --live
+```
+
+It reads seven invented rules, each in its own call, and compares the meaning. It costs seven to fourteen short calls and needs `OPENAI_API_KEY` in the environment. Every sample must say `PASS`.
+
+## Evidence
+
+| ID | Tests in `aidm/bookkeeper/test/test_active_effects.py` |
+|---|---|
+| E01 | Rule text reaches the model and stays with the effect; unfounded proposals; replay after time passed |
+| E02 | Independent copies; one source counts once; refusal; replacement; all-or-none batch |
+| E03 | Exact deadline, lit and unlit; settlement across deadlines; time passed outside a round |
+| E04 | No action, no sight, no movement, no melee, no casting; late arrival; planners and execution agree |
+| E05 | Armour class by attack kind against base 9, 3 and 1; expiry; a real blow and a real shot |
+| E06 | Penalty on enemies only; barrier against one kind; the existing saving throw, counted once |
+| E07 | One passage dropped; only the named party breaks it; scheduled check once; uses and expiry |
+| E08 | Exact edge of light; moving bearer; early end; inclusive areas; area that moves |
+| E09 | Fifteen faulty replies; ruling; outage; rereading; missing classification; unseen opponent |
+| E10 | Same journal and dice with an idle desk; snapshot and restore; full regression |
+
+The model in these tests is a stand-in at the network boundary. It answers only from the rule text it finds in the request, through the real adapter, schema and parser. All names are invented.

@@ -33,6 +33,7 @@ _TASKS = {
     "REPAIR_MODIFIER_JSON": ("CB-08", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),
     "RETRY_MODIFIER_INTERPRETATION": ("CB-08", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),
     "SAVING_THROW": ("CB-09", "aidm/combat/save_agent.py", "SavingThrowAgent.propose_saving_throw", "CombatAgent", "saving_throw_decision"),
+    "INTERPRET_ACTIVE_EFFECTS": ("CB-10", "aidm/combat/effect_rules.py", "EffectInterpreter.interpret", "CombatAgent", "active_effect_rules"),
     "INTENT": ("CB-03", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_scoped", "CombatAgent", "intent"),
     "CONDITION_PROPOSAL": ("CB-04", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_condition", "CombatAgent", "condition_proposal"),
     "NARRATE": ("CB-05", "aidm/combat/round_agent.py", "CombatRoundAgent.narrate", "CombatAgent", "narration"),

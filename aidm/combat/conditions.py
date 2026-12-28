@@ -9,6 +9,10 @@ Usage: registry = EncounterActorIndex(canonical_three_vs_three().encounter.membe
        proof = authority.verified('event-1', 'alho', 'APPLY', 'mentzer-or-overlay')
        result = service.apply(ApplyCondition(..., evidence=proof))
 Change Log: 2026-11-25 COSTA — first technical generic state-engine slice.
+            2026-12-28 COSTA — AIDM-DES-006.3: instances may carry the exact natural-language rule that governs them
+                               (EffectCriteria), an explicit overlap policy, remaining uses, a scheduled check, an area
+                               and suspended passages. Subjects may be objects, places or the scene. Same ledger, same
+                               receipts. An instance with criteria is never judged by its name.
 
 SECURITY: ConditionEventAuthority is a private in-process capability. It must
 never be given to an LLM, browser or network-exposed tool. Verified mechanics
@@ -18,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from hashlib import sha256
+from math import isfinite
 from threading import RLock
 from typing import Protocol
 
@@ -60,6 +66,54 @@ class ConditionStatus(str, Enum):
     ACTIVE = "ACTIVE"
     REMOVED = "REMOVED"
     EXPIRED = "EXPIRED"
+    CONSUMED = "CONSUMED"           # DES-006.3: the last use of a limited effect was spent
+
+
+class Overlap(str, Enum):
+    """DES-006.3: what happens when an effect meets an active one of its own stacking group on the same subject."""
+    EXCLUSIVE = "EXCLUSIVE"         # refused
+    INDEPENDENT = "INDEPENDENT"     # both stand; each expires on its own (one source still contributes once)
+    REPLACE = "REPLACE"             # the earlier one ends as the new one begins, in one transition
+
+
+@dataclass(frozen=True, slots=True)
+class EffectCriteria:
+    """The exact approved rule text that governs one effect. Immutable; kept with the instance for its whole life."""
+    source_ref: str
+    source_version: str
+    text: str
+
+    def __post_init__(self) -> None:
+        _id(self.source_ref, "criteria source")
+        _id(self.source_version, "criteria version")
+        if not isinstance(self.text, str) or not 12 <= len(self.text.strip()) <= 8000:
+            raise ConditionError(ConditionErrorCode.INVALID, "Invalid effect criteria")
+
+    @property
+    def digest(self) -> str:
+        return sha256("\0".join((self.source_ref, self.source_version, self.text)).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class EffectSubject:
+    """Something other than a combatant that an effect rests on. Never public by itself."""
+    encounter_actor_id: str         # the same identity space as combatants, so one ledger holds both
+    kind: str                       # OBJECT, POINT or SCENE
+    anchor_id: str | None = None    # the entity an object is with
+    position: tuple[float, float, float] | None = None
+    publicly_visible: bool = False
+
+    def __post_init__(self) -> None:
+        _id(self.encounter_actor_id, "effect subject")
+        placed = (self.anchor_id is not None) + (self.position is not None)
+        if (self.kind not in ("OBJECT", "POINT", "SCENE") or placed != (self.kind != "SCENE")
+                or (self.kind == "POINT" and self.position is None) or self.publicly_visible is not False):
+            raise ConditionError(ConditionErrorCode.INVALID, "Invalid effect subject")
+        if self.anchor_id is not None:
+            _id(self.anchor_id, "anchor")
+        if self.position is not None and (not isinstance(self.position, tuple) or len(self.position) != 3
+                or any(type(v) not in (int, float) or not isfinite(v) for v in self.position)):
+            raise ConditionError(ConditionErrorCode.INVALID, "Invalid effect position")
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +160,15 @@ class EncounterActorIndex:
             raise ConditionError(ConditionErrorCode.UNKNOWN_ACTOR, "Unknown actor")
         return self._actors[actor_id]
 
+    def admit(self, subject: EffectSubject) -> None:
+        """Add an object, place or scene. Admitting the same subject again changes nothing."""
+        if not isinstance(subject, EffectSubject):
+            raise ConditionError(ConditionErrorCode.INVALID, "Typed effect subject required")
+        known = self._actors.get(subject.encounter_actor_id)
+        if known is not None and known != subject:
+            raise ConditionError(ConditionErrorCode.INVALID, "Subject identity already in use")
+        self._actors[subject.encounter_actor_id] = subject
+
     @property
     def actor_ids(self) -> tuple[str, ...]:
         return tuple(self._actors)
@@ -130,7 +193,7 @@ class ConditionEventAuthority:
         for val, name in ((source_event_id, "event"), (target_actor_id, "target"),
                           (source_rule_ref, "source rule")):
             _id(val, name)
-        if operation not in ("APPLY", "REMOVE"):
+        if operation not in ("APPLY", "REMOVE", "CONSUME", "CHECK", "SUSPEND"):
             raise ConditionError(ConditionErrorCode.INVALID, "Invalid operation")
         return VerifiedConditionEvent(source_event_id, target_actor_id,
                                       operation, source_rule_ref, self._seal)
@@ -158,6 +221,13 @@ class ApplyCondition:
     applied_at_game_seconds: int | None = None
     expiry_at_game_seconds: int | None = None
     parameters: tuple[tuple[str, str | int | bool], ...] = ()
+    # DES-006.3. With criteria the code is only a label: it needs no registration and drives no behaviour.
+    criteria: EffectCriteria | None = None
+    overlap: Overlap | None = None
+    stacking_group: str | None = None
+    uses: int | None = None
+    next_check_at_game_seconds: int | None = None
+    area_radius_ft: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +235,33 @@ class RemoveCondition:
     command: ConditionCommand
     instance_id: str
     source_rule_ref: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumeUse:
+    command: ConditionCommand
+    instance_id: str
+    source_rule_ref: str
+    quantity: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class RecordCheck:
+    """The scheduled check that was due has been made. Its outcome is a separate event, never implied here."""
+    command: ConditionCommand
+    instance_id: str
+    source_rule_ref: str
+    due_at_game_seconds: int
+    next_check_at_game_seconds: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SuspendPassage:
+    """One verbatim passage of the criteria stops applying; the rest of the effect stands."""
+    command: ConditionCommand
+    instance_id: str
+    source_rule_ref: str
+    passage: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +279,13 @@ class ConditionInstance:
     parameters: tuple[tuple[str, str | int | bool], ...]
     status: ConditionStatus
     removed_by_event_id: str | None = None
+    criteria: EffectCriteria | None = None
+    overlap: Overlap | None = None
+    stacking_group: str | None = None
+    remaining_uses: int | None = None
+    next_check_at_game_seconds: int | None = None
+    area_radius_ft: int | None = None
+    suspended_passages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +370,34 @@ class ConditionStateService:
             raise ConditionError(ConditionErrorCode.INVALID, "Invalid initial clock time")
         self._latest_seconds = initial_game_seconds
         self._latest_clock_version = 0
+
+    def admit_subject(self, subject: EffectSubject) -> None:
+        """DES-006.3: let this ledger hold effects on an object, a place or the scene."""
+        with self._lock:
+            self._actors.admit(subject)
+            self._rows.setdefault(subject.encounter_actor_id,
+                                  ActorConditionSnapshot(subject.encounter_actor_id, 0, ()))
+
+    def snapshot_ids(self) -> tuple[str, ...]:
+        with self._lock:
+            return self._actors.actor_ids
+
+    def subject(self, subject_id: str) -> CombatantRef:
+        with self._lock:
+            return self._actors.get(subject_id)
+
+    def active_effects(self) -> tuple[ConditionInstance, ...]:
+        """Every active instance that carries its own rule text, in a stable order."""
+        with self._lock:
+            return tuple(c for row in self._rows.values() for c in row.active if c.criteria is not None)
+
+    def find(self, instance_id: str) -> ConditionInstance | None:
+        with self._lock:
+            return next((c for row in self._rows.values() for c in row.instances if c.instance_id == instance_id), None)
+
+    def named(self, actor_id: str, *codes: str) -> tuple[str, ...]:
+        """Active registered conditions with these names. An effect with criteria is never judged by its name."""
+        return tuple(c.code for c in self.get_active(actor_id).active if c.criteria is None and c.code in codes)
 
     def get_active(self, actor_id: str) -> ActorConditionSnapshot:
         """Trusted controller view; immutable full instance history (no HP)."""
@@ -368,8 +500,10 @@ class ConditionStateService:
                 raise ConditionError(ConditionErrorCode.INVALID_DEADLINE,
                                      "Expiry must follow a verified application time")
         definition = self._definitions.get(request.code)
-        if definition is None:
+        self._validate_effect(request)
+        if definition is None and request.criteria is None:
             raise ConditionError(ConditionErrorCode.UNKNOWN_CONDITION, "Condition not registered")
+        group = request.stacking_group or request.code
 
         def change(old: ActorConditionSnapshot):
             # Enforce current clock only for a NEW application. An identical
@@ -383,20 +517,29 @@ class ConditionStateService:
             if any(inst.instance_id == request.instance_id for row in self._rows.values()
                    for inst in row.instances):
                 raise ConditionError(ConditionErrorCode.DUPLICATE_EVENT, "Instance ID already exists")
-            if not definition.independent_instances and any(
-                    c.code == request.code and c.status is ConditionStatus.ACTIVE
-                    for c in old.instances):
+            rivals = {c.instance_id for c in old.active if (c.stacking_group or c.code) == group}
+            overlap = request.overlap or (Overlap.INDEPENDENT if definition is not None
+                                          and definition.independent_instances else Overlap.EXCLUSIVE)
+            if rivals and (overlap is Overlap.EXCLUSIVE or any(
+                    c.overlap is Overlap.EXCLUSIVE for c in old.active if c.instance_id in rivals)):
                 raise ConditionError(ConditionErrorCode.UNSUPPORTED_STACKING,
                                      "Same condition requires explicit stacking policy")
+            earlier = tuple(replace(c, status=ConditionStatus.REMOVED,
+                                    removed_by_event_id=request.command.cause_event_id)
+                            if overlap is Overlap.REPLACE and c.instance_id in rivals else c for c in old.instances)
             inst = ConditionInstance(request.instance_id, request.command.actor_id,
                                      request.code, request.source_actor_id,
                                      request.command.cause_event_id, request.ruleset_ref,
                                      request.source_rule_ref, request.house_overlay_refs,
                                      request.applied_at_game_seconds,
                                      request.expiry_at_game_seconds,
-                                     request.parameters, ConditionStatus.ACTIVE)
+                                     request.parameters, ConditionStatus.ACTIVE,
+                                     criteria=request.criteria, overlap=request.overlap,
+                                     stacking_group=request.stacking_group, remaining_uses=request.uses,
+                                     next_check_at_game_seconds=request.next_check_at_game_seconds,
+                                     area_radius_ft=request.area_radius_ft)
             return (replace(old, condition_version=old.condition_version + 1,
-                            instances=old.instances + (inst,)), request.instance_id,
+                            instances=earlier + (inst,)), request.instance_id,
                     ConditionStatus.ACTIVE)
 
         return self._mutate(request.command, "APPLY", request.source_rule_ref, request, change)
@@ -421,6 +564,87 @@ class ConditionStateService:
 
         return self._mutate(request.command, "REMOVE", request.source_rule_ref,
                             request, change)
+
+    @staticmethod
+    def _validate_effect(request: ApplyCondition) -> None:
+        extras = (request.overlap, request.stacking_group, request.uses, request.next_check_at_game_seconds,
+                  request.area_radius_ft)
+        if request.criteria is None:
+            if any(v is not None for v in extras):
+                raise ConditionError(ConditionErrorCode.INVALID, "Effect terms need their governing criteria")
+            return
+        if not isinstance(request.criteria, EffectCriteria) or not isinstance(request.overlap, Overlap):
+            raise ConditionError(ConditionErrorCode.INVALID, "Typed criteria and an overlap policy are required")
+        if request.applied_at_game_seconds is None:
+            raise ConditionError(ConditionErrorCode.INVALID_DEADLINE, "An effect needs its activation time")
+        if request.stacking_group is not None:
+            _id(request.stacking_group, "stacking group")
+        for value, name in ((request.uses, "uses"), (request.area_radius_ft, "area")):
+            if value is not None and (type(value) is not int or not 1 <= value <= 1000):
+                raise ConditionError(ConditionErrorCode.INVALID, f"Invalid {name}")
+        check = request.next_check_at_game_seconds
+        if check is not None and _seconds(check, "check time") <= request.applied_at_game_seconds:
+            raise ConditionError(ConditionErrorCode.INVALID_DEADLINE, "A check must follow the application")
+
+    def _change_one(self, request, operation: str, edit) -> ConditionReceipt:
+        """One verified change to one active effect. `edit` returns the new instance; the others are untouched."""
+        _id(request.instance_id, "condition instance")
+        _id(request.source_rule_ref, "source rule")
+
+        def change(old: ActorConditionSnapshot):
+            found = next((c for c in old.active if c.instance_id == request.instance_id), None)
+            if found is None or found.criteria is None:
+                raise ConditionError(ConditionErrorCode.NOT_ACTIVE, "Effect is not active")
+            new = edit(found)
+            return (replace(old, condition_version=old.condition_version + 1,
+                            instances=tuple(new if c.instance_id == new.instance_id else c for c in old.instances)),
+                    new.instance_id, new.status)
+
+        return self._mutate(request.command, operation, request.source_rule_ref, request, change)
+
+    def consume(self, request: ConsumeUse) -> ConditionReceipt:
+        """Spend uses. The last one ends the effect; more than remain is refused and nothing changes."""
+        if not isinstance(request, ConsumeUse) or type(request.quantity) is not int or request.quantity < 1:
+            raise ConditionError(ConditionErrorCode.INVALID, "Typed positive use required")
+
+        def edit(found):
+            if found.remaining_uses is None or found.remaining_uses < request.quantity:
+                raise ConditionError(ConditionErrorCode.NOT_ACTIVE, "Not enough uses remain")
+            left = found.remaining_uses - request.quantity
+            return replace(found, remaining_uses=left, **({} if left else {
+                "status": ConditionStatus.CONSUMED, "removed_by_event_id": request.command.cause_event_id}))
+        return self._change_one(request, "CONSUME", edit)
+
+    def record_check(self, request: RecordCheck) -> ConditionReceipt:
+        if not isinstance(request, RecordCheck):
+            raise ConditionError(ConditionErrorCode.INVALID, "Typed check required")
+
+        def edit(found):
+            due, following = found.next_check_at_game_seconds, request.next_check_at_game_seconds
+            if due is None or due != request.due_at_game_seconds or due > self._latest_seconds:
+                raise ConditionError(ConditionErrorCode.INVALID_DEADLINE, "That check is not due")
+            if following is not None and _seconds(following, "check time") <= due:
+                raise ConditionError(ConditionErrorCode.INVALID_DEADLINE, "The next check must be later")
+            return replace(found, next_check_at_game_seconds=following)
+        return self._change_one(request, "CHECK", edit)
+
+    def suspend(self, request: SuspendPassage) -> ConditionReceipt:
+        if not isinstance(request, SuspendPassage) or not isinstance(request.passage, str):
+            raise ConditionError(ConditionErrorCode.INVALID, "Typed passage required")
+
+        def edit(found):
+            if (len(request.passage) < 12 or request.passage not in found.criteria.text
+                    or request.passage in found.suspended_passages):
+                raise ConditionError(ConditionErrorCode.INVALID, "Not an applicable passage of this effect's rule")
+            return replace(found, suspended_passages=(*found.suspended_passages, request.passage))
+        return self._change_one(request, "SUSPEND", edit)
+
+    def get_checks_due(self) -> tuple[tuple[str, str, int], ...]:
+        """(subject, instance, due second) of scheduled checks that have fallen due and were not yet made."""
+        with self._lock:
+            return tuple(sorted((c.actor_id, c.instance_id, c.next_check_at_game_seconds)
+                                for c in self.active_effects() if c.next_check_at_game_seconds is not None
+                                and c.next_check_at_game_seconds <= self._latest_seconds))
 
     def get_due(self, now_game_seconds: int) -> tuple[tuple[str, str], ...]:
         """Read-only projection of rule-validated deadlines; no automatic cure."""

@@ -113,14 +113,18 @@ class CombatConditionRuntime(CombatClockRuntime):
     The specialist may propose but cannot add an effect or duration.
     """
     def __init__(self, definition: EncounterDefinition, *, clock: GameClock,
-                 clock_authority: ClockEventAuthority, rules: CommittedHitRules,
-                 proposal_policy: ConditionProposalPolicy) -> None:
+                 clock_authority: ClockEventAuthority, rules: CommittedHitRules | None = None,
+                 proposal_policy: ConditionProposalPolicy | None = None) -> None:
+        # DES-006.3: without hit rules this is the same ledger and clock, used only for administered effects.
+        if (rules is None) != (proposal_policy is None):
+            raise ValueError("Hit rules and their proposal policy belong together")
         super().__init__(definition, clock=clock, clock_authority=clock_authority)
         self._rules = rules
         self._proposal_policy = proposal_policy
         self._facts: dict[str, VerifiedConditionEffect] = {}
         actors = EncounterActorIndex(definition.members)
         authority = ConditionEventAuthority()
+        self._condition_authority = authority
         self.conditions = ConditionStateService(actors, authority, clock_id=clock.clock_id,
                                                 initial_game_seconds=clock.snapshot().initial_game_seconds)
         self._visible = tuple(a.encounter_actor_id for a in definition.members
@@ -128,6 +132,11 @@ class CombatConditionRuntime(CombatClockRuntime):
         self.bridge = CombatConditionBridge(self.conditions, authority, actors, clock,
                                             self, visible_actor_ids=self._visible)
         self.bridge.reconcile_clock()
+
+    @property
+    def condition_authority(self) -> ConditionEventAuthority:
+        """Host side only: the trusted issuer of condition evidence (never a model or browser value)."""
+        return self._condition_authority
 
     def player_safe_codes(self, actor_id: str) -> tuple[str, ...]:
         return self.conditions.get_player_safe(actor_id, visible_actor_ids=self._visible)
@@ -140,7 +149,7 @@ class CombatConditionRuntime(CombatClockRuntime):
         if event.seq in self._handled:
             return None
         if (event.kind != "MELEE_RESOLVED" or event.details.get("hit") is not True
-                or event.actor_id is None):
+                or event.actor_id is None or self._rules is None):
             return None
         # Catch up authoritative external receipts before validating application time.
         self.bridge.reconcile_clock()

@@ -31,7 +31,7 @@ from enum import Enum
 from math import dist, isfinite
 from threading import RLock
 
-from .reference import LightingReference, LightProfile
+from .reference import EMISSION_MAGICAL, LightingReference, LightProfile
 
 Point = tuple[float, float, float]
 
@@ -117,6 +117,30 @@ class LightSource:
     @property
     def grounded(self) -> bool:
         return self.position is not None
+
+
+@dataclass(frozen=True, slots=True)
+class EffectLight:
+    """DES-006.3: the light one administered effect gives off. Its numbers come from that effect, never from a SQL light
+    profile, and nobody can carry, douse, relight or refuel it. Magical, so it is never daylight."""
+    profile_code: str
+    radius_ft: int
+    burn_seconds: int
+    source_reference: str
+    emission: str = field(default=EMISSION_MAGICAL, init=False)
+    magical: bool = field(default=True, init=False)
+    equipment_code: None = field(default=None, init=False)
+    extinguishable: bool = field(default=False, init=False)
+    relight_after_extinguish: bool = field(default=False, init=False)
+    refuelable: bool = field(default=False, init=False)
+    spent_is_permanent: bool = field(default=True, init=False)
+
+    def __post_init__(self) -> None:
+        _ident(self.profile_code, "effect light code")
+        if (type(self.radius_ft) is not int or not 1 <= self.radius_ft <= 300
+                or type(self.burn_seconds) is not int or not 1 <= self.burn_seconds <= 10_000_000
+                or not isinstance(self.source_reference, str) or not self.source_reference.strip()):
+            raise LightingError("Invalid effect light")
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +234,7 @@ class LedgerSnapshot:
     sources: tuple[LightSource, ...]
     fuel: tuple[tuple[str, int], ...]
     processed: tuple[str, ...]
+    effect_lights: tuple[EffectLight, ...] = ()
 
 
 class LightLedger:
@@ -226,6 +251,7 @@ class LightLedger:
         self._sources: dict[str, LightSource] = {}
         self._fuel: dict[str, int] = {}
         self._processed: set[str] = set()
+        self._effect_lights: dict[str, EffectLight] = {}
         self._lock = RLock()
 
     # ---- read side -------------------------------------------------------------------------------------------
@@ -243,8 +269,14 @@ class LightLedger:
         with self._lock:
             return self._now
 
-    def profile(self, source: LightSource) -> LightProfile:
-        return self._reference.light(source.profile_code)
+    def profile(self, source: LightSource) -> LightProfile | EffectLight:
+        return self._light(source.profile_code)
+
+    def _light(self, code: str) -> LightProfile | EffectLight:
+        return self._effect_lights.get(code) or self._reference.light(code)
+
+    def hands_required(self, source: LightSource) -> int:
+        return 0 if source.profile_code in self._effect_lights else self._reference.hands_required(source.profile_code)
 
     def sources(self) -> tuple[LightSource, ...]:
         with self._lock:
@@ -260,7 +292,7 @@ class LightLedger:
 
     def hands_used_by_lights(self, actor_id: str) -> int:
         with self._lock:
-            return sum(self._reference.hands_required(s.profile_code) for s in self._sources.values()
+            return sum(self.hands_required(s) for s in self._sources.values()
                        if s.holder_id == actor_id)
 
     def fuel_flasks(self, actor_id: str) -> int:
@@ -285,7 +317,7 @@ class LightLedger:
         with self._lock:
             if seed.source_id in self._sources:
                 raise LightingError("Duplicate light source id")
-            profile = self._reference.light(seed.profile_code)
+            profile = self._light(seed.profile_code)
             remaining = profile.burn_seconds if seed.remaining_seconds is None else seed.remaining_seconds
             if type(remaining) is not int or not 0 <= remaining <= profile.burn_seconds:
                 raise LightingError("Burn budget outside the profile limit")
@@ -309,6 +341,32 @@ class LightLedger:
             self._sources[seed.source_id] = source
             self._version += 1
             return source
+
+    # ---- lights that belong to an administered effect (DES-006.3; the Bookkeeper's effect desk only) -------------
+    def add_effect_light(self, light: EffectLight, seed: LightSeed) -> LightSource:
+        if not isinstance(light, EffectLight) or not isinstance(seed, LightSeed) or seed.profile_code != light.profile_code:
+            raise LightingError("Typed effect light and matching seed required")
+        with self._lock:
+            if light.profile_code in self._effect_lights:
+                raise LightingError("Duplicate effect light")
+            self._effect_lights[light.profile_code] = light
+            try:
+                return self.add_source(seed)
+            except LightingError:
+                del self._effect_lights[light.profile_code]
+                raise
+
+    def remove_effect_light(self, source_id: str) -> bool:
+        """The effect ended: its light is gone. False when it is already gone. Never touches an ordinary light."""
+        with self._lock:
+            source = self._sources.get(source_id)
+            if source is None:
+                return False
+            if source.profile_code not in self._effect_lights:
+                raise LightingError("Not an effect light")
+            del self._sources[source_id], self._effect_lights[source.profile_code]
+            self._version += 1
+            return True
 
     def add_fuel(self, actor_id: str, flasks: int) -> None:
         _ident(actor_id, "actor id")
@@ -415,7 +473,7 @@ class LightLedger:
         actor, kind = command.actor_id, command.kind
         if actor not in ctx.sides:
             return self._reject(command, "UNKNOWN_ACTOR", "Acting combatant is not established")
-        profile = self._reference.light(source.profile_code)
+        profile = self.profile(source)
         side = ctx.sides[actor]
         known = source.known_to_sides | {side} | ctx.witness_sides
 
@@ -526,7 +584,8 @@ class LightLedger:
         with self._lock:
             return LedgerSnapshot(self._reference.identity, self._version, self._now,
                                   tuple(self._sources[k] for k in sorted(self._sources)),
-                                  tuple(sorted(self._fuel.items())), tuple(sorted(self._processed)))
+                                  tuple(sorted(self._fuel.items())), tuple(sorted(self._processed)),
+                                  tuple(self._effect_lights[k] for k in sorted(self._effect_lights)))
 
     @classmethod
     def restore(cls, snapshot: LedgerSnapshot, reference: LightingReference) -> "LightLedger":
@@ -534,10 +593,11 @@ class LightLedger:
             raise LightingError("Snapshot does not match the lighting reference")
         ledger = cls(reference, now=snapshot.now)
         ledger._version = snapshot.version
+        ledger._effect_lights = {light.profile_code: light for light in snapshot.effect_lights}
         for source in snapshot.sources:
             if not isinstance(source, LightSource):
                 raise LightingError("Corrupt snapshot")
-            reference.light(source.profile_code)
+            ledger.profile(source)
             ledger._sources[source.source_id] = source
         ledger._fuel = dict(snapshot.fuel)
         ledger._processed = set(snapshot.processed)

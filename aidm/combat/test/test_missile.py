@@ -353,3 +353,38 @@ def test_merged_dm_query_and_missile_exact_choice_share_pending_state():
         assert engine.ammunition_snapshot()[("sho-rembo","shortbow")]==3
         assert len(transport.calls)==1
         assert active.conversation==[]
+
+
+def test_active_effects_change_a_real_shot_and_never_the_character():
+    """DES-006.3 E05/E06: armour class by kind of attack and a signed penalty, through the actual missile resolution."""
+    from aidm.bookkeeper.effects import EffectDesk
+    from aidm.bookkeeper.test.effect_support import Reader, SOURCES, effect
+    from aidm.combat.condition_runtime import CombatConditionRuntime
+    from aidm.timekeeping.clock import ClockEventAuthority, GameClock, MENTZER_BASIC_1983
+
+    def shoot(*names, face=13):
+        f, scene = missile_test_battle()
+        authority = ClockEventAuthority()
+        clock = GameClock.create_clock("shot", MENTZER_BASIC_1983, authority, initial_game_seconds=0)
+        runtime = CombatConditionRuntime(f.definition, clock=clock, clock_authority=authority)
+        desk = EffectDesk(runtime, Reader().interpreter(), sources=SOURCES, classifications={
+            a.encounter_actor_id: {"ASHBORN": False} for a in f.definition.members})
+        e = CombatEngine(f.definition, surprise=SurpriseResult(SurpriseKind.NONE, f.definition.encounter_id,
+            "ENCOUNTER_AGENT", "test.surprise", f.profile.profile_id), roller=DiceRoller(FixedRollSource((6, 2, face, 4))),
+            dice=f.dice, profile=f.profile, session_id="missile-test", missile_scene=scene, condition_runtime=runtime,
+            effects=desk, round_intentions=lambda rnd: plans(f.definition, f.profile, rnd))
+        for n, name in enumerate(names):
+            e.apply_effect(effect(name, subject="orc-01"), f"ev-{n}")
+        e.submit(cmd(e, e.next_decision(), "orc-01"))
+        shot, = journal(e, "MISSILE_RESOLVED")
+        return e, shot.details
+    e, plain = shoot()
+    assert (plain["defender_ac"], plain["needed_hit"], plain["modified_hit"], plain["hit"]) == (6, 14, 14, True)
+    e, coated = shoot("TIN-SAINTS-COAT")
+    assert (coated["defender_ac"], coated["needed_hit"], coated["hit"]) == (2, 18, False)
+    assert e._actors["orc-01"].armor_class_source == 6
+    e, warded = shoot("WARD-OF-SALT")
+    assert warded["modified_hit"] == 13 and not warded["hit"] and warded["ammunition"]["after"] == 3
+    assert [a["amount"] for a in warded["effect_adjustments"]] == [-1]
+    e, _ = shoot("GLOAMHUSK")
+    assert journal(e, "EFFECT_ENDED")[0].details["reason"] == "IS_HIT"

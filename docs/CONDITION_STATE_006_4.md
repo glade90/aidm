@@ -1,5 +1,7 @@
 # AIDM-DES-006.4 — Shared Actor Condition State Engine
 
+> **28 Dec 2026:** DES-006.3 extends this ledger with effects that carry their own rule text. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
+
 **COSTA Technical Build · Sprint 3 / Iteration 3.1 · Owner reassigned from DAVOS on 25 Nov 2026.**
 
 ## Authority, reuse, and boundaries

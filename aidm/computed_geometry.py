@@ -282,7 +282,42 @@ class ComputedSpatialProvider(MockSpatialProvider):
                  "Unsupported reach context")
         reaches = {(r.attacker,r.target):r for r in scene.reach}
         covers = {(r.attacker,r.target):r for r in scene.cover}
+        los = ComputedSpatialProvider._sight_test(nodes,actors,objects,optics,scene)
+        facts = {}
+        for a,b in permutations(nodes.values(),2):
+            distance = dist(_point(a),_point(b))
+            _require(_finite(distance), "Nonfinite computed distance")
+            clear = los(a,b)
+            reach = reaches.get((a.entity_id,b.entity_id))
+            adjacency = None if reach is None else distance<=reach.reach_ft
+            if scene.contact_melee and a.entity_id in actors and b.entity_id in actors and a.z_ft==b.z_ft:
+                from aidm.movement import footprint_gap, _axis_separated, _circle
+                sa,sb=actors[a.entity_id],actors[b.entity_id]
+                if not (_circle(sa) and _circle(sb)) and _axis_separated(_point(a),_point(b),sa,sb):
+                    adjacency=False
+                else:
+                    gap=footprint_gap(_point(a),sa,_point(b),sb)
+                    adjacency=None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
+            if a.entity_id in scene.nonblocking_actor_ids or b.entity_id in scene.nonblocking_actor_ids:
+                adjacency=False
+            cover = covers.get((a.entity_id,b.entity_id))
+            classification,penalty = ("UNKNOWN",None) if cover is None else (
+                cover.classification,cover.penalty)
+            if scene.open_space_no_cover and clear is True:
+                classification,penalty = "NONE",0
+            if clear is False:
+                classification,penalty = "BLOCKED",None
+            facts[(a.entity_id,b.entity_id)] = ComputedRelation(
+                distance,clear,adjacency,
+                classification,penalty,snapshot.graph_snapshot_version,
+                reach.source_ref if reach else None,cover.source_ref if cover else (
+                    (scene.reviewed_scene_ref or "SYNTHETIC_EXPLICIT_OPEN_SPACE") if scene.open_space_no_cover and clear is True else None),
+                provenance=snapshot.provenance)
+        return facts
 
+    @staticmethod
+    def _sight_test(nodes,actors,objects,optics,scene):
+        """The one line-of-sight rule, for a pair of entities or an entity and a bare point."""
         def los(a,b):
             unknown = not scene.complete
             observer = actors.get(a.entity_id)
@@ -325,38 +360,7 @@ class ComputedSpatialProvider(MockSpatialProvider):
                     # Known taller observer sees over this explicitly approved
                     # short blocker; no species or character-name branch.
             return None if unknown else True
-
-        facts = {}
-        for a,b in permutations(nodes.values(),2):
-            distance = dist(_point(a),_point(b))
-            _require(_finite(distance), "Nonfinite computed distance")
-            clear = los(a,b)
-            reach = reaches.get((a.entity_id,b.entity_id))
-            adjacency = None if reach is None else distance<=reach.reach_ft
-            if scene.contact_melee and a.entity_id in actors and b.entity_id in actors and a.z_ft==b.z_ft:
-                from aidm.movement import footprint_gap, _axis_separated, _circle
-                sa,sb=actors[a.entity_id],actors[b.entity_id]
-                if not (_circle(sa) and _circle(sb)) and _axis_separated(_point(a),_point(b),sa,sb):
-                    adjacency=False
-                else:
-                    gap=footprint_gap(_point(a),sa,_point(b),sb)
-                    adjacency=None if gap is None or gap < -CONTACT_FT else abs(gap)<=CONTACT_FT
-            if a.entity_id in scene.nonblocking_actor_ids or b.entity_id in scene.nonblocking_actor_ids:
-                adjacency=False
-            cover = covers.get((a.entity_id,b.entity_id))
-            classification,penalty = ("UNKNOWN",None) if cover is None else (
-                cover.classification,cover.penalty)
-            if scene.open_space_no_cover and clear is True:
-                classification,penalty = "NONE",0
-            if clear is False:
-                classification,penalty = "BLOCKED",None
-            facts[(a.entity_id,b.entity_id)] = ComputedRelation(
-                distance,clear,adjacency,
-                classification,penalty,snapshot.graph_snapshot_version,
-                reach.source_ref if reach else None,cover.source_ref if cover else (
-                    (scene.reviewed_scene_ref or "SYNTHETIC_EXPLICIT_OPEN_SPACE") if scene.open_space_no_cover and clear is True else None),
-                provenance=snapshot.provenance)
-        return facts
+        return los
 
     def refresh_nonblocking(self, actor_ids, *, expected_version):
         """Host-only occupancy refresh; preserve node positions and provenance.
@@ -389,6 +393,44 @@ class ComputedSpatialProvider(MockSpatialProvider):
                      "Unknown spatial entity",SpatialErrorCode.UNKNOWN_ENTITY)
             _require(a!=b,"Missing ordered relation",SpatialErrorCode.UNKNOWN_RELATION)
             return self._facts[(a,b)]
+
+    def _place(self,where):
+        """An entity's current point, or a bare point inside the reviewed bounds (DES-006.3)."""
+        if isinstance(where,str):
+            _require(where in self._nodes,"Unknown spatial entity",SpatialErrorCode.UNKNOWN_ENTITY)
+            return self._nodes[where]
+        _require(isinstance(where,tuple) and len(where)==3 and all(_finite(v) for v in where)
+                 and all(lo<=v<=hi for lo,v,hi in zip(self._scene.lower,where,self._scene.upper)),
+                 "Point outside authored bounds")
+        frame=next(iter(self._nodes.values()))
+        return SpatialNode("effect-point","area_origin",frame.area_id,frame.frame_id,*(float(v) for v in where))
+
+    def point_facts(self,observer,where,*,expected_version=None):
+        """(distance in feet, line of sight or None if unknown) from an entity to a bare point. Reads only."""
+        with self._lock:
+            if expected_version is not None:
+                self._check_version(expected_version)
+            a,b=self._place(observer),self._place(where)
+            shapes={r.actor_id:r for r in self._scene.actors}
+            # Whoever stands on the point does not hide it, just as a target never hides itself.
+            nodes={k:n for k,n in self._nodes.items() if k==observer or k not in shapes
+                   or dist(_point(n),_point(b))>max(shapes[k].d1_ft,shapes[k].d2_ft)/2}
+            los=self._sight_test(nodes,shapes,
+                {o.object_id:o for o in self._snapshot.objects},{r.object_id:r for r in self._scene.optics},self._scene)
+            return dist(_point(a),_point(b)),los(a,b)
+
+    def within(self,where,radius_ft,*,expected_version=None):
+        """Combatants whose reference point lies within the radius (inclusive), nearest first. Reads only.
+
+        Distance alone: whether something reaches them through an obstruction is a rule question, not geometry.
+        """
+        with self._lock:
+            if expected_version is not None:
+                self._check_version(expected_version)
+            _require(_finite(radius_ft) and radius_ft>0,"Invalid area radius")
+            centre=_point(self._place(where))
+            found=((dist(centre,_point(n)),n.entity_id) for n in self._nodes.values() if n.kind=="actor")
+            return tuple(ident for d,ident in sorted(found) if d<=radius_ft+1e-9)
 
     def get_relation(self,a,b,*,expected_version=None):
         f = self.get_facts(a,b,expected_version=expected_version)

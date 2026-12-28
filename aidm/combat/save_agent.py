@@ -8,7 +8,7 @@ from __future__ import annotations
 from aidm.prompt_registry import instructions_for
 from aidm.provider_audit import domain_validation
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 from threading import RLock
 from typing import TYPE_CHECKING, Protocol
@@ -171,7 +171,7 @@ class CombatSaveResolver:
 
     def resolve(self, *, request_id: str, correlation_id: str, event: str,
                 allowed_actor_ids: tuple[str, ...], guidance: tuple[SaveGuidance, ...],
-                facts: tuple[tuple[str, str], ...] = ()) -> CombatSaveResult:
+                facts: tuple[tuple[str, str], ...] = (), against_actor_id: str | None = None) -> CombatSaveResult:
         engine = self._engine
         with engine._lock, self._lock:
             if engine.outcome is not None or engine._blocked_reason is not None:
@@ -192,6 +192,13 @@ class CombatSaveResolver:
                                       actor.facts+tuple((f"active_condition_{i}", c.code)
                                                         for i,c in enumerate(active)))
                 actors.append(actor)
+            effects = engine.effects
+            texts = {} if effects is None else {
+                c.source_ref: c.text for aid in allowed_actor_ids for c in effects.governing_text(aid)}
+            # DES-006.3: the specialist sees the exact rule text of every active effect. The adjustment itself comes
+            # from the validated reading of that text below, so it can be neither missed nor counted twice.
+            guidance = (*guidance, *(SaveGuidance(ref, text) for ref, text in sorted(texts.items())
+                                     if ref not in {g.source_id for g in guidance}))
             context = SaveContext(f"{engine.session_id}:{engine.definition.encounter_id}",
                                   request_id, correlation_id, engine.profile.profile_id,
                                   engine.version, event, tuple(actors), guidance, facts,
@@ -221,6 +228,14 @@ class CombatSaveResolver:
                         or req.source_rule_ref != decision.source_rule_ref
                         or req.reason != decision.reason):
                     raise SaveError("Untrusted save decision")
+                if effects is not None:
+                    given = {}
+                    for a in effects.save_adjustments(req.actor_id, req.category.value, against_actor_id):
+                        given[a.source_ref] = given.get(a.source_ref, 0) + a.amount
+                    req = replace(req, modifiers=(
+                        *(m for m in req.modifiers if m.source_id not in texts),
+                        *(SaveModifier(n, ref, "Active effect") for ref, n in sorted(given.items()) if n)))
+                    decision = replace(decision, request=req)
                 receipt = engine.saving_throws.resolve(req)
             else:
                 if (decision.request is not None or type(decision.source_rule_ref) is not str

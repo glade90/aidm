@@ -628,7 +628,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
     own_previous=_own_previous_round(engine,required) if movement and not human else {}
     if movement:
         try:
-            grants={g.actor_id:g for g in engine.current_movement_grants()}
+            grants={g.actor_id:g for g in engine.current_movement_grants()
+                    if engine.effect_denial(g.actor_id,"MOVE") is None}
         except ValueError:
             raise PlanError("ILLEGAL_WEAPON_OR_ACTION") from None
         graph=engine.spatial_provider
@@ -640,6 +641,10 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         row = {"actor_id": ident, "name": engine._actors[ident].display_name,
                "current_wielded_ref": engine._wielded_refs[ident],
                "options": options_for(engine, ident)}
+        if engine.effects is not None:
+            in_force=engine.effects.briefing(ident)
+            if in_force:
+                row["active_effects"]=in_force      # the rule texts this combatant must act under, and what they prevent
         if engine.lighting_enabled:
             row["lighting"]=engine.lighting_actor_context(ident)
             if not human:

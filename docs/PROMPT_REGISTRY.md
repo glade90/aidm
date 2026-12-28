@@ -139,3 +139,11 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
   roll back the source and its resources together, as for every release).
 * **Owner decision requested:** approve or amend the fragment wording. A wording change is a new fragment revision and
   manifest hash only; no code changes.
+
+## DES-006.3 addendum — reading active effects (CB-10, proposed 28 Dec 2026)
+
+New task CB-10 `interpret-active-effects`, revision 0.1.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
+
+**Status: proposed. It cannot run live.** The registry now accepts resources marked `proposed` for the ids in `PROPOSED_TASK_IDS`. `instructions_for("CB-10")` refuses with `PROMPT_NOT_APPROVED`. `proposed_instructions` returns the text for offline tests and the evaluation only.
+
+**To approve:** the owner reviews the text and the evaluation result. Then move `CB-10` to `TASK_IDS`, set its two manifest rows to `approved` with the approval reference, and set the revision to 1.0.0. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
