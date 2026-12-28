@@ -60,7 +60,7 @@ def test_u01_a_successful_save_leaves_nothing_but_the_spell_is_gone():
 
 
 @pytest.mark.parametrize("target, code, words", [
-    ("orc-2", "OUT_OF_RANGE", "120.0 ft away; Charm Person reaches 120 ft"),
+    ("orc-2", "OUT_OF_RANGE", "just over 120 ft away; Charm Person reaches 120 ft"),
     ("skeleton-1", "CANNOT_BE_AFFECTED", "does not work on Skeleton 1"),
     ("alho", "TARGET_IS_ALLY", "own side"), ("ralt", "TARGET_NOT_SEEN", "no such creature"),
     ("nobody", "TARGET_NOT_SEEN", "no such creature"), (None, "TARGET_REQUIRED", "Which creature")])
@@ -336,7 +336,7 @@ def test_u03_without_the_owners_interpretation_a_kept_missile_lasts_the_printed_
 
 def test_u03_what_is_out_of_reach_or_behind_somebody_is_refused_before_the_round():
     engine, _, dice = battle("u03-missile", *PARTY_FIRST)
-    assert "150.0 ft away; Magic Missile reaches 150 ft" in refused(
+    assert "just over 150 ft away; Magic Missile reaches 150 ft" in refused(
         engine, spell("MAGIC_MISSILE", target_id="orc-2", **NOW), "OUT_OF_RANGE", source=dice).text
 
 
@@ -552,8 +552,10 @@ def test_u06_the_edge_of_the_area_and_the_reach_are_exact():
     foes = tuple((f"goblin-{n}", f"Goblin {n}", "goblin", x, y, 5, 6, *support.scene("u06-sleep").foes[0][7:])
                  for n, (x, y) in enumerate(((262.5, 0), (240, 22.5078125), (240, -22.5)), 1))
     engine, _, dice = battle(far_scene(*foes), *PARTY_FIRST, 8, 8, 1, 1, 1, 1)
-    assert "240.0 ft away; Sleep reaches 240 ft" in refused(
+    assert "just over 240 ft away; Sleep reaches 240 ft" in refused(
         engine, spell("SLEEP", point_ft=(240.0078125, 0.0)), "OUT_OF_RANGE", source=dice).text
+    assert "That spot is 250.0 ft away; Sleep reaches 240 ft" in refused(
+        engine, spell("SLEEP", point_ft=(250.0, 0.0)), "OUT_OF_RANGE", source=dice).text
     play(engine, {"ralt": spell("SLEEP", point_ft=(240.0, 0.0))})
     assert [states(engine, f"goblin-{n}") for n in (1, 2, 3)] == [["ASLEEP"], [], ["ASLEEP"]]
 
@@ -628,6 +630,28 @@ def test_u06_his_own_side_is_caught_only_when_the_player_accepts_it():
     refused(engine, spell("SLEEP", point_ft=(55.0, 0.0)), "REACHES_OWN_SIDE", source=dice)
     play(engine, {"ralt": spell("SLEEP", cover=("goblin-1", "alho"))})
     assert set(events(engine, "SPELL_CAST")[0].details["in_area"]) == {"goblin-1", "alho"}
+
+
+def test_u06_who_leaves_the_light_before_the_magic_phase_is_left_out_and_the_others_are_still_reached():
+    engine, _, _ = battle("u06-sleep", *FOES_FIRST, 1, 1, 1, 1, 1, 1)
+    play(engine, {"ralt": spell("SLEEP", cover=FOES)}, moves=(MoveIntent("goblin-3", (76.0, -32.0, 0.0)),))
+    assert not seen(engine, "goblin-3") and states(engine, "goblin-3") == []
+    assert len(events(engine, "SPELL_CAST")) == 1 and states(engine, "goblin-1") == ["ASLEEP"]
+
+    engine, _, _ = battle("u06-sleep", *FOES_FIRST)
+    play(engine, {"ralt": spell("SLEEP", cover=("goblin-3",))}, moves=(MoveIntent("goblin-3", (76.0, -32.0, 0.0)),))
+    assert "Ralt does not cast Sleep. Ralt no longer sees anyone there to reach with Sleep. The spell is not lost" in public(engine)
+    assert engine.casting.ready("ralt") == ("Sleep",)
+
+
+def test_u06_a_companion_who_steps_in_before_the_magic_phase_stops_the_casting_but_costs_no_spell():
+    foes = support.scene("u06-sleep").foes
+    corner = with_alho_at(20, 3, foes=foes[:1], bounds=((-40, -60), (60.5, 8.5)))
+    engine, _, dice = battle(corner, *PARTY_FIRST)
+    play(engine, {"ralt": spell("SLEEP", cover=("goblin-1",))}, moves=(MoveIntent("alho", (50.0, 3.0, 0.0)),))
+    assert ("Ralt does not cast Sleep. Every spot where Sleep reaches Goblin 1 also reaches Alho. The spell is not lost"
+            in public(engine)), public(engine)
+    assert engine.casting.ready("ralt") == ("Sleep",) and dice.cursor == 2
 
 
 def test_u06_a_spot_in_the_dark_or_out_of_sight_is_refused_and_an_unknown_kind_needs_a_ruling():

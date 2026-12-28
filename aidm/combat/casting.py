@@ -45,17 +45,19 @@ from .spell_rules import (ALWAYS, BEHIND_TARGET, CREATURE, DAMAGE, HOLD, OBJECT,
 RULESET = "MentzerBECMI"
 _INTERVAL_SECONDS = {"DAY": 86400, "WEEK": 604800}      # a month has no length until the calendar exists
 _GRID_FT = 2.5
+_ACCEPT_OR_CHANGE = "Say so if that is accepted, or choose another spot or action."
 
 
 class CastRefused(UnsupportedRule):
     """The order cannot be accepted, or cannot be carried out now. Nothing was spent, rolled or changed.
 
-    `text` is one plain sentence for the caster's own player. `asks` is True when it is itself the question to answer.
+    `fact` is one plain sentence for the caster's own player, and `text` the same with what the player can say to it.
+    `asks` is True when that is itself the question to answer.
     """
 
-    def __init__(self, code: str, text: str, *, asks: bool = False) -> None:
-        super().__init__(text)
-        self.code, self.text, self.asks = code, text, asks
+    def __init__(self, code: str, fact: str, *, asks: bool = False, choice: str = "") -> None:
+        super().__init__(fact)
+        self.code, self.fact, self.text, self.asks = code, fact, f"{fact} {choice}".rstrip(), asks
 
 
 # ---- what a battle brings ----------------------------------------------------------------------------------------------
@@ -466,8 +468,8 @@ class CastingDesk:
         if not facts["visible"]:
             raise CastRefused("DESTINATION_NOT_SEEN", f"{who} cannot see {what}.")
         if facts["distance_ft"] > reach + 1e-9:
-            raise CastRefused("OUT_OF_RANGE", f"{what[0].upper()}{what[1:]} is {facts['distance_ft']:.1f} ft away; "
-                              f"{name} reaches {reach} ft.")
+            far = f"just over {reach}" if round(facts["distance_ft"], 1) <= reach else f"{facts['distance_ft']:.1f}"
+            raise CastRefused("OUT_OF_RANGE", f"{what[0].upper()}{what[1:]} is {far} ft away; {name} reaches {reach} ft.")
         return facts["distance_ft"]
 
     def _in_fight(self, actor_id: str) -> bool:
@@ -528,9 +530,10 @@ class CastingDesk:
         elif order.cover:
             shown = [t for t in order.cover if t in e._actors and (side != e._party or e._player_visible(e._actors[t]))]
             wanted = [t for t in shown if self._in_fight(t)]
-            if len(shown) != len(order.cover) or not wanted:
+            begun = e._accepted_spells.get(order.actor_id) is order     # all were seen then; some may have gone since
+            if not wanted or (len(shown) != len(order.cover) and not begun):
                 raise CastRefused("TARGET_NOT_SEEN", f"{who} no longer sees anyone there to reach with {name}."
-                                  if len(shown) == len(order.cover) else f"{who} sees no such creature to reach with {name}.")
+                                  if begun else f"{who} sees no such creature to reach with {name}.")
             spare = tuple(t for t in order.spare if t in e._actors)
             point = best_place(e, order.actor_id, reach_ft=reach, radius_ft=radius, cover=wanted, keep_out=(*own, *spare))
             if point is None:
@@ -538,7 +541,7 @@ class CastingDesk:
                 if blocked:
                     caught = [a for a in own if a in e.area_members(blocked, radius)]
                     raise CastRefused("REACHES_OWN_SIDE", f"Every spot where {name} reaches {_names(e, wanted)} also reaches "
-                                      f"{_names(e, caught)}. Say so if that is accepted, or choose another spot or action.", asks=True)
+                                      f"{_names(e, caught)}.", asks=True, choice=_ACCEPT_OR_CHANGE)
                 raise CastRefused("NO_PLACE_IN_SIGHT", f"{who} sees no spot within {reach} ft from which {name} reaches "
                                   f"{_names(e, wanted)}.")
         else:
@@ -549,8 +552,8 @@ class CastingDesk:
             members = tuple(m for m in e.area_members(point, radius) if self._in_fight(m))
             caught = [a for a in own if a in members]
             if caught:
-                raise CastRefused("REACHES_OWN_SIDE", f"At that spot {name} also reaches {_names(e, caught)}. Say so if that is "
-                                  "accepted, or choose another spot or action.", asks=True)
+                raise CastRefused("REACHES_OWN_SIDE", f"At that spot {name} also reaches {_names(e, caught)}.", asks=True,
+                                  choice=_ACCEPT_OR_CHANGE)
             if any(self._judged(aim.reading, m).can_be_affected is None for m in members):
                 raise CastRefused("SPELL_NEEDS_RULING", f"Whom {name} can affect there needs a ruling.")
         return replace(aim, point=point, distance_ft=distance, members=members)

@@ -120,7 +120,7 @@ class MagicPhase:
             self.casting.check(order)
             return True
         except CastRefused as exc:
-            code, text = exc.code, exc.text
+            code, text = exc.code, exc.fact
         except SpellError:
             code, text = "SPELL_TEXT_UNAVAILABLE", "The rules text could not be read just now."
         visible, name = self._player_visible(actor), self.casting.name_of(order)

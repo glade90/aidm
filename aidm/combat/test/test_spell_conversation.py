@@ -265,7 +265,7 @@ def test_accepting_that_a_friend_is_reached_completes_the_order():
     ("u07-rules", cast("HOLD_PORTAL"), "Hold Portal cannot be cast in combat yet."),
     ("u07-rules", cast("CHARM_PERSON"), "Charm Person is not in Ralt's spell book."),
     ("u07-silent-room", cast("SHIELD", "shield"), "Something here prevents Ralt from casting now."),
-    ("u01-charm", cast("CHARM_PERSON", "charm", "orc-2"), "Orc 2 is 120.0 ft away; Charm Person reaches 120 ft."),
+    ("u01-charm", cast("CHARM_PERSON", "charm", "orc-2"), "Orc 2 is just over 120 ft away; Charm Person reaches 120 ft."),
     ("u07-rules", cast("MAGIC_MISSILE", target="orc-1", release=True), "Ralt is not keeping Magic Missile ready."),
 ])
 def test_what_the_rules_refuse_is_explained_and_the_caster_is_asked_again(where, order, reason):
