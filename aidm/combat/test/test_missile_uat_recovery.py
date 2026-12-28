@@ -365,9 +365,9 @@ def test_the_party_of_four_is_an_extra_battle_and_the_others_are_unchanged():
     _, results = prepare_reviewed_battles(query, config)
     sources = tuple(r.fixture for r in results)
     before, after = (prepare_playable_fixtures(query, c, sources) for c in (without, config))
-    assert after[:-1] == before and [f.fixture_id for f in after[-1:]] == [RALT_FIXTURE_ID]
+    assert after[:6] == before and after[6].fixture_id == RALT_FIXTURE_ID
     assert all(len(f.definition.party.members) == 3 for f in before)
-    fixture = after[-1]
+    fixture = after[6]
     assert fixture.status == "READY" and "Ralt" in fixture.display_label
     ralt = fixture.definition.party.members[3]
     assert {a.name: a.source_value for a in ralt.ability_scores} == dict(STR=11, INT=18, WIS=7, CON=9, DEX=14, CHA=10)

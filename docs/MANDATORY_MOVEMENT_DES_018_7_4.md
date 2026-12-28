@@ -63,7 +63,7 @@ A blocked start prints `BLOCKED <code> <field>`, then one line per problem with 
 ## Release readiness
 
 1. `movement_review_draft --check` reports `COMPLETE`.
-2. `python -m aidm.b1_live check --review <file>` prints `SPATIAL READY 6/6`. `SOURCE REVIEWS READY 5/5` alone is **not** a pass. The `--minimum-ready 2` demonstration option is gone, because a partial set is not playable.
+2. `python -m aidm.b1_live check --review <file>` prints `SPATIAL READY 6/6` (and `PARTY OF FOUR READY 5/5` when the file holds Ralt's review). `SOURCE REVIEWS READY 5/5` alone is **not** a pass. The `--minimum-ready 2` demonstration option is gone, because a partial set is not playable.
 3. After a deploy, the controller's `status` shows `"movement_battles": "6/6"`.
 
 ## Upgrade, restart and rollback

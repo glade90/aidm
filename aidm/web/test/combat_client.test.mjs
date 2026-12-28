@@ -34,7 +34,8 @@ function view(version = 0, { terminal = false, cursor = 4, events = [], encounte
     party_status: [
       { actor_id: "alho", name: "Alho", hp_current: 8, hp_max: 8 },
       { actor_id: "evro", name: "Evro", hp_current: 0, hp_max: 8 },
-      { actor_id: "sho-rembo", name: "Sho-Rembo", hp_current: 7, hp_max: 9 },
+      { actor_id: "sho-rembo", name: "Sho-Rembo", hp_current: 7, hp_max: 9,
+        prepared_spells: ["Magic Missile"] },
     ],
     surviving_party_summary: terminal
       ? [{ actor_id: "alho", name: "Alho", hp_current: 8, hp_max: 8 }] : null,
@@ -229,7 +230,8 @@ test("journal renders only escaped text, ordered incremental entries and termina
   assert.match(dom.controls["party-status"].textContent, /💀 Evro:/);
   assert.match(dom.controls["party-status"].textContent, /Evro: 0\/8 HP \(down\)/);
   assert.match(dom.controls["combat-status"].textContent, /Offline scripted intentions/);
-  assert.match(dom.controls["party-status"].textContent, /Sho-Rembo: 7\/9 HP/);
+  assert.match(dom.controls["party-status"].textContent, /Sho-Rembo: 7\/9 HP \(prepared: Magic Missile\)$/);
+  assert.doesNotMatch(dom.controls["party-status"].textContent, /Alho[^·]*prepared/);
 });
 
 test("miss, fall, hold, round, and victory cues render as safe text only", async () => {

@@ -173,6 +173,7 @@ class PartyMemberView(BaseModel):
     hp_current: int = Field(ge=0)
     hp_max: int = Field(ge=0)
     conditions: list[str] = Field(default_factory=list)
+    prepared_spells: list[str] = Field(default_factory=list)
 
 
 class CombatClockView(BaseModel):

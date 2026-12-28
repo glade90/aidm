@@ -2085,6 +2085,9 @@ class CombatSessionService:
         if engine.condition_runtime is not None:
             for a in party:
                 a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
+        for a in party:     # DES-001.7.1.2: the owner sees what is memorised; nothing here casts a spell
+            if spells := engine._actors[a["actor_id"]].prepared_spells:
+                a["prepared_spells"] = [code.replace("_", " ").title() for code in spells]
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = self._round_prompt(active) if self._whole_party and not (active.modifier_initialization_blocked or active.modifier_reassessment_blocked or active.provider_execution_blocked) else None

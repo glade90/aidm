@@ -219,7 +219,9 @@ export function mountChat({
         const marker = actor.hp_current === 0 ? "💀 " : "";
         const status = Array.isArray(actor.conditions) && actor.conditions.length
           ? ` [${actor.conditions.join(", ")}]` : "";
-        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}${status}`;
+        const spells = Array.isArray(actor.prepared_spells) && actor.prepared_spells.length
+          ? ` (prepared: ${actor.prepared_spells.join(", ")})` : "";
+        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}${status}${spells}`;
       }).join(" · ");
     }
     if (logButton) logButton.disabled = pending;

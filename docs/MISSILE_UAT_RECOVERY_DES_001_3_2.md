@@ -94,6 +94,40 @@ Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 **Limit for BON's vertical tests.** Creature obstruction uses the approved "taller observer over a halfling or dwarf" rule on a flat plan. It is not a measured height of the arrow's path, and it gives clear or blocked, never partial cover. This Story does not change that.
 
+### The permanent set of party-of-four battles (DES-001.7.1.2)
+
+The approved `movement_review_ralt` entry now offers five battles. No new key, draft or receipt is needed, in this release or a later one.
+
+| Selector | id | Ralt starts at (feet) | Use |
+|---|---|---|---|
+| B1 S25 with Ralt | `reviewed-s25-ralt-v1` | From the review | Blocked and clear lines of sight; 6 Goblins |
+| B1 S12 with Ralt | `reviewed-s12-ralt-v1` | (-5,21) | Few, stronger targets; 4 Gnolls |
+| B1 S15 with Ralt | `reviewed-s15-ralt-v1` | (-7,24) | All five targets in his line of sight; 5 Hobgoblins |
+| B1 S16 with Ralt | `reviewed-s16-ralt-v1` | (-6,7) | Most targets, most of them behind his friends; 8 Goblins |
+| B1 S20 with Ralt | `reviewed-s20-ralt-v1` | (-4,22) | Human targets; one within dagger range at the start; 4 Bandits |
+
+The last four are composed at startup by `aidm/movement_live.py` (`compose_ralt_review`):
+
+- **From `movement_review_ralt`:** all four characters, their test loadout, prepared spells, ammunition and the shot approval.
+- **From that battle's own entry in `movement_reviews`:** scene, facts, bounds, monsters and every other start position.
+- **From Git (`RALT_STARTS`):** only where Ralt stands. These four positions are test coordinates. The scene receipts were given before he was added, so BON reviews the positions in the UAT of DES-001.7.1.2.
+
+**Test loadout and real inventory.** Every reviewed item is marked `REVIEWED_TEST_LOADOUT`. The counts in the review are the stock a test battle starts with. Nothing is read from or written to `CharacterExpedition`, so play in these battles never changes what a character owns. To change a test count or a prepared spell, change the approved entry once; all five battles follow.
+
+**Reset.** The browser's reset starts the same battle again with the reviewed positions, hit points and ammunition.
+
+**Next release.** Keep the same private file. `python -m aidm.b1_live check --review <file>` prints `SPATIAL READY 6/6` and `PARTY OF FOUR READY 5/5`.
+
+| Situation | Result |
+|---|---|
+| No `movement_review_ralt` | The six three-character battles only |
+| `movement_review_ralt` incomplete, unapproved or invalid | Startup is blocked and names the entry, as before |
+| An approved scene is later changed so that Ralt has no legal place in it | That one battle is not offered. `check` prints `NOT OFFERED <id>` and the technical log gives the reason. The others are unaffected |
+
+**Rollback.** v0.3.7 reads the same file unchanged and offers the S25 battle with Ralt only.
+
+**Prepared spells** are listed after his hit points in the party status line, for example `Ralt: 4/4 HP (prepared: Magic Missile)`. No spell can be cast until DES-001.4.2.
+
 ## 5. What BON can inspect
 
 - **Trace:** `CombatEngine._shot_record` for every shot, resolved or refused: distance, range band, each modifier, target mobility, line of sight, cover, graph version, positions, dice, and ammunition before and after.
@@ -102,4 +136,4 @@ Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 ## 6. Evidence
 
-`aidm/combat/test/test_missile_uat_recovery.py`, with SQL and model doubles. The real database, review file and live model have not been used.
+`aidm/combat/test/test_missile_uat_recovery.py` and, for the permanent set, `aidm/combat/test/test_party_of_four_scenarios.py`, with SQL and model doubles. The real database, review file and live model have not been used.
