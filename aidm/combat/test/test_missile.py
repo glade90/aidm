@@ -386,5 +386,6 @@ def test_active_effects_change_a_real_shot_and_never_the_character():
     e, warded = shoot("WARD-OF-SALT")
     assert warded["modified_hit"] == 13 and not warded["hit"] and warded["ammunition"]["after"] == 3
     assert [a["amount"] for a in warded["effect_adjustments"]] == [-1]
+    assert sum(c["amount"] for c in warded["hit_components"]) == warded["hit_modifier"]["amount"]
     e, _ = shoot("GLOAMHUSK")
     assert journal(e, "EFFECT_ENDED")[0].details["reason"] == "IS_HIT"

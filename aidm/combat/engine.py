@@ -3558,7 +3558,9 @@ class CombatEngine:
             "hit_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_TO_HIT", total_modifier, SOURCE)),
             "hit_components": [asdict(dex),
                 asdict(ModifierContribution(SOURCE, "MISSILE_RANGE", range_modifier, "BASIC83-PM59-RANGE")),
-                asdict(ModifierContribution(self._missile_scene.source_ref, "MISSILE_COVER", cover.penalty, "BASIC83-PM60-COVER"))],
+                asdict(ModifierContribution(self._missile_scene.source_ref, "MISSILE_COVER", cover.penalty, "BASIC83-PM60-COVER")),
+                *(asdict(ModifierContribution(a.source_ref, "ACTIVE_EFFECT", a.amount, f"ActiveEffect:{a.effect_id}"))
+                  for a in adjusted if a.roll == "TO_HIT")],
             "damage_modifier": asdict(ModifierContribution(SOURCE, "MISSILE_DAMAGE", effect_damage, SOURCE)) if hit else None,
             "distance_ft": fact.distance_ft, "range_band": band, "graph_snapshot_version": fact.graph_snapshot_version,
             "hp_before": hp_before, "hp_after": hp_after,
