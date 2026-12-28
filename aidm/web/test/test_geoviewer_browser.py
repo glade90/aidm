@@ -325,9 +325,9 @@ def test_click_selects_replaces_and_clears_with_authoritative_lines(desktop, com
     assert desktop.attr("selected") == "alho"
     rows = sorted(desktop.lines(), key=lambda row: row["target"])
     assert [(r["target"], r["state"], r["text"], r["colour"], r["dash"]) for r in rows] == [
-        ("orc-01", "MELEE_IN_REACH", "5 ft", "#d9822b", None),
-        ("orc-02", "OUT_OF_RANGE", "7.07 ft", "#6f6f6f", "2 5"),
-        ("orc-03", "OUT_OF_RANGE", "11.18 ft", "#6f6f6f", "2 5"),
+        ("orc-01", "MELEE_IN_REACH", "5.0 ft", "#d9822b", None),
+        ("orc-02", "OUT_OF_RANGE", "7.1 ft", "#6f6f6f", "2 5"),
+        ("orc-03", "OUT_OF_RANGE", "11.2 ft", "#6f6f6f", "2 5"),
     ]
     assert {r["from"] for r in rows} == {"alho"}
     desktop.click_counter("evro")
@@ -337,6 +337,60 @@ def test_click_selects_replaces_and_clears_with_authoritative_lines(desktop, com
     desktop.page.mouse.click(box["x"] + 12, box["y"] + 12)
     desktop.page.wait_for_timeout(150)
     assert desktop.attr("selected") == "" and desktop.lines() == []
+
+
+@pytest.mark.parametrize("mobile", [False, True], ids=["desktop", "touch"])
+def test_distance_label_toggle_keeps_relationship_lines(browser, playwright_driver, computed_url, mobile):
+    options = playwright_driver.devices["iPhone 13"] if mobile else {"viewport": {"width": 1440, "height": 900}}
+    session = Session(browser, **options)
+    try:
+        page = session.page
+        with page.expect_response(lambda r: r.url.endswith("/api/turn") and r.request.method == "POST") as reply:
+            session.open(computed_url)
+        payload = reply.value.json()["combat"]["geoviewer"]
+        raw = {t["actor_id"]: t["distance_ft"] for row in payload["relations"]
+               if row["actor_id"] == "alho" for t in row["targets"]}
+        page.evaluate("window.scrollTo(0, 0)")
+        point = session.centre("alho")
+        if mobile:
+            page.touchscreen.tap(point["x"], point["y"])
+        else:
+            page.mouse.click(point["x"], point["y"])
+        page.wait_for_function("() => document.querySelector('#geoviewer').dataset.selected === 'alho'"
+                               " && document.querySelectorAll('.geo-line').length === 3", timeout=TIMEOUT_MS)
+        toggle = page.get_by_role("button", name="Distance labels", exact=True)
+        label_visibility = lambda: page.locator(".geo-line-text:visible").count()
+        line_visibility = lambda: page.evaluate("() => [...document.querySelectorAll('.geo-line-main')]"
+                                                ".filter(n => getComputedStyle(n).display !== 'none'"
+                                                " && getComputedStyle(n.parentElement).display !== 'none').length")
+        assert toggle.get_attribute("aria-pressed") == "true"
+        assert label_visibility() == line_visibility() == 3
+        before = session.lines()
+        assert {r["text"] for r in before} == {"5.0 ft", "7.1 ft", "11.2 ft"}
+        assert {r["target"]: float(r["distance"]) for r in before} == raw
+        initial_camera = session.camera()
+        initial_version = session.attr("stateVersion")
+        names = session.labels()
+        toggle.tap() if mobile else toggle.click()
+        assert toggle.get_attribute("aria-pressed") == "false"
+        assert label_visibility() == 0 and page.locator(".geo-line-tag:visible").count() == 0
+        assert line_visibility() == 3 and session.lines() == before
+        assert session.labels() == names and session.attr("selected") == "alho"
+        assert session.camera() == initial_camera and session.attr("stateVersion") == initial_version
+        session.press("Zoom in")
+        session.press("Orbit camera right")
+        session.press("Pan right")
+        assert label_visibility() == 0 and line_visibility() == 3
+        assert session.lines() == before, "camera controls never alter authoritative line facts"
+        session.press("Reset view")
+        toggle.tap() if mobile else toggle.click()
+        assert toggle.get_attribute("aria-pressed") == "true"
+        assert label_visibility() == line_visibility() == 3
+        assert session.lines() == before
+        if mobile:
+            assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    finally:
+        session.close()
 
 
 def test_selecting_an_opponent_shows_distance_only_and_no_private_statistics(desktop, computed_url):
@@ -493,6 +547,8 @@ def test_accepted_combat_changes_repaint_the_viewer_and_keep_the_camera(desktop,
     desktop.press("Orbit camera right", 3)
     desktop.press("Zoom in", 2)
     mine = desktop.camera()
+    desktop.press("Distance labels")
+    assert page.get_by_role("button", name="Distance labels").get_attribute("aria-pressed") == "false"
     version = int(desktop.attr("stateVersion"))
     assert version == 0 and not [n for n in desktop.labels() if "(down)" in n]
     with page.expect_response(lambda r: r.url.endswith("/api/turn") and r.request.method == "POST") as reply:
@@ -508,6 +564,13 @@ def test_accepted_combat_changes_repaint_the_viewer_and_keep_the_camera(desktop,
     assert sorted(n.replace(" (down)", "") for n in desktop.labels() if "(down)" in n) == fallen
     assert desktop.camera() == mine, "the camera is preserved across accepted state changes"
     desktop.click_counter("alho")
+    assert page.get_by_role("button", name="Distance labels").get_attribute("aria-pressed") == "false"
+    assert page.locator(".geo-line-text:visible").count() == 0
+    before = desktop.lines()
+    assert before and page.evaluate("() => [...document.querySelectorAll('.geo-line-main')].every(n => "
+                                    "getComputedStyle(n).display !== 'none' && getComputedStyle(n.parentElement).display !== 'none')")
+    desktop.press("Distance labels")
+    assert page.locator(".geo-line-text:visible").count() > 0 and desktop.lines() == before
     assert all(r["target"] not in {c["actor_id"] for c in scene["combatants"] if c["status"] == "DOWN"} for r in desktop.lines()), \
         "no line is drawn to a fallen enemy"
 

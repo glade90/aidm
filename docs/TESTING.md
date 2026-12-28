@@ -84,7 +84,7 @@ The lighting tests can use an installed Chrome instead of Playwright's Chromium:
 | Workflow | Runs | Covers |
 | --- | --- | --- |
 | `AIDM Windows regression` | Pull requests, pushes to `main`, and on request for an exact SHA | Documentation indices, the standard Python run with its coverage gate, and the JavaScript units, on Windows |
-| `AIDM weapon switch browser regression` | Pull requests that touch the listed combat, conversation or browser files | Two real browser tests of the immediate weapon switch |
+| `AIDM weapon switch browser regression` | Pull requests that touch the listed combat, conversation or browser files | Two real browser tests of immediate weapon switching plus desktop/touch distance-label toggling and persistence across a combat update |
 
 The first workflow reports the required check `Python 3.12 + browser Node regression`. Documentation-only and version-only changes take a shorter route; the rules are in [Engineering Standards](standards/engineering.md) §5.3.1. No workflow calls a live model or runs the other real browser tests.
 

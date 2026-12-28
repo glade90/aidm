@@ -107,7 +107,7 @@ test("the viewer shows server distances and states as given; it never recomputes
   rig.click("alho");
   const toOrc1 = rig.lines().find((l) => l.dataset.target === "orc-01");
   assert.equal(toOrc1.dataset.distance, "5");
-  assert.equal(toOrc1.children[3].textContent, "5 ft");
+  assert.equal(toOrc1.children[3].textContent, "5.0 ft");
   assert.equal(toOrc1.dataset.state, "MELEE_IN_REACH");
   assert.equal(toOrc1.children[1].getAttribute("stroke"), "#d9822b");
 });
@@ -124,10 +124,65 @@ test("selecting a combatant draws lines only for that combatant, in the agreed c
     colour: l.children[1].getAttribute("stroke"), dash: l.children[1].getAttribute("stroke-dasharray"), text: l.children[3].textContent,
   })).sort((a, b) => a.to.localeCompare(b.to));
   assert.deepEqual(rows, [
-    { to: "orc-01", from: "alho", state: "MELEE_IN_REACH", colour: "#d9822b", dash: null, text: "5 ft" },
-    { to: "orc-02", from: "alho", state: "OUT_OF_RANGE", colour: "#6f6f6f", dash: "2 5", text: "7.07 ft" },
-    { to: "orc-03", from: "alho", state: "OUT_OF_RANGE", colour: "#6f6f6f", dash: "2 5", text: "11.18 ft" },
+    { to: "orc-01", from: "alho", state: "MELEE_IN_REACH", colour: "#d9822b", dash: null, text: "5.0 ft" },
+    { to: "orc-02", from: "alho", state: "OUT_OF_RANGE", colour: "#6f6f6f", dash: "2 5", text: "7.1 ft" },
+    { to: "orc-03", from: "alho", state: "OUT_OF_RANGE", colour: "#6f6f6f", dash: "2 5", text: "11.2 ft" },
   ]);
+});
+
+test("distance-label toggle preserves authoritative lines, selection and display preference through redraws", async () => {
+  const { rig, viewer } = await started();
+  const toggle = rig.button("Distance labels");
+  const linesHidden = () => rig.find(".geo-lines").classList.contains("is-distance-hidden");
+  const facts = () => rig.lines().map((g) => [g.dataset.target, g.dataset.state, g.dataset.distance,
+    g.children[1].getAttribute("stroke"), g.children[1].getAttribute("stroke-dasharray")]);
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(linesHidden(), false);
+  rig.click("alho");
+  const before = facts();
+  const names = rig.labels().map((n) => n.textContent);
+  const camera = viewer.getState().camera;
+  const version = rig.root.dataset.stateVersion;
+  rig.press("Distance labels");
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(linesHidden(), true);
+  assert.deepEqual(facts(), before);
+  assert.deepEqual(rig.labels().map((n) => n.textContent), names);
+  assert.equal(rig.root.dataset.selected, "alho");
+  assert.equal(rig.root.dataset.stateVersion, version);
+  assert.ok(Cam.sameCamera(viewer.getState().camera, camera));
+  assert.equal(viewer.getState().lines.find((l) => l.id === "orc-02").distanceFt, 7.0710678);
+  assert.match(rig.find(".geo-card-targets").textContent, /7\.1 ft/);
+
+  rig.press("Orbit camera right");
+  rig.press("Zoom in");
+  rig.press("Pan right");
+  assert.equal(linesHidden(), true);
+  assert.deepEqual(facts(), before);
+  rig.click(null);
+  rig.click("evro", { pointerType: "touch" });
+  assert.equal(linesHidden(), true);
+  assert.equal(rig.root.dataset.selected, "evro");
+  assert.ok(rig.lines().every((g) => g.dataset.from === "evro"));
+
+  const next = sceneJson({ state_version: 4, round: 2 });
+  next.relations[1].targets = [
+    target("orc-01", 25.04, "MISSILE_CLEAR", "CLEAR"),
+    target("orc-02", 7.0710678, "OUT_OF_RANGE", "CLEAR"),
+  ];
+  viewer.update(combatView(next));
+  await rig.settle();
+  assert.equal(linesHidden(), true);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(rig.root.dataset.stateVersion, "4");
+  const updated = facts();
+  rig.press("Distance labels");
+  assert.equal(linesHidden(), false);
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(facts(), updated);
+  const labels = rig.lines().map((g) => [g.dataset.distance, g.children[3].textContent]);
+  assert.ok(labels.some(([raw, text]) => raw === "25.04" && text === "25.0 ft"));
+  assert.ok(labels.some(([raw, text]) => raw === "7.0710678" && text === "7.1 ft"));
 });
 
 test("clicking another combatant replaces the selection; clicking empty space clears it", async () => {
@@ -157,7 +212,7 @@ test("a hostile selection shows distance-only lines, and its card shows no equip
   const { rig } = await started();
   rig.click("orc-01");
   const rows = rig.lines().map((l) => [l.dataset.target, l.dataset.state, l.children[3].textContent]).sort();
-  assert.deepEqual(rows, [["alho", "NOT_DISCLOSED", "5 ft"], ["evro", "NOT_DISCLOSED", "7.07 ft"]]);
+  assert.deepEqual(rows, [["alho", "NOT_DISCLOSED", "5.0 ft"], ["evro", "NOT_DISCLOSED", "7.1 ft"]]);
   const card = rig.card().textContent;
   assert.match(card, /Opponent statistics and equipment are private/);
   assert.doesNotMatch(card, /\bHP\b|\bAC\b|Weapon|Longsword/);
@@ -172,9 +227,9 @@ test("UNKNOWN is drawn as unknown, with words, and never as a confirmed colour",
   rig.click("alho");
   const rows = Object.fromEntries(rig.lines().map((l) => [l.dataset.target, [l.children[1].getAttribute("stroke"), l.children[3].textContent]]));
   assert.deepEqual(rows, {
-    "orc-01": ["#7a5aa6", "12 ft · LOS unknown"],
+    "orc-01": ["#7a5aa6", "12.0 ft · LOS unknown"],
     "orc-02": ["#7a5aa6", "? ft · range unknown"],
-    "orc-03": ["#7a5aa6", "5 ft · weapon unknown"],
+    "orc-03": ["#7a5aa6", "5.0 ft · weapon unknown"],
   });
 });
 
@@ -182,7 +237,7 @@ test("the selection card lists each distance as text, so nothing depends on colo
   const { rig } = await started();
   rig.click("alho");
   const items = rig.findAll(".geo-card-targets li").map((li) => li.textContent);
-  assert.deepEqual(items, ["Orc 1: 5 ft · melee in reach", "Orc 2: 7.07 ft · out of range", "Orc 3: 11.18 ft · out of range"]);
+  assert.deepEqual(items, ["Orc 1: 5.0 ft · melee in reach", "Orc 2: 7.1 ft · out of range", "Orc 3: 11.2 ft · out of range"]);
   assert.match(rig.find("[aria-live]").textContent, /^Alho: 3 living enemies\./);
 });
 

@@ -9,6 +9,7 @@
  * Usage:   const viewer = mountGeoViewer(document); viewer?.update(combatView);
  * Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 initial viewer.
  *             2026-12-22 COSTA — AIDM-DES-018.2.3 built-in illumination layer, lighting key and attributes.
+ *             2026-12-28 DAVOS — AIDM-DES-018.2.6 distance-label display preference.
  *
  * Every server string is shown with textContent. Colours and line patterns come
  * from model.mjs (state -> style). The overlay (relationship lines, distance
@@ -90,7 +91,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   const tooltip = el("div", "geo-tooltip", { role: "tooltip" });
   tooltip.hidden = true;
   const notice = el("p", "geo-notice", { role: "status" });
-  const toolbar = el("div", "geo-toolbar", { role: "toolbar", "aria-label": "Camera controls" });
+  const toolbar = el("div", "geo-toolbar", { role: "toolbar", "aria-label": "Battlefield controls" });
   const card = el("section", "geo-card", { "aria-label": "Selected combatant" });
   card.hidden = true;
   view.append(canvas, overlay, labelLayer, tooltip, notice, card);
@@ -109,7 +110,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   // ── State ──────────────────────────────────────────────────────────────────
   const state = {
     scene: null, camera: Cam.createCamera(), bounds: Cam.sceneBounds([]), limits: { min: Cam.MIN_VIEW_FT, max: 400 },
-    selectedId: null, hoverId: null, noticeKey: "empty", renderer: null, rendererStatus: "idle",
+    distanceLabels: true, selectedId: null, hoverId: null, noticeKey: "empty", renderer: null, rendererStatus: "idle",
     needsFit: true, viewport: { width: 0, height: 0 }, pointer: null, frames: 0, frameRequest: null,
     order: new Map(), pickOrderSig: "", lineOrderSig: "", flatOrderSig: "", cardExpanded: globalThis.matchMedia?.("(pointer: coarse)")?.matches ?? false, lastSelectionSentence: "", disposed: false,
   };
@@ -191,10 +192,19 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     g.append(...buttons);
     return g;
   }
+  // Display-only toggle: the SVG relationship lines and all their facts stay intact.
+  // This preference belongs to the mounted viewer, not the incoming combat scene.
+  const distanceToggle = button("Distance labels", "Distances", () => {
+    state.distanceLabels = !state.distanceLabels;
+    distanceToggle.setAttribute("aria-pressed", String(state.distanceLabels));
+    lineLayer.classList.toggle("is-distance-hidden", !state.distanceLabels);
+  }, "geo-btn--text geo-distance-toggle");
+  distanceToggle.setAttribute("aria-pressed", String(state.distanceLabels));
   toolbar.append(
     group("View presets", button("Top-down view", "Top-down", commands.topDown, "geo-btn--text"),
       button("Isometric view", "Isometric", commands.isometric, "geo-btn--text"),
       button("Reset view", "Reset", commands.reset, "geo-btn--text")),
+    group("Display", distanceToggle),
     group("Orbit", button("Orbit camera left", "◀", commands.orbitLeft), button("Orbit camera right", "▶", commands.orbitRight)),
     group("Elevation", button("Raise camera", "▲", commands.raise), button("Lower camera", "▼", commands.lower)),
     group("Zoom", button("Zoom out", "−", commands.zoomOut), button("Zoom in", "+", commands.zoomIn)),

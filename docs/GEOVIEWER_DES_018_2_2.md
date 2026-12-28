@@ -53,6 +53,7 @@ Precedence (first match wins, in `aidm/combat/geoviewer.py::classify`): no estab
 ## Interaction
 
 - **Select:** click or tap a counter, or choose it in the combatant list. Selecting another replaces the selection; clicking empty space or pressing Esc clears it. Lines, distance labels and the compact legend appear only for the selected combatant.
+- **Distance labels (DES-018.2.6):** the toolbar's Distances toggle starts pressed (labels on) on each page load. Turning it off hides only the floating distance tags and their backgrounds, leaving relationship lines, colours, dash patterns and combatant names unchanged. The display preference is retained for the mounted viewer through selection, combat updates, camera moves, zoom and panel collapse. The card and accessible summary still describe distances and states. All displayed numeric distances use one decimal place (e.g. 25.0 ft, 7.1 ft); unknown values remain unknown, and the received authoritative distance and state stay unrounded internally.
 - **Hover (mouse):** party members and allied NPCs show a compact tooltip: name, race/class/level, HP, AC, equipped weapon, conditions. Touch has no hover, so the selection card is expanded by default on touch and carries the same facts.
 - **Camera:** drag to rotate through 360°, tilt for elevation, wheel or pinch to zoom, Shift/right/middle-drag or two-finger drag to pan, plus buttons for top-down, isometric and reset. Keys: arrows orbit and tilt, Shift+arrows pan, `+`/`-` zoom, Home resets. The camera is kept across accepted combat updates and refitted only for a new encounter.
 - **Updating:** the viewer repaints from each accepted combat reply (after a turn, a reset, or a restart). A rejected command changes nothing.
@@ -96,7 +97,7 @@ The real-browser tests need `python -m pip install playwright` and `python -m pl
 
 ## Known limitations and open decisions
 
-- **Placeholder positions.** The default live fixture places everyone in one column with authored pair distances (Alho to every orc reads "5 ft" though they are drawn 15 to 25 ft apart). The caption says so. The computed scene (demo launcher) is the meaningful geometry check.
+- **Placeholder positions.** The default live fixture places everyone in one column with authored pair distances (Alho to every orc reads "5.0 ft" though they are drawn 15 to 25 ft apart). The caption says so. The computed scene (demo launcher) is the meaningful geometry check.
 - **Hostile selection** is distance-only, dark-ink lines (no weapon colours, no statistics). Confirmed by the owner on 21 Dec 2026.
 - **Melee in reach with blocked line of sight** is drawn red like a blocked missile. BON to confirm.
 - **No orc counter art** exists; the fallback disc is used.
