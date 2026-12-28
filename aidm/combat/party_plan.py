@@ -645,6 +645,13 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             if not human:
                 # Never an order: an autonomous combatant handles a light through the plan's light_commands list.
                 row["lighting"]["handle_a_light_with"]="light_commands"
+        if engine._missile_scene is not None:
+            # DES-001.3.2: why an equipped weapon is not among the options, from the engine, never for a model to guess.
+            refused=[{"action":action,"weapon_ref":i.item_ref,"code":r.code,"reason":r.text}
+                     for i in engine._actors[ident].equipped_items for action in ("ATTACK_MELEE","ATTACK_MISSILE")
+                     if (r:=engine.attack_refusal(ident,action,i.item_ref)) is not None]
+            if refused:
+                row["attacks_refused_now"]=refused
         if movement and not human:
             for option in row["options"]:
                 option["targets"]=[t for t in option["targets"] if t in names]
@@ -918,6 +925,11 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
 def _ordinary_order(engine, ident, target, weapons, required, history):
     """Compile an independently interpreted ordinary attack, not a tactic."""
     weapon = weapons.get(ident, engine._wielded_refs[ident])
+    try:
+        if engine._missile_scene is not None and engine.provider.weapon(weapon, engine.profile).attack_mode == "both":
+            return None  # "Throws" and "stabs" are different orders, even when only one is legal now: read the words.
+    except UnsupportedRule:
+        return None
     actions = []
     for action in ("ATTACK_MELEE", "ATTACK_MISSILE"):
         try:
@@ -941,6 +953,25 @@ def _ordinary_order(engine, ident, target, weapons, required, history):
         # clarify. Do not substitute a legal target or execute an illegal one.
         return None
     return row
+
+
+def _refused_attack(engine, ident, weapon):
+    """The engine's reason when NO attack with this weapon is legal now and it can say why; else None."""
+    reason = None
+    for action in ("ATTACK_MISSILE", "ATTACK_MELEE"):
+        try:
+            engine.preflight_attack(ident, action, weapon, provenance="EXPLICIT")
+            return None
+        except (UnsupportedRule, ValueError):
+            reason = reason or engine.attack_refusal(ident, action, weapon)
+    return reason
+
+
+def _refusal_question(engine, required, refused):
+    """The host's own question about attacks the rules refuse now. True by construction, so never a model's wording."""
+    who = next(i for i in required if i in refused)
+    reasons = " ".join(dict.fromkeys(refused[i].text for i in required if i in refused))
+    return who, f"{reasons} What does {engine._actors[who].display_name} do instead?"
 
 
 def _continuation_order(engine, ident, round_number, required, history, weapons):
@@ -1076,7 +1107,8 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
         intent = engine.preflight_attack(ident, order.action, order.weapon_ref,
                     delay_source=order.delay_source, provenance=order.provenance)
     except (UnsupportedRule, ValueError):
-        raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident) from None
+        refusal = engine.attack_refusal(ident, order.action, order.weapon_ref)
+        raise PlanError(refusal.code if refusal is not None and not human else "ILLEGAL_WEAPON_OR_ACTION", ident) from None
     if move is not None:
         try:
             engine.preflight_move(move,intent,engine.current_movement_grants())
@@ -1233,6 +1265,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     unverified_weapon_claims = unverified_weapon_claims or set()
     continuation_rounds = continuation_rounds or {}
     resolved = {}
+    refused = {}        # actor -> why the attack its player ordered is not legal now (DES-001.3.2)
     if human:
         # Only the currently wielded or independently authorised weapon is
         # offered to the planner. Other inventory is not a tactical menu.
@@ -1242,18 +1275,34 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             actor["authorized_weapon_ref"] = selected
             actor["options"] = [o for o in actor["options"]
                                 if o["weapon_ref"] in (None, selected)]
+            if "lighting" in actor and selected != engine._wielded_refs[ident]:
+                # COMBAT-012: the chosen weapon replaces the one in hand; count the hands that way.
+                actor["lighting"] = engine.lighting_actor_context(ident, weapon_ref=selected)
+                actor["replaces_wielded_ref"] = engine._wielded_refs[ident]
+            if "attacks_refused_now" in actor:
+                actor["attacks_refused_now"] = [r for r in actor["attacks_refused_now"] if r["weapon_ref"] == selected]
         for ident, target in ordinary_attacks.items():
             if ident in unverified_weapon_claims:
                 continue
             row = _ordinary_order(engine, ident, target, authorized_weapons, required, history)
             if row is not None:
                 resolved[ident] = row
+            else:
+                reason = _refused_attack(engine, ident, authorized_weapons.get(ident, engine._wielded_refs[ident]))
+                if reason is not None:
+                    refused[ident] = reason
         context["resolved_ordinary_attacks"] = [
             order_dict(o,movement_enabled=engine._movement_enabled) for o in resolved.values()]
         context["ordinary_target_preferences"] = ordinary_attacks
         if continuation_rounds:
-            repeated = {ident: _continuation_order(engine, ident, n, required, history, authorized_weapons)
-                        for ident, n in continuation_rounds.items()}
+            repeated = {}
+            for ident, n in continuation_rounds.items():
+                before = next((o for r, rows in history if r == n for o in rows if o.actor_id == ident), None)
+                reason = engine.attack_refusal(ident, before.action, before.weapon_ref) if before is not None else None
+                if reason is not None:
+                    refused[ident] = reason
+                    continue
+                repeated[ident] = _continuation_order(engine, ident, n, required, history, authorized_weapons)
             context["resolved_continuations"] = [
                 order_dict(o,movement_enabled=engine._movement_enabled) for o in repeated.values()]
             resolved.update(repeated)
@@ -1271,6 +1320,13 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 if o.actor_id not in ordinary_attacks and o.actor_id not in target_alternatives
                 and o.actor_id not in continuation_rounds}
     existing.update(resolved)
+    for ident in refused:
+        existing.pop(ident, None)
+    if refused and all(i in resolved or i in refused or (
+            i in existing and addressed_actors is not None and i not in addressed_actors) for i in required):
+        # Everybody else is settled and Python knows the reason: no model call can add anything.
+        return Proposal("CLARIFY", tuple(existing[i] for i in required if i in existing),
+                        *_refusal_question(engine, required, refused))
     budget = budget if budget is not None else ProposalBudget()
     for attempt in range(1, 4):
         budget.consume()
@@ -1280,6 +1336,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                                    context=context, repair_reason=reason, trace_id=trace_id)
             if not isinstance(p, Proposal):
                 raise PlanError("UNTYPED_PROPOSAL")
+            if p.status == "UNSUPPORTED" and refused:
+                p = Proposal("CLARIFY", (), *_refusal_question(engine, required, refused))
             if p.status == "UNSUPPORTED":
                 if human and set(existing) == set(required) and resolved:
                     raise PlanError("RESOLVED_INTENT_REJECTED")
@@ -1300,6 +1358,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             for raw in p.orders:
                 if raw.actor_id not in required:
                     raise PlanError("ACTOR_NOT_AUTHORISED")
+                if human and raw.actor_id in refused:
+                    continue        # its attack is not legal now: ask the player, never accept a substitute
                 if human and raw.actor_id in target_alternatives:
                     # Genuine player alternatives are not permission to pick.
                     continue
@@ -1327,6 +1387,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         # Retry against the host-approved weapon, never grant
                         # the proposal its own authority.
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
+                if human and raw.action!="HOLD":
+                    why=engine.attack_refusal(raw.actor_id,raw.action,raw.weapon_ref)
+                    if why is not None:
+                        refused[raw.actor_id]=why
+                        merged.pop(raw.actor_id,None)
+                        continue
                 if not human and engine._movement_enabled:
                     actor = engine._actors[raw.actor_id]
                     # The model evaluates relevance and competing priorities.
@@ -1351,6 +1417,8 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 labels = [engine._actors[t].display_name for t in target_alternatives[focus]]
                 question = f"Which target should {engine._actors[focus].display_name} attack: " + " or ".join(labels) + "?"
                 p = Proposal("CLARIFY", p.orders, focus, question)
+            if refused:
+                p = Proposal("CLARIFY", p.orders, *_refusal_question(engine, required, refused))
             if human and p.status == "CLARIFY" and (p.clarify_actor in resolved or (
                     addressed_actors is not None and p.clarify_actor in existing
                     and p.clarify_actor not in addressed_actors)):
@@ -1360,7 +1428,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     p = Proposal("PLAN", p.orders)
                 else:
                     raise PlanError("CLARIFICATION_ALREADY_RESOLVED",p.clarify_actor)
-            if (human and p.status == "CLARIFY" and clarification
+            if (human and p.status == "CLARIFY" and clarification and not refused
                     and p.clarify_actor == clarification.get("actor_id")
                     and clarification.get("question")):
                 same_question = (" ".join(p.message.casefold().split()) ==

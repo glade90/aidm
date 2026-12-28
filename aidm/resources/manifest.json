@@ -216,7 +216,7 @@
       "type": "task",
       "revision": "1.12.0",
       "path": "tasks/dm/combat-conversation.md",
-      "sha256": "c1610b025dbad4c7fbb8984958962cbef632482563123ae85ecba8410203e155",
+      "sha256": "54a967044a536071ba1ba5352b16a04e888ee0cdbc7e75a72c0b6ad8632e4f75",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",

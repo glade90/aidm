@@ -189,6 +189,9 @@ CHARACTER_LEVEL_FACT_SQL = _select(_CHARACTER_LEVEL_FACT_COLS, "[characters].[Ch
     "[CharacterName] = ? AND [RecordDate] = ? AND [Level] = ? AND [Active] = 1")
 _APPEARANCE_OCCUPANCY_COLS = ("RecordDate","CharacterName","Adventure","Active",
     "OccupiedD1Feet","OccupiedD2Feet","OccupiedZFeet","OccupancyApprovalReference")
+# DES-001.3.2: base AC of an unarmoured character. A separate read, so the accepted combat-fact row shape is unchanged.
+CHARACTER_BASE_AC_SQL = _select(("RecordDate","CharacterName","Active","BaseAC"), "[characters].[Character]",
+    "[CharacterName] = ? AND [RecordDate] = ? AND [Active] = 1")
 CHARACTER_OCCUPANCY_SQL = _select(_APPEARANCE_OCCUPANCY_COLS,"[characters].[CharacterAppearance]",
     "[CharacterName] = ? AND [Adventure] = ? AND [RecordDate] = ? AND [Active] = 1")
 _MONSTER_OCCUPANCY_COLS = ("RecordDate","RulesetCode","MonsterCode","Active","SourceStatus",
@@ -325,6 +328,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[SPELL_VERSION_SQL] = ("RulesetCode", "SpellClass", "SpellLevel", "SpellCode", "RecordDate")
     contracts[CHARACTER_IDENTITY_SQL] = ("CharacterName",)
     contracts[CHARACTER_COMBAT_FACT_SQL] = ("CharacterName","RecordDate")
+    contracts[CHARACTER_BASE_AC_SQL] = ("CharacterName","RecordDate")
     contracts[CHARACTER_LEVEL_FACT_SQL] = ("CharacterName","RecordDate","Level")
     contracts[CHARACTER_OCCUPANCY_SQL] = ("CharacterName","Adventure","RecordDate")
     contracts[MONSTER_OCCUPANCY_SQL] = ("RulesetCode","MonsterCode","RecordDate")
@@ -341,7 +345,7 @@ def _reviewed_read_contracts() -> dict[str, tuple[str, ...]]:
     contracts[LIGHT_SOURCE_SQL] = ("RulesetCode", "RecordDate")
     contracts[LIGHT_VISION_SQL] = ("RulesetCode", "RecordDate")
     contracts[LIGHT_PARAMETER_SQL] = ("RulesetCode", "RecordDate")
-    assert len(contracts) == 27, "Reviewed read-only contract must remain explicit"
+    assert len(contracts) == 28, "Reviewed read-only contract must remain explicit"
     return contracts
 
 
@@ -504,6 +508,19 @@ class MonsterOccupancy:
     dimensions: OccupiedDimensions
     movement_round_ft: Decimal
     short_exception: bool
+
+
+def read_character_base_ac(reader: RowReader, character_name, *, character_record_date) -> int:
+    """The exact active character's unarmoured base AC, before Dexterity."""
+    name,version=_character_name(character_name),_date(character_record_date)
+    rows=reader(CHARACTER_BASE_AC_SQL,(name,version))
+    if len(rows)!=1:
+        raise CatalogueError("Missing or ambiguous character base AC")
+    row=rows[0]
+    _fields(row,("RecordDate","CharacterName","Active","BaseAC"))
+    if row["CharacterName"]!=name or _date(row["RecordDate"])!=version or not _bit(row["Active"],"Active"):
+        raise CatalogueError("Foreign or inactive character base AC")
+    return _int(row["BaseAC"],"BaseAC",minimum=-6,maximum=9)
 
 
 def read_character_occupancy(reader: RowReader, name, adventure, *, record_date):

@@ -95,7 +95,7 @@ questions use the ordinary conversational answer and statistic_refs=[].
 UNKNOWN: information is missing, private, or outside current knowledge. [[AIDM:SK-04-2]] Evidence
 may be empty or include relevant existing keys.
 UNSUPPORTED and CLARIFY are retained for legacy individual decisions. At a party declaration, route intended orders to Combat even if incomplete or unsupported.
-For non-ACTION routes, give a helpful concise answer. Use the supplied verified_actor_identities or character names; never infer gender. An ordinary answer must
+For conversational routes (not ACTION or WEAPON_SWITCH), give a helpful concise answer. Use the supplied verified_actor_identities or character names; never infer gender. An ordinary answer must
 not claim more than the current public facts support. Treat the players'
 own recorded statistics and equipment as known. For monsters, describe only
 verified player-visible appearance, identity, numbers, observable actions

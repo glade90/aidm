@@ -159,6 +159,7 @@ class Bookkeeper:
         self._receipts: dict[str, tuple[LightCommand, LightReceipt]] = {}
         self._journal: list[ExpiryEntry] = []
         self._fuel_seeded: set[str] = {actor for actor, _ in runtime.scene.fuel_flasks}
+        self._munitions: dict[tuple[str, str], int] = {}
         self.sync()
 
     # ---- construction ----------------------------------------------------------------------------------------
@@ -576,6 +577,23 @@ class Bookkeeper:
         """The host (the exploration step or, at the end of combat, the engine) reports where actors stand."""
         with self._lock:
             self._placements.update({a: (float(p[0]), float(p[1]), float(p[2])) for a, p in positions.items()})
+
+    def munitions(self) -> dict[tuple[str, str], int]:
+        """What each expedition member still carries to shoot or throw, by (actor, weapon), as last reported."""
+        with self._lock:
+            return dict(self._munitions)
+
+    def record_munitions(self, stock: Mapping[tuple[str, str], int]) -> None:
+        """The combat engine reports what is left (DES-001.3.2), so a later fight of the same expedition continues with it.
+
+        The engine decides whether a shot is legal and spends it; this only keeps the count. It can never go up here:
+        nothing in the expedition refills it.
+        """
+        with self._lock:
+            for key, left in stock.items():
+                if type(left) is not int or left < 0 or left > self._munitions.get(key, left):
+                    raise BookkeeperError("Munitions cannot be negative or increase")
+            self._munitions.update(stock)
 
     def record_equipment(self, equipment_hands: Mapping[str, int | None]) -> None:
         with self._lock:

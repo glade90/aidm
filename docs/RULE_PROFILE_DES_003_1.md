@@ -38,3 +38,7 @@ python -m aidm.rule_profile_readback --database DnD_0031_Test
 
 ## Technical verification
 Offline tests parse the actual candidate seed, validate immutable typed rows and explicit activation, compare base/selected values and negative cases, check SQL allowlist growth from 11 to 13 fixed reads. This is not actual SQL execution or Functional UAT. Windows canonical regression >=90% plus Node, verified isolated SQL migration/re-run/restore and normal-user readback, reviewed BON/owner physical design and explicit operator live application remain acceptance gates. No further functional UAT for this table-level technical build; runtime behavior changes belong to later functional story. No engine wiring, production release or migration performed by this PR.
+
+## 28 December 2026 — Owner-approved spellcasting reconciliation
+
+The [owner decision register](standards/house-rules.md) now includes the 28 Dec spell destination LOS/visibility HOUSE_RULE and delayed Magic Missile release action INTERPRETATION. These new decisions are not part of the previously accepted additive seed or current profile pins. The RI-002 duration interpretation and HR-001 Sleep circle are unchanged. Separate governed DB review/persistence, isolated test/rerun/readback and explicit profile selection are required before production uses new decisions; do not reapply previous migration or invent storage IDs. See [DES-001.4.11](requirements/des-001-4-spell-phase.md).
