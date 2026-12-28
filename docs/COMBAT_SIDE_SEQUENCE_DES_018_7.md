@@ -88,3 +88,5 @@ rules.
   mandatory equality gate across changed scheduling semantics.
 
 No SQL changes, merge, deployment or live UAT are implied by this document.
+
+**DES-001.3.2 (27 Dec 2026):** a missile lane also re-checks the shooter. A combatant engaged in melee at that moment loses the shot without dice or ammunition; see [the missile UAT recovery](MISSILE_UAT_RECOVERY_DES_001_3_2.md).

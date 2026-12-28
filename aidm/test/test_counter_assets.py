@@ -13,9 +13,9 @@ from aidm.counter_assets import counter_metadata, load_counters, source_key
 from aidm.turn_trace import position_graphs, trace_turn, TraceArchive
 
 
-def test_seven_verified_assets_and_source_rosters():
+def test_eight_verified_assets_and_source_rosters():
     assets=load_counters()
-    assert set(assets)=={"alho","evro","sho-rembo","goblin","bandit","gnoll","hobgoblin"}
+    assert set(assets)=={"alho","evro","sho-rembo","goblin","bandit","gnoll","hobgoblin","ralt"}
     assert all(uri.startswith("data:image/webp;base64,UklG") for uri in assets.values())
     template=canonical_three_vs_three().encounter
     for c in read_candidates():

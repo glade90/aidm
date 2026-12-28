@@ -128,6 +128,48 @@ def draft_all_movement_reviews(config, *, only=None):
     return proposal
 
 
+# DES-001.3.2 proposal for the party of four, planar and object-free like the others. Chosen so that one start position
+# offers, for BON to confirm on the live graph: Sho-Rembo (a halfling) directly between Alho and Goblin 2, Evro (taller)
+# directly between Ralt and Goblin 3, a clear long-range throw from Ralt to Goblin 2, and Goblin 1 beyond dagger range.
+_RALT_PARTY = {"alho":(2,14),"evro":(13,25),"sho-rembo":(12,14),"ralt":(4,25)}
+_RALT_FOES = ((25,3),(28,14),(26,25),(38,8),(40,20),(38,32))
+RALT_DAGGERS = 4      # CharacterExpedition_Ralt_B1_12: "four daggers, including his distinctive ornate ... dagger"
+
+
+def draft_ralt_review(config):
+    """Propose S25 with Ralt as a fourth character; NEVER grant approval or copy his dimensions.
+
+    The three existing characters are copied from the approved reference review. Every receipt is null, and
+    appearance_record_date is null: the reviewer enters the RecordDate of the active row that holds his dimensions.
+    """
+    if (not isinstance(config,dict) or "movement_review_ralt" in config
+            or not isinstance(config.get("movement_review"),dict)
+            or config["movement_review"].get("profile_revision")!="v1.3"):
+        raise NotPlayable("Current v1.3 reference review, and no existing Ralt review, required")
+    candidate=next(c for c in read_candidates() if c.source_id=="S25")
+    # The S25 battle's own approved loadout when there is one, else the reference it was copied from.
+    reference=(config.get("movement_reviews") or {}).get("S25") or config["movement_review"]
+    if set(reference["actors"])!=set(_RALT_PARTY)-{"ralt"} or "S25" not in config.get("reviews",{}):
+        raise NotPlayable("Complete reference party and S25 review required")
+    proposal=deepcopy(config)
+    review=deepcopy(reference)
+    review["actors"]["ralt"]={"character_record_date":"2026-10-18","level_record_date":"2026-10-18",
+        "appearance_record_date":None,"hp_current":4,"mock_encumbrance_cn":400,"mock_encumbrance_ref":None,
+        "equipment":[{"item_ref":"dagger","label":"Dagger"}],"overrides":[],"prepared_spells":["MAGIC_MISSILE"],
+        "guidance":"Ordinary character attacks. Dagger proficiency is narrative only: no extra modifiers."}
+    ammunition=[r for r in (reference.get("missile") or {}).get("ammunition",())]
+    review.update(source_id="S25",scene_review_ref=None,party_review_ref=None,
+        scene="Proposed S25 separate open planar test arena, party of four; confirm environmental facts and equipment.",
+        facts=deepcopy(config["reviews"]["S25"]["facts"]),lower=[-10,-10,-1],upper=[54,45,10],
+        positions={**{k:{"xyz":[x,y,0],"orientation_degrees":0} for k,(x,y) in _RALT_PARTY.items()},
+                   **{row["actor_id"]:{"xyz":[x,y,0],"orientation_degrees":180}
+                      for row,(x,y) in zip(candidate.roster(),_RALT_FOES,strict=True)}},
+        missile={"ordinary_character_shot_review_ref":None,
+                 "ammunition":[*deepcopy(ammunition),{"actor_id":"ralt","weapon_ref":"dagger","count":RALT_DAGGERS}]})
+    proposal["movement_review_ralt"]=review
+    return proposal
+
+
 def migrate_spatial_config(config):
     """Propose the spatial data an existing private file still lacks; keep every entry it already has.
 
@@ -176,18 +218,21 @@ def main(argv=None):
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--check",action="store_true",help="Read only: say what spatial data the file lacks")
     mode.add_argument("--migrate",action="store_true",help="Draft everything a legacy file lacks into a new file")
+    mode.add_argument("--ralt",action="store_true",help="Propose S25 with Ralt as a fourth character")
     a=p.parse_args(argv)
     if not a.check and a.output is None:
         p.error("--output is required unless --check is used")
-    if (a.check or a.migrate) and (a.all_five or a.missile or a.source_id!="S25"):
-        p.error("--check and --migrate take no other drafting option")
+    if (a.check or a.migrate or a.ralt) and (a.all_five or a.missile or a.source_id!="S25"):
+        p.error("--check, --migrate and --ralt take no other drafting option")
     try:
         if a.check:
             return _check(json.loads(a.review.read_text(encoding="utf-8")))
         if a.review.resolve()==a.output.resolve():
             raise NotPlayable("Original private review cannot be overwritten")
         config=json.loads(a.review.read_text(encoding="utf-8"))
-        if a.migrate:
+        if a.ralt:
+            draft=draft_ralt_review(config)
+        elif a.migrate:
             draft=migrate_spatial_config(config)
         elif a.all_five:
             if a.missile or a.source_id!="S25":

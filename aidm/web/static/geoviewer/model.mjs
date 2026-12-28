@@ -103,6 +103,11 @@ function parseDetails(raw) {
     weaponMode: modes.has(raw.weapon_mode) ? raw.weapon_mode : null,
     conditions: Object.freeze(Array.isArray(raw.conditions)
       ? raw.conditions.filter((c) => typeof c === "string" && c).slice(0, 32).map((c) => c.slice(0, 60)) : []),
+    ammunition: Object.freeze((Array.isArray(raw.ammunition) ? raw.ammunition : [])
+      .filter((r) => isObject(r) && typeof r.weapon === "string" && r.weapon && isCount(r.remaining)).slice(0, 16)
+      .map((r) => Object.freeze({ weapon: r.weapon.slice(0, 60), remaining: r.remaining }))),
+    engagedWith: Object.freeze((Array.isArray(raw.engaged_with) ? raw.engaged_with : [])
+      .filter((n) => typeof n === "string" && n).slice(0, 32).map((n) => n.slice(0, 60))),
   });
 }
 
@@ -300,6 +305,8 @@ export function detailRows(combatant) {
     ["Weapon", d.weapon ?? "not established"],
     ["Conditions", d.conditions.length ? d.conditions.map(humanise).join(", ") : "none"],
   ];
+  if (d.ammunition?.length) rows.push(["Left to shoot or throw", d.ammunition.map((r) => `${r.weapon} ${r.remaining}`).join(", ")]);
+  if (d.engagedWith?.length) rows.push(["In melee with", `${d.engagedWith.join(", ")} (cannot shoot or throw)`]);
   if (combatant.down) rows.unshift(["Status", "Down"]);
   return rows;
 }

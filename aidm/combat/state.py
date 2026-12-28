@@ -169,6 +169,11 @@ class Combatant:
     tactical_alignment: str | None = None
     tactical_description: str | None = None
     tactical_source_ref: str | None = None
+    # DES-001.3.2: base AC of a character who wears no armour, from characters.Character.BaseAC. Dexterity is applied by
+    # the rules provider as for armour, so this is never a final AC. None: armour equipment is required, as before.
+    unarmoured_base_ac: int | None = None
+    # Prepared spells verified against the character's spellbook. Recorded facts only: no spell can be cast yet (4.9).
+    prepared_spells: tuple[str, ...] = ()
 
     @property
     def selected_weapon_ref(self) -> str | None:
@@ -183,6 +188,10 @@ class Combatant:
         _int(self.hp_max, 1, 1_000_000, "maximum HP")
         _int(self.hp_current, 0, self.hp_max, "current HP")
         _require(type(self.publicly_visible) is bool, "Invalid player visibility flag")
+        if self.unarmoured_base_ac is not None:
+            _int(self.unarmoured_base_ac, -6, 9, "unarmoured base AC")
+        _require(isinstance(self.prepared_spells, tuple)
+                 and all(isinstance(s, str) and s for s in self.prepared_spells), "Invalid prepared spells")
         _require(self.sex is None or isinstance(self.sex, CharacterSex), "Invalid character sex")
         if self.sex_source_ref is not None:
             _label(self.sex_source_ref, "character sex source")

@@ -58,6 +58,14 @@
       "git_sha": "0bbd925e44a5eb281bc93ce7dd10becae99f85e5",
       "source_kind": "creature",
       "source_key": "hobgoblin"
+    },
+    {
+      "path": "assets/images/counters/ralt.webp",
+      "size": 30008,
+      "sha256": "64f3a24f475b4eec4f5c5e04c616805f9ac3152e3ccf639fed6e9f26993b8e7f",
+      "git_sha": "cdbf19f4b2d01675db399ea36409a098c7e32b63",
+      "source_kind": "character",
+      "source_key": "ralt"
     }
   ]
 }

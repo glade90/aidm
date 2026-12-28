@@ -196,7 +196,10 @@ def test_existing_http_gateway_fixture_and_reset():
         assert after["status"]=="NEEDS_PLAYER_INPUT"
         entries=[x for x in after["combat"]["new_log_entries"] if x["kind"]=="MISSILE_RESOLVED"]
         assert len(entries)==1 and entries[0]["roll"]["attack_total"]==14
-        assert "defender_ac" not in json.dumps(after) and "ammunition" not in json.dumps(after)
+        assert "defender_ac" not in json.dumps(after) and "MOCK_ENCOUNTER_ONLY" not in json.dumps(after)
+        # The party's own remaining stock is shown (DES-001.3.2); the private shot receipt is not.
+        sho=next(c for c in after["combat"]["geoviewer"]["combatants"] if c["actor_id"]=="sho-rembo")
+        assert sho["details"]["ammunition"]==[{"weapon":"Shortbow","remaining":3}]
         e=service._sessions["s1"].engine
         assert e.ammunition_snapshot()[("sho-rembo","shortbow")]==3
         result=client.post("/api/turn",json={"session_id":"s1","combat":{"kind":"RESET",
@@ -223,6 +226,11 @@ def test_opposed_devices_same_delayed_lane_and_original_d6(rolls,order):
             replace(a,hp_current=1) if a.encounter_actor_id=="sho-rembo" else a for a in d.party.members)))
         d=replace(d,party=party,opposing_forces=(replace(force,side=replace(
             force.side,members=(foe,*force.side.members[1:]))),))
+        # An archer in melee cannot shoot (DES-001.3.2, COMBAT-013): this duel is fought at a distance.
+        graph=d.battleground.spatial_snapshot
+        graph=replace(graph,edges=tuple(replace(x,distance_ft=20,melee_eligible=False)
+            if "orc-01" in (x.entity_a,x.entity_b) and {x.entity_a,x.entity_b}&{"alho","evro"} else x for x in graph.edges))
+        d=replace(d,battleground=replace(d.battleground,spatial_snapshot=graph))
         return replace(f,definition=d,dice=prepare_dice(d,f.profile)),replace(
             scene,ammunition=(*scene.ammunition,("orc-01","crossbow",2)))
     f,scene=edit(*missile_test_battle())
