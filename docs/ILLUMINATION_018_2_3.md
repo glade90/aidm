@@ -401,3 +401,7 @@ Start S25 on the new candidate on the Android phone. Confirm the SHA on the page
 | 7 | Next round: "Alho attacks Goblin 1." and "Sho-Rembo holds position." | If Alho moves, the light moves with her |
 
 If the ground is still bright at step 1 or 5, reload once and note the phone model and browser version. Record if seen, without forcing it: damage from an unseen attacker, and an NPC choosing to handle a light. Results already accepted need no repeat.
+
+## 28 December 2026 — Owner-approved spellcasting reconciliation
+
+Spellcasting consumer design: [DES-001.4.11](requirements/des-001-4-spell-phase.md) contains source-verified MU Light and approved R3 destination LOS/visibility. Distinguish existing Cleric Light 12-turn SQL profile from MU Light duration 6+level turns (level 1: 4200 seconds), both 15-ft radius. Eye save failure BLINDED (DMR default prohibits movement and attacks); success creates light behind target, no blindness. LLM proposes contextual source-supported placement/effects using authoritative facts; Geometry validates actual point, Bookkeeper owns linked effect/source lifetime. Generic ephemeral magical-light registration/removal belongs to DES-006.3; actual casting belongs to DES-001.4.2. Do not reuse Cleric duration, hardcode spell-specific branches, double-count clock/fuel, or introduce SQL changes in this design.
