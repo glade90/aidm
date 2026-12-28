@@ -453,6 +453,112 @@ test("dragging rotates, shift-dragging pans, and a drag is never mistaken for a 
   assert.ok(!near(panned.target.x, rotated.target.x) || !near(panned.target.y, rotated.target.y));
 });
 
+test("only two genuine blank primary taps toggle drag mode; capture retargeting cannot turn counters into blank space", async () => {
+  const { rig, viewer } = await started();
+  const view = rig.view();
+  const toggle = rig.button("Camera pan mode");
+  const dbl = () => view.dispatch("dblclick", { button: 0, target: view });
+  const mode = () => rig.root.dataset.dragMode;
+  const camera = viewer.getState().camera;
+  const version = rig.root.dataset.stateVersion;
+  assert.equal(mode(), "orbit");
+  assert.equal(toggle.textContent, "Orbit drag");
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  rig.click("alho");
+  rig.click("alho");
+  assert.equal(dbl().defaultPrevented, false);
+  assert.equal(mode(), "orbit");
+  assert.equal(rig.root.dataset.selected, "alho");
+
+  rig.click(null);
+  assert.equal(rig.root.dataset.selected, "");
+  assert.equal(mode(), "orbit");
+  rig.click(null);
+  assert.equal(dbl().defaultPrevented, true);
+  assert.equal(mode(), "pan");
+  assert.equal(toggle.textContent, "Pan drag");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.match(view.getAttribute("aria-label"), /Drag mode: pan/);
+  for (const other of ["alho", "evro"]) {
+    rig.click(null);
+    rig.click(other);
+    assert.equal(dbl().defaultPrevented, false);
+    assert.equal(mode(), "pan");
+  }
+  for (const init of [{ button: 2 }, { shiftKey: true }, { pointerType: "touch" }]) {
+    rig.click(null, init);
+    rig.click(null, init);
+    assert.equal(dbl().defaultPrevented, false);
+    assert.equal(mode(), "pan");
+  }
+  rig.click(null);
+  view.dispatch("pointerdown", { pointerId: 7, pointerType: "mouse", button: 0, clientX: 50, clientY: 50 });
+  view.dispatch("pointercancel", { pointerId: 7 });
+  assert.equal(dbl().defaultPrevented, false);
+  assert.equal(mode(), "pan");
+  rig.click(null);
+  rig.click(null);
+  assert.equal(dbl().defaultPrevented, true);
+  assert.equal(mode(), "orbit");
+  assert.ok(Cam.sameCamera(viewer.getState().camera, camera), "mode switches never move the camera");
+  assert.equal(rig.root.dataset.stateVersion, version);
+});
+
+test("toolbar mode controls primary drags, cursor state, touch and persists through camera commands and combat updates", async () => {
+  const { rig, viewer } = await started();
+  const view = rig.view();
+  const base = { pointerId: 3, pointerType: "mouse", button: 0, target: view, clientX: 100, clientY: 100 };
+  const mode = () => rig.root.dataset.dragMode;
+  const camera = viewer.getState().camera;
+  rig.press("Camera pan mode");
+  assert.equal(mode(), "pan");
+  assert.ok(Cam.sameCamera(viewer.getState().camera, camera));
+  view.dispatch("pointerdown", base);
+  assert.equal(view.dataset.activeGesture, "pan");
+  view.dispatch("pointermove", { ...base, clientX: 145, clientY: 120 });
+  view.dispatch("pointerup", { ...base, clientX: 145, clientY: 120 });
+  assert.equal(view.dataset.activeGesture, "");
+  const panned = viewer.getState().camera;
+  assert.equal(panned.yaw, camera.yaw);
+  assert.equal(panned.pitch, camera.pitch);
+  assert.notDeepEqual(panned.target, camera.target);
+  rig.click(null);
+  assert.equal(view.dispatch("dblclick", { button: 0 }).defaultPrevented, false, "a drag is not a blank tap");
+  view.dispatch("pointerdown", base);
+  view.dispatch("lostpointercapture", { pointerId: 3 });
+  assert.equal(view.dataset.activeGesture, "");
+  const finger = { ...base, pointerId: 4, pointerType: "touch" };
+  view.dispatch("pointerdown", finger);
+  assert.equal(view.dataset.activeGesture, "pan");
+  view.dispatch("pointermove", { ...finger, clientX: 130, clientY: 115 });
+  view.dispatch("pointerup", { ...finger, clientX: 130, clientY: 115 });
+  assert.equal(viewer.getState().camera.yaw, panned.yaw);
+  assert.notDeepEqual(viewer.getState().camera.target, panned.target);
+
+  rig.press("Zoom in");
+  rig.press("Top-down view");
+  rig.key("ArrowRight");
+  rig.press("Reset view");
+  assert.equal(mode(), "pan");
+  rig.click("alho", { pointerType: "touch" });
+  assert.equal(rig.root.dataset.selected, "alho");
+  viewer.update(combatView(sceneJson({ state_version: 4, round: 2 })));
+  await rig.settle();
+  assert.equal(mode(), "pan");
+  assert.equal(rig.root.dataset.stateVersion, "4");
+  rig.press("Camera pan mode");
+  const before = viewer.getState().camera;
+  view.dispatch("pointerdown", base);
+  assert.equal(view.dataset.activeGesture, "rotate");
+  view.dispatch("pointermove", { ...base, clientX: 145, clientY: 120 });
+  view.dispatch("pointerup", { ...base, clientX: 145, clientY: 120 });
+  assert.equal(view.dataset.activeGesture, "");
+  const rotated = viewer.getState().camera;
+  assert.notEqual(rotated.yaw, before.yaw);
+  assert.deepEqual(rotated.target, before.target);
+  assert.equal(mode(), "orbit");
+});
+
 test("a tiny movement still counts as a click; a finger needs a slightly larger allowance", async () => {
   const { rig } = await started();
   const view = rig.view();

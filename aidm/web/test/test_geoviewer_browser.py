@@ -458,6 +458,98 @@ def test_camera_buttons_rotate_360_tilt_zoom_pan_presets_and_reset(desktop, comp
     assert desktop.camera() == start
 
 
+def test_camera_drag_modes_double_click_blank_space_without_camera_jump(desktop, computed_url):
+    desktop.open(computed_url)
+    page = desktop.page
+    view = page.locator(".geo-view")
+    toggle = page.get_by_role("button", name="Camera pan mode", exact=True)
+    cursor = lambda: view.evaluate("(node) => getComputedStyle(node).cursor")
+    initial = desktop.camera()
+    version = desktop.attr("stateVersion")
+    count = lambda: sum("/api/turn" in r for r in desktop.requests)
+    turns = count()
+    assert desktop.attr("dragMode") == "orbit"
+    assert toggle.get_attribute("aria-pressed") == "false"
+    assert cursor().startswith('url("data:image/png;base64,') and cursor().endswith("grab")
+    point = desktop.centre("alho")
+    page.mouse.dblclick(point["x"], point["y"])
+    page.wait_for_function("() => document.querySelector('#geoviewer').dataset.selected === 'alho'")
+    assert desktop.attr("dragMode") == "orbit", "counter double-click must not change mode"
+
+    box = desktop.box(".geo-view")
+    x, y = box["x"] + 12, box["y"] + 12
+    page.mouse.click(x, y)
+    page.wait_for_function("() => document.querySelector('#geoviewer').dataset.selected === ''")
+    assert desktop.attr("dragMode") == "orbit"
+    page.mouse.dblclick(x, y)
+    assert desktop.attr("dragMode") == "pan"
+    assert toggle.text_content() == "Pan drag" and toggle.get_attribute("aria-pressed") == "true"
+    assert cursor() == "grab"
+    assert desktop.camera() == initial
+    page.mouse.move(x, y)
+    page.mouse.down()
+    assert cursor() == "grabbing"
+    page.mouse.move(x + 45, y + 20, steps=5)
+    page.mouse.up()
+    assert cursor() == "grab"
+    page.wait_for_function("(target) => JSON.stringify(JSON.parse(document.querySelector('#geoviewer').dataset.camera).target) !== JSON.stringify(target)", arg=initial["target"])
+    panned = desktop.camera()
+    assert panned["target"] != initial["target"]
+    assert (panned["yawDeg"], panned["pitchDeg"]) == (initial["yawDeg"], initial["pitchDeg"])
+    assert panned["viewHeightFt"] == initial["viewHeightFt"]
+
+    page.mouse.dblclick(x, y)
+    assert desktop.attr("dragMode") == "orbit"
+    assert toggle.get_attribute("aria-pressed") == "false"
+    assert desktop.camera() == panned
+    assert cursor().startswith('url("data:image/png;base64,')
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 45, y + 20, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(150)
+    rotated = desktop.camera()
+    assert rotated["yawDeg"] != panned["yawDeg"]
+    assert rotated["pitchDeg"] != panned["pitchDeg"]
+    assert rotated["target"] == panned["target"]
+    page.mouse.dblclick(x, y)
+    assert desktop.attr("dragMode") == "pan"
+    assert desktop.camera() == rotated
+    desktop.press("Reset view")
+    assert desktop.attr("dragMode") == "pan"
+    assert desktop.camera() == initial
+    assert desktop.attr("stateVersion") == version and count() == turns, "no combat requests or mutations"
+
+
+def test_camera_drag_mode_toolbar_touch(browser, playwright_driver, computed_url):
+    session = Session(browser, **playwright_driver.devices["iPhone 13"])
+    try:
+        session.open(computed_url)
+        page = session.page
+        page.evaluate("window.scrollTo(0, 0)")
+        toggle = page.get_by_role("button", name="Camera pan mode", exact=True)
+        initial = session.camera()
+        version = session.attr("stateVersion")
+        assert toggle.get_attribute("aria-pressed") == "false"
+        toggle.tap()
+        assert session.attr("dragMode") == "pan"
+        assert toggle.get_attribute("aria-pressed") == "true"
+        assert session.camera() == initial
+        page.evaluate("window.scrollTo(0, 0)")
+        point = session.centre("alho")
+        page.touchscreen.tap(point["x"], point["y"])
+        page.wait_for_function("() => document.querySelector('#geoviewer').dataset.selected === 'alho'")
+        toggle.tap()
+        assert session.attr("dragMode") == "orbit"
+        assert toggle.get_attribute("aria-pressed") == "false"
+        assert session.attr("selected") == "alho"
+        assert session.camera() == initial
+        assert session.attr("stateVersion") == version
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    finally:
+        session.close()
+
+
 def test_wheel_zooms_drag_rotates_shift_drag_pans_and_a_drag_is_not_a_click(desktop, computed_url):
     desktop.open(computed_url)
     page = desktop.page

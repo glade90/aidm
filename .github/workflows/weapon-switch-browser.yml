@@ -1,4 +1,4 @@
-# Focused real-browser tests for equipment refresh and distance-label presentation.
+# Focused real-browser tests for equipment refresh, distance labels and camera drag modes.
 # Separate from release certification and the stable Windows required check.
 name: AIDM weapon switch browser regression
 on:
@@ -49,10 +49,10 @@ jobs:
       - name: Require real browser execution (no skipped test)
         shell: pwsh
         run: |
-          python -m pytest aidm/web/test/test_geoviewer_browser.py::test_combat014_immediate_weapon_switch_repaints_without_round_or_reload aidm/web/test/test_geoviewer_browser.py::test_combat014_lit_stock_s25_browser_refusal_drop_and_switch aidm/web/test/test_geoviewer_browser.py::test_distance_label_toggle_keeps_relationship_lines aidm/web/test/test_geoviewer_browser.py::test_accepted_combat_changes_repaint_the_viewer_and_keep_the_camera -q -rs --junitxml=browser-result.xml
+          python -m pytest aidm/web/test/test_geoviewer_browser.py::test_combat014_immediate_weapon_switch_repaints_without_round_or_reload aidm/web/test/test_geoviewer_browser.py::test_combat014_lit_stock_s25_browser_refusal_drop_and_switch aidm/web/test/test_geoviewer_browser.py::test_distance_label_toggle_keeps_relationship_lines aidm/web/test/test_geoviewer_browser.py::test_accepted_combat_changes_repaint_the_viewer_and_keep_the_camera aidm/web/test/test_geoviewer_browser.py::test_camera_drag_modes_double_click_blank_space_without_camera_jump aidm/web/test/test_geoviewer_browser.py::test_camera_drag_mode_toolbar_touch -q -rs --junitxml=browser-result.xml
           if ($LASTEXITCODE -ne 0) { throw "GeoGraph browser regression failed" }
           [xml]$result = Get-Content browser-result.xml
-          if ([int]$result.testsuites.testsuite.tests -ne 5 -or [int]$result.testsuites.testsuite.skipped -ne 0) { throw "Browser test did not execute" }
+          if ([int]$result.testsuites.testsuite.tests -ne 7 -or [int]$result.testsuites.testsuite.skipped -ne 0) { throw "Browser test did not execute" }
       - name: Preserve browser evidence
         if: always()
         uses: actions/upload-artifact@v4

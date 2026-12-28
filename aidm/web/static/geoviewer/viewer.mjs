@@ -10,6 +10,7 @@
  * Change Log: 2026-12-21 COSTA — AIDM-DES-018.2.2 initial viewer.
  *             2026-12-22 COSTA — AIDM-DES-018.2.3 built-in illumination layer, lighting key and attributes.
  *             2026-12-28 DAVOS — AIDM-DES-018.2.6 distance-label display preference.
+ *             2026-12-28 DAVOS — AIDM-DES-018.2.7 camera drag modes and cursors.
  *
  * Every server string is shown with textContent. Colours and line patterns come
  * from model.mjs (state -> style). The overlay (relationship lines, distance
@@ -27,6 +28,7 @@ const TAG_HEIGHT = 16;
 const TOUCH_SLOP_PX = 18;            // minimum hit radius, so a finger can pick a counter
 const CLICK_MOVE_PX = 4;
 const TAP_MOVE_PX = 10;
+const CAMERA_HELP = "Arrow keys orbit and tilt the camera, plus and minus zoom, shift with arrows pans, Home resets the view, Escape clears the selection.";
 const NOTICES = Object.freeze({
   empty: "Start a battle to see the battlefield.",
   loading: "Loading the 3D view…",
@@ -77,7 +79,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   const stage = el("div", "geo-stage");
   const view = el("div", "geo-view", {
     tabindex: "0", role: "group", "aria-roledescription": "3D battlefield view",
-    "aria-label": "Battlefield. Arrow keys orbit and tilt the camera, plus and minus zoom, shift with arrows pans, Home resets the view, Escape clears the selection.",
+    "aria-label": `Battlefield. ${CAMERA_HELP}`,
   });
   const canvas = el("canvas", "geo-canvas", { "aria-hidden": "true" });
   const overlay = svg("svg", { class: "geo-overlay", "aria-hidden": "true", width: 1, height: 1 });
@@ -110,7 +112,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   // ── State ──────────────────────────────────────────────────────────────────
   const state = {
     scene: null, camera: Cam.createCamera(), bounds: Cam.sceneBounds([]), limits: { min: Cam.MIN_VIEW_FT, max: 400 },
-    distanceLabels: true, selectedId: null, hoverId: null, noticeKey: "empty", renderer: null, rendererStatus: "idle",
+    distanceLabels: true, dragMode: "orbit", selectedId: null, hoverId: null, noticeKey: "empty", renderer: null, rendererStatus: "idle",
     needsFit: true, viewport: { width: 0, height: 0 }, pointer: null, frames: 0, frameRequest: null,
     order: new Map(), pickOrderSig: "", lineOrderSig: "", flatOrderSig: "", cardExpanded: globalThis.matchMedia?.("(pointer: coarse)")?.matches ?? false, lastSelectionSentence: "", disposed: false,
   };
@@ -118,6 +120,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   const labelEls = new Map(), pickEls = new Map(), dropEls = new Map(), lineEls = new Map(), flatEls = new Map();
   const pointers = new Map();
   let gesture = null;
+  let blankClicks = 0;
 
   const drawable = () => (state.scene?.status === "AVAILABLE" ? state.scene.combatants.filter((c) => c.position) : []);
   const cameraSummary = () => ({
@@ -200,11 +203,32 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     lineLayer.classList.toggle("is-distance-hidden", !state.distanceLabels);
   }, "geo-btn--text geo-distance-toggle");
   distanceToggle.setAttribute("aria-pressed", String(state.distanceLabels));
+  const dragToggle = button("Camera pan mode", "Orbit drag", toggleDragMode, "geo-btn--text geo-drag-toggle");
+  function syncDragCursor() {
+    view.dataset.dragMode = state.dragMode;
+    root.dataset.dragMode = state.dragMode;
+    view.dataset.activeGesture = gesture?.mode ?? "";
+  }
+  function syncDragMode() {
+    const pan = state.dragMode === "pan";
+    dragToggle.textContent = pan ? "Pan drag" : "Orbit drag";
+    dragToggle.setAttribute("aria-pressed", String(pan));
+    dragToggle.title = `Drag mode: ${pan ? "pan" : "orbit"}. Activate this control or double-click blank battlefield space to switch.`;
+    view.setAttribute("aria-label", `Battlefield. Drag mode: ${pan ? "pan" : "orbit"}. Double-click blank space or use Camera pan mode to switch. ${CAMERA_HELP}`);
+    syncDragCursor();
+  }
+  function toggleDragMode() {
+    if (gesture) return;                                       // never reinterpret a gesture in flight
+    blankClicks = 0;
+    state.dragMode = state.dragMode === "orbit" ? "pan" : "orbit";
+    syncDragMode();
+  }
+  syncDragMode();
   toolbar.append(
     group("View presets", button("Top-down view", "Top-down", commands.topDown, "geo-btn--text"),
       button("Isometric view", "Isometric", commands.isometric, "geo-btn--text"),
       button("Reset view", "Reset", commands.reset, "geo-btn--text")),
-    group("Display", distanceToggle),
+    group("Display", distanceToggle, dragToggle),
     group("Orbit", button("Orbit camera left", "◀", commands.orbitLeft), button("Orbit camera right", "▶", commands.orbitRight)),
     group("Elevation", button("Raise camera", "▲", commands.raise), button("Lower camera", "▼", commands.lower)),
     group("Zoom", button("Zoom out", "−", commands.zoomOut), button("Zoom in", "+", commands.zoomIn)),
@@ -693,22 +717,32 @@ export function mountGeoViewer(documentRef = globalThis.document, {
   };
 
   view.addEventListener("pointerdown", (event) => {
-    if (onChrome(event.target) || !state.scene || state.scene.status !== "AVAILABLE") return;
+    if (onChrome(event.target) || !state.scene || state.scene.status !== "AVAILABLE") {
+      blankClicks = 0;
+      return;
+    }
+    // Capture retargets later click/dblclick events to the view. Qualify each tap
+    // using its original hit area, not the eventual dblclick event's target.
+    const blankClick = pointers.size === 0 && event.pointerType !== "touch" && event.button === 0
+      && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !idAt(event.target);
+    if (!blankClick) blankClicks = 0;
     view.focus?.({ preventScroll: true });
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     try { view.setPointerCapture?.(event.pointerId); } catch { /* synthetic pointers */ }
-    const panning = event.button === 1 || event.button === 2 || event.shiftKey || event.ctrlKey;
+    const panning = state.dragMode === "pan" || event.button === 1 || event.button === 2 || event.shiftKey || event.ctrlKey;
     gesture = {
-      downId: idAt(event.target), moved: 0, mode: pointers.size > 1 ? "pinch" : panning ? "pan" : "rotate",
+      downId: idAt(event.target), blankClick, moved: 0, mode: pointers.size > 1 ? "pinch" : panning ? "pan" : "rotate",
       slop: event.pointerType === "touch" ? TAP_MOVE_PX : CLICK_MOVE_PX, type: event.pointerType, ...(gesture ?? {}),
     };
     if (pointers.size > 1) {
       gesture.mode = "pinch";
+      gesture.blankClick = false;
       const [a, b] = [...pointers.values()];
       gesture.lastDistance = Math.hypot(a.x - b.x, a.y - b.y);
       gesture.lastCentre = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       gesture.moved = Infinity;                               // a two-finger gesture is never a tap
     }
+    syncDragCursor();
     event.preventDefault();
   });
 
@@ -723,6 +757,8 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     if (!gesture) return;
     gesture.moved += Math.abs(dx) + Math.abs(dy);
     if (gesture.moved <= gesture.slop) return;
+    gesture.blankClick = false;
+    blankClicks = 0;
     hideTooltip();
     if (gesture.mode === "pinch" && pointers.size > 1) {
       const [a, b] = [...pointers.values()];
@@ -747,13 +783,26 @@ export function mountGeoViewer(documentRef = globalThis.document, {
     if (pointers.size === 0 && gesture) {
       const tap = !cancelled && gesture.moved <= gesture.slop;
       if (tap) select(gesture.downId);                          // empty space clears, a counter replaces
+      blankClicks = tap && gesture.blankClick ? Math.min(2, blankClicks + 1) : 0;
       gesture = null;
     } else if (pointers.size === 1 && gesture) {
       gesture.mode = "pan";                                       // continue with the remaining finger
     }
+    syncDragCursor();
   };
   view.addEventListener("pointerup", (event) => endPointer(event, false));
   view.addEventListener("pointercancel", (event) => endPointer(event, true));
+  view.addEventListener("lostpointercapture", (event) => endPointer(event, true));
+  view.addEventListener("dblclick", (event) => {
+    // Let the browser decide double-click timing/distance. Both taps must have
+    // been genuine, unmodified blank-space hits, even under pointer capture.
+    const qualified = blankClicks === 2 && !gesture && !onChrome(event.target) && !idAt(event.target)
+      && event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+    blankClicks = 0;
+    if (!qualified || state.scene?.status !== "AVAILABLE") return;
+    toggleDragMode();
+    event.preventDefault();
+  });
   view.addEventListener("pointerleave", (event) => { if (!pointers.size && event.pointerType !== "touch") setHover(null, null); });
   view.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -806,7 +855,7 @@ export function mountGeoViewer(documentRef = globalThis.document, {
       list: () => [...layers.keys()],
     },
     getState: () => ({
-      scene: state.scene, selectedId: state.selectedId, hoverId: state.hoverId,
+      scene: state.scene, dragMode: state.dragMode, selectedId: state.selectedId, hoverId: state.hoverId,
       camera: Cam.cloneCamera(state.camera), bounds: state.bounds, notice: state.noticeKey,
       renderer: state.rendererStatus, lines: Model.linesFor(state.scene, state.selectedId), frames: state.frames,
     }),

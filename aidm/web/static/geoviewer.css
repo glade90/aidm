@@ -76,7 +76,7 @@
 .geo-btn:hover:not(:disabled) { background: #5d5245; }
 .geo-btn:active:not(:disabled) { background: #3a352f; }
 .geo-btn--text { padding: 0 9px; font-size: 12px; }
-.geo-distance-toggle[aria-pressed="true"] { background: var(--geo-gold); color: var(--geo-ink); border-color: #7a5a10; }
+.geo-distance-toggle[aria-pressed="true"], .geo-drag-toggle[aria-pressed="true"] { background: var(--geo-gold); color: var(--geo-ink); border-color: #7a5a10; }
 
 .geo-view {
   position: relative; flex: 1 1 0; min-height: 150px; overflow: hidden;
@@ -86,6 +86,14 @@
 .geo-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .geo-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 .geo-pick { fill: transparent; pointer-events: all; cursor: pointer; }
+/* Original 32px orbit-hand cursor, self-contained under the image CSP; native grab fallback. */
+.geo-view[data-drag-mode="orbit"],
+.geo-view[data-active-gesture="rotate"],
+.geo-view[data-active-gesture="rotate"] .geo-pick {
+  cursor: url("data:image/png;base64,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") 16 16, grab;
+}
+.geo-view[data-active-gesture="pan"],
+.geo-view[data-active-gesture="pan"] .geo-pick { cursor: grabbing; }
 .geo-drop { stroke: #3b342a; stroke-width: 1; stroke-dasharray: 3 3; opacity: .6; }
 .geo-line-halo, .geo-line-main { fill: none; }
 .geo-line-tag { fill: rgba(250, 246, 236, .95); stroke-width: 1.4; }
