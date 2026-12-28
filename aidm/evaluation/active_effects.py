@@ -1,11 +1,12 @@
 """AIDM-DES-006.3 — does the model read an effect's natural-language rule correctly? Synthetic texts, invented names.
 
-Purpose: The model-contract evaluation for the proposed CB-10 prompt. Each sample is an invented rule under an invented
+Purpose: The model-contract evaluation for the CB-10 prompt. Each sample is an invented rule under an invented
          name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
          rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
 Usage:   python -m aidm.evaluation.active_effects --live      # paid: 14 to 28 short calls; needs
                                                               # OPENAI_API_KEY in the environment
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-28 COSTA — CB-10 1.0.0 approved by the owner; the evaluation now runs the approved text.
             2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
                                are compared; samples for the three attack events and for a rule that cannot be expressed.
 
@@ -218,16 +219,16 @@ def main(argv=None) -> int:
     parser.parse_args(argv)
     from aidm.combat.live_policy import OpenAIResponsesPolicy
     from aidm.config import DEFAULT_LLM_MODEL
-    from aidm.prompt_registry import proposed_instructions, registry
+    from aidm.prompt_registry import instructions_for, registry
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
         print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
         return 2
     model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
     policy = OpenAIResponsesPolicy(api_key=key, model=model, timeout_seconds=30)
-    prompt = registry().proposed["CB-10"].prompt
+    prompt = registry().require_task("CB-10").prompt
     print(f"CB-10 {prompt.revision} (sha256 {prompt.sha256[:16]}), model {model}")
-    report = evaluate(policy, proposed_instructions("CB-10"))
+    report = evaluate(policy, instructions_for("CB-10"))
     print(report_text(report))
     return 0 if all(r["result"] == "PASS" for r in report["samples"].values()) else 1
 

@@ -20,7 +20,7 @@ from aidm.evaluation import active_effects as evaluation
 from aidm.evaluation.active_effects import SAMPLES, VOCABULARY, criteria, rule, sample_text
 from aidm.illumination.test.lighting_support import declare, play_round, settle
 from aidm.movement import MoveIntent
-from aidm.prompt_registry import PromptResourceError, instructions_for, proposed_instructions
+from aidm.prompt_registry import instructions_for
 from aidm.saving_throws import SaveCategory, SaveGuidance
 
 ROUND = 10
@@ -39,7 +39,7 @@ def test_e01_the_model_receives_the_rule_text_and_the_effect_keeps_it():
     change, = engine.apply_effect(effect("WARD-OF-SALT", duration_seconds=3600, source_actor_id="exp-1"), "ev-1")
     wire, packet = reader.requests[0]
     assert packet["effects"][0]["rule_text"] == criteria("WARD-OF-SALT").text
-    assert wire["instructions"] == proposed_instructions("CB-10") and wire["text"]["format"]["strict"] is True
+    assert wire["instructions"] == instructions_for("CB-10") and wire["text"]["format"]["strict"] is True
     assert {f["fact"] for f in packet["facts"]} >= {"ATTACK.MISSILE", "OTHER.ASHBORN", "OTHER.IS_EFFECT_SOURCE"}
     assert [c["id"] for c in packet["circumstances"]["combatants"]] == list(POINTS)
     held = desk.conditions.find(change.effect_id)
@@ -720,20 +720,15 @@ def test_no_python_in_the_engine_names_a_spell_or_an_effect():
     for path in ("bookkeeper/effects.py", "combat/effect_rules.py"):
         text = (Path(__file__).parents[2] / path).read_text(encoding="utf-8")
         assert not re.findall(names + "|ASLEEP|CHARMED|BLINDED|SHIELDED", text, re.I), path
-    prompt = proposed_instructions("CB-10")
+    prompt = instructions_for("CB-10")
     assert not re.findall(names, prompt, re.I)
-
-
-def test_the_prompt_cannot_go_live_before_the_owner_approves_it():
-    with pytest.raises(PromptResourceError, match="PROMPT_NOT_APPROVED"):
-        instructions_for("CB-10")
 
 
 def test_the_live_evaluation_reads_every_sample_and_notices_a_wrong_reading():
     from aidm.combat.live_policy import OpenAIResponsesPolicy
     reader = Reader()
     policy = OpenAIResponsesPolicy(api_key="offline", model="offline", transport=reader)
-    report = evaluation.evaluate(policy, proposed_instructions("CB-10"))
+    report = evaluation.evaluate(policy, instructions_for("CB-10"))
     assert {r["result"] for r in report["samples"].values()} == {"PASS"} and report["calls"] == len(SAMPLES)
     ward = [dict(r) for r in SAMPLES["WARD-OF-SALT"][3]]
     ward[-1]["outcome_passage"] = "The salted one adds 1 to every saving throw."          # stops the wrong protection
@@ -744,7 +739,7 @@ def test_the_live_evaluation_reads_every_sample_and_notices_a_wrong_reading():
                         "WARD-OF-SALT": ward, "HONEYED-NAME": named[1:], "BRITTLE-CALM": calm, "THREE-EMBERS": None,
                         "MIRROR-DEBT": [rule("ADJUST", "The bearer adds 1 to rolls to hit.", roll="TO_HIT", amount=1)]}.items():
         reader.answers[criteria(name).text] = (rules, [])
-    report = evaluation.evaluate(policy, proposed_instructions("CB-10"))
+    report = evaluation.evaluate(policy, instructions_for("CB-10"))
     assert {n: r["result"] for n, r in report["samples"].items() if r["result"] != "PASS"} == {
         "HOLLOW-BELL": "DIFFERENT", "GLOAMHUSK": "REFUSED", "WARD-OF-SALT": "DIFFERENT", "HONEYED-NAME": "DIFFERENT",
         "BRITTLE-CALM": "DIFFERENT", "THREE-EMBERS": "ASKED FOR A RULING", "MIRROR-DEBT": "DIFFERENT"}
@@ -752,7 +747,7 @@ def test_the_live_evaluation_reads_every_sample_and_notices_a_wrong_reading():
     assert 'SUSPENDS: "The salted one adds 1 to every saving throw."' in shown and "NONE: no ongoing combat rule" in shown
     reader.answers[criteria("HOLLOW-BELL").text] = (SAMPLES["HOLLOW-BELL"][3], ["ENVIRONMENT"])
     assert "Read again if these change: ENVIRONMENT" in evaluation.report_text(
-        evaluation.evaluate(policy, proposed_instructions("CB-10")))
+        evaluation.evaluate(policy, instructions_for("CB-10")))
     assert "part of the text was dropped" in shown and "Shared wounds cannot be expressed" in shown
     assert f"{len(SAMPLES) - 7} of {len(SAMPLES)} PASS" in shown
 
@@ -862,7 +857,7 @@ def test_the_evaluation_shows_what_was_refused_even_when_the_correction_worked()
             reader.faults = [{"effects": [{**_oath_with("ATTACK.MISSILE")["effects"][0], "effect_id": "eval-glass-oath"}]}]
         return answer(body, key, timeout)
     report = evaluation.evaluate(OpenAIResponsesPolicy(api_key="offline", model="offline", transport=transport),
-                                 proposed_instructions("CB-10"))
+                                 instructions_for("CB-10"))
     shown = evaluation.report_text(report)
     assert report["samples"]["GLASS-OATH"]["result"] == "PASS" and report["calls"] == len(SAMPLES) + 1
     assert "Reply 1 was not accepted: Rule 1 (PREVENT ATTACK_MISSILE)" in shown and "the model sent: {" in shown

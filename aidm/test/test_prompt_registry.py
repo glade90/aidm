@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 
+from aidm import prompt_registry
 from aidm.prompt_registry import (load_registry, registry, instructions_for, fragment_for,
                                   PromptResourceError, TASK_IDS)
 from aidm.telemetry import UNAVAILABLE
@@ -26,10 +27,37 @@ CB_HUMAN_PLAN_HASH = "7d84e93df849f4388ff25fdd15b56e8d454380c6ccb3d8cc502d7c6191
 CB_MODIFIER_BATCH_HASH = "4d23cfc01949508d2ac966c0a2a6f9a6c9d1c70e2654d9934838551d931b00cf"
 
 
+def test_the_approved_effect_prompt_is_exactly_the_text_the_owner_approved():
+    """DES-006.3: 1.0.0 is the 0.5.0 text that BON tested live at 9b69382. Any change needs a new approval."""
+    binding = registry().require_task("CB-10")
+    assert (binding.revision, binding.prompt.revision) == ("1.0.0", "1.0.0")
+    assert sha256(instructions_for("CB-10").encode()).hexdigest() == (
+        "a50f6264c5a60bf3e529c798211828f23262e22e5ed6c2f5a7ecb16ba4514523")
+
+
+def test_a_proposed_prompt_is_readable_for_review_and_refused_for_live_use(pack, monkeypatch):
+    def propose(manifest):
+        for row in manifest["resources"]:
+            if row["allowed_tasks"] == ["CB-10"]:
+                row["status"] = "proposed"
+    edit_manifest(pack, propose)
+    with pytest.raises(PromptResourceError, match="RESOURCE_METADATA"):
+        load_registry(pack)                             # an approved id may not be marked proposed
+    monkeypatch.setattr(prompt_registry, "TASK_IDS", TASK_IDS - {"CB-10"})
+    monkeypatch.setattr(prompt_registry, "PROPOSED_TASK_IDS", frozenset(("CB-10",)))
+    proposed = load_registry(pack)
+    monkeypatch.setattr(prompt_registry, "registry", lambda: proposed)
+    assert prompt_registry.proposed_instructions("CB-10") == proposed.proposed["CB-10"].rendered
+    with pytest.raises(PromptResourceError, match="PROMPT_NOT_APPROVED"):
+        prompt_registry.instructions_for("CB-10")
+    with pytest.raises(PromptResourceError, match="UNKNOWN_TASK"):
+        prompt_registry.proposed_instructions("CB-01")
+
+
 def test_exact_source_prompt_hashes_and_active_resource_identity():
     oracle = json.loads(Path(__file__).with_name("prompt_parity_baseline.json").read_text(encoding="utf-8"))
     assert oracle["source_sha"] == BASE
-    assert set(oracle["instruction_sha256"]) == TASK_IDS
+    assert set(oracle["instruction_sha256"]) == TASK_IDS - {"CB-10"}      # younger than the baseline; pinned below
     r = registry()
     for task, expected in oracle["instruction_sha256"].items():
         b = r.require_task(task)

@@ -297,7 +297,6 @@ class EffectInterpreter:
     MAX_OUTPUT_TOKENS = 4096        # the ceiling CB-06 already has
 
     def __init__(self, policy, *, max_attempts: int = 2, instructions: str | None = None) -> None:
-        # Without an override this fails until the owner approves the prompt: see prompt_registry.PROMPT_NOT_APPROVED.
         self._instructions = instructions if instructions is not None else instructions_for("CB-10")
         self._policy, self._max = policy, max_attempts
         self.calls = 0

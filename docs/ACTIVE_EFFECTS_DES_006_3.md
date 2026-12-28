@@ -2,7 +2,7 @@
 
 A generic engine for temporary effects. It knows no effect, condition or spell by name. DES-001.4.2 supplies the spells; this build supplies what they stand on.
 
-**Status:** technical candidate. The CB-10 prompt is **proposed, not approved**, so the engine cannot be switched on in the live app yet.
+**Status:** merged (PR #128). The owner approved the CB-10 prompt on 28 December 2026 (1.0.0). The engine is still **off in the live app**: nothing in play creates an effect until casting is built (DES-001.4.2).
 
 ## How it works
 
@@ -93,7 +93,7 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 
 ## Prompt and evaluation
 
-Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 0.5.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-proposed-28-dec-2026).
+Text: `aidm/resources/tasks/combat/interpret-active-effects.md`, revision 1.0.0. See [Prompt registry](PROMPT_REGISTRY.md#des-0063-addendum--reading-active-effects-cb-10-approved-28-dec-2026).
 
 ```
 python -m aidm.evaluation.active_effects --live

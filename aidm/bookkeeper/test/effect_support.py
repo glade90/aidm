@@ -14,7 +14,7 @@ from aidm.combat.effect_rules import EffectInterpreter
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.evaluation.active_effects import SAMPLES, VERSION, criteria
 from aidm.illumination.test.lighting_support import PARTY_FIRST, lit_fixture, lit_service
-from aidm.prompt_registry import proposed_instructions
+from aidm.prompt_registry import instructions_for
 
 POINTS = {"exp-0": (0.0, 0.0), "exp-1": (0.0, 40.0), "wild-0": (5.0, 0.0), "wild-1": (5.0, 40.0)}
 SOURCES = {(criteria(n).source_ref, VERSION): criteria(n).text for n in SAMPLES}
@@ -46,7 +46,7 @@ class Reader:
 
     def interpreter(self):
         return EffectInterpreter(OpenAIResponsesPolicy(api_key="offline", model="offline", transport=self),
-                                 instructions=proposed_instructions("CB-10"))
+                                 instructions=instructions_for("CB-10"))
 
 
 def fight(*, lit=False, dice=(*PARTY_FIRST, *([10] * 60)), reader=None, points=None, classes=None, sources=None, **scene):

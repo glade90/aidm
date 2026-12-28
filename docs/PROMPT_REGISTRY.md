@@ -140,20 +140,20 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
 * **Owner decision requested:** approve or amend the fragment wording. A wording change is a new fragment revision and
   manifest hash only; no code changes.
 
-## DES-006.3 addendum — reading active effects (CB-10, proposed 28 Dec 2026)
+## DES-006.3 addendum — reading active effects (CB-10, approved 28 Dec 2026)
 
-New task CB-10 `interpret-active-effects`, revision 0.5.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
+New task CB-10 `interpret-active-effects`, revision 1.0.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
 
-**Status: proposed. It cannot run live.** The registry now accepts resources marked `proposed` for the ids in `PROPOSED_TASK_IDS`. `instructions_for("CB-10")` refuses with `PROMPT_NOT_APPROVED`. `proposed_instructions` returns the text for offline tests and the evaluation only.
+**Status: approved by the owner on 28 Dec 2026.** 1.0.0 is the text of 0.5.0, byte for byte; its rendered hash is pinned in the tests. A new prompt can start as `proposed`: list its id in `PROPOSED_TASK_IDS` and mark its manifest rows `proposed`. `instructions_for` then refuses it with `PROMPT_NOT_APPROVED`, and `proposed_instructions` returns the text for offline tests and evaluation only.
 
 **0.2.0 (BON's review, 28 Dec 2026):** `NONE` only when there is no in-scope ongoing rule; anything material that cannot be expressed is `NEEDS_RULING`. Attack, hit and injury are defined separately. A suspended passage must match exactly one rule's passage. New input `handled_elsewhere`.
 
 **0.3.0 (same review):** which kinds always use SUBJECT; `OBSERVE` is sight only; `OTHER` is relative to the affected party; facts in one rule are joined by AND; passage length; `reassess_on` never replaces a missing fact.
 
-BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0.3.0 once the same day: 9 of 11 samples, 12 calls. 0.2.0 was not run. No version is approved.
+BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0.3.0 once the same day: 9 of 11 samples, 12 calls. 0.2.0 was not run.
 
 **0.4.0 (after the 0.3.0 run):** relationships, attitudes, loyalties and duties are always their own `BEHAVIOUR` rule, with an example. Each fact arrives with the kinds of rule it may be used in. Several independent triggers give one `WHEN` rule each. A correction request now names every fault by rule and returns the refused rules. BON ran it once on 28 Dec 2026: 12 of 13 samples, 13 calls.
 
-**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. Not run live yet.
+**0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. BON tested it live on 28 Dec 2026; the result belongs in the Airtable Story DES-006.3.
 
-**To approve:** the owner reviews the text and the evaluation result. Then move `CB-10` to `TASK_IDS`, set its two manifest rows to `approved` with the approval reference, and set the revision to 1.0.0. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
+**A later change** of text, schema, effort or token limit needs a new evaluation run, a new revision and owner approval. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
