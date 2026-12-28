@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.40.0",
+  "revision": "1.41.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -325,7 +325,7 @@
         "SK-01@1.1.0",
         "FRAG-NPC-LIGHT-CONTRACT@1.0.0"
       ],
-      "approval": "Owner-directed DES-018.2.3 NPC lighting candidate; owner wording approval pending"
+      "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting)"
     },
     {
       "id": "TASK-CB-03",
@@ -776,42 +776,42 @@
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "Owner-directed DES-018.2.3 NPC lighting candidate; owner wording approval pending"
+      "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting)"
     },
     {
       "id": "TASK-CB-10",
       "type": "task",
-      "revision": "0.5.0",
+      "revision": "1.0.0",
       "path": "tasks/combat/interpret-active-effects.md",
       "sha256": "3945bd2f209f2d2fb3005d98b9b7e79ff940a85abe1660e8b13b3e7774f41afd",
       "owner": "AIDM",
-      "status": "proposed",
-      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules; BON review of 28 Dec",
+      "status": "approved",
+      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
       "allowed_tasks": [
         "CB-10"
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "PENDING OWNER APPROVAL (AIDM-DES-006.3)"
+      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
     },
     {
       "id": "BIND-CB-10",
       "type": "binding",
-      "revision": "0.5.0",
+      "revision": "1.0.0",
       "path": "tasks/combat/interpret-active-effects.json",
-      "sha256": "e99b173216857ef023d01c9a300f1aec090b99a34a461fe6cd01cfbe9c194eb1",
+      "sha256": "7fdbe801aac2db9ec70fabaaa35edf072451594192e1688729e277031d0b543d",
       "owner": "AIDM",
-      "status": "proposed",
-      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules; BON review of 28 Dec",
+      "status": "approved",
+      "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
       "allowed_tasks": [
         "CB-10"
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-10@0.5.0",
+        "TASK-CB-10@1.0.0",
         "PER-02@1.1.0"
       ],
-      "approval": "PENDING OWNER APPROVAL (AIDM-DES-006.3)"
+      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
     },
     {
       "id": "FRAG-WEAPON-SWITCH-CONTRACT",

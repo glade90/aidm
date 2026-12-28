@@ -17,10 +17,10 @@ from types import MappingProxyType
 
 MAX_BYTES = 128 * 1024
 TASK_IDS = frozenset(("DM-01","CB-01","CB-02","CB-03","CB-04","CB-05","CB-06",
-                      "CB-07","CB-08","CB-09","LG-01","LG-02"))
-# Reviewed as a file, hashed and testable, but NOT approved for live use: instructions() refuses these until the owner
-# approves them, when the id moves to TASK_IDS and the manifest rows change from "proposed" to "approved".
-PROPOSED_TASK_IDS = frozenset(("CB-10",))
+                      "CB-07","CB-08","CB-09","CB-10","LG-01","LG-02"))
+# A new prompt starts here: hashed and testable, but NOT approved for live use. instructions() refuses it until the owner
+# approves it, when the id moves to TASK_IDS and the manifest rows change from "proposed" to "approved".
+PROPOSED_TASK_IDS = frozenset()
 _ALL_TASK_IDS = TASK_IDS | PROPOSED_TASK_IDS
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _REV = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
