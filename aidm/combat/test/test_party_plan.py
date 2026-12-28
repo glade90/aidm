@@ -1,5 +1,5 @@
 """DES-004.3.1 real engine + HTTP tests; explicit model-response doubles."""
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 
 import pytest
@@ -9,7 +9,7 @@ from aidm.combat.dice import FixedRollSource
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.round_agent import CombatRoundAgent
-from aidm.combat.party_plan import PartyPlanAgent, Order, Proposal, PlanError, parse_proposal
+from aidm.combat.party_plan import PartyPlanAgent, Order, Proposal, PlanError, order_dict, parse_proposal
 from aidm.combat.session import CombatSessionService
 from aidm.combat.test.test_combat_session import FakeLogger
 from aidm.combat.test.conversation_fixture import FixtureConversation
@@ -28,7 +28,7 @@ HOLD=order("sho-rembo","HOLD",None,None)
 
 
 def plan(*orders, status="PLAN", focus=None, message=None):
-    return {"status":status, "orders":[asdict(o) for o in orders],
+    return {"status":status, "orders":[order_dict(o) for o in orders],
             "clarify_actor":focus, "message":message}
 
 
@@ -198,7 +198,7 @@ def test_actor_clarification_retains_other_draft_query_and_stale_token():
         assert second["combat"]["next_decision"]["input_label"]=="Party:"
         assert len(events(a.engine,"SIDE_INITIATIVE"))==1 and len(policy.calls)==1
         ctx=json.loads(t.calls[1]["input"])
-        assert ctx["draft"]==[asdict(SHO)]
+        assert ctx["draft"]==[order_dict(SHO)]
         assert ctx["clarification"]["actor_id"]=="alho"
 
 
@@ -454,7 +454,7 @@ def test_s25_style_clarification_keeps_language_context_and_draft():
         ctx = json.loads(t.calls[1]["input"])
         assert ctx["clarification"]["actor_id"] == "alho"
         assert ctx["clarification"]["earlier_player_text"] == [first_text]
-        assert ctx["draft"] == [asdict(SHO)]
+        assert ctx["draft"] == [order_dict(SHO)]
         assert len(events(a.engine, "SIDE_INITIATIVE")) == 1
 
 

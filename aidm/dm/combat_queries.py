@@ -251,8 +251,9 @@ def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index
             # Present only for characters that have them (DES-001.3.2), so every other packet is unchanged.
             **({"ammunition_left": [{"weapon": r["weapon"], "remaining": r["remaining"]} for r in a["ammunition"]]}
                if a.get("ammunition") else {}),
-            **({"prepared_spells": a["prepared_spells"], "spells_can_be_cast_now": False}
-               if a.get("prepared_spells") else {}),
+            **({"prepared_spells": a["prepared_spells"], "spells_can_be_cast_now": a.get("spells_can_be_cast_now", False)}
+               if a.get("prepared_spells") or "spells_can_be_cast_now" in a else {}),
+            **({"kept_ready": a["kept_ready"]} if a.get("kept_ready") else {}),
         }
         # Separate typed fact keys let the host render exact numbers instead
         # of trusting model-authored arithmetic or free-text values.

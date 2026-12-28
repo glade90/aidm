@@ -147,6 +147,14 @@ def save_actor(actor: Combatant) -> SaveActor:
     return SaveActor(actor.encounter_actor_id, ref, facts)
 
 
+def effect_modifiers(effects, actor_id: str, category: SaveCategory, against_actor_id: str | None) -> tuple[SaveModifier, ...]:
+    """What the combatant's active effects add to this saving throw, one entry for each rule text (DES-006.3)."""
+    given: dict[str, int] = {}
+    for a in effects.save_adjustments(actor_id, category.value, against_actor_id):
+        given[a.source_ref] = given.get(a.source_ref, 0) + a.amount
+    return tuple(SaveModifier(n, ref, "Active effect") for ref, n in sorted(given.items()) if n)
+
+
 @dataclass(frozen=True, slots=True)
 class CombatSaveResult:
     decision: SaveDecision
@@ -229,12 +237,9 @@ class CombatSaveResolver:
                         or req.reason != decision.reason):
                     raise SaveError("Untrusted save decision")
                 if effects is not None:
-                    given = {}
-                    for a in effects.save_adjustments(req.actor_id, req.category.value, against_actor_id):
-                        given[a.source_ref] = given.get(a.source_ref, 0) + a.amount
                     req = replace(req, modifiers=(
                         *(m for m in req.modifiers if m.source_id not in texts),
-                        *(SaveModifier(n, ref, "Active effect") for ref, n in sorted(given.items()) if n)))
+                        *effect_modifiers(effects, req.actor_id, req.category, against_actor_id)))
                     decision = replace(decision, request=req)
                 receipt = engine.saving_throws.resolve(req)
             else:

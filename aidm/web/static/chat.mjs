@@ -11,7 +11,7 @@ import { mountGeoViewer } from "./geoviewer/viewer.mjs";
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
 const COMBAT_CUE_SYMBOLS = Object.freeze({
   HIT: "⚔️", MISS: "💨", FALL: "💀", HOLD: "✋",
-  ROUND: "🔄", INITIATIVE: "🎲", MORALE: "🛡️",
+  ROUND: "🔄", INITIATIVE: "🎲", MORALE: "🛡️", MAGIC: "✨",
   VICTORY: "🏆", DEFEAT: "💔", END: "🏁",
 });
 

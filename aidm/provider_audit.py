@@ -34,6 +34,7 @@ _TASKS = {
     "RETRY_MODIFIER_INTERPRETATION": ("CB-08", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),
     "SAVING_THROW": ("CB-09", "aidm/combat/save_agent.py", "SavingThrowAgent.propose_saving_throw", "CombatAgent", "saving_throw_decision"),
     "INTERPRET_ACTIVE_EFFECTS": ("CB-10", "aidm/combat/effect_rules.py", "EffectInterpreter.interpret", "CombatAgent", "active_effect_rules"),
+    "READ_SPELL": ("CB-11", "aidm/combat/spell_rules.py", "SpellReader.read", "CombatAgent", "spell_reading"),
     "INTENT": ("CB-03", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_scoped", "CombatAgent", "intent"),
     "CONDITION_PROPOSAL": ("CB-04", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_condition", "CombatAgent", "condition_proposal"),
     "NARRATE": ("CB-05", "aidm/combat/round_agent.py", "CombatRoundAgent.narrate", "CombatAgent", "narration"),
@@ -162,6 +163,8 @@ _ROUND_PLAN_REASONS = frozenset((
     # DES-018.2.3: an autonomous combatant's light handling (fixed labels only; no ids, quotes or reasons are recorded).
     "INVALID_LIGHT_COMMANDS", "INVALID_LIGHT_COMMAND", "DUPLICATE_LIGHT_COMMAND", "LIGHT_ACTOR_NOT_AUTHORISED",
     "LIGHT_COMMAND_LIMIT", "LIGHT_SOURCE_CONFLICT", "LIGHT_COMMAND_REFUSED", "LIGHT_ACTION_REPLACES_ATTACK",
+    # DES-001.4.2: a player's order to cast or release a spell.
+    "SPELL_DETAILS_REQUIRED", "SPELL_IS_THE_WHOLE_ACTION",
 ))
 
 
@@ -172,7 +175,8 @@ def domain_validation(status, layer, *, reason=None):
         return
     if status not in ("PASSED", "REJECTED", "NEEDS_RULING", "ERROR"):
         return
-    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION", "TRANSPORT"):
+    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION", "TRANSPORT",
+                     "ACTIVE_EFFECT", "SPELL_READING"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
     reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS}

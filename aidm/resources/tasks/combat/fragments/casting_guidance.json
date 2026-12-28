@@ -1,0 +1,98 @@
+{
+  "version": "2026-12-28.1",
+  "texts": [
+    {
+      "id": "casting",
+      "spells": ["*"],
+      "basis": "Players Manual p38; Dungeon Masters Rulebook p3; R1 and R2 (28 Dec 2026)",
+      "text": "A spell needs spoken words, gestures and the caster's full attention. The caster cannot move or do anything else while casting. Orders are given before initiative is rolled, and the spell takes effect in the magic phase of the caster's side. A casting that is interrupted before then is spoiled: the spell does nothing and is lost from memory as if it had been cast. A caster who is prevented from starting has not cast, and keeps the spell."
+    },
+    {
+      "id": "persons",
+      "spells": ["CHARM_PERSON"],
+      "basis": "Players Manual p39; Dungeon Masters Rulebook p14; R4 (28 Dec 2026)",
+      "text": "For this spell a person is a living human or human-like creature with an ordinary social life. Orcs, goblins, hobgoblins, kobolds, gnolls, bugbears, gnomes, troglodytes, lizard men, neanderthals, ogres, pixies and sprites are persons. Animals, undead, magically created or fantastic creatures, creatures bigger than an ogre and creatures of 6 Hit Dice or more are not."
+    },
+    {
+      "id": "later-saves",
+      "spells": ["CHARM_PERSON"],
+      "basis": "Players Manual p39; Dungeon Masters Rulebook p14; R4 (28 Dec 2026)",
+      "text": "A charmed person tries another saving throw after one day if its Intelligence is 13 to 18, after one week if it is 9 to 12, and after one month if it is 3 to 8. A recorded Intelligence score always counts. Where none is recorded: pixies and sprites have 13 to 18; gnomes, goblins, hobgoblins, kobolds and troglodytes have 9 to 12; bugbears, gnolls, lizard men, neanderthals, ogres and orcs have 3 to 8. For a human or demihuman without a recorded score the referee chooses a likely one; elves have 9 or more."
+    },
+    {
+      "id": "charmed",
+      "state": "CHARMED",
+      "spells": ["CHARM_PERSON"],
+      "basis": "Players Manual p39; Dungeon Masters Rulebook p14; R4 (28 Dec 2026)",
+      "caster_words": ["the caster"],
+      "text": "The charmed person takes the caster for a trusted friend, and carries out the caster's simple requests when they share a language, when the request suits its nature and when it is not plainly dangerous. It will not attack the caster. It keeps its own mind, abilities and side. If the caster attacks the charmed person, with a weapon or with harmful magic, hit or miss, the charm is broken. If anyone else attacks it, it defends itself as usual and the charm stays. When a check falls due and the charmed person's saving throw succeeds, the charm is broken."
+    },
+    {
+      "id": "light-aims",
+      "spells": ["LIGHT"],
+      "basis": "Players Manual p40; R5 (28 Dec 2026)",
+      "text": "The light may be cast at a place, on an object, or at the eyes of a creature. Only a creature whose eyes are the target makes a saving throw, against spells. If it fails, it is blinded until the spell ends. If it succeeds, it is not blinded, and the light appears in the air behind it instead."
+    },
+    {
+      "id": "magic-light",
+      "state": "MAGIC LIGHT",
+      "spells": ["LIGHT"],
+      "basis": "Players Manual p40; R5 (28 Dec 2026)",
+      "text": "A magical light as bright as a torch shines from the enchanted place or object and goes wherever it goes. It burns no fuel and needs no hand. It is not daylight."
+    },
+    {
+      "id": "blinded",
+      "state": "BLINDED",
+      "spells": ["LIGHT"],
+      "basis": "Dungeon Masters Rulebook p24, default rule; R5 (28 Dec 2026)",
+      "text": "The blinded creature sees nothing. It cannot move and it cannot make any attack."
+    },
+    {
+      "id": "missile-release",
+      "spells": ["MAGIC_MISSILE"],
+      "basis": "Players Manual p38 and p40; owner ruling R6 (28 Dec 2026)",
+      "text": "The caster may release the missile at once, as part of the casting, or keep it and release it in the magic phase of a later round. Releasing a kept missile is the caster's whole action for that round and spends no other spell. A missile that is not released in time is gone."
+    },
+    {
+      "id": "missile-ready",
+      "state": "MAGIC MISSILE READY",
+      "spells": ["MAGIC_MISSILE"],
+      "basis": "Players Manual p40; owner ruling R6 (28 Dec 2026)",
+      "text": "A glowing missile hangs in the air beside the caster and goes wherever the caster goes. It does nothing until it is released."
+    },
+    {
+      "id": "enchanted",
+      "classes": ["ENCHANTED"],
+      "spells": ["PROTECTION_FROM_EVIL"],
+      "basis": "Players Manual p40; R7 (28 Dec 2026)",
+      "text": "An enchanted creature is one that only magical weapons can hurt. A creature that silver weapons can also hurt, such as a lycanthrope, is not enchanted."
+    },
+    {
+      "id": "protected",
+      "state": "PROTECTED FROM EVIL",
+      "spells": ["PROTECTION_FROM_EVIL"],
+      "basis": "Players Manual p40; R7 (28 Dec 2026)",
+      "text": "Enemies subtract 1 from their rolls to hit the protected caster. The protected caster adds 1 to every saving throw. Enchanted creatures cannot strike the protected caster hand to hand. If the protected caster attacks anything, with a weapon or with harmful magic, hit or miss, enchanted creatures may strike the caster hand to hand from then on."
+    },
+    {
+      "id": "shielded",
+      "state": "SHIELDED",
+      "spells": ["SHIELD"],
+      "basis": "Players Manual p40 and p41",
+      "text": "Against missiles the shielded caster has armour class 2. Against every other attack the shielded caster has armour class 4. The shielded caster makes a saving throw against spells for each magic missile that would strike, and a success stops that missile."
+    },
+    {
+      "id": "sleep-victims",
+      "spells": ["SLEEP"],
+      "basis": "Players Manual p41; Dungeon Masters Rulebook p21; R8 (28 Dec 2026)",
+      "text": "Only living creatures of 4+1 Hit Dice or less can be affected. Undead, magical or fantastic creatures and very large creatures are not affected. To count Hit Dice, ignore anything added or taken away: 3+1 counts as 3 and 1-1 counts as 1. The creatures with the fewest Hit Dice are affected first. A creature is not affected unless enough of the rolled Hit Dice are left for all of it. There is no saving throw."
+    },
+    {
+      "id": "asleep",
+      "state": "ASLEEP",
+      "spells": ["SLEEP"],
+      "basis": "Players Manual p41; Dungeon Masters Rulebook p21; R8 (28 Dec 2026)",
+      "text": "The sleeper can do nothing at all and sees nothing. The sleeper wakes as soon as a blow lands on it. One blow with an edged weapon can kill a sleeper, however many hit points it has."
+    }
+  ]
+}

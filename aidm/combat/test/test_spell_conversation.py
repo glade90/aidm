@@ -1,0 +1,344 @@
+"""AIDM-DES-001.4.2 — casting through the ordinary combat conversation: browser, DM, round planner, rules, browser.
+
+The three models are scripted: what the conversation step and the round planner answer is written in each test, and the
+spell texts are read by the reviewed double. They prove what the host does with such answers: what it offers, asks,
+refuses, carries out and tells. Whether the live model gives such answers is for the short live run and BON's UAT.
+"""
+from contextlib import contextmanager
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aidm.bookkeeper.test.test_light_completion_live import also_reported
+from aidm.combat.party_plan import (MOVEMENT_SCHEMA, SPELL_MOVEMENT_SCHEMA, MovementOrder, PlanError, order_dict, parse_proposal,
+                                    spell_plan_variant)
+from aidm.combat.test.spell_support import *
+from aidm.combat.test import spell_support as support
+from aidm.combat.test.test_combat_session import FakeLogger
+from aidm.combat.test.test_party_plan import declare as send, start
+from aidm.combat.test.test_read_only_queries import Transport as DMTransport, reply as dm_reply
+from aidm.combat.test.test_target_reassessment import OfferedOptionsTransport
+from aidm.config import load_config
+from aidm.web.app import create_chat_app
+
+FOES = ["goblin-1", "goblin-2", "goblin-3"]
+
+
+def cast(code, way=None, target=None, *, release=False, point=None, cover=(), spare=(), **fields):
+    """A caster's row exactly as the planning model sends it."""
+    return {**dict(actor_id="ralt", action="RELEASE" if release else "CAST", weapon_ref=None, target_id=target,
+                   provenance="EXPLICIT", inherit_round=None, delay_source=None, approach=False, tactical_reason=None,
+                   target_only=False, movement=None,
+                   spell=dict(spell=code, way=way, point_ft=point, cover_ids=list(cover), spare_ids=list(spare))), **fields}
+
+
+def hold(actor="alho", **fields):
+    return {**order_dict(MovementOrder(actor, "HOLD", None, None, "EXPLICIT", None, None), movement_enabled=True), **fields}
+
+
+def plan(*orders, ask=None):
+    who, question = ask or (None, None)
+    return {"status": "CLARIFY" if ask else "PLAN", "orders": list(orders), "clarify_actor": who, "message": question}
+
+
+class Planner(OfferedOptionsTransport):
+    """The player's plans are the scripted ones, in order; every other combatant holds. Keeps every request and schema."""
+
+    def __init__(self, plans):
+        super().__init__()
+        self.plans, self.schemas = list(plans), []
+
+    def __call__(self, body, key, timeout):
+        wire = json.loads(body)
+        ctx = json.loads(wire["input"])
+        self.contexts.append(ctx)
+        if ctx["request"]["operation"] == "HUMAN":
+            self.schemas.append(wire["text"]["format"]["schema"])
+            answer = self.plans.pop(0)
+            if "spell_contract" in ctx:
+                answer = {**answer, "orders": [{"spell": None, **o} for o in answer["orders"]]}
+        else:
+            answer = plan(*(order_dict(MovementOrder(r["actor_id"], "HOLD", None, None, "AGENT", None, None,
+                                                     tactical_reason="Guards this place."), movement_enabled=True)
+                            for r in ctx["actors"]))
+            if "light_commands" in wire["text"]["format"]["schema"]["properties"]:
+                answer["light_commands"] = []
+            if "assessment" in wire["text"]["format"]["schema"]["properties"]:
+                answer["assessment"] = None
+        return {"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": json.dumps(answer)}]}]}
+
+    def asked(self, operation="HUMAN"):
+        return [c for c in self.contexts if c["request"]["operation"] == operation]
+
+
+class Table:
+    """One lab battle behind the real web app."""
+
+    def __init__(self, where, plans, *, dm=None, dice=(), model=None, spoken=("ralt", "alho"), fixture=None):
+        self.fixture = fixture or support.build(support.scene(where) if isinstance(where, str) else where)
+        self.model, self.planner = model or RulesModel(), Planner(plans)
+        self.dm = DMTransport([])
+        self.dm.proposals = _Replies(dm, spoken)
+        self.dice = support.FixedRollSource((*PARTY_FIRST, *dice))
+        self.svc = support.CombatSessionService(
+            whole_party=True, party_plan_agent=self.planner.agent(), conversation_agent=self.dm.agent(),
+            intent_policy=support.NarrationPolicy(), roll_source_factory=lambda: self.dice, battle_fixtures=(self.fixture,),
+            casting_host=self.model.host())
+        self.app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}), logger=FakeLogger(),
+                                   combat_session_handler=self.svc)
+        self.said = 0
+
+    @contextmanager
+    def open(self):
+        with TestClient(self.app) as client:
+            self.client = client
+            self.view = start(client, self.fixture)
+            yield self
+
+    def say(self, text, *, speaker=None):
+        self.said += 1
+        self.dm.proposals.text = text
+        d = self.view["next_decision"]
+        body = {"session_id": "s1", "message": text, "correlation_id": f"corr-{self.said}",
+                "combat": {"kind": "DECLARE", "encounter_id": self.view["encounter_id"], "decision_token": d["decision_token"],
+                           "expected_encounter_version": self.view["state_version"], "client_action_id": f"d{self.said}",
+                           "log_since_sequence": self.view["log_next_cursor"], "actor_id": d["actor_id"]}}
+        if speaker:
+            body["speaker_actor_id"] = speaker
+        response = self.client.post("/api/turn", json=body)
+        assert response.status_code == 200, response.text
+        out = response.json()
+        self.view = out.get("combat") or self.view
+        return out
+
+    @property
+    def engine(self):
+        return self.svc._sessions["s1"].engine
+
+    def facts(self, n=-1):
+        return json.loads(self.dm.calls[n]["input"])["facts"]
+
+
+class _Replies:
+    """The conversation step reports each of these characters with the whole utterance as its instruction."""
+
+    def __init__(self, scripted, spoken):
+        self.scripted, self.spoken, self.text = list(scripted or ()), spoken, ""
+
+    def pop(self, _):
+        if self.scripted:
+            return self.scripted.pop(0)
+        return {**dm_reply("ACTION"), "light_commands": [], "intent_updates": [also_reported(a, self.text) for a in self.spoken]}
+
+
+# ---- the whole path --------------------------------------------------------------------------------------------------------
+def test_a_spell_is_cast_from_ordinary_words_and_the_party_is_told_what_happened():
+    table = Table("u06-sleep", [plan(cast("SLEEP", "sleep", cover=FOES), hold())], dice=(3, 4, 1, 2, 3, 4))
+    with table.open():
+        out = table.say("Ralt casts Sleep on the goblins. Alho holds.")
+        message, engine = out["message"], table.engine
+        assert out["status"] == "NEEDS_PLAYER_INPUT" and out["error"] is None and engine.round_index == 2
+        assert [states(engine, f) for f in FOES] == [["ASLEEP"]] * 3 and engine.casting.ready("ralt") == ()
+        for line in ("✨ Ralt casts Sleep at a spot 59 ft away.", "Goblin 1: Asleep takes effect.", "✋ Alho holds position."):
+            assert line in message, message
+        assert "goblin-4" not in json.dumps(out).casefold() and "Goblin 4" not in json.dumps(out)      # nobody saw it
+        asked, = table.planner.asked()
+        ralt, alho = asked["actors"]
+        ready, = ralt["spells"]["can_cast"]
+        assert (ready["spell"], ready["range_ft"], ready["ways"][0]["aim"]) == ("SLEEP", 240, "PLACE")
+        assert ready["ways"][0]["reaches_creatures_within_ft"] == 22.5 and "spells" not in alho
+        assert "goblin-4" not in json.dumps(asked) and asked["spell_contract"].startswith("SPELLS")
+        assert table.planner.schemas == [SPELL_MOVEMENT_SCHEMA]
+        facts = table.facts()
+        assert facts["spell_contract"].startswith("SPELLS") and facts["actor:ralt"]["prepared_spells"] == ["Sleep"]
+        assert facts["actor:ralt"]["spells_can_be_cast_now"] is True and "prepared_spells" not in facts["actor:alho"]
+        table.planner.plans = [plan(hold("ralt"), hold())]
+        table.say("Everybody holds.")
+        assert table.facts()["actor:ralt"]["prepared_spells"] == []
+
+
+def test_a_spell_already_read_costs_no_further_call_in_the_round():
+    table = Table("u06-sleep", [plan(cast("SLEEP", "sleep", cover=FOES), hold())], dice=(3, 4, 1, 2, 3, 4))
+    with table.open():
+        assert (table.model.count("READ_SPELL"), table.model.count("INTERPRET_ACTIVE_EFFECTS")) == (1, 1)     # at START
+        table.say("Ralt casts Sleep on the goblins. Alho holds.")
+        assert len(table.model.requests) == 2
+
+
+# ---- only what is missing is asked for -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("first", [plan(cast("CHARM_PERSON", "charm"), hold()),
+                                   plan(hold(), ask=("ralt", "Which creature does Ralt aim Charm Person at?"))])
+def test_a_missing_target_is_asked_for_alone_and_nothing_starts(first):
+    table = Table("u01-charm", [first, plan(cast("CHARM_PERSON", "charm", "orc-1"))], dice=(2,))
+    with table.open():
+        out = table.say("Ralt casts Charm Person and Alho holds.")
+        assert out["message"].endswith("Which creature does Ralt aim Charm Person at?") and "instead" not in out["message"]
+        assert table.dice.cursor == 0 and events(table.engine, "SIDE_INITIATIVE") == []
+        assert table.engine.casting.ready("ralt") == ("Charm Person",)
+        assert [o.actor_id for o in table.svc._sessions["s1"].round_draft] == ["alho"]        # his order is kept
+        table.dm.proposals.spoken = ("ralt",)
+        out = table.say("Orc 1")
+        assert states(table.engine, "orc-1") == ["CHARMED"] and "Alho holds position" in out["message"]
+        second = table.planner.asked()[1]
+        assert second["clarification"]["actor_id"] == "ralt" and second["draft"][0]["actor_id"] == "alho"
+        assert len(events(table.engine, "SPELL_CAST")) == 1 and table.engine.casting.ready("ralt") == ()
+
+
+def test_a_spell_on_the_caster_himself_needs_no_target_question():
+    table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())])
+    with table.open():
+        out = table.say("Ralt casts Shield. Alho holds.")
+        assert "✨ Ralt casts Shield." in out["message"] and states(table.engine, "ralt") == ["SHIELDED"]
+        assert next(p for p in out["combat"]["party_status"] if p["actor_id"] == "ralt")["conditions"] == ["SHIELDED"]
+
+
+def test_accepting_that_a_friend_is_reached_completes_the_order():
+    foes = support.scene("u06-sleep").foes
+    lab = support.scene("u06-sleep", foes=foes[:1], bounds=((-40, -60), (60, 8)))
+    lab = support.replace(lab, people=(lab.people[0], (*lab.people[1][:3], 50, 3, *lab.people[1][5:])))
+    table = Table(lab, [plan(cast("SLEEP", "sleep", cover=["goblin-1"]), hold()),
+                        plan(cast("SLEEP", "sleep", cover=["goblin-1", "alho"]))], dice=(8, 8, 1, 1, 1, 1))
+    with table.open():
+        out = table.say("Ralt casts Sleep on the goblin. Alho holds.")
+        assert "also reaches Alho. Say so if that is accepted" in out["message"] and table.dice.cursor == 0
+        table.say("Yes, even if Alho falls asleep.")
+        assert states(table.engine, "alho") == states(table.engine, "goblin-1") == ["ASLEEP"]
+
+
+# ---- refused with its reason, before anything is rolled or spent -----------------------------------------------------------
+@pytest.mark.parametrize("where, order, reason", [
+    ("u07-rules", cast("SHIELD"), "Ralt knows Shield but has not prepared it."),
+    ("u07-rules", cast("HOLD_PORTAL"), "Hold Portal cannot be cast in combat yet."),
+    ("u07-rules", cast("CHARM_PERSON"), "Charm Person is not in Ralt's spell book."),
+    ("u07-silent-room", cast("SHIELD", "shield"), "Something here prevents Ralt from casting now."),
+    ("u01-charm", cast("CHARM_PERSON", "charm", "orc-2"), "Orc 2 is 120.0 ft away; Charm Person reaches 120 ft."),
+    ("u07-rules", cast("MAGIC_MISSILE", target="orc-1", release=True), "Ralt is not keeping Magic Missile ready."),
+])
+def test_what_the_rules_refuse_is_explained_and_the_caster_is_asked_again(where, order, reason):
+    table = Table(where, [plan(order, hold())])
+    with table.open():
+        before, version = table.engine.casting.ready("ralt"), table.engine.version
+        out = table.say("Ralt casts his spell. Alho holds.")
+        assert out["message"].endswith(f"{reason} What does Ralt do instead?"), out["message"]
+        assert table.engine.casting.ready("ralt") == before and table.dice.cursor == 0 and table.engine.version == version
+        assert table.engine.awaiting_round_declaration() and len(table.planner.asked()) == 1       # never a second guess
+
+
+def test_a_release_with_a_dagger_blow_is_not_accepted_as_one_action():
+    both = cast("MAGIC_MISSILE", target="orc-1", release=True, approach=True)
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "keep-ready"), hold()), plan(both, hold()),
+                                plan(hold(), ask=("ralt", "Does Ralt release Magic Missile or attack with his dagger?"))],
+                  dice=PARTY_FIRST)
+    with table.open():
+        table.say("Ralt casts Magic Missile and keeps it ready. Alho holds.")
+        rolled = table.dice.cursor
+        out = table.say("Ralt releases the missile at Orc 1 and stabs it. Alho holds.")
+        assert out["message"].endswith("Does Ralt release Magic Missile or attack with his dagger?")
+        assert table.planner.asked()[-1]["request"]["repair_reason"]["code"] in ("SPELL_IS_THE_WHOLE_ACTION", "ORDER_FIELDS")
+        assert table.dice.cursor == rolled and support.kept(table.engine) == [("MAGIC_MISSILE", 1)]
+        assert table.planner.asked()[-1]["actors"][0]["spells"]["kept_ready"] == [
+            {"spell": "MAGIC_MISSILE", "name": "Magic Missile", "missiles": 1, "seconds_left": 590}]
+
+
+def test_naming_a_spell_is_never_turned_into_a_dagger_attack():
+    """The conversation step may call "attacks Orc 1 with Magic Missile" an ordinary attack. The host must not strike with it."""
+    words = "Ralt attacks Orc 1 with Magic Missile. Alho holds."
+    claimed = {**also_reported("ralt", words), "ordinary_attack": True, "target_id": "orc-1"}
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "release-at-once", "orc-1"), hold())], dice=(4,),
+                  dm=[{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [claimed, also_reported("alho", words)]}])
+    with table.open():
+        out = table.say(words)
+        assert events(table.engine, "MELEE_RESOLVED") == [] and "Magic Missile hits Orc 1 for 5 damage" in out["message"]
+
+
+def test_the_same_again_is_a_new_casting_and_needs_another_preparation():
+    def again(number):
+        return [{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [
+            {"actor_id": i, "quote": "The same again.", "inherit_round": number} for i in ("ralt", "alho")]}]
+    table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "release-at-once", "orc-1"), hold())] * 2, dice=(4, *PARTY_FIRST, 4))
+    with table.open():
+        table.say("Ralt casts Magic Missile at Orc 1. Alho holds.")
+        for words in ("Magic Missile hits Orc 1 for 5 damage", "Ralt has already cast Magic Missile. What does Ralt do instead?"):
+            table.dm.proposals.scripted = again(table.engine.round_index - 1)
+            assert words in table.say("The same again.")["message"] and table.engine.casting.ready("ralt") == ("Sleep",)
+        assert len(events(table.engine, "SPELL_CAST")) == 2
+
+
+# ---- who speaks, who is asked about, and what stays as it was ---------------------------------------------------------------
+def test_the_caster_can_speak_for_himself():
+    table = Table("u05-shield", [plan(cast("SHIELD", "shield")), plan(hold())], spoken=("ralt",))
+    with table.open():
+        out = table.say("I cast Shield.", speaker="ralt")
+        assert "Alho: declare your intention" in out["message"] and events(table.engine, "SPELL_CAST") == []
+        assert table.svc._sessions["s1"].round_draft[0].spell.spell == "SHIELD"
+        table.dm.proposals.spoken = ("alho",)
+        table.say("I hold.", speaker="alho")
+        assert states(table.engine, "ralt") == ["SHIELDED"] and "spells" not in table.planner.asked()[1]["actors"][0]
+
+
+def test_a_plan_without_magic_is_asked_for_exactly_as_before():
+    table = Table("u05-shield", [plan(hold("ralt"), hold())], spoken=("alho",))
+    with table.open():
+        table.say("Alho holds.")
+        asked, = table.planner.asked()
+        assert "spell_contract" not in asked and all("spells" not in a for a in asked["actors"])
+        assert table.planner.schemas == [MOVEMENT_SCHEMA]
+        assert all("active_effects_contract" not in c for c in table.planner.asked("INDEPENDENT"))
+
+
+def test_whoever_plans_for_a_charmed_creature_is_told_how_it_now_behaves():
+    table = Table("u01-charm", [plan(cast("CHARM_PERSON", "charm", "orc-3"), hold()), plan(hold("ralt"), hold())],
+                  dice=(2, *PARTY_FIRST))
+    with table.open():
+        table.say("Ralt casts Charm Person on Orc 3. Alho holds.")
+        table.say("Both hold.")
+        asked = table.planner.asked("INDEPENDENT")[-1]
+        assert asked["active_effects_contract"].startswith("ACTIVE EFFECTS")
+        row = next(a for a in asked["actors"] if a["actor_id"] == "orc-3")
+        effect, = row["active_effects"]
+        assert effect["created_by"] == "ralt" and "trusted friend" in effect["conduct_to_follow"][0]
+        melee = [o for o in row["options"] if o["action"] == "ATTACK_MELEE"]
+        assert melee and all("ralt" not in o["engagement_target_ids"] for o in melee)      # it can strike Alho, never Ralt
+
+
+def test_a_technical_failure_while_reading_a_spell_changes_nothing_and_can_be_retried():
+    model = RulesModel(*[OSError("down")] * 2)
+    table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())], model=model)
+    with table.open():
+        before = table.engine.version
+        out = table.say("Ralt casts Shield. Alho holds.")
+        assert out["status"] == "BLOCKED" and "Technical model-provider failure. No action was committed." in out["message"]
+        assert table.engine.version == before and table.engine.casting.ready("ralt") == ("Shield",) and table.dice.cursor == 0
+        table.say("Ralt casts Shield. Alho holds.")
+        assert states(table.engine, "ralt") == ["SHIELDED"]
+
+
+def test_the_browsers_repeated_request_is_not_a_second_spell():
+    table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())])
+    with table.open():
+        old = table.view
+        table.say("Ralt casts Shield. Alho holds.")
+        out = send(table.client, old, "Ralt casts Shield. Alho holds.", ident="d1")
+        assert out["status"] == "BLOCKED" and len(events(table.engine, "SPELL_CAST")) == 1
+
+
+# ---- the planner's answer is checked before it means anything ----------------------------------------------------------------
+@pytest.mark.parametrize("change", [
+    dict(spell=None), dict(spell="SLEEP"), dict(spell={"spell": "SLEEP"}), dict(action="HOLD"),
+    dict(spell={**cast("SLEEP")["spell"], "point_ft": [1, 2, 3]}), dict(spell={**cast("SLEEP")["spell"], "point_ft": [True, 1]}),
+    dict(spell={**cast("SLEEP")["spell"], "cover_ids": [3]}), dict(spell={**cast("SLEEP")["spell"], "way": 1})])
+def test_a_malformed_spell_order_is_never_used(change):
+    raw = json.dumps(plan({**cast("SLEEP", "sleep", cover=FOES), **change}))
+    with pytest.raises(PlanError):
+        parse_proposal(raw, movement_enabled=True, spells=True)
+
+
+def test_magic_can_be_ordered_only_where_it_was_offered():
+    raw = json.dumps(plan(cast("SLEEP", "sleep", cover=FOES)))
+    assert parse_proposal(raw, movement_enabled=True, spells=True).orders[0].spell.cover == tuple(FOES)
+    for options in (dict(movement_enabled=True), dict(movement_enabled=True, independent=True)):
+        with pytest.raises(PlanError):
+            parse_proposal(raw, **options)
+    assert spell_plan_variant({"other": 1}) == {"other": 1}

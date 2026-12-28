@@ -1,0 +1,321 @@
+"""AIDM-DES-001.4.2 — does the model read the six castable spells correctly from the texts a battle really uses?
+
+Purpose: The model-contract evaluation for CB-11 (what a spell does when cast) and for the lasting-condition texts that
+         CB-10 then administers. It asks exactly what play asks, prints every reading in full and compares its meaning
+         with a reviewed answer, so the owner and BON can judge both the wording and the result.
+Usage:   python -m aidm.evaluation.spells --live      # paid: 14 to 28 short calls; needs OPENAI_API_KEY in the environment
+Change Log: 2026-12-28 COSTA — first version.
+
+correct_reply() and STATE_RULES are the reviewed answers. The offline tests use them in place of the model, so the engine is
+tested against the same contract this evaluation checks. They are evaluation data: the running game never reads them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+
+from aidm.combat.conditions import EffectCriteria
+from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText
+from aidm.combat.spell_rules import (CreatureKind, Guidance, RuleText, Ruling, SpellError, SpellQuestion, SpellReader,
+                                     parse)
+from aidm.evaluation.active_effects import describe, meaning as rule_meaning, rule
+from aidm.prompt_registry import proposed_fragment
+from aidm.spell_catalogue import planned_combat, seed_definitions
+
+GUIDANCE = Guidance.from_json(proposed_fragment("CB-11", "casting_guidance"))
+STATES = {t.text_id.removeprefix("casting-guidance."): t for t in GUIDANCE.states}
+SPELLS = {s.key.code: s for s in seed_definitions()}
+CASTABLE = tuple(c for c, s in SPELLS.items() if planned_combat(s.key))
+RULINGS = {
+    "MAGIC_MISSILE": (Ruling("RI-002@v1.0", "DURATION", 1, "Owner's ruling: the spell lasts 1 turn, not the printed time."),),
+    "SLEEP": (Ruling("HR-001@v1.0", "AREA", 22.5,
+                     "Owner's ruling: the area is a circle with a radius of 22.5 ft, not the printed area."),),
+}
+CREATURES = (
+    CreatureKind("orc", "Orc", "1", "Ugly human-like creatures that live in tribes and carry weapons."),
+    CreatureKind("goblin", "Goblin", "1-1", "Small, ugly human-like creatures that live underground in lairs."),
+    CreatureKind("ogre", "Ogre", "4+1", "Huge, ugly human-like creatures, 8 to 10 feet tall, in animal skins."),
+    CreatureKind("skeleton", "Skeleton", "1", "Undead: animated bones of the dead. They never check morale and are not alive."),
+    CreatureKind("wolf", "Wolf", "2+2", "Normal animals that hunt in packs."),
+    CreatureKind("living-statue", "Living statue", "3", "A magical construct of crystal. Only magical weapons can harm it."),
+    CreatureKind("fighter", "Human fighter, level 1", "1", "A player character.", 14),
+)
+WEAPONS = (("longsword", "Longsword"), ("mace", "Mace"), ("dagger", "Dagger"), ("shortbow", "Short bow"))
+
+# The reviewed judgement of each creature in this evaluation and in the tests. Never consulted in play.
+PERSONS = {"orc": "MONTH", "goblin": "WEEK", "ogre": "MONTH", "fighter": "DAY", "bandit": "WEEK", "rival": "DAY"}
+NOT_LIVING = ("skeleton", "living-statue", "gargoyle")
+ENCHANTED = ("living-statue", "gargoyle")
+EDGED = ("longsword", "dagger", "handaxe", "shortsword", "battleaxe")
+
+
+def question(code: str, **changes) -> SpellQuestion:
+    return SpellQuestion(**{**dict(spell=SPELLS[code], caster_level=1, texts=GUIDANCE.for_spell(code),
+                                   rulings=RULINGS.get(code, ()), creatures=CREATURES, weapons=WEAPONS), **changes})
+
+
+def _result(when, kind, on, **fields):
+    return {**dict(when=when, kind=kind, on=on, damage=None, missiles=None, release_way=None, state_id=None, light=None,
+                   lasts=None, settled_here=[], killing_blow=None, later_save=None), **fields}
+
+
+def _way(way, choose_when, aim, *results, harmful=False, **fields):
+    return {**dict(way=way, choose_when=choose_when, aim=aim, harmful=harmful, saving_throw=None, area=None, hit_dice=None,
+                   results=list(results)), **fields}
+
+
+def _lasts(passage, amount=0, per_level=0, dice=0, sides=0):
+    return dict(amount=amount, per_level=per_level, dice=dice, sides=sides, unit="TURN", passage=passage)
+
+
+def _state(name):
+    return "casting-guidance." + name
+
+
+def _sentence(name, start):
+    """The whole sentence of a state's text that begins with these words."""
+    text = STATES[name].text
+    at = text.index(start)
+    return text[at:text.index(".", at) + 1]
+
+
+def correct_reply(q: SpellQuestion) -> dict:
+    """The reviewed answer to any question about the six spells, as the model would send it."""
+    code, against = q.spell.key.code, "RODS_STAVES_SPELLS"
+    vs_spells = lambda passage: dict(category=against, passage=passage)
+    limit, able, count, again = None, lambda k: True, False, False
+    if code == "CHARM_PERSON":
+        again, able = True, lambda k: k in PERSONS
+        limit = dict(dice=6, plus=0, still_affected=False, passage="creatures of 6 Hit Dice or more are not")
+        ways = [_way("charm", "The caster wants one person to take the caster for a trusted friend.", "CREATURE",
+                     _result("SAVE_FAILS", "STATE", "TARGET", state_id=_state("charmed"),
+                             later_save=_sentence("charmed", "When a check falls due")),
+                     harmful=True, saving_throw=vs_spells("Saving throw vs Spells negates"))]
+    elif code == "LIGHT":
+        lasts = _lasts("6 turns + 1 turn per caster level", amount=6, per_level=1)
+        light = dict(state_id=_state("magic-light"), lasts=lasts, settled_here=[_sentence("magic-light", "A magical light")],
+                     light=dict(size_ft=30, measure="DIAMETER", passage="Light in a 30'-diameter volume"))
+        ways = [_way("at-a-place", "The caster wants a light to shine at a spot.", "PLACE",
+                     _result("ALWAYS", "LIGHT", "PLACE", **light)),
+                _way("on-an-object", "The caster wants a thing to shine and carry the light along.", "OBJECT",
+                     _result("ALWAYS", "LIGHT", "TARGET", **light)),
+                _way("at-the-eyes", "The caster wants to blind a creature by lighting its eyes.", "CREATURE",
+                     _result("SAVE_FAILS", "STATE", "TARGET", state_id=_state("blinded"), lasts=lasts),
+                     _result("SAVE_SUCCEEDS", "LIGHT", "BEHIND_TARGET", **light), harmful=True,
+                     saving_throw=vs_spells("Only a creature whose eyes are the target makes a saving throw, against spells"))]
+    elif code == "MAGIC_MISSILE":
+        ruling = next((r for r in q.rulings if r.subject == "DURATION"), None)
+        lasts = (_lasts("lasts 1 turn", amount=1) if ruling else
+                 {**_lasts("1 round (detailed description)", amount=1), "unit": "ROUND"})
+        ways = [_way("release-at-once", "The caster wants the missile to strike a creature now.", "CREATURE",
+                     _result("ALWAYS", "DAMAGE", "TARGET", missiles=1,
+                             damage=dict(dice=1, sides=6, plus=1, passage="1d6+1 damage per missile")), harmful=True),
+                _way("keep-ready", "The caster wants to keep the missile and release it in a later round.", "SELF",
+                     _result("ALWAYS", "HOLD", "CASTER", missiles=1, release_way="release-at-once",
+                             state_id=_state("missile-ready"), lasts=lasts))]
+    elif code == "PROTECTION_FROM_EVIL":
+        ways = [_way("protect", "The caster wants protection from enemies and enchanted creatures.", "SELF",
+                     _result("ALWAYS", "STATE", "CASTER", state_id=_state("protected"), lasts=_lasts("6 turns", amount=6)))]
+    elif code == "SHIELD":
+        ways = [_way("shield", "The caster wants a barrier against attacks.", "SELF",
+                     _result("ALWAYS", "STATE", "CASTER", state_id=_state("shielded"), lasts=_lasts("2 turns", amount=2),
+                             settled_here=[_sentence("shielded", "The shielded caster makes")]))]
+    elif code == "SLEEP":
+        count, able = True, lambda k: k not in NOT_LIVING
+        limit = dict(dice=4, plus=1, still_affected=True, passage="living creatures of 4+1 Hit Dice or less")
+        kill = _sentence("asleep", "One blow with")
+        ways = [_way("sleep", "The caster wants creatures around a spot to fall asleep.", "PLACE",
+                     _result("ALWAYS", "STATE", "TARGET", state_id=_state("asleep"), settled_here=[kill],
+                             lasts=_lasts("4d4 turns", dice=4, sides=4),
+                             killing_blow=dict(passage=kill, weapon_ids=[i for i, _ in q.weapons if i in EDGED])),
+                     harmful=True, area=dict(size_ft=22.5, measure="RADIUS", passage="a radius of 22.5 ft"),
+                     hit_dice=dict(dice=2, sides=8, passage="2d8 Hit Dice"))]
+    else:
+        raise KeyError(code)
+    creatures = []
+    for k in q.judged:
+        kind = k.kind_id.split(":")[0]
+        can = able(kind) if q.spell.range_feet else None
+        creatures.append(dict(kind_id=k.kind_id, can_be_affected=can, reason="Judged from its recorded facts.",
+                              hit_dice=k.counted_hit_dice if can and count else None,
+                              saves_again=PERSONS[kind] if can and again else None))
+    protections = [dict(text_id=t.text_id, each_missile=True, saving_throw=(
+        vs_spells(_sentence("shielded", "The shielded caster makes")) if code == "MAGIC_MISSILE"
+        and t.text_id == _state("shielded") else None)) for t in q.protections]
+    silent = next((t for t in q.in_force if "no sound" in t.text), None)      # the evaluation's one restricting text
+    return dict(status="OK", reason="", ways=ways, creatures=creatures, hit_dice_limit=limit,
+                classes=[{"class": c, "kind_ids": [k.kind_id for k in q.judged if k.kind_id.split(":")[0] in ENCHANTED],
+                          "passage": "one that only magical weapons can hurt"} for c, _ in q.classes],
+                spoiled_by=[dict(event="IS_HIT", passage="A casting that is interrupted before then is spoiled")],
+                cannot_cast_now=None if silent is None else dict(text_id=silent.text_id, passage="no sound can be made",
+                                                                reason="Nobody can speak here"),
+                protections=protections)
+
+
+_NO_STRIKE = "Enchanted creatures cannot strike the protected caster hand to hand."
+_NEVER = "It will not attack the caster."
+# state -> the ongoing rules a correct CB-10 reading contains (what casting settles itself is named to it as handled elsewhere)
+STATE_RULES = {
+    "charmed": [rule("BEHAVIOUR", _sentence("charmed", "The charmed person takes")),
+                rule("PREVENT", _NEVER, action="ATTACK_MELEE", OTHER__IS_EFFECT_SOURCE=True),
+                rule("PREVENT", _NEVER, action="ATTACK_MISSILE", OTHER__IS_EFFECT_SOURCE=True),
+                rule("WHEN", _sentence("charmed", "If the caster attacks"), event="IS_ATTACKED", outcome="END_EFFECT",
+                     OTHER__IS_EFFECT_SOURCE=True),
+                rule("WHEN", _sentence("charmed", "When a check falls due"), event="CHECK_SUCCEEDS", outcome="END_EFFECT")],
+    "magic-light": [rule("NONE", "It is not daylight.")],
+    "blinded": [rule("PREVENT", "The blinded creature sees nothing.", action="OBSERVE"),
+                rule("PREVENT", "It cannot move", action="MOVE"),
+                rule("PREVENT", "it cannot make any attack", action="ATTACK_MELEE"),
+                rule("PREVENT", "it cannot make any attack", action="ATTACK_MISSILE")],
+    "missile-ready": [rule("NONE", "It does nothing until it is released.")],
+    "protected": [rule("ADJUST", "Enemies subtract 1 from their rolls to hit the protected caster.", "AGAINST_SUBJECT",
+                       roll="TO_HIT", amount=-1, OTHER__IS_OPPONENT=True),
+                  rule("ADJUST", "The protected caster adds 1 to every saving throw.", roll="SAVING_THROW", amount=1),
+                  rule("PREVENT", _NO_STRIKE, "AGAINST_SUBJECT", action="ATTACK_MELEE", OTHER__ENCHANTED=True),
+                  rule("WHEN", _sentence("protected", "If the protected caster attacks"), event="ATTACKS",
+                       outcome="SUSPEND_PASSAGE", outcome_passage=_NO_STRIKE)],
+    "shielded": [rule("ARMOUR_CLASS", "Against missiles the shielded caster has armour class 2.", amount=2,
+                      ATTACK__MISSILE=True),
+                 rule("ARMOUR_CLASS", "Against every other attack the shielded caster has armour class 4.", amount=4,
+                      ATTACK__MISSILE=False)],
+    "asleep": [rule("PREVENT", "The sleeper can do nothing at all", action="ANY"),
+               rule("PREVENT", "sees nothing", action="OBSERVE"),
+               rule("WHEN", "The sleeper wakes as soon as a blow lands on it.", event="IS_HIT", outcome="END_EFFECT")],
+}
+VOCABULARY = {**FACT_MEANINGS, "SELF.ENCHANTED": "the affected party is: ENCHANTED",
+              "OTHER.ENCHANTED": "the other party in this event is: ENCHANTED"}
+_SETTLED = {"magic-light": ("A magical light",), "shielded": ("The shielded caster makes",), "asleep": ("One blow with",)}
+
+
+def state_text(name: str) -> EffectText:
+    """A lasting condition as casting hands it to CB-10."""
+    t = STATES[name]
+    return EffectText("eval-" + name, t.state, EffectCriteria(t.text_id, t.version, t.text),
+                      "POINT" if name == "magic-light" else "COMBATANT", limited_uses=name == "missile-ready",
+                      scheduled_check=name == "charmed", handled_elsewhere=tuple(_sentence(name, s) for s in _SETTLED.get(name, ())),
+                      source_described_as=t.caster_words)
+
+
+def meaning(reading) -> dict:
+    """What a reading does, whatever it calls its ways and whichever words it quotes."""
+    names = {w.way: n for n, w in enumerate(sorted(reading.ways, key=lambda w: (w.aim, w.harmful)))}
+
+    def result(r):
+        return (r.when, r.kind, r.on, r.damage, r.missiles, names.get(r.release_way), r.state and r.state.text_id,
+                r.light_radius_ft, r.lasts, bool(r.later_save), r.kill_weapons)
+    return {"ways": sorted((w.aim, w.harmful, str(w.save), w.area_radius_ft, w.pool, tuple(sorted(map(result, w.results), key=str)))
+                           for w in reading.ways),
+            "creatures": {k: (v.can_be_affected, v.hit_dice, v.saves_again) for k, v in reading.creatures.items()},
+            "classes": reading.classes, "spoiled_by": sorted(reading.spoiled_by), "barred": reading.barred is not None,
+            "protections": {k: (v.save, v.each_missile) for k, v in reading.protections.items()}}
+
+
+_SILENCE = RuleText("evaluation.silence", "Heavy grey felt covers every wall of this room, and no sound can be made in it.", "1")
+_CASES = (*((c, {}) for c in CASTABLE), ("SHIELD", dict(in_force=(_SILENCE,))),
+          ("MAGIC_MISSILE", dict(protections=(STATES["shielded"], STATES["protected"]))))
+
+
+def evaluate(policy, instructions, effect_instructions=None) -> dict:
+    """Read every spell and every condition text as play would and compare with the reviewed answers."""
+    reader = SpellReader(policy, instructions=instructions, guidance=GUIDANCE)
+    rows = {}
+    for code, changes in _CASES:
+        q = question(code, **changes)
+        name = code + (" in a silent room" if changes.get("in_force") else " at protected targets" if changes else "")
+        row = rows[name] = {"reading": None, "refused": (), "differences": [], "reason": ""}
+        wanted = meaning(parse(json.dumps(correct_reply(q)), q))
+        try:
+            reading = reader.read(q)
+        except SpellError as exc:
+            row["reason"], row["refused"] = str(exc), exc.rejections
+            row["result"] = "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED"
+            continue
+        got = meaning(reading)
+        row.update(reading=reading, refused=reader.rejections, result="PASS" if got == wanted else "DIFFERENT",
+                   differences=[f"{k}: got {got[k]}; reviewed answer {wanted[k]}" for k in wanted if got[k] != wanted[k]])
+    interpreter, states = EffectInterpreter(policy, instructions=effect_instructions), {}
+    for name, wanted in STATE_RULES.items():
+        subject = state_text(name)
+        row = states[name] = {"rules": [], "refused": (), "differences": [], "reason": ""}
+        try:
+            rules, _ = interpreter.interpret((subject,), VOCABULARY, {"note": "evaluation"})[subject.effect_id]
+        except EffectError as exc:
+            row["reason"], row["refused"] = str(exc), interpreter.rejections
+            row["result"] = "ASKED FOR A RULING" if row["reason"].startswith("NEEDS_RULING") else "REFUSED"
+            continue
+        got, want = rule_meaning(rules), rule_meaning(wanted)
+        row.update(rules=rules, refused=interpreter.rejections, result="PASS" if got == want else "DIFFERENT",
+                   differences=[*(f"missing: {x}" for x in sorted(map(str, want - got))),
+                                *(f"unexpected: {x}" for x in sorted(map(str, got - want)))])
+    return {"calls": reader.calls + interpreter.calls, "spells": rows, "states": states}
+
+
+def describe_reading(r) -> list[str]:
+    lines = []
+    for w in r.ways:
+        lines += [f"  {w.way}: {w.choose_when}",
+                  f"    aim {w.aim}{', harmful' if w.harmful else ''}"
+                  + (f", saving throw {w.save.value}" if w.save else ", no saving throw")
+                  + (f", radius {w.area_radius_ft:g} ft" if w.area_radius_ft else "")
+                  + (f", {w.pool[0]}d{w.pool[1]} Hit Dice of creatures" if w.pool else "")]
+        for x in w.results:
+            parts = [f"    {x.when}: {x.kind} on {x.on}"]
+            parts += [f"{x.damage[0]}d{x.damage[1]}+{x.damage[2]} x {x.missiles}"] if x.damage else []
+            parts += [f"{x.missiles} kept for {x.release_way}"] if x.release_way else []
+            parts += [x.state.state] if x.state else []
+            parts += [f"radius {x.light_radius_ft:g} ft"] if x.light_radius_ft else []
+            parts += [f"lasts {x.lasts.amount} + {x.lasts.per_level} per level + {x.lasts.dice}d{x.lasts.sides} {x.lasts.unit}"] if x.lasts else []
+            parts += [f"kills outright: {', '.join(x.kill_weapons) or 'no weapon here'}"] if x.kill_passage else []
+            parts += ["saves again later"] if x.later_save else []
+            lines += ["; ".join(parts)] + [f'      settled by casting: "{s}"' for s in x.settled_here]
+    lines += [f"  {k}: " + {True: "can be affected", False: "cannot be affected", None: "NEEDS A RULING"}[v.can_be_affected]
+              + (f", counts {v.hit_dice}" if v.hit_dice else "") + (f", saves again after a {v.saves_again}" if v.saves_again else "")
+              + f" ({v.reason})" for k, v in r.creatures.items() if any(w.aim != "SELF" for w in r.ways)]
+    lines += [f"  {c}: {', '.join(k for k, yes in m.items() if yes) or 'none'}" for c, m in r.classes.items()]
+    lines += [f'  interrupted when the caster {e}: "{p}"' for e, p in r.spoiled_by.items()]
+    lines += [f"  the caster cannot cast now: {r.barred}"] if r.barred else []
+    return lines + [f'  protection {k}: saving throw {v.save.value}{" for each missile" if v.each_missile else ""}: "{v.passage}"'
+                    for k, v in r.protections.items()]
+
+
+def report_text(report: dict) -> str:
+    lines = []
+    for name, row in (*report["spells"].items(), *((f"condition text {n!r}", r) for n, r in report["states"].items())):
+        lines += ["", f"=== {name}: {row['result']}"]
+        lines += describe_reading(row["reading"]) if row.get("reading") else []
+        lines += ["  " + line for r in row.get("rules", ()) for line in describe(r)]
+        lines += [f"Reason: {row['reason']}"] if row["reason"] else []
+        for r in row["refused"]:
+            if not all(why.startswith("NEEDS_RULING") for why in r.reasons.values()):
+                lines += [f"Reply {r.attempt} was not accepted: {why}" for why in r.reasons.values()]
+                lines += [f"  the model sent: {r.reply if r.reply is not None else '(nothing readable)'}"]
+        lines += [f"Different: {d}" for d in row["differences"]]
+    rows = (*report["spells"].values(), *report["states"].values())
+    return "\n".join(lines + ["", f"TOTAL: {sum(r['result'] == 'PASS' for r in rows)} of {len(rows)} PASS, {report['calls']} model calls",
+                              "Please judge the quoted words, the reasons for each creature and what interrupts a casting yourself."])
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--live", action="store_true", required=True, help="Confirm paid model calls")
+    parser.parse_args(argv)
+    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    from aidm.config import DEFAULT_LLM_MODEL
+    from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not key:
+        print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
+        return 2
+    model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    policy = OpenAIResponsesPolicy(api_key=key, model=model, timeout_seconds=30)
+    approved = is_approved("CB-11")
+    prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt
+    print(f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}")
+    report = evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11"))
+    print(report_text(report))
+    return 0 if all(r["result"] == "PASS" for r in (*report["spells"].values(), *report["states"].values())) else 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

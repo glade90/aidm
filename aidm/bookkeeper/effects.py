@@ -8,6 +8,7 @@ Usage:   runtime = CombatConditionRuntime(definition, clock=clock, clock_authori
          engine = CombatEngine(..., condition_runtime=runtime, effects=desk)
          engine.apply_effect(EffectProposal("effect-1", "ANY-LABEL", "alho", criteria, duration_seconds=60), "event-1")
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-28 COSTA — AIDM-DES-001.4.2: a caller can add verified classifications and rehearse a proposal.
 
 Boundaries:
   * This module never names an effect, condition or spell and contains no gameplay rule of one. A label is display data.
@@ -143,6 +144,16 @@ class EffectDesk:
         return self.runtime.clock.read_clock().elapsed_game_seconds
 
     # ---- facts ---------------------------------------------------------------------------------------------------
+    def classify(self, name: str, members: Mapping[str, bool]) -> None:
+        """Establish one verified classification for every combatant. It may be stated again but never changed."""
+        with self._lock:
+            if self._world is None or set(members) != set(self._world.sides) or any(type(v) is not bool for v in members.values()):
+                raise EffectError("A classification covers every combatant of the open combat")
+            if any(self._classes.get(a, {}).get(name, v) != v for a, v in members.items()):
+                raise EffectError("That classification is already established differently")
+            for actor_id, value in members.items():
+                self._classes.setdefault(actor_id, {})[name] = value
+
     def vocabulary(self) -> dict[str, str]:
         """The facts a rule may depend on: only those established for every combatant, so none can be unknown later."""
         actors = tuple(self._world.sides)
@@ -362,33 +373,7 @@ class EffectDesk:
         batch = proposals if isinstance(proposals, tuple) else (proposals,)
 
         def work():
-            self.reconcile()
-            wanted, seen = [], set()
-            for p in batch:
-                self._validate(p)
-                if p.effect_id in seen or self.conditions.find(p.effect_id) is not None:
-                    raise EffectError("That effect id is already in use")
-                rivals = [q for q in batch if q is not p and q.subject_id == p.subject_id
-                          and (q.stacking_group or q.label) == (p.stacking_group or p.label)]
-                if rivals and p.overlap is not Overlap.INDEPENDENT:
-                    raise EffectError("Two effects of one group in one step need an independent overlap policy")
-                seen.add(p.effect_id)
-                wanted.append((self._text(p.effect_id, p.label, p.criteria, p.subject, p.parameters, p.overlay_refs,
-                                          p.uses, p.first_check_seconds, p.area_radius_ft, p.handled_elsewhere,
-                                          p.source_described_as),
-                               p.subject_id))
-            readings = self._interpret(wanted)
-            now, requests = self.now, []
-            for i, p in enumerate(batch):
-                at = event_id if len(batch) == 1 else f"{event_id}:{i}"
-                request = (lambda p=p, at=at: ApplyCondition(
-                    self._command("APPLY", p.subject_id, at, p.criteria.source_ref), p.effect_id, p.label,
-                    p.source_actor_id, p.ruleset_ref, p.criteria.source_ref, p.overlay_refs, now,
-                    None if p.duration_seconds is None else now + p.duration_seconds, p.parameters, p.criteria,
-                    p.overlap, p.stacking_group, p.uses,
-                    None if p.first_check_seconds is None else now + p.first_check_seconds, p.area_radius_ft))
-                requests.append((p, request))
-            self._rehearse(requests)
+            readings, requests = self._prepare(batch, event_id)
             changes = []
             for p, request in requests:
                 if isinstance(p.subject, EffectSubject):
@@ -402,6 +387,47 @@ class EffectDesk:
             self._drop_ended_lights()
             return changes
         return self._once(event_id, ("APPLY", batch), work)
+
+    def rehearse(self, proposals: tuple[EffectProposal, ...]) -> None:
+        """Raise whatever apply() would raise. The texts are read (and remembered); no effect begins and nothing changes."""
+        with self._lock:
+            if self._world is None:
+                raise EffectError("The effect desk is not serving a combat")
+            try:
+                self._prepare(proposals, "rehearsal")
+            except ConditionError as exc:
+                raise EffectError(f"{exc.code.value}: {exc}") from None
+
+    def _prepare(self, batch: tuple[EffectProposal, ...], event_id: str):
+        """(readings, requests) for a batch that has passed every check, tried on a scratch copy of the ledger."""
+        self.reconcile()
+        wanted, seen = [], set()
+        for p in batch:
+            self._validate(p)
+            if p.effect_id in seen or self.conditions.find(p.effect_id) is not None:
+                raise EffectError("That effect id is already in use")
+            rivals = [q for q in batch if q is not p and q.subject_id == p.subject_id
+                      and (q.stacking_group or q.label) == (p.stacking_group or p.label)]
+            if rivals and p.overlap is not Overlap.INDEPENDENT:
+                raise EffectError("Two effects of one group in one step need an independent overlap policy")
+            seen.add(p.effect_id)
+            wanted.append((self._text(p.effect_id, p.label, p.criteria, p.subject, p.parameters, p.overlay_refs,
+                                      p.uses, p.first_check_seconds, p.area_radius_ft, p.handled_elsewhere,
+                                      p.source_described_as),
+                           p.subject_id))
+        readings = self._interpret(wanted)
+        now, requests = self.now, []
+        for i, p in enumerate(batch):
+            at = event_id if len(batch) == 1 else f"{event_id}:{i}"
+            request = (lambda p=p, at=at: ApplyCondition(
+                self._command("APPLY", p.subject_id, at, p.criteria.source_ref), p.effect_id, p.label,
+                p.source_actor_id, p.ruleset_ref, p.criteria.source_ref, p.overlay_refs, now,
+                None if p.duration_seconds is None else now + p.duration_seconds, p.parameters, p.criteria,
+                p.overlap, p.stacking_group, p.uses,
+                None if p.first_check_seconds is None else now + p.first_check_seconds, p.area_radius_ft))
+            requests.append((p, request))
+        self._rehearse(requests)
+        return readings, requests
 
     def _validate(self, p: EffectProposal) -> None:
         if not isinstance(p, EffectProposal) or not isinstance(p.criteria, EffectCriteria):
@@ -551,11 +577,14 @@ class EffectDesk:
         """Follow the GameClock: expire what has reached its deadline, once. Reads the clock; never advances it."""
         with self._lock:
             expired = tuple(r for result in self.runtime.bridge.reconcile_clock() for r in result.receipts)
-            for receipt in expired:
-                effect = self.conditions.find(receipt.instance_id)
-                self._expiries.append(self._change("EXPIRED", effect, "DEADLINE"))
+            self._expiries.extend(self.expired(expired))
             self._drop_ended_lights()
             return expired
+
+    def expired(self, receipts: tuple[ExpiryReceipt, ...]) -> tuple[EffectChange, ...]:
+        """The committed ends of these deadlines, for the journal."""
+        with self._lock:
+            return tuple(self._change("EXPIRED", self.conditions.find(r.instance_id), "DEADLINE") for r in receipts)
 
     def expiries_since(self, cursor: int) -> tuple[EffectChange, ...]:
         """Effects found expired while catching up with time that passed outside the combat's own clock events."""

@@ -10,6 +10,7 @@ Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's v0.3.0 run: one table says where each fact may be used, for the validator and the
                                model alike; every fault of a reply is named by rule; refused replies are kept for review.
             2026-12-28 COSTA — BON's v0.4.0 run: the caller states which words of the text mean the effect's source.
+            2026-12-28 COSTA — AIDM-DES-001.4.2: SharedInterpreter, so one text is read once for a whole service.
 
 Why rules with facts, not answers: an answer ("minus one now") goes stale and has to be asked for again; a rule ("minus
 one when ATTACK.MISSILE is false") does not. A clock tick, a move or a redraw therefore never calls the model. The text is
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from threading import RLock
 from typing import Mapping
 
 from aidm.prompt_registry import instructions_for
@@ -340,6 +342,28 @@ class EffectInterpreter:
         error = EffectError("; ".join(sorted(set(failures.values()))))
         error.rejections = self.rejections
         raise error
+
+
+class SharedInterpreter:
+    """One interpreter for every battle of a service. A text already read for the same facts is not sent again.
+
+    A reading that depends on circumstances (reassess_on) belongs to its battle and is never shared.
+    """
+
+    def __init__(self, interpreter: EffectInterpreter) -> None:
+        self._interpreter, self._held, self._lock = interpreter, {}, RLock()
+
+    def interpret(self, subjects: tuple[EffectText, ...], vocabulary: Mapping[str, str], circumstances: Mapping) -> dict:
+        def key(s):
+            return json.dumps([{**s.packet(), "effect_id": None}, s.criteria.digest, sorted(vocabulary)], sort_keys=True)
+        with self._lock:
+            found = {s.effect_id: self._held[key(s)] for s in subjects if key(s) in self._held}
+            missing = tuple(s for s in subjects if s.effect_id not in found)
+            if missing:
+                answers = self._interpreter.interpret(missing, vocabulary, circumstances)
+                self._held.update({key(s): answers[s.effect_id] for s in missing if not answers[s.effect_id][1]})
+                found.update(answers)
+            return found
 
 
 def holds(rule: EffectRule, facts: Mapping[str, bool | None]) -> bool:

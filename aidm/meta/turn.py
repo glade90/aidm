@@ -144,7 +144,7 @@ class CombatLogView(BaseModel):
     kind: str = Field(max_length=80)
     text: str = Field(max_length=1000)
     cue: Literal["HIT", "MISS", "FALL", "HOLD", "ROUND", "INITIATIVE",
-                 "VICTORY", "DEFEAT", "END", "MORALE"] | None = None
+                 "VICTORY", "DEFEAT", "END", "MORALE", "MAGIC"] | None = None
     roll: CombatRollView | None = None
 
 

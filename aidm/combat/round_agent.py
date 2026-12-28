@@ -95,6 +95,9 @@ class ResponsesBraiderRuntime:
                     and trusted["request"].get("operation")=="INDEPENDENT"):
                 from .party_plan import lit_plan_variant    # DES-018.2.3: an autonomous plan in a lit encounter only
                 schema=lit_plan_variant(schema)
+            if self._response_schema_name=="combat_round_plan" and "spell_contract" in trusted:
+                from .party_plan import spell_plan_variant    # DES-001.4.2: a player's plan with magic at hand only
+                schema=spell_plan_variant(schema)
             collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),

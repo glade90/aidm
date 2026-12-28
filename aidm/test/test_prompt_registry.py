@@ -44,7 +44,7 @@ def test_a_proposed_prompt_is_readable_for_review_and_refused_for_live_use(pack,
     with pytest.raises(PromptResourceError, match="RESOURCE_METADATA"):
         load_registry(pack)                             # an approved id may not be marked proposed
     monkeypatch.setattr(prompt_registry, "TASK_IDS", TASK_IDS - {"CB-10"})
-    monkeypatch.setattr(prompt_registry, "PROPOSED_TASK_IDS", frozenset(("CB-10",)))
+    monkeypatch.setattr(prompt_registry, "PROPOSED_TASK_IDS", prompt_registry.PROPOSED_TASK_IDS | {"CB-10"})
     proposed = load_registry(pack)
     monkeypatch.setattr(prompt_registry, "registry", lambda: proposed)
     assert prompt_registry.proposed_instructions("CB-10") == proposed.proposed["CB-10"].rendered
@@ -52,6 +52,24 @@ def test_a_proposed_prompt_is_readable_for_review_and_refused_for_live_use(pack,
         prompt_registry.instructions_for("CB-10")
     with pytest.raises(PromptResourceError, match="UNKNOWN_TASK"):
         prompt_registry.proposed_instructions("CB-01")
+
+
+SPELL_TEXTS = (("CB-11", "casting_guidance"), ("CB-01", "spell_contract"), ("CB-01", "active_effects_contract"),
+               ("CB-02", "active_effects_contract"), ("DM-01", "spell_contract"))
+
+
+def test_the_spell_texts_wait_for_the_owners_approval():
+    """DES-001.4.2: CB-11 and the texts that let the other prompts speak about magic are proposed, so no live path has them."""
+    assert not prompt_registry.is_approved("CB-11") and prompt_registry.is_approved("CB-10")
+    with pytest.raises(PromptResourceError, match="PROMPT_NOT_APPROVED"):
+        instructions_for("CB-11")
+    assert "Read one spell together with the approved texts" in prompt_registry.proposed_instructions("CB-11")
+    for task, name in SPELL_TEXTS:
+        with pytest.raises(PromptResourceError, match="PROMPT_NOT_APPROVED"):
+            fragment_for(task, name)
+        assert len(prompt_registry.proposed_fragment(task, name)) > 200
+    with pytest.raises(PromptResourceError, match="UNKNOWN_FRAGMENT"):
+        prompt_registry.proposed_fragment("CB-01", "nonsense")
 
 
 def test_exact_source_prompt_hashes_and_active_resource_identity():
@@ -63,12 +81,12 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.15.0" and b.prompt.revision == "1.12.0"
+            assert b.revision == "1.16.0" and b.prompt.revision == "1.12.0"
             assert sha256(fragment_for(task,"weapon_switch_contract").encode()).hexdigest() == "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac"
             assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.16.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.17.0" and b.prompt.revision == "1.10.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
@@ -77,10 +95,10 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
-            assert b.revision == "1.18.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.19.0" and b.prompt.revision == "1.10.0"
             expected = CB_INDEPENDENT_PLAN_HASH       # DES-018.2.3: the instruction bytes are untouched; the NPC light
             assert "attack_eligible_pre_move_ids" in text    # contract travels as a lit-encounter-only context fragment
-            assert set(b.fragments) == {"npc_light_contract"} and not b.repair_skills
+            assert set(b.fragments) == {"npc_light_contract", "active_effects_contract"} and not b.repair_skills
             assert "light_commands" not in text and "npc_light_contract" not in text
             assert fragment_for(task, "npc_light_contract").startswith("AUTONOMOUS LIGHT HANDLING")
             assert "Chaotic alignment alone" in text

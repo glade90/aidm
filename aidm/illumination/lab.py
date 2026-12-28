@@ -95,6 +95,7 @@ class LabScenario:
     clock_seconds: int | None = None
     overlays: tuple[str, ...] = ()
     weapon_hands: tuple[tuple[str, int], ...] = ()
+    bounds: tuple[tuple[float, float], tuple[float, float]] = ((-10, -10), (90, 90))     # corners of the open floor, feet
 
     @property
     def label(self) -> str:
@@ -211,7 +212,7 @@ def is_lab_fixture_id(fixture_id: object) -> bool:
     return isinstance(fixture_id, str) and fixture_id in _BY_ID
 
 
-def _build(scenario: LabScenario, reference: LightingReference) -> BattleFixture:
+def build_lab_fixture(scenario: LabScenario, reference: LightingReference) -> BattleFixture:
     profile = RuleProfile(stationary_fixture=not scenario.mobile, fixture_loadout_confirmed=True,
                           house_rule_overlays=scenario.overlays)
     abilities = tuple(AbilityValue(k, 12) for k in ("STR", "INT", "WIS", "CON", "DEX", "CHA"))
@@ -241,7 +242,8 @@ def _build(scenario: LabScenario, reference: LightingReference) -> BattleFixture
     nodes = tuple(SpatialNode(a.encounter_actor_id, "actor", area.area_id, "local", float(x), float(y), 0)
                   for a, (x, y) in zip(members, spots))
     shapes = tuple(ActorFootprint(a.encounter_actor_id, "test.occupancy", 5, 5, 0, 6, False) for a in members)
-    computed = ComputedScene((-10, -10, -1), (90, 90, 10), True, profile.profile_id, "lighting.lab.scene",
+    low, high = scenario.bounds
+    computed = ComputedScene((*low, -1), (*high, 10), True, profile.profile_id, "lighting.lab.scene",
                              actors=shapes, contact_melee=True, open_space_no_cover=True)
     ground = BattlegroundDefinition(area, tuple(ActorPlacement(a.encounter_actor_id, PositionRef("open")) for a in members),
                                     spatial_snapshot=SpatialSnapshot(1, nodes, (), PROVENANCE), computed_scene=computed)
@@ -270,7 +272,7 @@ def _build(scenario: LabScenario, reference: LightingReference) -> BattleFixture
 def lighting_lab_fixtures(reference: LightingReference | None = None) -> tuple[BattleFixture, ...]:
     """Selectable UAT fixtures. The reference defaults to the reviewed migration seed (origin TEST_ONLY)."""
     reference = reference or migration_seed_reference()
-    return tuple(_build(s, reference) for s in LAB_SCENARIOS)
+    return tuple(build_lab_fixture(s, reference) for s in LAB_SCENARIOS)
 
 
 # ── The referee controls ─────────────────────────────────────────────────────

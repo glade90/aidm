@@ -37,8 +37,9 @@ from .rules_reference import (
     ReferenceProvider, RuleProfile, UnsupportedRule, resolve_wielded_weapon, effective_ability_score,
 )
 from .state import Combatant, Controller, EncounterDefinition, FixtureDefinition, Origin
-from .initiative import (AttackIntent, InitiativeLane, melee_intent, schedule_attack_phase, validate_shield, DELAY_RULE,
-                         SHIELD_REFS)
+from .initiative import (AttackIntent, InitiativeLane, acts_in, melee_intent, schedule_attack_phase, validate_shield,
+                         DELAY_RULE, MAGIC_ACTIONS, NO_WEAPON, SHIELD_REFS)
+from .magic_phase import MagicPhase
 from .missile import MissileScene, missile_intent, declared_actor, dexterity, shot_facts, SOURCE
 
 
@@ -226,7 +227,7 @@ def equipment_hands(provider, profile, actor, wielded_ref, assumed=None) -> int 
     return hands + shield_hands(provider, actor)
 
 
-class CombatEngine:
+class CombatEngine(MagicPhase):
     """Single in-memory working state, synchronous test-harness command boundary.
 
     Not a replacement for the future authoritative Bookkeeper. Caller is a
@@ -766,6 +767,9 @@ class CombatEngine:
         except UnsupportedRule:
             return False
 
+    def is_shield(self, item_ref: str) -> bool:
+        return (getattr(self.provider, "is_shield", None) or SHIELD_REFS.__contains__)(item_ref)
+
     def _shield_hands(self, actor) -> int:
         return shield_hands(self.provider, actor)
 
@@ -1250,8 +1254,9 @@ class CombatEngine:
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
                  fixture_target_immobile=None, reviewed_movement=None,
-                 lighting=None, effects=None) -> None:
+                 lighting=None, effects=None, casting=None) -> None:
         self.effects = None
+        self._accepted_spells: dict[str, Any] = {}      # DES-001.4.2: this round's orders to cast or release, by caster
         self._effect_expiry_cursor = 0
         self._effect_changes_seen: list = []
         if not isinstance(surprise, SurpriseResult):
@@ -1480,6 +1485,8 @@ class CombatEngine:
             self._init_lighting(lighting)
         if effects is not None:
             self._init_effects(effects)
+        if casting is not None:
+            self._init_casting(casting)
 
     @property
     def version(self) -> int:
@@ -1667,7 +1674,7 @@ class CombatEngine:
 
     def _phase(self, side: str, phase: Phase) -> None:
         if ((phase is Phase.MISSILE and self.profile.missile_enabled and self._missile_scene is None)
-                or (phase is Phase.MAGIC and self.profile.magic_enabled)):
+                or (phase is Phase.MAGIC and self.profile.magic_enabled and self.casting is None)):
             self._blocked_reason = f"{phase.value} enabled but its mechanics are not implemented"
             self._append(phase, "PHASE_CHECKPOINT", side, None,
                          {"status": "BLOCKED_UNIMPLEMENTED", "reason": self._blocked_reason})
@@ -1675,7 +1682,8 @@ class CombatEngine:
         if phase is Phase.MORALE:
             label = "SCENARIO_RULE_DISABLED" if not self.profile.morale_enabled else "NOT_DUE"
         elif phase in (Phase.MISSILE, Phase.MAGIC):
-            label = "READY_MISSILE" if phase is Phase.MISSILE and self._missile_scene else "SCENARIO_RULE_DISABLED"
+            label = ("READY_MISSILE" if phase is Phase.MISSILE and self._missile_scene else
+                     "READY_MAGIC" if phase is Phase.MAGIC and self.casting is not None else "SCENARIO_RULE_DISABLED")
         elif phase is Phase.MOVEMENT:
             label = "STATIONARY_SCENARIO" if self.profile.stationary_fixture else "BLOCKED_UNIMPLEMENTED"
             if self._round_movement is not None:
@@ -1704,7 +1712,9 @@ class CombatEngine:
                         raise UnsupportedRule("Inherited intent differs from previous round")
             if self._hp[intent.actor_id] <= 0 and intent.action != "HOLD":
                 raise UnsupportedRule("Dead actor must hold")
-            if intent.action == "ATTACK_MISSILE":
+            if intent.action in MAGIC_ACTIONS:
+                verified = self._magic_intent(actor, intent.action)
+            elif intent.action == "ATTACK_MISSILE":
                 if self._missile_scene is None:
                     raise UnsupportedRule("Missile scene not configured")
                 verified = missile_intent(self.provider, actor, self.profile, intent.weapon_ref,
@@ -1721,7 +1731,7 @@ class CombatEngine:
             verified = replace(verified, provenance=intent.provenance)
             if intent.action == "ATTACK_MELEE" and self._thrown_item_exhausted(intent.actor_id, intent.weapon_ref):
                 raise UnsupportedRule("Thrown weapon no longer available")
-            if intent.action != "HOLD":
+            if intent.action not in NO_WEAPON:
                 weapon = self.provider.weapon(verified.weapon_ref, self.profile)
                 if not self._managed_rounds and self.dice.damage[intent.actor_id].sides != weapon.sides:
                     raise UnsupportedRule("Selected damage die does not match declared weapon")
@@ -1864,6 +1874,12 @@ class CombatEngine:
             return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
+        if action in MAGIC_ACTIONS:         # what the spell itself needs is checked with its details (casting.check)
+            if weapon_ref is not None or delay_source is not None:
+                raise UnsupportedRule("A spell names no weapon or delay")
+            intent = self._magic_intent(actor, action)
+            self._check_light_declaration(actor, intent)
+            return replace(intent, provenance=provenance)
         denied = self.effect_denial(actor_id, action)
         if denied is not None:
             raise UnsupportedRule(f"{denied.label}: {denied.passage}")
@@ -1929,7 +1945,7 @@ class CombatEngine:
 
     @traced("intent","prospective")
     def legal_intent_targets(self, intent: AttackIntent, *, prospective=False) -> tuple[str, ...]:
-        if intent.action == "HOLD":
+        if intent.action in NO_WEAPON:
             return ()
         actor = self._actors[intent.actor_id]
         result = []
@@ -2301,6 +2317,8 @@ class CombatEngine:
             raise CombatError("An active effect prevents movement")
         if move.maneuver=="RETREAT" and intent.action!="HOLD":
             raise CombatError("Retreat cannot attack")
+        if intent.action in MAGIC_ACTIONS:
+            raise CombatError("Casting or releasing a spell allows no movement")
         if move.maneuver=="DEFEND_POSITION" and intent.action!="ATTACK_MELEE":
             raise CombatError("Defend position requires normal melee allowance")
         version=self.spatial_provider.snapshot().graph_snapshot_version
@@ -2316,8 +2334,8 @@ class CombatEngine:
             raise CombatError("Normal movement cannot disengage from melee")
         return receipt
 
-    @traced("supplied","targets","original_text","moves","tactical_reasons","target_only")
-    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset(), light_commands=(), light_dropped=()):
+    @traced("supplied","targets","original_text","moves","tactical_reasons","target_only","spells")
+    def accept_managed_round(self, supplied, targets, *, original_text, correlation_id, moves=(), tactical_reasons=None, target_only=frozenset(), light_commands=(), light_dropped=(), spells=()):
         """Freeze complete validated plan. No initiative or mechanics here.
 
         `light_commands` are the light handling that AUTONOMOUS combatants proposed in this plan and Python already
@@ -2326,6 +2344,8 @@ class CombatEngine:
         accepted a moment earlier, and a plan that fails any check leaves the light state exactly as it was.
         `light_dropped` are commands the planner left out on its last permitted attempt (as (proposal, code, message));
         they are only recorded, privately, so a reviewer can see what a combatant wanted and why it did not happen.
+        `spells` holds the typed details of every declared CAST or RELEASE (DES-001.4.2). They are checked in full here;
+        no spell is spent and no die is rolled before the magic phase.
         """
         with self._lock:
             if not self.awaiting_round_declaration():
@@ -2355,9 +2375,12 @@ class CombatEngine:
                 self.preflight_move(move,declared[move.actor_id],grants)
             selected = dict(self.dice.damage)
             wielded = dict(self._wielded_refs)
+            spell_orders = self._accept_spells(spells, declared, targets, set(move_by_actor))
             for ident, intent in declared.items():
                 if not self.can_declare(ident) and intent.action != "HOLD":
                     raise UnsupportedRule("Actor is not entitled to act")
+                if intent.action in MAGIC_ACTIONS:
+                    continue
                 if intent.action == "HOLD":
                     if targets[ident] is not None:
                         raise UnsupportedRule("Hold cannot have target")
@@ -2386,6 +2409,7 @@ class CombatEngine:
             self._wielded_refs = wielded
             self._accepted_intentions = tuple(declared.values())
             self._accepted_targets = dict(targets)
+            self._accepted_spells = spell_orders
             self._target_only = target_only
             self._accepted_tactics = dict(tactics)
             self._collective_assessments.update(self._pending_collective_assessments)
@@ -2415,7 +2439,9 @@ class CombatEngine:
                                   "private_original_player_text": self._accepted_text,
                                   "private_correlation_id": self._accepted_correlation,
                                   **({"movement_intentions":[asdict(m) for m in self._accepted_moves]}
-                                     if self._movement_enabled else {})})
+                                     if self._movement_enabled else {}),
+                                  **({"spell_orders": [asdict(o) for o in self._accepted_spells.values()]}
+                                     if self._accepted_spells else {})})
             except (UnsupportedRule, TypeError, ValueError) as exc:
                 self._blocked_reason = (str(exc) if isinstance(exc, UnsupportedRule)
                                         else "Invalid pre-initiative round intentions")
@@ -2527,14 +2553,13 @@ class CombatEngine:
             # Otherwise each lane commits independently, including ties.
             if self._opening:
                 self._lanes = []
-                for phase in ("MISSILE", "MELEE"):
+                for phase in ("MISSILE", "MAGIC", "MELEE"):
                     actors = tuple(i.actor_id for i in self._declared.values()
-                                   if i.side_id == order[0] and (i.action == "ATTACK_" + phase
-                                       or (phase == "MELEE" and i.action == "HOLD")))
+                                   if i.side_id == order[0] and acts_in(i, phase))
                     if actors:
                         self._lanes.append(InitiativeLane(phase, False, actors, False))
             else:
-                self._lanes = [lane for phase in ("MISSILE", "MELEE")
+                self._lanes = [lane for phase in ("MISSILE", "MAGIC", "MELEE")
                                for lane in schedule_attack_phase(tuple(self._declared.values()), values, phase)]
                 self._simultaneous = False
             if self._reserved_defenders:
@@ -2557,13 +2582,13 @@ class CombatEngine:
         A winning delayed missile waits for ordinary losing missiles, if
         any. If this would also postpone a winning ordinary melee past its
         own missile phase, the pinned rules conflict: require a ruling,
-        rather than silently changing HR-003 or side initiative.
+        rather than silently changing HR-003 or side initiative. A winning
+        spell is in the same position as that melee (DES-001.4.2, R2).
         """
         winner,loser=order
         def actors(side,phase,delayed):
             return tuple(i.actor_id for i in self._declared.values()
-                if i.side_id==side and i.delayed==delayed
-                and (i.action=="ATTACK_"+phase or (phase=="MELEE" and i.action=="HOLD"))
+                if i.side_id==side and i.delayed==delayed and acts_in(i,phase)
                 and i.actor_id not in self._reserved_defenders)
         def checkpoint(side,phase):
             self._side_phase_steps.append((side,phase,None))
@@ -2572,8 +2597,8 @@ class CombatEngine:
                 self._side_phase_steps.append((side,Phase(phase),InitiativeLane(phase,delayed,ids,False)))
         deferred_missiles=actors(winner,"MISSILE",True)
         losing_normal_missiles=actors(loser,"MISSILE",False)
-        if (deferred_missiles and losing_normal_missiles and any(
-                self._declared[a].action=="ATTACK_MELEE" for a in actors(winner,"MELEE",False))):
+        if (deferred_missiles and losing_normal_missiles and (actors(winner,"MAGIC",False) or any(
+                self._declared[a].action=="ATTACK_MELEE" for a in actors(winner,"MELEE",False)))):
             self._blocked_reason="Delayed missile and side-phase ordering require an explicit ruling"
             self._append(Phase.INITIATIVE,"PHASE_ORDER_RULING_REQUIRED",None,None,
                          {"player_visible":False,"rule_id":DELAY_RULE})
@@ -2587,6 +2612,7 @@ class CombatEngine:
             if side!=winner or not losing_normal_missiles:
                 lane(side,"MISSILE",True,actors(side,"MISSILE",True))
             checkpoint(side,Phase.MAGIC)
+            lane(side,"MAGIC",False,actors(side,"MAGIC",False))
             checkpoint(side,Phase.MELEE)
             lane(side,"MELEE",False,actors(side,"MELEE",False))
         for side in order:
@@ -2759,13 +2785,16 @@ class CombatEngine:
             lane = self._lanes[self._lane_cursor]
             if self._missile_scene is not None:
                 # Shared phase-local scheduler: finish missile lanes before
-                # entering magic (disabled) and melee lanes.
+                # entering magic and melee lanes.
                 phases = ()
                 if self._lane_cursor == 0:
                     phases = ((Phase.MISSILE,) if self._movement_enabled else
                               (Phase.MORALE, Phase.MOVEMENT, Phase.MISSILE))
-                if lane.phase == "MELEE" and (self._lane_cursor == 0 or self._active_phase is Phase.MISSILE):
-                    phases += (Phase.MAGIC, Phase.MELEE)
+                begun = self._lane_cursor > 0
+                if lane.phase != "MISSILE" and not (begun and self._active_phase in (Phase.MAGIC, Phase.MELEE)):
+                    phases += (Phase.MAGIC,)
+                if lane.phase == "MELEE" and not (begun and self._active_phase is Phase.MELEE):
+                    phases += (Phase.MELEE,)
                 for phase in phases:
                     for side_id in self._side_order:
                         self._phase(side_id, phase)
@@ -2888,6 +2917,7 @@ class CombatEngine:
             self._after_clock_event(self._events[-1])
             if not self._blocked_reason:
                 self._close_lighting()
+                self._close_casting()
 
     def _release_fallen_lights(self) -> None:
         """A combatant that has fallen cannot keep hold of a light: it goes to the ground where it fell, still burning.
@@ -2992,12 +3022,17 @@ class CombatEngine:
                 for entry in expiry.receipts:
                     self._append(Phase.DM_END, "CONDITION_EXPIRY_COMMITTED", None,
                                  entry.actor_id, {"receipt": asdict(entry), "player_visible": False})
-                for message in expiry.player_safe_messages:
-                    self._append(Phase.DM_END, "CONDITION_EXPIRED_PUBLIC", None, None, {}, message)
+                if self.effects is not None:
+                    # DES-001.4.2: told like every other change of an effect, and only while the combatant is in view.
+                    self._journal_effects(self.effects.expired(expiry.receipts))
+                else:
+                    for message in expiry.player_safe_messages:
+                        self._append(Phase.DM_END, "CONDITION_EXPIRED_PUBLIC", None, None, {}, message)
         except Exception:
             self._condition_failure(event)
         if not self._blocked_reason:
             self._settle_effects()              # lights of effects that just expired go out before the ledger is synced
+            self._settle_later_saves()
         if self._lighting is not None and not self._blocked_reason:
             self._sync_lighting()
         if self.effects is not None and event.kind == "ENCOUNTER_TERMINAL":
@@ -3028,6 +3063,7 @@ class CombatEngine:
         self._declared = {}
         self._accepted_intentions = None
         self._accepted_targets = {}
+        self._accepted_spells = {}
         self._target_only = frozenset()
         self._replacement = None
         self._replacement_choices = {}
@@ -3055,6 +3091,8 @@ class CombatEngine:
         """
         if not self._simultaneous:
             return
+        if self._active_phase is Phase.MAGIC:
+            return self._resolve_simultaneous_magic()
         effects = self._simultaneous_effects
         start_hp = dict(self._hp)
         totals: dict[str, int] = {}
@@ -3065,6 +3103,7 @@ class CombatEngine:
         after_hp = dict(start_hp)
         for target, damage in totals.items():
             after_hp[target] = max(0, start_hp[target] - damage)
+        after_hp.update({e["target_id"]: 0 for e in effects if e.get("killing_blow")})
         before_version = self._version
         self._version += 1
         self._hp = after_hp
@@ -3164,6 +3203,9 @@ class CombatEngine:
                     actor_id = self._queue[self._queue_index]
                     self._queue_index += 1
                     fled = self._morale.escaped_actor_ids if self._morale else frozenset()
+                    magic = self._active_phase is Phase.MAGIC
+                    if magic and self._spoil_interrupted_casting(actor_id):
+                        continue
                     verified_incap = ()
                     if self._condition_state is not None:
                         verified_incap = self._condition_state.named(actor_id,"ASLEEP","CONTROLLED","DEAD")
@@ -3183,7 +3225,11 @@ class CombatEngine:
                         continue
                     actor = self._actors[actor_id]
                     kind = self._declared[actor_id].action if actor_id in self._declared else "ATTACK_MELEE"
-                    denied = None if kind == "HOLD" else self.effect_denial(actor_id, kind)
+                    if magic and not self._magic_ready(actor_id):
+                        if self._blocked_reason:
+                            return None
+                        continue
+                    denied = None if kind in NO_WEAPON else self.effect_denial(actor_id, kind)
                     if denied is not None:
                         # The order was legal when given; an effect that came since prevents it. Nothing is rolled.
                         visible = self._player_visible(actor)
@@ -3199,7 +3245,7 @@ class CombatEngine:
                         if engaging:
                             self._lose_shot_to_melee(actor, engaging)
                             continue
-                    eligible = tuple(target.encounter_actor_id for target in self.definition.members
+                    eligible = () if magic else tuple(target.encounter_actor_id for target in self.definition.members
                                      if target.side_id != actor.side_id and not self._is_dead(target.encounter_actor_id)
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or self._player_visible(target))
@@ -3263,6 +3309,8 @@ class CombatEngine:
                         continue
                     status = (CombatStatus.NEEDS_PLAYER_INPUT if actor.controller is Controller.HUMAN
                               else CombatStatus.NEEDS_AGENT_INPUT)
+                    if magic and self._accepted_targets.get(actor_id) is not None:
+                        eligible = (self._accepted_targets[actor_id],)
                     token = f"{self.session_id}:r{self._round}:v{self._version}:s{len(self._events)}:{actor_id}"
                     self._pending = Decision(self.session_id, self.definition.encounter_id,
                                              actor_id, actor.side_id, self._round, self._version,
@@ -3498,11 +3546,15 @@ class CombatEngine:
                 raise CombatError("Foreign session or stale state version")
             if command.decision_token != pending.token or command.actor_id != pending.actor_id:
                 raise CombatError("Wrong actor or stale decision token")
-            if command.kind not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD"):
+            if command.kind not in ("ATTACK_MELEE", "ATTACK_MISSILE", *NO_WEAPON):
                 raise CombatError("Unsupported/ambiguous combat action; no rule effect")
             actor = self._actors[command.actor_id]
             if self._round_intentions is not None and self._declared[command.actor_id].action != command.kind:
                 raise CombatError("Action differs from verified round intention")
+            if command.kind in MAGIC_ACTIONS:
+                if self._active_phase is not Phase.MAGIC:
+                    raise CombatError("No verified spell order")
+                return self._submit_magic(command, pending, actor)
             if command.kind == "ATTACK_MISSILE":
                 if self._active_phase is not Phase.MISSILE or self._missile_scene is None:
                     raise CombatError("No verified missile intention")
@@ -3632,6 +3684,11 @@ class CombatEngine:
             before = self._version
             hp_before = self._hp[target.encounter_actor_id]
             hp_after = max(0, hp_before - damage)
+            # DES-001.4.2: a state of the target can let one blow with some weapons kill outright (from that state's own text).
+            killing = (self.casting.killing_blow(target.encounter_actor_id, weapon_ref)
+                       if hit and self.casting is not None else None)
+            if killing is not None:
+                hp_after = 0
             if modifier_plan is not None:
                 # A one-use damage modifier is not consumed on a miss.
                 self._modifier_ledger.commit(
@@ -3676,6 +3733,8 @@ class CombatEngine:
             }
             if adjusted:
                 details["effect_adjustments"] = [asdict(a) for a in adjusted]
+            if killing is not None:
+                details["killing_blow"] = {"effect_id": killing[0], "passage": killing[1]}
             if self.condition_runtime is not None:
                 details["private_original_player_text"] = command.original_player_text
                 details["private_correlation_id"] = command.correlation_id or command.command_id
@@ -3702,6 +3761,7 @@ class CombatEngine:
                     "actor_id": actor.encounter_actor_id,
                     "target_id": target.encounter_actor_id, "damage": damage,
                     "details": details, "public_message": msg, "unseen_notice": unseen,
+                    **({"killing_blow": True} if killing is not None else {}),
                 })
                 self._append(Phase.MELEE, "SIMULTANEOUS_ACTION_STAGED", actor.side_id,
                              actor.encounter_actor_id,
@@ -3974,7 +4034,13 @@ class CombatEngine:
                             ammunition.append({"weapon": item.label, "remaining": left, "thrown": thrown})
                 if ammunition:
                     row["ammunition"] = ammunition
-                if actor.prepared_spells:
+                if self.casting is not None and self.casting.is_caster(actor.encounter_actor_id):
+                    # DES-001.4.2: what can still be cast, not what was memorised at the start.
+                    row["prepared_spells"] = list(self.casting.ready(actor.encounter_actor_id))
+                    row["spells_can_be_cast_now"] = self.casting.setup.enabled
+                    if kept := self.casting.kept_names(actor.encounter_actor_id):
+                        row["kept_ready"] = list(kept)
+                elif actor.prepared_spells:
                     row["prepared_spells"] = list(actor.prepared_spells)
                 row["known_equipped_items"] = [
                     {"label": label, "count": count} for label, count in known.items()]
