@@ -267,3 +267,114 @@ def test_combat014_misrouted_equip_repairs_or_refuses_before_cb01(repair_succeed
             assert not events(e, "WEAPON_EQUIPPED")
         assert len(planning.calls) == 1 and a.round_draft == (hold,)
         assert immutable_mechanics(e, dice) == before
+
+
+def lit_stock_s25_recovery():
+    """Admit stocked S25 with the reviewed lighting policy and pinned SQL doubles."""
+    from aidm.combat.test.ralt_support import battles, service
+    from aidm.combat.test.test_sensible_intentions import Planning
+    from aidm.illumination.scenes import attach_lighting
+    from aidm.illumination.reference import migration_seed_reference
+
+    fixture = next(f for f in battles() if f.fixture_id == "b1.stock.25")
+    fixture = attach_lighting((fixture,), migration_seed_reference()).fixtures[0]
+    assert fixture.lighting is not None
+    words = "Alho switches to her Shortbow."
+    drop = "Alho puts down her lantern."
+    back = "Alho switches to her Flail."
+    hold = row("sho-rembo", None, action="HOLD", approach=False)
+    # The failed live response was a correct WEAPON_SWITCH, not an ACTION.
+    dm = DMTransport([
+        {**dm_action(update("sho-rembo", "Hold position")), "light_commands": []},
+        {**switch(words[:-1], "Shortbow"), "light_commands": []},
+        {**dm_action(update("alho", drop[:-1])), "light_commands": [
+            {"command": "DROP", "source_id": "alho-lantern", "actor_id": "alho",
+             "to_actor_id": None, "quote": drop[:-1]}]},
+        {**switch(words[:-1], "Shortbow"), "light_commands": []},
+        {**switch(back[:-1], "Flail", "flail"), "light_commands": []},
+    ])
+    planning = Planning([proposal(hold),
+                        proposal(hold, status="CLARIFY", focus="alho",
+                                 message="Alho: declare your intention now.")])
+    svc, dice = service(fixture, conversation_agent=dm.agent(), party_plan_agent=planning.agent())
+    app = create_chat_app(settings=load_config(environ={"AIDM_MODE": "test"}), logger=FakeLogger(),
+                          combat_session_handler=svc)
+    return app, svc, fixture, planning, dice, dm, hold, words, drop, back
+
+
+def test_combat014_lit_stock_s25_refuses_occupied_hands_then_switches_after_player_drops_light():
+    """Exact live condition: two-hand bow + occupied lantern hand, not a lost authority grant."""
+    from aidm.combat.engine import WeaponSwitchRefusal
+
+    app, svc, fixture, planning, dice, dm, hold, words, drop, back = lit_stock_s25_recovery()
+
+    def say(client, view, utterance, speaker, ident):
+        d = view["next_decision"]
+        return client.post("/api/turn", json={"session_id": "s1", "message": utterance,
+            "speaker_actor_id": speaker, "correlation_id": "corr-" + ident, "combat": {
+                "kind": "DECLARE", "encounter_id": view["encounter_id"], "actor_id": d["actor_id"],
+                "decision_token": d["decision_token"], "expected_encounter_version": view["state_version"],
+                "client_action_id": ident, "log_since_sequence": view["log_next_cursor"]}}).json()
+
+    with TestClient(app) as client:
+        v = start(client, fixture)
+        a = svc._sessions["s1"]
+        e = a.engine
+        v = say(client, v, "Hold position", "sho-rembo", "hold")["combat"]
+        assert a.round_draft == (hold,)
+        assert e.weapon_hands_facts("alho", "shortbow") == {
+            "hands_needed": 2, "taken_by_shield": 0, "taken_by_carried_lights": 1,
+            "available": 2, "fits_now": False}
+        before = (immutable_mechanics(e, dice), e.snapshot(), e.journal(),
+                  e.lighting_state(scope="player"), dict(e._wielded_refs), a.round_draft)
+        # The engine reports a stable trace code and does not mutate anything.
+        with pytest.raises(WeaponSwitchRefusal) as blocked:
+            e.equip_player_weapon(actor_id="alho", weapon_ref="shortbow")
+        assert blocked.value.code == "HANDS_OCCUPIED_BY_LIGHT"
+        r = say(client, v, words, None, "blocked")
+        assert r["status"] == "NEEDS_PLAYER_INPUT"
+        assert "Alho needs both hands to wield the Shortbow" in r["message"]
+        assert "Lantern" in r["message"] and "No equipment or intention" in r["message"]
+        assert r["combat"]["state_version"] == v["state_version"]
+        assert detail(r["combat"], "alho")["weapon"] == "Flail"
+        assert relationships(r["combat"], "alho") == relationships(v, "alho")
+        assert (immutable_mechanics(e, dice), e.snapshot(), e.journal(),
+                e.lighting_state(scope="player"), dict(e._wielded_refs), a.round_draft) == before
+        assert len(planning.calls) == 1 and not events(e, "WEAPON_EQUIPPED")
+
+        # The player explicitly frees the hand; never move or extinguish the
+        # light automatically as part of an equipment request.
+        r = say(client, r["combat"], drop, None, "drop")
+        initial = r["combat"]
+        assert r["status"] == "NEEDS_PLAYER_INPUT", r
+        assert initial["current_round"] == 1 and initial["phase_label"] == "PRE_INITIATIVE"
+        assert e._lighting.ledger.hands_used_by_lights("alho") == 0
+        assert not e.light_action_spent("alho")
+        assert e.weapon_hands_facts("alho", "shortbow")["fits_now"] is True
+        assert detail(initial, "alho")["weapon"] == "Flail"
+        assert a.round_draft == (hold,) and dice.cursor == 0
+        mechanics = immutable_mechanics(e, dice)
+        assert mechanics == before[0], "putting down the light is a free explicit action"
+        light = e.lighting_state(scope="player")
+        lantern = next(x for x in light["sources"] if x["source_id"] == "alho-lantern")
+        assert lantern["bearer_id"] is None
+        relations = relationships(initial, "alho")
+        planned = len(planning.calls)
+
+        r = say(client, initial, words, None, "bow")
+        bow = r["combat"]
+        assert r["status"] == "NEEDS_PLAYER_INPUT" and "now wields Shortbow" in r["message"]
+        assert bow["state_version"] > initial["state_version"]
+        assert detail(bow, "alho")["weapon"] == "Shortbow"
+        assert detail(bow, "alho")["weapon_mode"] == "MISSILE"
+        assert relationships(bow, "alho") != relations and e._wielded_refs["alho"] == "shortbow"
+        r = say(client, bow, back, None, "flail")
+        flail = r["combat"]
+        assert "now wields Flail" in r["message"] and flail["state_version"] > bow["state_version"]
+        assert detail(flail, "alho")["weapon"] == "Flail"
+        assert detail(flail, "alho")["weapon_mode"] == "MELEE"
+        assert relationships(flail, "alho") == relations and e._wielded_refs["alho"] == "flail"
+        assert immutable_mechanics(e, dice) == mechanics
+        assert e.lighting_state(scope="player") == light and not e.light_action_spent("alho")
+        assert a.round_draft == (hold,) and len(planning.calls) == planned
+        assert len(events(e, "WEAPON_EQUIPPED")) == 2 and len(dm.calls) == 5

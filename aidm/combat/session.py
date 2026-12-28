@@ -48,7 +48,7 @@ from aidm.combat.modifiers import ModifierContext, ModifierPolicy, ModifierError
 from braider import ModelTransportUnavailable
 from aidm.combat.modifier_agent import CombatAgentModifierResolver
 from aidm.combat.engine import (
-    CombatCommand, CombatEngine, CombatError, CombatStatus,
+    CombatCommand, CombatEngine, CombatError, CombatStatus, WeaponSwitchRefusal,
     SurpriseKind, SurpriseResult, canonical_dice_kit,
 )
 from aidm.combat.fixtures import canonical_three_vs_three
@@ -1088,6 +1088,12 @@ class CombatSessionService:
                 selected_speaker=speaker["actor_id"] if speaker else None)
             previous_ref = engine._wielded_refs[ident]
             label = engine.equip_player_weapon(actor_id=ident, weapon_ref=ref)
+        except WeaponSwitchRefusal as exc:
+            # This reason was computed only after the authorised actor and
+            # carried, class-eligible weapon were established by the engine.
+            return self._result(request, active, body,
+                message=f"{exc} No equipment or intention was changed.",
+                status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
         except (PlanError, CombatError):
             return self._result(request, active, body,
                 message="I couldn't verify that weapon switch for an authorised player character. No equipment or intention was changed.",

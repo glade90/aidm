@@ -46,6 +46,14 @@ class CombatError(ValueError):
     """Non-mutating unsafe/invalid combat request; never leaks private details."""
 
 
+class WeaponSwitchRefusal(CombatError):
+    """Player-safe, deterministic equipment refusal after actor/item authority is established."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class CombatStatus(str, Enum):
     READY = "READY"
     NEEDS_PLAYER_INPUT = "NEEDS_PLAYER_INPUT"
@@ -1574,11 +1582,21 @@ class CombatEngine:
                 if self._lighting is not None:
                     lights = self._lighting.ledger.hands_used_by_lights(actor_id)
                     if lights:
-                        hands = equipment_hands(self.provider, self.profile, actor, weapon_ref,
-                                                self._weapon_hands_assumed)
-                        available = self._lighting.hands_available(actor_id)
-                        if hands is None or available is None or hands + lights > available:
-                            raise UnsupportedRule("Weapon and carried lights exceed available hands")
+                        # COMBAT-014: use the same prospective hands calculation
+                        # as combat planning; the old weapon is already put away.
+                        # Preserve the restriction, but explain a real hand conflict
+                        # to the authorised player rather than claiming no authority.
+                        hands = self.weapon_hands_facts(actor_id, weapon_ref)
+                        if hands is None:
+                            raise WeaponSwitchRefusal("WEAPON_SWITCH_HANDS_UNVERIFIED",
+                                f"I couldn't verify the hands needed to wield the {item.label} while "
+                                f"{actor.display_name} is carrying a light.")
+                        if not hands["fits_now"]:
+                            carried = ", ".join(s.label for s in self._lighting.ledger.held_by(actor_id))
+                            needs = "both hands" if hands["hands_needed"] == 2 else "a free hand"
+                            raise WeaponSwitchRefusal("HANDS_OCCUPIED_BY_LIGHT",
+                                f"{actor.display_name} needs {needs} to wield the {item.label} "
+                                f"and is carrying: {carried}. Free the required hand before switching, for example by putting down the light.")
                 if self._wielded_refs[actor_id] == weapon_ref:
                     return item.label
                 damage = dict(self.dice.damage)
@@ -1587,6 +1605,8 @@ class CombatEngine:
                     damage[actor_id] = Die(f"fixture-{actor_id}-{weapon_ref}-d{rule.sides}",
                                            rule.sides, die.colour)
                 dice = replace(self.dice, damage=damage)
+            except WeaponSwitchRefusal:
+                raise
             except (UnsupportedRule, ValueError, StopIteration, KeyError):
                 raise CombatError("Weapon is not carried or eligible") from None
             previous = self._wielded_refs[actor_id]

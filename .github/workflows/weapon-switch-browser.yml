@@ -49,10 +49,10 @@ jobs:
       - name: Require real browser execution (no skipped test)
         shell: pwsh
         run: |
-          python -m pytest aidm/web/test/test_geoviewer_browser.py::test_combat014_immediate_weapon_switch_repaints_without_round_or_reload -q -rs --junitxml=browser-result.xml
+          python -m pytest aidm/web/test/test_geoviewer_browser.py::test_combat014_immediate_weapon_switch_repaints_without_round_or_reload aidm/web/test/test_geoviewer_browser.py::test_combat014_lit_stock_s25_browser_refusal_drop_and_switch -q -rs --junitxml=browser-result.xml
           if ($LASTEXITCODE -ne 0) { throw "COMBAT-014 browser regression failed" }
           [xml]$result = Get-Content browser-result.xml
-          if ([int]$result.testsuites.testsuite.tests -ne 1 -or [int]$result.testsuites.testsuite.skipped -ne 0) { throw "Browser test did not execute" }
+          if ([int]$result.testsuites.testsuite.tests -ne 2 -or [int]$result.testsuites.testsuite.skipped -ne 0) { throw "Browser test did not execute" }
       - name: Preserve browser evidence
         if: always()
         uses: actions/upload-artifact@v4

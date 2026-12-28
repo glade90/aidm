@@ -63,3 +63,21 @@ existing versioned projection. Controlled gateway and Chromium regressions
 replay the selected-PC HOLD then Party switch in both directions, including
 the original malformed route and exhausted repair. The regression uses
 model doubles; independent live-model UAT remains the acceptance gate.
+
+
+### COMBAT-014 — illuminated S25 retest recovery
+
+The second live trace (20261228-152010-d3c8f90551c2, comment 3, steps
+28–32) establishes that DM-01 chose the correct actor, weapon and
+`WEAPON_SWITCH` route. Alho was carrying a lit lantern: the two-handed
+Shortbow plus the occupied lighting hand requires three hands, exceeding
+the two available. The approved COMBAT-012 restriction correctly
+prevented equipment mutation. The misleading generic authority failure
+is replaced by a typed, safe occupied-hand refusal with an actionable
+explanation. Unverifiable equipment facts continue to fail closed.
+The player must explicitly free the hand (e.g. put down the lantern);
+weapon switching never implicitly changes lighting or relaxes equipment
+restrictions. The gateway and Chromium tests now also cover the reviewed
+lit S25 fixture, valid refusal, free explicit DROP, and immediate
+bidirectional weapon and GeoGraph updates before initiative. Model
+doubles do not constitute independent live UAT acceptance.

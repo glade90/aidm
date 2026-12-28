@@ -711,3 +711,107 @@ def test_combat014_immediate_weapon_switch_repaints_without_round_or_reload(desk
         assert active.round_draft == (hold,) and len(planning.calls) == 1
         assert len(dm.calls) == 5
         assert all("WEAPON_CHOICE_DISPOSITION_REQUIRED" in json.dumps(dm.calls[n]) for n in (2, 4))
+
+
+def test_combat014_lit_stock_s25_browser_refusal_drop_and_switch(desktop):
+    """Replay the second live UAT trace with the authoritative carried lantern."""
+    from aidm.combat.test.test_immediate_weapon_switch import (
+        lit_stock_s25_recovery, immutable_mechanics, detail, relationships, events,
+    )
+
+    app, svc, fixture, planning, dice, dm, hold, words, drop, back = lit_stock_s25_recovery()
+    with LiveServer(app) as server:
+        desktop.open(server.url, start=False)
+        page = desktop.page
+        page.click("#battle-select")
+        page.select_option("#battle-fixture", fixture.fixture_id)
+        page.click("#combat-start")
+        page.wait_for_function(READY, timeout=TIMEOUT_MS)
+        page.wait_for_function("() => !document.querySelector('#send-button').disabled", timeout=TIMEOUT_MS)
+        page.select_option("#active-speaker", "sho-rembo")
+
+        def say(utterance):
+            page.fill("#player-message", utterance)
+            with page.expect_response("**/api/turn", timeout=TIMEOUT_MS) as reply:
+                page.click("#send-button")
+            body = reply.value.json()
+            assert body["status"] == "NEEDS_PLAYER_INPUT", body
+            v = body["combat"]
+            page.wait_for_function(
+                "(v) => document.querySelector('#geoviewer').dataset.stateVersion === String(v)"
+                " && !document.querySelector('#send-button').disabled",
+                arg=v["state_version"], timeout=TIMEOUT_MS)
+            assert v["current_round"] == 1 and v["phase_label"] == "PRE_INITIATIVE"
+            return body
+
+        def weapon(name):
+            # Exact equipment row, not the ammo row (which also names the bow).
+            page.wait_for_function(
+                "(name) => [...document.querySelectorAll('.geo-card-rows dt')].some(t => "
+                "t.textContent === 'Weapon' && t.nextElementSibling.textContent === name "
+                "&& t.nextElementSibling.getClientRects().length > 0)",
+                arg=name, timeout=TIMEOUT_MS)
+
+        initial = say("Hold position")["combat"]
+        active = next(iter(svc._sessions.values()))
+        engine = active.engine
+        assert active.round_draft == (hold,)
+        mechanics = immutable_mechanics(engine, dice)
+        light = engine.lighting_state(scope="player")
+        page.select_option("#active-speaker", "")
+        desktop.click_counter("alho")
+        assert desktop.attr("selected") == "alho"
+        if page.get_attribute(".geo-card-toggle", "aria-expanded") == "false":
+            page.click(".geo-card-toggle")
+        weapon("Flail")
+        before = desktop.lines()
+        assert before
+        rejected = say(words)
+        assert "needs both hands" in rejected["message"] and "Lantern" in rejected["message"]
+        assert rejected["combat"]["state_version"] == initial["state_version"]
+        weapon("Flail")
+        assert desktop.lines() == before
+        assert engine.lighting_state(scope="player") == light
+        assert immutable_mechanics(engine, dice) == mechanics
+        assert active.round_draft == (hold,) and not events(engine, "WEAPON_EQUIPPED")
+
+        dropped = say(drop)["combat"]
+        weapon("Flail")
+        page.wait_for_function(
+            "() => document.querySelector('.geo-light-flame')?.dataset.grounded === 'true'",
+            timeout=TIMEOUT_MS)
+        assert engine.weapon_hands_facts("alho", "shortbow")["fits_now"]
+        assert not engine.light_action_spent("alho")
+        assert active.round_draft == (hold,)
+        assert immutable_mechanics(engine, dice) == mechanics
+        before = desktop.lines()
+        assert before
+        planned = len(planning.calls)
+
+        bow = say(words)["combat"]
+        weapon("Shortbow")
+        assert bow["state_version"] > dropped["state_version"]
+        assert detail(bow, "alho")["weapon"] == "Shortbow"
+        assert relationships(bow, "alho") != relationships(dropped, "alho")
+        assert desktop.attr("selected") == "alho"
+        page.wait_for_function(
+            "(old) => [...document.querySelectorAll('.geo-line')].some(g => "
+            "old.some(r => r.target === g.dataset.target && "
+            "r.colour !== g.querySelector('.geo-line-main').getAttribute('stroke')))",
+            arg=before, timeout=TIMEOUT_MS)
+
+        flail = say(back)["combat"]
+        weapon("Flail")
+        assert flail["state_version"] > bow["state_version"]
+        assert detail(flail, "alho")["weapon"] == "Flail"
+        assert desktop.attr("selected") == "alho"
+        assert relationships(flail, "alho") == relationships(dropped, "alho")
+        page.wait_for_function(
+            "(old) => [...document.querySelectorAll('.geo-line')].length === old.length && "
+            "[...document.querySelectorAll('.geo-line')].every(g => old.some(r => "
+            "r.target === g.dataset.target && r.state === g.dataset.state && "
+            "r.colour === g.querySelector('.geo-line-main').getAttribute('stroke')))",
+            arg=before, timeout=TIMEOUT_MS)
+        assert immutable_mechanics(engine, dice) == mechanics
+        assert active.round_draft == (hold,) and len(planning.calls) == planned
+        assert len(dm.calls) == 5 and len(events(engine, "WEAPON_EQUIPPED")) == 2
