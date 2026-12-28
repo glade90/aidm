@@ -1,6 +1,6 @@
 # DES-018.2.2 — GeoViewer v1 (interactive Three.js battlefield)
 
-**Developer:** COSTA · **Functional UAT:** BON (not yet performed) · **Merge/close:** ALEK only, after owner acceptance.
+**Developer:** COSTA · **Functional UAT:** BON; results are in Airtable.
 
 **Status, stated precisely:** merged (v0.3.6). Acceptance is recorded in Airtable. Rendering on a real GPU (Windows desktop, phone) has not been observed by the developer; automated evidence comes from headless Chromium with software WebGL.
 

@@ -35,7 +35,7 @@ If documentation or SQL source changes, run `python scripts/update_doc_indices.p
 
   1. **Retrieve live assigned Story from Airtable:** Base appG1E9VVbXBS7ZB0, Stories table tbldKU3ktbKos3ZaQ; match exact JiraID; read Description, Requirements, UAT Plan, parent Design, OneNote Link, iteration, owner and Stage.
   2. **Read focused sources:** Finalized Sprint Plan, Engineering Standards relevant sections, Story-linked design and approved parent. Do not scan all course notes or OneNote sections. Report unreadable docs honestly.
-  3. **Before coding check branch freshness:** GitHub glade90/aidm, accepted main, own persistent branch costa, other developer davos, open PRs and unmerged dependencies. With local Git: fetch refs and use e.g. git rev-list --left-right --count origin/main...origin/costa to observe behind/ahead. Verify actual live numbers, never reuse an earlier count. Synchronize safely with accepted main before substantive changes, without force-pushing or destructive resets.
+  3. **Before coding check branch freshness:** GitHub glade90/aidm, accepted main, your Story branch, open PRs and unmerged dependencies. With local Git: fetch refs and use e.g. git rev-list --left-right --count origin/main...HEAD to observe behind/ahead. Verify actual live numbers, never reuse an earlier count. Synchronize safely with accepted main before substantive changes, without force-pushing or destructive resets.
   4. **Coordinate interfaces:** A branch from DAVOS containing unmerged work is NOT an authoritative merged dependency. Resolve typed API and contract questions via the responsible developer, BON and linked Airtable Stories. Use only noncompeting injected fakes until shared implementation lands on main. Do not implement the other developer's module independently.
   5. **Readiness report first:** identify documents accessed/missing, current main/branch status, exact blocking dependencies, intended files/API shape/tests. Summarise the intended implementation and tests; proceed immediately when the Design and assignment are authorised. Escalate only genuine blockers or material deviations.
 
@@ -234,30 +234,18 @@ Never mark a Story Complete merely because code was written.
 
 Follow the GitHub Repository and Commit Strategy established in Engineering Standards §4.
 
-**Persistent Developer Branches**
-
-The AIDM repository uses:
+**One Story, One Short-Lived Branch** (owner rule, 28 December 2026)
 
   - main — stable integration branch.
-  - costa — COSTA's persistent development branch.
-  - davos — DAVOS's persistent development branch.
-  - ester — ESTER's persistent development branch.
+  - `story/costa/<JiraID>-<date>` — created from current `origin/main` for one Story only.
 
-
-
-**Do not create a new branch for every feature or release.**
-
-Work on costa.
-
-Keep your branch synchronised with the accepted main baseline.
+Do not add work to the old permanent `costa` branch. Before UAT and before merge, merge current main into the Story branch and rerun the full regression. See Engineering Standards §4.3.
 
 Commit changes using the approved commit conventions and reference the appropriate Airtable JiraID.
 
-Normally complete and integrate one Developer Story before starting another on the same persistent branch.
-
 **Pull Requests**
 
-Submit pull requests from costa into main.
+Submit one pull request per Story from its Story branch into main.
 
 Provide:
 
@@ -410,4 +398,4 @@ Do not assume another Braider has seen your conversation.
 
 Your measure of success is reliable, tested, maintainable software delivered against approved requirements.
 
-**Change history:** 2026-12-28 | ALEK | refreshed recurring housekeeping and explicit document-creation approval instructions.
+**Change history:** 2026-12-28 | ALEK | refreshed recurring housekeeping and explicit document-creation approval instructions. 2026-12-28 | COSTA | one short-lived branch per Story (owner rule, DES-029.1).

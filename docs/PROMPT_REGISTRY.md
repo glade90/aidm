@@ -50,7 +50,7 @@ separate semantic change. No quality fixes or context changes here.
 | CB-07 | Legacy modifier / morale | combat/interpret-legacy-modifiers |
 | CB-08 | REPAIR_MODIFIER_JSON or RETRY_MODIFIER_INTERPRETATION | combat/repair-legacy-modifiers |
 | CB-09 | SAVING_THROW | combat/interpret-saving-throw |
-| CB-10 | INTERPRET_ACTIVE_EFFECTS (**proposed, cannot run live**) | combat/interpret-active-effects |
+| CB-10 | INTERPRET_ACTIVE_EFFECTS (status in the DES-006.3 addendum) | combat/interpret-active-effects |
 | LG-01 | Direct intent compatibility | legacy/direct-intent |
 | LG-02 | Direct narration compatibility | legacy/direct-narration |
 
@@ -122,9 +122,9 @@ evidence, not evidence of improved semantic behavior. The live baseline's
 failures remain for ALEK/BON separate disposition. No release promotion
 until appropriate quality acceptance; technical handback to ALEK.
 
-## DES-018.2.3 addendum — autonomous light handling (CB-02, proposed 24 Dec 2026)
+## DES-018.2.3 addendum — autonomous light handling (CB-02, approved 24 Dec 2026)
 
-**Status: owner wording approval pending.** BIND-CB-02 is 1.18.0 and the resource set 1.37.0. The only new resource is
+**Status: approved.** The owner approved the exact fragment text on 24 Dec 2026 (Airtable, DES-018.2.3; Git blob `8da344df46dc`) and confirmed it on 28 Dec 2026. It was introduced with BIND-CB-02 1.18.0 and resource set 1.37.0. The only new resource is
 `FRAG-NPC-LIGHT-CONTRACT@1.0.0` (`tasks/combat/fragments/npc_light_contract.md`), bound to CB-02 as the compatibility
 fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already use (`npc_order_contract`,
 `movement_contract`): the host puts the fragment text in the planning **context**, never in the instructions.
@@ -142,8 +142,7 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
 * **Rollback** is the previous resource set: restoring BIND-CB-02 1.17.0 and removing the fragment restores the exact
   earlier behaviour (the code then never finds the fragment and a lit encounter's autonomous plans cannot be planned, so
   roll back the source and its resources together, as for every release).
-* **Owner decision requested:** approve or amend the fragment wording. A wording change is a new fragment revision and
-  manifest hash only; no code changes.
+* **Later wording changes** need a new review: a new fragment revision and manifest hash, no code changes.
 
 ## DES-006.3 addendum — reading active effects (CB-10, proposed 28 Dec 2026)
 

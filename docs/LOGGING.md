@@ -6,7 +6,7 @@
 
 ## Setup and usage
 
-From the repository root, at process startup (planned DES-013 integration):
+From the repository root, at process startup (the Meta Service does this):
 
 ```python
 from aidm.config import load_config
@@ -58,7 +58,7 @@ Each Python `LogRecord` carries `caller`, `correlation_id`, `exception_type`, `s
 
 `python -m aidm.test_runner` runs colocated `aidm/test/test_logging.py` together with the existing suite, writing distinct Git-ignored reports under `reports/test-runs/` (DES-028.1). Tests cover two unrelated classes and a free function, INFO/DEBUG/TRACE filters, emoji and Unicode formatting, rotation, trace decorator/class, slow warning, exceptions and secret omission, fake DDL/DML/SELECT/error, correlation and build metadata.
 
-**Deferred:** actual DB-driver integration and transaction logging, per-component overrides and routing, multi-process safe rotation (a separate per-process file or central listener is required), framework-wide instrumentation, full replay JSONL, live-provider LLM metrics, canonical events/turn journals, player-safe UI projections, automated CI gating and formal build identity. Recording `UNKNOWN` is intentional until DES-030.1 is implemented. These deferred areas remain governed by §13 and follow-up Story scope; this module is neither a game-event authority nor a secret-redaction guarantee for arbitrary input strings.
+**Deferred by this first slice:** actual DB-driver integration and transaction logging, per-component overrides and routing, multi-process safe rotation (a separate per-process file or central listener is required), framework-wide instrumentation, full replay JSONL and canonical events/turn journals. Build identity, CI and live-provider metrics have since been added (see the later sections and [Versioning](VERSIONING.md)); `UNKNOWN` now means that the identity really could not be found. These deferred areas remain governed by §13 and follow-up Story scope; this module is neither a game-event authority nor a secret-redaction guarantee for arbitrary input strings.
 
 ## DES-035.2 — first-increment model and tool telemetry
 

@@ -2,7 +2,7 @@
 
 A generic engine for temporary effects. It knows no effect, condition or spell by name. DES-001.4.2 supplies the spells; this build supplies what they stand on.
 
-**Status:** merged (PR #128), off by default. The CB-10 prompt is **proposed, not approved**, so the engine cannot be switched on in the live app yet.
+**Status:** technical candidate. The CB-10 prompt is **proposed, not approved**, so the engine cannot be switched on in the live app yet.
 
 ## How it works
 

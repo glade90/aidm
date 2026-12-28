@@ -1,6 +1,9 @@
 # DES-004.3.9 and DES-004.3.10 — autonomous tactical mandates
 
-17 Dec 2026, iteration 4.6. Owner directed pickup. Candidate development increment
+Merged (v0.3.5.8). **Now:** playable battles require profile v1.3, which contains HR-010
+([DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)); the activation steps near the end are history.
+
+17 Dec 2026, iteration 4.6. Owner directed pickup. Development increment
 on integrated 0.3.5.7. Do not conflate the two causes of the reported HOLDs.
 Comment 3 step 85 recorded Evro with a feasible 6.18-foot approach but stationary
 HOLD; Comment 1 succeeded with the same absence of immediate melee targets.
@@ -67,8 +70,8 @@ description for the reviewed roster, fresh backup and isolated restore,
 idempotent application/readback and explicit live authorization per DES-037.
 The existing movement readback accepts --profile-revision v1.3.
 Only after exact approved readback and separate owner review set
-movement_review.profile_revision to v1.3 in the protected review. The
-current release remains v1.2 or earlier until explicitly selected. No
+movement_review.profile_revision to v1.3 in the protected review. At the
+time of writing the release used v1.2 or earlier. No
 SQL execution or profile activation is claimed.
 
 ## Acceptance

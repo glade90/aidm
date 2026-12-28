@@ -20,7 +20,7 @@ updated: "2026-11-17T14:24:30.703Z"
 
 **Requirements and technical design lead:** BONNIE (BON)
 
-**Status:** Proposed; subject to rulebook reconciliation and owner approval
+**Status:** Proposed; subject to rulebook reconciliation and owner approval. This is the October 2026 baseline; Airtable, the later design documents and accepted code show what was built.
 
 **1. Executive summary**
 

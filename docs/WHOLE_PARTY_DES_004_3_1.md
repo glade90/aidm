@@ -21,8 +21,8 @@ material omissions require clarification, no first-round inference of HOLD.
 Partial clarification drafts never mutate the engine; token changes prevent
 stale draft updates. Weapon selection stays encounter-local; changed damage
 die is a virtual fixture die derived from validated weapon sides. Reviewed
-modifier fixtures currently reject changing the pinned weapon because the
-modifier context is source-bound. No persistent inventory, shield switching,
+modifier fixtures at first rejected a weapon change; the reviewed battles now
+allow it (DES-001.3.2, DES-004.3.14). No persistent inventory, shield switching,
 real geometry, new magic or general checkpoint/resume is claimed.
 
 Browser typed metadata: PARTY_DECLARATION, PARTY_CLARIFICATION,

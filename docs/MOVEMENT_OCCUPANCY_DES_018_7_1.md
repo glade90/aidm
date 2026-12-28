@@ -1,7 +1,7 @@
 # DES-018.7.1 — Movement occupancy and approved profile migration
 
 ## Status and scope
-Candidate only until ALEK reviews exact source and the isolated/live operator receipts are present. Uses existing CharacterAppearance, Monster, RuleDecision, RuleProfile and RuleProfileDecision tables. No new persistent tables. Existing live B1 fixtures remain pinned to v1.0. No automatic activation, SQL writer or runtime database connection.
+Merged; the Story is Complete. Playable battles now require profile v1.3 ([DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)); the procedure below records how v1.1 was introduced. Uses existing CharacterAppearance, Monster, RuleDecision, RuleProfile and RuleProfileDecision tables. No new persistent tables. At the time, live B1 fixtures stayed on v1.0. No automatic activation, SQL writer or runtime database connection.
 
 Migration: `Database/tables/migrations/MovementOccupancy_Profile_20261213_v1_0_0.sql`.
 - Preserve old B1 appearance versions (18 Oct 2026); insert new 13 Dec versions copying prose, make only the new versions active. Approved full occupied dimensions Alho 5/5/5.5, Evro 5/5/6.5, Sho-Rembo 5/5/3 ft. Historical occupied dimensions remain unknown.

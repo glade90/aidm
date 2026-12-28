@@ -116,10 +116,10 @@ spell/potion/effect producers and state cancellation. The local PEQUOD SQL
 instance is not accessible from the GitHub connector; no live DB test has
 been claimed. The old prototype \`CombatSessionService\` still contains
 Orc-specific status/target shortcuts from earlier demo stories. Those are
-**legacy orchestration debt**, NOT used to interpret modifiers, and should
-be generalised under a separate controlled story.
+**legacy orchestration debt**, NOT used to interpret modifiers. They have since
+been removed ([generic targeting](GENERIC_TARGETING_DES_001_7_4_1.md)).
 
-The PR stays **Draft, unmerged, In Progress / COSTA** until source-matched
+When this was written, the PR stayed **Draft, unmerged, In Progress / COSTA** until source-matched
 developer regression and ALEK/BON gates are satisfied. Do not treat
 scripted-model responses as genuine LLM Functional UAT.
 

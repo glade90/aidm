@@ -1,6 +1,6 @@
 # AIDM-DES-001.7.9 — Generic Read-Only Monster Catalogue and Test Provider
 
-DAVOS 26 November 2026 — catalogue, normalized test reader, version-pinned handoff and trusted offline Combat Session prototype composition. This is a developer contract, NOT a statement of approved live PEQUOD data, completed BON UAT or playable B1 encounters.
+DAVOS 26 November 2026 — catalogue, normalized test reader, version-pinned handoff and trusted offline Combat Session prototype composition. Merged; the reviewed B1 battles use this provider. Outstanding items below describe November 2026. This is a developer contract, NOT a statement of approved live PEQUOD data, completed BON UAT or playable B1 encounters.
 
 ## Exact schema source (GitHub branch bonnie, not inferred)
 
@@ -16,7 +16,7 @@ Test.MonsterTestCase keyed by (ScenarioCode, TestCaseCode), SequenceNo unique pe
 Database/tables/inserts/Monster_Mentzer_Basic_Four_Species_Insert.sql:
 Source-checked inactive species keys ORC, GIANT_CENTIPEDE, CARRION_CRAWLER, GIANT_CRAB_SPIDER; NOT automatically production-approved.
 
-IMPORTANT SCHEMA DISCREPANCY FOR DES-037/OWNER: Monster.sql v0.4 CREATE TABLE defines D1Feet/D2Feet/ZFeet but its existing-table compatibility check still requests legacy SizeXFeet/SizeYFeet/SizeZFeet. Its own rerun could reject the newly-created schema. This implementation has NOT executed or changed that SQL. DBA must confirm deployment/migration and repair validation separately.
+RESOLVED IN SOURCE (checked 28 December 2026: Monster.sql no longer refers to the legacy columns). Original note: Monster.sql v0.4 CREATE TABLE defines D1Feet/D2Feet/ZFeet but its existing-table compatibility check still requests legacy SizeXFeet/SizeYFeet/SizeZFeet. Its own rerun could reject the newly-created schema. This implementation has NOT executed or changed that SQL. DBA must confirm deployment/migration and repair validation separately.
 
 ## Implementation boundaries
 

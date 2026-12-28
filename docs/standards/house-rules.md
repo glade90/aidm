@@ -158,3 +158,16 @@ Registration is historical only; HR-010/v1.0 is a candidate storage ID, subject 
 | R1/R4/R5/R7/R8 | Source interpretation/adjudication guidance, not new house-rule mechanics | PM p38 and DMR p3 spell capability/interruptions interpreted against module/environment/state criteria; DMR p14 Charm eligibility/repeat saves; PM p40 and DMR p24 Light/blindness; PM p40 Protection barrier change; DMR p21 Sleep budget/allocation. Use source text and existing DMR precedence. No exhaustive spell/condition branch, no optional blindness variant enabled. Exact calendar month remains deferred; contextual placement/ties are not fabricated printed rules. |
 
 The complete controlling [spell-phase requirements](../requirements/des-001-4-spell-phase.md) specify source evidence, owner decisions, mechanics and tests. Record new rules/interpretations separately from unmodified catalogue entries. No new numerical HR/RI DB key invented and no claim of SQL persistence or completed functional implementation.
+
+## 28 December 2026 — Combat decisions recorded from their Stories (DES-029.1)
+
+These owner decisions are implemented but were missing from this register. They are documentation receipts: no storage ID is assigned and no database change is made. Classification as house rule or interpretation is for BON.
+
+HR-010 above: playable battles now require profile v1.3, which contains it ([DES-018.7.4](../MANDATORY_MOVEMENT_DES_018_7_4.md)). The live database was not inspected for this note.
+
+| Decision | Source | Implementation |
+|---|---|---|
+| A combatant engaged in melee cannot make a missile attack, whoever the target is. Checked at declaration and again at the moment of the shot; a shot lost that way uses no ammunition. | Owner, 27 December 2026, DES-001.3.2 (COMBAT-013) | [Missile UAT recovery](../MISSILE_UAT_RECOVERY_DES_001_3_2.md) |
+| A player character may change to a carried, eligible weapon before initiative at no cost in time, action or movement. It gives no free attack and no change during the round. | Owner, 26 to 27 December 2026, DES-004.3.14 | [Conversation guide](../READ_ONLY_COMBAT_QUERIES_DES_015_5.md#des-004314--immediate-equipment-changes) |
+| Provisional light assumptions, including 60 ft infravision for dwarves, elves and non-human monsters, and none for humans and halflings. | Owner, 22 December 2026, DES-018.2.3 | [Illumination](../ILLUMINATION_018_2_3.md) |
+| A sleeping or controlled carrier keeps its light for now; a fallen carrier's light drops at its last position and keeps its burn time. | Owner, 24 December 2026, DES-018.2.3 | [Illumination](../ILLUMINATION_018_2_3.md) |

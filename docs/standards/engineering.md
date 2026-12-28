@@ -253,21 +253,15 @@ The AIDM repository will initially be private. Public release requires Project O
 
 The default branch is main, representing the latest integrated and accepted development baseline.
 
-Each developer maintains a persistent working branch:
+**One Story uses one new short-lived branch and one pull request** (Project Owner, 28 December 2026; this replaces the earlier rule of one permanent branch per developer).
 
-  - costa — COSTA
-  - davos — DAVOS
-  - ester — ESTER
+  - Create the branch from verified current `origin/main` and name it `story/<developer>/<JiraID>-<date>`.
+  - Put only that Story in it. Parallel Stories use separate branches, for example in separate git worktrees.
+  - A draft pull request is work in progress. A ready pull request is a clean candidate at an exact SHA.
+  - Before Functional UAT, and again before merge, the branch must contain all of `main` and hold no other Story. If `main` has moved, merge it in and rerun the full regression; affected UAT is repeated. An earlier SHA's result does not carry over to changed code.
+  - Never force-push or rewrite `main`. ALEK alone accepts and merges, then closes the Story.
 
-
-
-Developers implement and technically test assigned changes within their respective branches.
-
-Feature-specific, release-specific and temporary development branches are not required under the normal workflow.
-
-Each developer branch should ordinarily contain only one unmerged Developer Story at a time.
-
-Before beginning new work following a successful merge, the developer must synchronise their branch with the latest main, removing already-merged changes from the next pull request.
+The former `costa`, `davos` and `ester` branches are kept as history. Do not add work to them.
 
 **4.4 Commit Conventions**
 
@@ -294,7 +288,7 @@ Commits must not contain credentials, API keys, local environment files, confide
 
 **4.5 Pull Requests and Integration**
 
-Developers submit pull requests from their persistent branches into main.
+Developers submit one pull request per Story from its Story branch into main.
 
 Before requesting a merge:
 
@@ -326,7 +320,7 @@ Until automated regression testing is established, developers must provide the a
 
 **4.7 Corrections and Rollback**
 
-Defects identified before merging should be corrected within the developer's working branch.
+Defects identified before merging should be corrected within the same Story branch.
 
 Changes already merged into main should normally be reversed using git revert, preserving the existing commit history.
 
@@ -437,7 +431,7 @@ Coverage must be reported when measurement succeeds; if measurement cannot be co
 
 **6.7 Developer Branches and CI**
 
-Developers may commit and push incomplete or failing code to persistent working branches; passing tests are **not** required on every developer-branch commit. Developers may run relevant tests during development.
+Developers may commit and push incomplete or failing code to a Story branch with a draft pull request; passing tests are **not** required on every commit there. Developers may run relevant tests during development.
 
 A pull request targeting main triggers the complete fast unit-test suite and required quality gates. **Required checks must pass before merging into main.** Enforce with GitHub settings where the plan permits, otherwise by mandatory review procedure. GitHub Actions runs tests again after integration to main and produces another report, as defined in DES-027.
 
@@ -987,6 +981,8 @@ Detailed code-coupled contract: [Generic monster hit chart](../MONSTER_HIT_CHART
 Use one deterministic saving throw tool with explicit target SaveAs/class-level provenance, signed source-bound modifiers, existing raw dice and immutable idempotent receipts. Agents may propose typed decisions only; no model-generated dice, threshold, status mutation or invented rules. Distinguish later actual save events from retry of the same request. Source discrepancies fail closed until owner ruling. Code contract [PR \#38](https://github.com/glade90/aidm/pull/38), docs/SAVING_THROWS_DES_001_7_3.md. Functional developer regression and BON UAT still required; no general standards approval or completion claimed.
 
 ## 1 December 2026 — AIDM Sprint 3.3 source-control isolation exception to §§4.3–4.5 and 6.7 (ALEK operating control)
+
+> **Superseded 28 December 2026.** The Project Owner made this practice the standing rule; it is now in §4.3. The text below is kept as the record of how it began.
 
 **Why:** This document's original default of one permanent developer branch per developer was pragmatic, but 2026 Sprint3 showed harmful mixing of accepted and WIP Stories in PR \#23 and a persistent DAVOS branch that diverged 23 ahead/27 behind main as of 1 Dec; COSTA remained five behind current main. The user singled out out-of-sync branches and draft/ready code sharing one branch as a critical lesson. The following is a scoped AIDM Sprint3.3 workflow exception for immediate use in owner-directed Iteration3.3; preserve existing historical §§4.3–4.5, do not silently change the default for other programmes until BON/owner confirm a general standard revision.
 

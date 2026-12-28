@@ -50,7 +50,7 @@ AIDM is a **playable combat prototype**, not yet a complete game. The declared v
 - One Story uses one short-lived branch, `story/<developer>/<JiraID>-<date>`, created from current `main`, and one pull request. A draft pull request is work in progress.
 - Before acceptance testing and before merge, the branch must contain all of `main` and pass the required checks. ALEK merges.
 
-This is the practice in use since the 1 December 2026 addendum to [Engineering Standards](docs/standards/engineering.md) (§§4.3 to 4.5). See [Repository access and checkout](docs/REPOSITORY_ACCESS.md).
+The rule is in [Engineering Standards](docs/standards/engineering.md) §4.3. See [Repository access and checkout](docs/REPOSITORY_ACCESS.md).
 
 ## Commit convention
 
