@@ -98,13 +98,15 @@ Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 The approved `movement_review_ralt` entry now offers five battles. No new key, draft or receipt is needed, in this release or a later one.
 
-| Selector | id | Ralt starts at (feet) | Use |
-|---|---|---|---|
-| B1 S25 with Ralt | `reviewed-s25-ralt-v1` | From the review | Blocked and clear lines of sight; 6 Goblins |
-| B1 S12 with Ralt | `reviewed-s12-ralt-v1` | (-5,21) | Few, stronger targets; 4 Gnolls |
-| B1 S15 with Ralt | `reviewed-s15-ralt-v1` | (-7,24) | All five targets in his line of sight; 5 Hobgoblins |
-| B1 S16 with Ralt | `reviewed-s16-ralt-v1` | (-6,7) | Most targets, most of them behind his friends; 8 Goblins |
-| B1 S20 with Ralt | `reviewed-s20-ralt-v1` | (-4,22) | Human targets; one within dagger range at the start; 4 Bandits |
+| Selector | id | Ralt starts at (feet) | Opponents he sees at the start | Use |
+|---|---|---|---|---|
+| B1 S25 with Ralt | `reviewed-s25-ralt-v1` | From the review | Goblins 1 and 2 | One target in dagger range; Goblin 3 blocked by Evro |
+| B1 S12 with Ralt | `reviewed-s12-ralt-v1` | (-5,21) | Gnolls 1 and 2 | 4 stronger opponents, beyond dagger range |
+| B1 S15 with Ralt | `reviewed-s15-ralt-v1` | (-7,24) | Hobgoblins 1 and 2 | 5 opponents at 34 to 50 ft, none hidden by a body |
+| B1 S16 with Ralt | `reviewed-s16-ralt-v1` | (-6,7) | Goblin 1 | 8 opponents, most hidden by his friends or the dark |
+| B1 S20 with Ralt | `reviewed-s20-ralt-v1` | (2,20) | Bandits 1 and 2 | Human opponents; both visible ones in dagger range |
+
+These B1 rooms are dark: he sees what the party's lantern lights and no body hides. The table uses the documented start positions and the reviewed light. Distances and visibility change if BON's private file holds other positions.
 
 The last four are composed at startup by `aidm/movement_live.py` (`compose_ralt_review`):
 

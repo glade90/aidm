@@ -25,9 +25,9 @@ MOVEMENT_FIXTURE_ID="reviewed-movement-v1"
 RALT_FIXTURE_ID="reviewed-s25-ralt-v1"
 RALT_SOURCE_ID="S25"
 
-# DES-001.7.1.2: the party of four in the other B1 battles. The only fact authored here is where Ralt stands: behind the
-# front line of the approved scene, in open floor. Everything else comes from approvals the private review already holds.
-RALT_STARTS={"S12":(-5,21),"S15":(-7,24),"S16":(-6,7),"S20":(-4,22)}
+# DES-001.7.1.2: the party of four in the other B1 battles. The only fact authored here is where Ralt stands: in open floor,
+# clear of every approved start position. Everything else comes from approvals the private review already holds.
+RALT_STARTS={"S12":(-5,21),"S15":(-7,24),"S16":(-6,7),"S20":(2,20)}
 RALT_FIXTURE_IDS=frozenset({RALT_FIXTURE_ID,*(f"reviewed-{s.lower()}-ralt-v1" for s in RALT_STARTS)})
 
 

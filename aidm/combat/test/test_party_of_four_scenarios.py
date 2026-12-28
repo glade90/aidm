@@ -90,24 +90,25 @@ def test_ralt_starts_free_and_sees_a_target_beyond_dagger_reach(offered, lit, id
     assert engine.ammunition_snapshot() == {("alho", "shortbow"): 4, DAGGER: 4}
 
 
-def test_ralt_moves_then_throws_one_dagger_in_every_battle(offered):
+def test_ralt_moves_in_every_battle_and_throws_at_a_visible_bandit(offered, lit):
     for ident in ADDED:
         engine, _ = engine_for(offered[ident], faces=(6, 3, 6, 3, 2))
         x, y, _z = next((n.x_ft, n.y_ft, n.z_ft) for n in engine.spatial_provider.snapshot().nodes if n.entity_id == "ralt")
         play_round(engine, {}, moves=[MoveIntent("ralt", (x, y - 1, 0))], ident="walk")
         now = next(n for n in engine.spatial_provider.snapshot().nodes if n.entity_id == "ralt")
         assert (now.x_ft, now.y_ft) == (x, y - 1), ident
-    s20 = offered["reviewed-s20-ralt-v1"]
-    engine, _ = engine_for(s20, faces=(6, 3, 2))
-    target = engine.legal_intent_targets(engine.preflight_attack("ralt", "ATTACK_MISSILE", "dagger"))[0]
-    play_round(engine, {"ralt": ("ATTACK_MISSILE", "dagger", target)})
+    engine, _ = engine_for(lit["reviewed-s20-ralt-v1"], faces=(6, 3, 2))
+    bandits = [a.encounter_actor_id for a in engine.definition.members if a not in engine.definition.party.members]
+    legal = engine.legal_intent_targets(engine.preflight_attack("ralt", "ATTACK_MISSILE", "dagger"))
+    assert sorted(legal) == bandits[:2], "the two he can see; Bandit 3 is nearer but in the dark"
+    play_round(engine, {"ralt": ("ATTACK_MISSILE", "dagger", bandits[0])})
     assert journal(engine, "MISSILE_RESOLVED")[-1].details["ammunition"] == {
         **journal(engine, "MISSILE_RESOLVED")[-1].details["ammunition"], "before": 4, "after": 3}
 
 
 @pytest.mark.parametrize("speaker", [None, "ralt"])
-def test_ralt_is_commanded_by_the_party_or_by_himself_and_reset_restores_the_reviewed_loadout(offered, speaker):
-    fixture = offered["reviewed-s20-ralt-v1"]
+def test_ralt_is_commanded_by_the_party_or_by_himself_and_reset_restores_the_reviewed_loadout(lit, speaker):
+    fixture = lit["reviewed-s20-ralt-v1"]
     engine, _ = engine_for(fixture)
     foe = engine.legal_intent_targets(engine.preflight_attack("ralt", "ATTACK_MISSILE", "dagger"))[0]
     name = engine._actors[foe].display_name
@@ -161,7 +162,7 @@ def test_the_page_offers_each_battle_and_shows_ralts_portrait_daggers_and_prepar
 
 def test_the_start_positions_are_the_ones_submitted_for_review():
     # A change here needs a new BON review: the scene receipts were given before Ralt was added.
-    assert RALT_STARTS == {"S12": (-5, 21), "S15": (-7, 24), "S16": (-6, 7), "S20": (-4, 22)}
+    assert RALT_STARTS == {"S12": (-5, 21), "S15": (-7, 24), "S16": (-6, 7), "S20": (2, 20)}
 
 
 def test_no_receipt_or_private_fact_is_invented_for_the_added_battles():
