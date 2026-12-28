@@ -43,9 +43,13 @@ def row(actor,target,*,weapon=None,action="ATTACK_MELEE",approach=True,prior=Non
         prior,None,approach=approach,target_only=only)
 
 
-def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, target=None, alternatives=()):
-    return {"actor_id":actor,"quote":quote,"weapon_ref":weapon,"weapon_quote":weapon_quote,
-            "ordinary_attack":ordinary,"target_id":target,"target_alternatives":list(alternatives)}
+def update(actor, quote, *, weapon=None, weapon_quote=None, ordinary=False, target=None, alternatives=(),
+           round_action_quote=None):
+    result = {"actor_id":actor,"quote":quote,"weapon_ref":weapon,"weapon_quote":weapon_quote,
+              "ordinary_attack":ordinary,"target_id":target,"target_alternatives":list(alternatives)}
+    if round_action_quote is not None:
+        result.update(weapon_choice_purpose="ROUND_ORDER", round_action_quote=round_action_quote)
+    return result
 
 
 def continuation(actor, quote, round_number=1):
@@ -184,7 +188,7 @@ def test_explicit_bow_is_honoured_and_unknown_weapon_never_substituted():
     t1="b1-s25-goblin-01"
     dm=DMTransport([dm_reply("ACTION",None),
                     dm_action(update("alho","Alho shoots Goblin 1 with her shortbow",
-                                     weapon="shortbow",weapon_quote="shortbow"))])
+                                     weapon="shortbow",weapon_quote="shortbow",round_action_quote="shoots Goblin 1"))])
     sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
     app,svc,f,t,dice,mods=reviewed([
         proposal(row("alho",t1,weapon="not-owned"),sho_hold),
@@ -280,10 +284,11 @@ def test_weapon_persists_across_bow_hold_and_explicit_switch_back(typed_continua
     sho_hold=row("sho-rembo",None,action="HOLD",approach=False)
     alho_hold=row("alho",None,action="HOLD",approach=False)
     dm=DMTransport([
-        dm_action(update("alho","Alho uses her shortbow on Goblin 1",weapon="shortbow",weapon_quote="shortbow")),
+        dm_action(update("alho","Alho uses her shortbow on Goblin 1",weapon="shortbow",weapon_quote="shortbow",
+                         round_action_quote="on Goblin 1")),
         dm_action(), dm_action(),
         dm_action(update("alho","Alho switches back to melee and attacks Goblin 1",
-                         weapon="flail",weapon_quote="melee")),
+                         weapon="flail",weapon_quote="melee",round_action_quote="attacks Goblin 1")),
         dm_action(continuation("alho","Repeat round one."),continuation("sho-rembo","Repeat round one.")) if typed_continuation else dm_action(), dm_action(),
     ])
     app,svc,f,t,dice,mods=reviewed([
@@ -377,7 +382,7 @@ def test_trace_plain_attack_and_target_clarification_compiled_from_independent_s
         assert accepted[1]==saved[0]
         assert len(events(e,"SIDE_INITIATIVE"))==1
         assert len(t.calls)==2 and len(dm.calls)==2
-        assert dm.calls[0]["text"]["format"]["schema"]["required"][-1]=="intent_updates"
+        assert dm.calls[0]["text"]["format"]["schema"]["required"][-2:]==["intent_updates", "weapon_switch"]
 
 
 def test_trace_correction_and_spurious_confirmation_are_not_new_choices():
@@ -405,7 +410,7 @@ def test_explicit_switch_survives_target_clarification_but_not_new_round():
     hold=row("sho-rembo",None,action="HOLD",approach=False)
     dm=DMTransport([
         dm_action(update("alho","Alho switches to her shortbow and shoots Goblin 1 or Goblin 6.",
-                         weapon="shortbow",weapon_quote="shortbow")),
+                         weapon="shortbow",weapon_quote="shortbow",round_action_quote="shoots Goblin 1 or Goblin 6")),
         dm_action(update("alho",second,ordinary=True,target=t1)),
         dm_action(update("alho","Alho attacks Goblin 1.",weapon="flail",weapon_quote="flail",
                          ordinary=True,target=t1)),

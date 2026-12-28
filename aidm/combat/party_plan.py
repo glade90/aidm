@@ -829,6 +829,32 @@ def _weapon_candidates(engine, ident, quote):
     return candidates
 
 
+def ground_weapon_switch(engine, scoped, text, switch, *, selected_speaker=None):
+    """Ground only the typed semantic proposal in the last utterance and catalogue."""
+    ident = switch.actor_id
+    if (not isinstance(ident, str) or ident not in scoped
+            or not isinstance(switch.weapon_ref, str)
+            or not isinstance(switch.quote, str) or not switch.quote.strip() or switch.quote not in text
+            or not isinstance(switch.weapon_quote, str) or not switch.weapon_quote.strip()
+            or switch.weapon_quote not in switch.quote
+            or _weapon_candidates(engine, ident, switch.weapon_quote) != {switch.weapon_ref}):
+        raise PlanError("UNGROUNDED_WEAPON_SWITCH", ident)
+    # Party mode must identify the intended PC in the actual utterance.
+    # Selected-PC mode already supplies authority for first-person language.
+    # Check named actors in either mode so a switch cannot be attributed to
+    # the wrong named character. Names are catalogue data, not command verbs.
+    words = _weapon_words(switch.quote)
+    named = set()
+    for actor in engine.definition.members:
+        for label in (actor.display_name, actor.encounter_actor_id):
+            parts = _weapon_words(label)
+            if parts and any(words[i:i+len(parts)] == parts for i in range(len(words))):
+                named.add(actor.encounter_actor_id)
+    if (named and named != {ident}) or (selected_speaker is None and named != {ident}):
+        raise PlanError("UNGROUNDED_WEAPON_SWITCH_ACTOR", ident)
+    return ident, switch.weapon_ref
+
+
 def ground_intent_updates(engine, required, text, updates, previous=()):
     """Ground DM observations without making optional model fields mandatory.
 
