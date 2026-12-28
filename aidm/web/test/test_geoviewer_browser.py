@@ -668,7 +668,9 @@ def test_combat014_immediate_weapon_switch_repaints_without_round_or_reload(desk
         assert active.round_draft == (hold,)
         mechanics = immutable_mechanics(engine, dice)
         page.select_option("#active-speaker", "")
-        page.locator('.geo-roster-item[data-actor-id="alho"]').click()
+        # The accessible roster is visually hidden while the 3D viewer is active.
+        # Use the same visible counter interaction as a player.
+        desktop.click_counter("alho")
         assert desktop.attr("selected") == "alho"
         if page.get_attribute(".geo-card-toggle", "aria-expanded") == "false":
             page.click(".geo-card-toggle")
