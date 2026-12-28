@@ -8,9 +8,9 @@ updated: "2026-11-17T13:47:54.634Z"
 
 **Golden Braid — Engineering Standards**
 
-Version: 0.2 — Local-first release and iteration checkpoint policy
+Version: 0.3 — Local-first release and iteration checkpoint policy; recurring housekeeping and documentation approval
 
-Date: 6 December 2026
+Date: 28 December 2026
 
 **Accountable Owner:** ALEK — Programme Manager
 
@@ -469,7 +469,7 @@ Status: Standards and templates published — AIDM-DES-029 ready for review and 
 
 **7.1 Authority and document locations**
 
-The [Documentation Standards & Templates](documentation.md) page is the normative reference for document metadata, requirements specifications, technical specifications and agent prompts. The [Sprint Reporting Standard](sprint-reporting.md) governs Sprint baseline/revisions, capacity and agent workload, and Sprint closure reporting.
+The [Documentation Standards & Templates](documentation.md) page is the normative reference for document metadata, requirements specifications, technical specifications and agent prompts. The [Sprint Reporting Standard](sprint-reporting.md) governs Sprint baseline/revisions, capacity and agent workload, and Sprint closure reporting. The [Documentation Review Standard](documentation-review.md) and [Performance Review and Optimisation Standard](performance-review.md) govern recurring housekeeping under [iteration close-out](../process/iteration-closeout.md).
 
 **7.2 Single source of truth**
 
@@ -485,11 +485,11 @@ Human-facing documents use common title/ID/programme/project/type/version/owner/
 
 **7.5 Required template families**
 
-Templates include Requirements Specifications; Story Release Notes in Airtable; Sprint Baseline/Revisions and Closure Reports; Technical Specifications with a standard mandatory Unit Testing section for testable software; and Agent Prompts. Other types may be added as justified. Detailed definitions and examples live on the Documentation Standards & Templates page; the existing ALEK reporting structure is maintained on the Sprint Reporting Standard page.
+Templates include Requirements Specifications; Story Release Notes in Airtable; Sprint Baseline/Revisions and Closure Reports; Technical Specifications with a standard mandatory Unit Testing section for testable software; and Agent Prompts. Other standalone document types may be added only with explicit Project Owner approval. Detailed definitions and examples live on the Documentation Standards & Templates page; the existing ALEK reporting structure is maintained on the Sprint Reporting Standard page.
 
 **7.6 Minimum necessary documentation**
 
-Developer Stories ordinarily require no standalone technical document: code/docstrings, tests, Story requirements, Test Results and Release Notes normally suffice. Create separate technical specifications when complexity or architectural risk warrants them. Update documentation with material decisions and relevant behavioural changes, preserving historical baselines. Avoid ceremony and duplicate revision histories.
+Developer Stories ordinarily require no standalone technical document: code/docstrings, tests, Story requirements, Test Results and Release Notes normally suffice. Extend existing canonical specifications first. If complexity or architectural risk warrants a new standalone maintained document, propose it in the Story and obtain explicit Project Owner approval before creation. See [GB-STD-DOC-REVIEW-001](documentation-review.md) for consolidation and new-document proposals. Update documentation with material decisions and relevant behavioural changes, preserving historical baselines. Avoid ceremony and duplicate revision histories.
 
 **7.7 Responsibilities and related work**
 
