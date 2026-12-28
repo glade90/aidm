@@ -61,18 +61,24 @@ Selector: **B1 S25 with Ralt (party of four)**, id `reviewed-s25-ralt-v1`. It is
 | No proficiency bonus | Both `CharacterWeaponProficiency` rows are NarrativeOnly |
 | Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. No spell can be cast yet |
 | Token | Made from his canonical B1 portrait |
-| Occupied dimensions | **Missing. Owner approval needed** |
+| Occupied width 5 ft, depth 5 ft, height 6 ft | Owner, 28 Dec 2026; entered by the owner in `CharacterAppearance` (B1). Not yet read back by COSTA |
 
 A committed throw uses one dagger, hit or miss. A refused throw or a stab uses none. After the last throw he has no dagger to stab with. The Bookkeeper keeps the count, so a later fight of the same expedition cannot refill it.
 
 ### Activation
 
-1. The owner approves Ralt's width, depth and height.
-2. Fill in and run `Database/tables/migrations/RaltOccupancy_20261227_DRAFT.sql` with separate authorisation. It refuses to run without approved values, and previews by default.
-3. Draft the review: `python -m aidm.movement_review_draft --ralt --review <current file> --output <new draft>`. The original is not changed and every new receipt is empty.
-4. BON reviews the scene, equipment, coins and shots and records real receipts, then sets `appearance_record_date` to the version from step 2.
-5. `python -m aidm.movement_review_draft --check --review <file>` lists anything still missing. Once the entry is in the file it must be complete: an unfinished one blocks every battle at startup, so keep it in the draft until it is approved.
-6. Confirm with `python -m aidm.b1_live check --review <file>`, then install the file by the [DES-018.7.3 procedure](B1_ALL_MOVEMENT_DES_018_7_3.md#activation-and-rollback).
+1. Read Ralt's active row, and note its `RecordDate`:
+
+   ```sql
+   SELECT RecordDate, Active, OccupiedD1Feet, OccupiedD2Feet, OccupiedZFeet, OccupancyApprovalReference
+   FROM characters.CharacterAppearance WHERE CharacterName = N'Ralt' AND Adventure = N'B1';
+   ```
+
+   Exactly one row must be active, with 5, 5, 6 and an approval reference that is not empty.
+2. Draft the review: `python -m aidm.movement_review_draft --ralt --review <current file> --output <new draft>`. The original is not changed and every new receipt is empty.
+3. BON reviews the scene, equipment, coins and shots and records real receipts, then sets `appearance_record_date` to the `RecordDate` from step 1.
+4. `python -m aidm.movement_review_draft --check --review <file>` lists anything still missing. Once the entry is in the file it must be complete: an unfinished one blocks every battle at startup, so keep it in the draft until it is approved.
+5. Confirm with `python -m aidm.b1_live check --review <file>`, then install the file by the [DES-018.7.3 procedure](B1_ALL_MOVEMENT_DES_018_7_3.md#activation-and-rollback).
 
 **Rollback:** builds without this change refuse a file that contains `movement_review_ralt`. Restore the previous file first, then the previous build.
 
@@ -80,7 +86,7 @@ A committed throw uses one dagger, hit or miss. A refused throw or a stab uses n
 
 Alho (2,14), Sho-Rembo (12,14), Evro (13,25), Ralt (4,25). Goblins 1 to 6: (25,3), (28,14), (26,25), (38,8), (40,20), (38,32).
 
-Checked on the computed geometry, with a test height for Ralt:
+Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 - Alho to Goblin 2 passes directly over Sho-Rembo and is clear (the approved short-creature rule).
 - Ralt to Goblin 3 passes through Evro and is blocked.

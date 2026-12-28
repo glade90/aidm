@@ -137,10 +137,10 @@ RALT_DAGGERS = 4      # CharacterExpedition_Ralt_B1_12: "four daggers, including
 
 
 def draft_ralt_review(config):
-    """Propose S25 with Ralt as a fourth character; NEVER grant approval or invent his missing dimensions.
+    """Propose S25 with Ralt as a fourth character; NEVER grant approval or copy his dimensions.
 
     The three existing characters are copied from the approved reference review. Every receipt is null, and
-    appearance_record_date is null until an approved Ralt occupancy version exists in the database.
+    appearance_record_date is null: the reviewer enters the RecordDate of the active row that holds his dimensions.
     """
     if (not isinstance(config,dict) or "movement_review_ralt" in config
             or not isinstance(config.get("movement_review"),dict)

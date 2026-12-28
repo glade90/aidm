@@ -1,4 +1,4 @@
-"""DES-001.3.2 test support: the S25 party of four from SQL doubles. Ralt's height here is TEST_ONLY, not an approval."""
+"""DES-001.3.2 test support: the S25 party of four from SQL doubles. Ralt's size is the owner's (28 Dec 2026)."""
 from copy import deepcopy
 from decimal import Decimal
 
@@ -19,7 +19,7 @@ from aidm.test.test_pequod_combat_rules import CLASS_VERSION
 from aidm.test.test_spell_catalogue import Rows
 
 G = tuple(f"b1-s25-goblin-0{n}" for n in range(1, 7))
-TEST_ONLY_HEIGHT = Decimal("6")
+OWNER_SIZE = dict(OccupiedD1Feet=Decimal("5"), OccupiedD2Feet=Decimal("5"), OccupiedZFeet=Decimal("6"))
 RALT_ROW = dict(RecordDate="2026-10-18", CharacterName="Ralt", Active=1, Race="Human", Sex="Male", Strength=11,
                 Intelligence=18, Wisdom=7, Constitution=9, Dexterity=14, Charisma=10)
 
@@ -47,11 +47,11 @@ def ralt_inputs(fault=None):
                              CharacterRecordDate="2026-10-18", ClassLevelRecordDate=CLASS_VERSION,
                              RulesetCode="MentzerBECMI", Class="Magic-User", MaxHP=4)]
             if sql == CHARACTER_OCCUPANCY_SQL:
-                if fault == "no approved height":       # the database as it is today: the columns are NULL
+                if fault == "no approved height":       # an appearance version without approved dimensions
                     return [character(CharacterName="Ralt", RecordDate=params[2], OccupiedD1Feet=None, OccupiedD2Feet=None,
                                       OccupiedZFeet=None, OccupancyApprovalReference=None)]
-                return [character(CharacterName="Ralt", RecordDate=params[2], OccupiedZFeet=TEST_ONLY_HEIGHT,
-                                  OccupancyApprovalReference="TEST_ONLY")]
+                return [character(CharacterName="Ralt", RecordDate=params[2], **OWNER_SIZE,
+                                  OccupancyApprovalReference="offline.owner.size")]
         return query(sql, params)
     config = draft_ralt_review(approved(config))
     review = config["movement_review_ralt"]
