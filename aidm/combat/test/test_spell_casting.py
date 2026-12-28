@@ -723,6 +723,16 @@ def test_u07_a_hit_before_the_magic_phase_spoils_the_casting_and_loses_the_spell
         assert events(engine, "SPELL_CAST") == []
 
 
+def test_u07_one_creature_named_in_the_wrong_field_is_understood_and_not_asked_for_again():
+    engine, _, _ = battle("u01-charm", *PARTY_FIRST, 2)
+    play(engine, {"ralt": spell("CHARM_PERSON", cover=("orc-1",))})
+    assert states(engine, "orc-1") == ["CHARMED"]
+    assert engine.cast_refusal(spell("CHARM_PERSON", cover=("orc-1", "orc-3"))) is not None        # two are a real question
+    engine, _, _ = battle("u06-sleep", *PARTY_FIRST, 1, 1, 1, 1, 1, 1)
+    play(engine, {"ralt": spell("SLEEP", target_id="goblin-1")})
+    assert "goblin-1" in events(engine, "SPELL_CAST")[0].details["in_area"]
+
+
 def test_u07_what_begins_before_the_magic_phase_stops_a_casting_but_not_the_memory_of_it():
     """Nothing hit him, yet he can no longer act: he never began, so he keeps the spell."""
     engine, _, _ = battle("u07-rules", *PARTY_FIRST, *PARTY_FIRST, 4)

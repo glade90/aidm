@@ -926,7 +926,7 @@ def ground_weapon_switch(engine, scoped, text, switch, *, selected_speaker=None)
     return ident, switch.weapon_ref
 
 
-def ground_intent_updates(engine, required, text, updates, previous=(), pending=(None, None)):
+def ground_intent_updates(engine, required, text, updates, previous=(), pending=(None, "")):
     """Ground DM observations without making optional model fields mandatory.
 
     A weapon grant requires literal evidence in the latest player statement.
@@ -936,13 +936,13 @@ def ground_intent_updates(engine, required, text, updates, previous=(), pending=
     selected weapon authorised; never automatically compile the attack.
     A real but conflicting equipment reference still requires resolution.
 
-    `pending` is the open question and whom it was put to. DES-001.4.2: a caster's words about a spell, or his answer to a
-    question about one ("Orc 3"), are never settled here as a weapon or an ordinary attack, whatever they were called:
-    CB-01 reads them together with the question. The same holds for an attack while he keeps magic ready, because "at Orc 3"
-    can mean that.
+    `pending` is whom the open question was put to, and the words that led to it. DES-001.4.2: a caster's words about a
+    spell, or his answer to a question about one ("Orc 3"), are never settled here as a weapon or an ordinary attack,
+    whatever they were called: CB-01 reads them together with the question. The same holds for an attack while he keeps
+    magic ready, because "at Orc 3" can mean that.
     """
     magic = engine.casting
-    asked_about_magic = pending[0] if magic is not None and pending[1] and magic.names_a_spell(pending[1]) else None
+    asked_about_magic = pending[0] if magic is not None and magic.names_a_spell(pending[1]) else None
     weapons = dict(previous)
     ordinary = {}
     alternatives = {}

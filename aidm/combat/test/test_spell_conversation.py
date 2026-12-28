@@ -212,11 +212,12 @@ def test_a_missing_target_is_asked_for_alone_and_nothing_starts(first):
         assert len(events(table.engine, "SPELL_CAST")) == 1 and table.engine.casting.ready("ralt") == ()
 
 
+@pytest.mark.parametrize("first", [plan(cast("CHARM_PERSON", "charm"), hold()), plan(hold(), ask=("ralt", "Which creature?"))])
 @pytest.mark.parametrize("claim", [dict(ordinary_attack=True, target_id="orc-3"), dict(target_alternatives=["orc-3", "orc-1"]),
                                    dict(ordinary_attack=True, target_id="orc-3", weapon_ref="dagger", weapon_quote="Orc 3")])
-def test_the_answer_to_a_question_about_a_spell_is_never_taken_for_a_dagger_blow(claim):
+def test_the_answer_to_a_question_about_a_spell_is_never_taken_for_a_dagger_blow(claim, first):
     """The conversation step may see only "Orc 3" and call it an ordinary attack. The question it answers was about magic."""
-    table = Table("u01-charm", [plan(cast("CHARM_PERSON", "charm"), hold()), plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
+    table = Table("u01-charm", [first, plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
     with table.open():
         table.say("Ralt casts Charm Person and Alho holds.")
         table.dm.proposals.scripted = [{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [

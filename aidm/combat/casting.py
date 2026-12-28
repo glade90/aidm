@@ -71,6 +71,7 @@ class SpellOrder:
     target_id: str | None = None                            # a creature, the bearer of a thing, or the thing
     point_ft: tuple[float, float] | None = None
     cover: tuple[str, ...] = ()                             # creatures to reach; own side only if the player accepts it
+    # One creature named in the other of these two fields means the same thing and is not asked for again.
     spare: tuple[str, ...] = ()
 
 
@@ -482,7 +483,7 @@ class CastingDesk:
         return aim
 
     def _at_creature(self, order, aim, who, name) -> Aim:
-        e, target = self.engine, order.target_id
+        e, target = self.engine, order.target_id or (order.cover[0] if len(order.cover) == 1 else None)
         if target is None:
             raise CastRefused("TARGET_REQUIRED", f"Which creature does {who} aim {name} at?", asks=True)
         other, side = e._actors.get(target), e._actors[order.actor_id].side_id
@@ -518,20 +519,20 @@ class CastingDesk:
     def _at_place(self, order, aim, who, name) -> Aim:
         """An exact spot, or the best visible spot for the creatures the player wants to reach."""
         e, way, reach = self.engine, aim.way, aim.definition.range_feet
-        side = e._actors[order.actor_id].side_id
+        side, cover = e._actors[order.actor_id].side_id, order.cover or tuple(t for t in (order.target_id,) if t in e._actors)
         radius = way.area_radius_ft or max(r.light_radius_ft or 0 for r in way.results)
-        own = tuple(a for a in e._actors if e._actors[a].side_id == side and self._in_fight(a) and a not in order.cover
+        own = tuple(a for a in e._actors if e._actors[a].side_id == side and self._in_fight(a) and a not in cover
                     and way.area_radius_ft and self._judged(aim.reading, a).can_be_affected is not False)
         if order.point_ft is not None:
             z = next(n.z_ft for n in e.spatial_provider.snapshot().nodes if n.entity_id == order.actor_id)
             if len(order.point_ft) != 2 or not all(type(v) in (int, float) and isfinite(v) for v in order.point_ft):
                 raise CastRefused("PLACE_REQUIRED", f"Where does {who} cast {name}?", asks=True)
             point = (float(order.point_ft[0]), float(order.point_ft[1]), z)
-        elif order.cover:
-            shown = [t for t in order.cover if t in e._actors and (side != e._party or e._player_visible(e._actors[t]))]
+        elif cover:
+            shown = [t for t in cover if t in e._actors and (side != e._party or e._player_visible(e._actors[t]))]
             wanted = [t for t in shown if self._in_fight(t)]
             begun = e._accepted_spells.get(order.actor_id) is order     # all were seen then; some may have gone since
-            if not wanted or (len(shown) != len(order.cover) and not begun):
+            if not wanted or (len(shown) != len(cover) and not begun):
                 raise CastRefused("TARGET_NOT_SEEN", f"{who} no longer sees anyone there to reach with {name}."
                                   if begun else f"{who} sees no such creature to reach with {name}.")
             spare = tuple(t for t in order.spare if t in e._actors)
