@@ -526,8 +526,9 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 
 ### Decisions taken while building, for the owner and BON to judge
 
-- **What interrupts a casting.** The rule text names no list. The reviewed reading is that an attack which hits the caster before the magic phase spoils the spell; a miss does not. A caster who is stopped before starting keeps the spell.
-- **Full hands.** A spell needs gestures. The reviewed reading is that a caster with a dagger in one hand and a torch in the other cannot cast.
+- **What interrupts a casting.** The rulebook names no list, and in the first live check the model answered differently for each spell. The guidance now says it: an attack that hits the caster before the magic phase spoils the spell; a miss does not. The owner has to confirm this. A caster who is stopped before starting keeps the spell.
+- **Full hands.** A spell needs gestures. The guidance says that this takes a free hand: a caster with a dagger in one hand and a torch in the other cannot cast. The owner has to confirm this.
+- **Sleep and ogres.** "Very large" is taken to mean bigger than an ogre, so an ogre (4+1) can fall asleep. The owner has to confirm this.
 - **Sleep, equal Hit Dice.** Nearest to the centre first, then the order of the encounter. Creatures already asleep are not counted again.
 - **A target that is gone.** The spell is not cast and not lost. Nobody is chosen instead.
 - **A light that a creature resists** appears at the far edge of that creature's own space, on the line from the caster.
@@ -537,11 +538,11 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 
 ### Limits
 
-- The live model has not read these spells yet. The automated tests use reviewed answers in its place. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment.
+- The first live check (29 December, 5 of 16) led to clearer texts, which have not been checked live yet. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment.
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
-- Not built: shaking a sleeper awake, giving orders to a charmed creature, walls that stop an area, more than one missile at different targets, and any other spell.
+- Not built: shaking a sleeper awake, asking a charmed creature to do something (its text leaves out the requests it would follow), walls that stop an area, more than one missile at different targets, and any other spell.
 
 ### Evidence
 

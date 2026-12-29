@@ -12,7 +12,7 @@ WAYS
 List every different way the caster can aim the spell, each once.
 way: a short name in small letters and hyphens. choose_when: one short sentence saying what the caster wants when choosing this way, so that a player's words can be matched to it.
 aim: SELF when it needs no destination; CREATURE when it is aimed at one creature; OBJECT when it is put on a thing; PLACE when it is put at a spot, which is always so for an area.
-harmful: true when this way hurts, hinders or sways a creature other than the caster.
+harmful: true when this way hurts, hinders or sways a creature other than the caster. Always false when aim is SELF.
 saving_throw: the saving throw the target makes when the spell reaches it, or null when there is none.
 area: the size of the circle or sphere in which creatures are affected, or null. Give the size as the text gives it and say whether it is a RADIUS or a DIAMETER. An area of another shape cannot be stated: answer NEEDS_RULING. The size of a light is not an area; it belongs to the result.
 hit_dice: the dice that decide how many Hit Dice of creatures are affected, or null.
@@ -28,7 +28,7 @@ lasts: how long a STATE, LIGHT or HOLD lasts: a fixed amount, plus per_level for
 Set every field that a kind does not use to null.
 
 SENTENCES OF A STATE THAT ARE NOT AN ONGOING RULE
-Somebody else reads each state text and keeps its ongoing rules. In settled_here list every sentence of that text that is not one of those rules because it is dealt with now or by another spell: a light that shines, something kept until released, a blow that kills outright, a saving throw against a later spell. Leave out sentences about what the creature can or cannot do, bonuses, penalties, armour class, attitude, or what ends the state.
+Somebody else reads each state text and keeps its ongoing rules. In settled_here list every sentence of that text that is not one of those rules because it is dealt with now or by another spell: a light that shines, something kept until released, a blow that kills outright, a saving throw against a later spell. For a LIGHT result it is never empty: it holds at least the sentence that says the light shines. Leave out sentences about what the creature can or cannot do, bonuses, penalties, armour class, attitude, or what ends the state.
 killing_blow: when the state text says that a blow with some kind of weapon can kill outright, give that sentence and the weapon_ids of that kind from weapons. Otherwise null.
 later_save: when the state text gives a later saving throw against the state, give that sentence. Otherwise null.
 
@@ -38,7 +38,7 @@ hit_dice_limit: the Hit Dice at which the texts draw a line, as "4+1" is dice 4 
 classes: for every supplied class, the kinds that belong to it. Use the text that defines it, not the creature's name.
 
 CASTING
-spoiled_by: the caster's order is given before initiative and the spell takes effect in the magic phase. Say which of these events, if it happens to the caster in between, interrupts the casting, reading the casting rules as a fair referee would: IS_ATTACKED (somebody attacks the caster, hit or miss), IS_HIT (an attack hits the caster), IS_DAMAGED (the caster loses hit points), MOVES (the caster is moved). List only the least event that is enough, not the events that follow from it.
+spoiled_by: the caster's order is given before initiative and the spell takes effect in the magic phase. Say which of these events, if it happens to the caster in between, interrupts the casting, reading the casting rules as a fair referee would: IS_ATTACKED (somebody attacks the caster, hit or miss), IS_HIT (an attack hits the caster), IS_DAMAGED (the caster loses hit points), MOVES (the caster is moved). When the casting rules name the event, state that event and no other. List only the least event that is enough, not the events that follow from it.
 cannot_cast_now: null, unless a text in in_force or a fact in caster_facts, read together with the casting rules, prevents this caster from casting now. Then give the text_id (null for a fact), the passage and a short reason. A text that prevents casting only against some targets, or that concerns other actions, does not prevent it.
 
 PROTECTIONS

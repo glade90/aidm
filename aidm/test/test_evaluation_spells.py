@@ -50,7 +50,7 @@ def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, ca
     import aidm.combat.live_policy as live
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
     assert evaluation.main(["--live"]) == 0
-    assert "CB-11 0.1.0 (PROPOSED, sha256 " in capsys.readouterr().out
+    assert "CB-11 0.2.0 (PROPOSED, sha256 " in capsys.readouterr().out
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())
     assert evaluation.main(["--live"]) == 1
     with pytest.raises(SystemExit):
