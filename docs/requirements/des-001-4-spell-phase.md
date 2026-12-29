@@ -514,10 +514,10 @@ AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 python -m uvicorn aidm.web.app:create_chat_app 
 | U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 is beside Alho; a skeleton is not a person |
 | U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5. A spare torch lies at Ralt's feet |
 | U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands behind his own Shield |
-| U04 Protection from Evil | Protection from Evil | An orc and a living statue stand beside Ralt; only magical weapons hurt the statue |
-| U05 Shield | Shield | An orc beside Ralt and a goblin with a bow 40 ft away; Ralt's armour class is 9 |
+| U04 Protection from Evil | Protection from Evil | An orc and a living statue 60 ft away; only magical weapons hurt the statue. Cast before they reach Ralt |
+| U05 Shield | Shield, twice | An orc 60 ft away and a goblin with a bow 40 ft away; Ralt's armour class is 9. If the goblin shoots at him first, one Shield is lost |
 | U06 Sleep | Sleep | Dark. Three goblins, an ogre (4+1) and a skeleton in torchlight, and one goblin nobody sees |
-| U07 Rules of casting | Sleep, and Magic Missile twice | Shield and Hold Portal are known but not prepared; Charm Person is not in the book; Orc 1 can interrupt |
+| U07 Rules of casting | Sleep, and Magic Missile twice | Shield and Hold Portal are known but not prepared; Charm Person is not in the book; Orc 1 is 30 ft away: it can interrupt a casting by attacking first, and prevents one while it is in melee with Ralt |
 | U07 Silent room | Shield | The module's text says that no sound can be made here |
 
 In the reviewed S25 battle Ralt casts the spell his private review names: his real Magic Missile. This needs the same switch and the approved spell records in PEQUOD.
@@ -526,8 +526,10 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 
 ### Decisions taken while building, for the owner and BON to judge
 
-- **What interrupts a casting.** The rulebook names no list, and in the first live check the model answered differently for each spell. The guidance now says it: an attack that hits the caster before the magic phase spoils the spell; a miss does not. The owner has to confirm this. A caster who is stopped before starting keeps the spell.
-- **Full hands.** A spell needs gestures. The guidance says that this takes a free hand: a caster with a dagger in one hand and a torch in the other cannot cast. The owner has to confirm this.
+- **What interrupts a casting.** Owner's ruling, 29 December 2026: concentration is always interrupted by an attack on the caster when the initiative is lost, or when the caster is in melee; other factors can prevent it too. Any attack before the magic phase, hit or miss, therefore spoils the spell, and it is lost. When the caster's side acts first, an attack that follows comes too late.
+- **In melee.** The rulebook does not say whether a caster who is already in melee loses the spell. As built he cannot begin: the order is refused before the round and he keeps the spell. The same holds when a foe reaches him before the magic phase without attacking. An opponent that is asleep, held or otherwise unable to act holds nobody. Letting a kept missile fly is not a casting, so melee does not prevent it.
+- **Other factors.** The guidance says that whatever a text or a fact takes away of speech, gestures or attention also prevents casting. The model judges this from the texts of the place and of the effects on the caster; there is no list in the code.
+- **Hands.** Owner's ruling, 29 December 2026: only one hand needs to be free. A caster with a dagger in one hand can cast; one with a torch in the other hand as well cannot.
 - **Sleep and ogres.** "Very large" is taken to mean bigger than an ogre, so an ogre (4+1) can fall asleep. The owner has to confirm this.
 - **Sleep, equal Hit Dice.** Nearest to the centre first, then the order of the encounter. Creatures already asleep are not counted again.
 - **A target that is gone.** The spell is not cast and not lost. Nobody is chosen instead.

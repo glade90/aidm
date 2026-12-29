@@ -668,13 +668,13 @@ class CombatEngine(MagicPhase):
         return (self.definition.battleground.computed_scene is not None
                 or self.spatial_provider.get_relation(actor_id, target_id).distance_ft <= AUTHORED_CONTACT_FEET)
 
-    def _engaged_text(self, actor, engaging) -> str:
-        """One sentence for the shooter's own side; an opponent it cannot see is never named."""
+    def _engaged_text(self, actor, engaging, cannot="shoot or throw a weapon") -> str:
+        """One sentence for the combatant's own side; an opponent it cannot see is never named."""
         shown = [self._actors[t].display_name for t in engaging
                  if actor.side_id != self._party or self._player_visible(self._actors[t])]
         names = " and ".join(filter(None, (", ".join(shown[:-1]), shown[-1]))) if shown else ""
         return (f"{actor.display_name} is engaged in melee" + (f" with {names}" if names else "")
-                + " and cannot shoot or throw a weapon")
+                + f" and cannot {cannot}")
 
     def attack_refusal(self, actor_id: str, action: str, weapon_ref: str | None) -> AttackRefusal | None:
         """The current reason this combatant cannot make this attack with a weapon it has, or None.

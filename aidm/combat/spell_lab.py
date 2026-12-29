@@ -126,15 +126,17 @@ SCENES = (
     SpellScene(
         LAB_PREFIX + "u04-protection", "U04 · Protection from Evil",
         "Ralt has one Protection from Evil. An ordinary orc and a living statue, which only magical weapons can hurt, both "
-        "stand beside him. The statue cannot strike him once he is protected, until he attacks anything himself.",
+        "stand 60 ft away, so he can cast before they reach him. The statue cannot strike him once he is protected, until he "
+        "attacks anything himself.",
         ("PROTECTION_FROM_EVIL",), (RALT, ALHO),
-        (_foe("orc-1", "Orc 1", "orc", 5, 0, hp=16), _foe("statue-1", "Living statue 1", "living-statue", 0, -5, FLAIL, hp=24, ac=4))),
+        (_foe("orc-1", "Orc 1", "orc", 60, 0, hp=16), _foe("statue-1", "Living statue 1", "living-statue", 48, -36, FLAIL, hp=24, ac=4))),
     SpellScene(
         LAB_PREFIX + "u05-shield", "U05 · Shield",
-        "Ralt has one Shield and armour class 9. An orc stands beside him and a goblin 40 ft away has a bow: they need higher "
-        "rolls once he is shielded, armour class 4 against the axe and 2 against arrows.",
-        ("SHIELD",), (RALT, ALHO),
-        (_foe("orc-1", "Orc 1", "orc", 5, 0, hp=16), _foe("goblin-1", "Goblin 1", "goblin", 0, -40, BOW, hp=5))),
+        "Ralt has two Shields and armour class 9. An orc stands 60 ft away and a goblin 40 ft away has a bow: they need higher "
+        "rolls once he is shielded, armour class 4 against the axe and 2 against arrows. If the goblin shoots at him before "
+        "he casts, hit or miss, that Shield is lost and he has the other.",
+        ("SHIELD", "SHIELD"), (RALT, ALHO),
+        (_foe("orc-1", "Orc 1", "orc", 60, 0, hp=16), _foe("goblin-1", "Goblin 1", "goblin", 0, -40, BOW, hp=5))),
     SpellScene(
         LAB_PREFIX + "u06-sleep", "U06 · Sleep",
         "Ralt has one Sleep. It is dark; a torch burns on the ground 45 ft away. Three goblins, an ogre (4+1 Hit Dice) and "
@@ -147,9 +149,10 @@ SCENES = (
     SpellScene(
         LAB_PREFIX + "u07-rules", "U07 · Rules of casting",
         "Ralt has one Sleep and two Magic Missiles prepared. He knows Shield and Hold Portal but has not prepared them, and "
-        "Charm Person is not in his book. Orc 1 stands beside him, so a casting can be interrupted when the foes act first.",
+        "Charm Person is not in his book. Orc 1 stands 30 ft away: when the foes act first and it attacks him, hit or miss, his "
+        "casting is lost. Once it stands beside him he is in melee and cannot cast, and keeps his spells.",
         ("SLEEP", "MAGIC_MISSILE", "MAGIC_MISSILE"), (RALT, ALHO),
-        (_foe("orc-1", "Orc 1", "orc", 5, 0, hp=16), _foe("goblin-1", "Goblin 1", "goblin", 60, 20, hp=5),
+        (_foe("orc-1", "Orc 1", "orc", 30, 0, hp=16), _foe("goblin-1", "Goblin 1", "goblin", 60, 20, hp=5),
          _foe("goblin-2", "Goblin 2", "goblin", 66, 26, hp=5), _foe("goblin-3", "Goblin 3", "goblin", 60, 30, hp=5)),
         unknown=("CHARM_PERSON",)),
     SpellScene(

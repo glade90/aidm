@@ -1,11 +1,11 @@
 {
-  "version": "2026-12-29.1",
+  "version": "2026-12-29.2",
   "texts": [
     {
       "id": "casting",
       "spells": ["*"],
-      "basis": "Players Manual p38; Dungeon Masters Rulebook p3; R1 and R2 (28 Dec 2026)",
-      "text": "A spell needs spoken words, gestures and the caster's full attention. The gestures need a free hand: a caster whose hands are both full cannot cast. The caster cannot move or do anything else while casting; an order that combines them is refused before the round begins, so moving is not an interruption. Orders are given before initiative is rolled, and the spell takes effect in the magic phase of the caster's side. An attack that hits the caster before then interrupts the casting, whether or not it does damage; an attack that misses does not. A casting that is interrupted before then is spoiled: the spell does nothing and is lost from memory as if it had been cast. A caster who is prevented from starting has not cast, and keeps the spell."
+      "basis": "Players Manual p38; Dungeon Masters Rulebook p3; R1 and R2 (28 Dec 2026); owner's clarification of 29 Dec 2026",
+      "text": "A spell needs spoken words, gestures and the caster's full attention. The gestures need only one free hand: a caster who holds something in the other hand can cast, and a caster whose hands are both full cannot. The caster cannot move or do anything else while casting; an order that combines them is refused before the round begins, so moving is not an interruption. Orders are given before initiative is rolled, and the spell takes effect in the magic phase of the caster's side. Any attack on the caster before then interrupts the casting, whether it hits or misses. A caster who is engaged in melee cannot concentrate, so being in melee prevents a casting too. Anything else that a text or a fact says takes away the caster's speech, gestures or attention also prevents casting. A casting that is interrupted before then is spoiled: the spell does nothing and is lost from memory as if it had been cast. A caster who is prevented from starting has not cast, and keeps the spell."
     },
     {
       "id": "persons",

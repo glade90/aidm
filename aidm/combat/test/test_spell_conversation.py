@@ -261,10 +261,15 @@ def test_accepting_that_a_friend_is_reached_completes_the_order():
 
 
 # ---- refused with its reason, before anything is rolled or spent -----------------------------------------------------------
+_SHIELD_LAB = support.scene("u05-shield")
+IN_MELEE = support.scene("u05-shield", foes=((*_SHIELD_LAB.foes[0][:3], 5, 0, *_SHIELD_LAB.foes[0][5:]),))
+
+
 @pytest.mark.parametrize("where, order, reason", [
     ("u07-rules", cast("SHIELD"), "Ralt knows Shield but has not prepared it."),
     ("u07-rules", cast("HOLD_PORTAL"), "Hold Portal cannot be cast in combat yet."),
     ("u07-rules", cast("CHARM_PERSON"), "Charm Person is not in Ralt's spell book."),
+    (IN_MELEE, cast("SHIELD", "shield"), "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell."),
     ("u07-silent-room", cast("SHIELD", "shield"), "Something here prevents Ralt from casting now."),
     ("u01-charm", cast("CHARM_PERSON", "charm", "orc-2"), "Orc 2 is just over 120 ft away; Charm Person reaches 120 ft."),
     ("u07-rules", cast("MAGIC_MISSILE", target="orc-1", release=True), "Ralt is not keeping Magic Missile ready."),
@@ -367,7 +372,7 @@ def test_a_technical_failure_while_reading_a_spell_changes_nothing_and_can_be_re
         before = table.engine.version
         out = table.say("Ralt casts Shield. Alho holds.")
         assert out["status"] == "BLOCKED" and "Technical model-provider failure. No action was committed." in out["message"]
-        assert table.engine.version == before and table.engine.casting.ready("ralt") == ("Shield",) and table.dice.cursor == 0
+        assert table.engine.version == before and table.engine.casting.ready("ralt") == ("Shield", "Shield") and table.dice.cursor == 0
         table.say("Ralt casts Shield. Alho holds.")
         assert states(table.engine, "ralt") == ["SHIELDED"]
 
@@ -539,7 +544,7 @@ def test_a_spell_whose_reading_is_refused_stays_on_the_list_with_its_reason():
         out = table.say("Ralt casts Shield. Alho holds.")
         assert out["message"].endswith("Shield needs a ruling before it can be cast. What does Ralt do instead?")
         assert table.planner.asked()[0]["actors"][0]["spells"]["can_cast"] == [{"spell": "SHIELD", "name": "Shield", "ways": []}]
-        assert table.model.count("READ_SPELL") == 1 and table.engine.casting.ready("ralt") == ("Shield",)
+        assert table.model.count("READ_SPELL") == 1 and table.engine.casting.ready("ralt") == ("Shield", "Shield")
 
 
 def test_with_the_live_connection_a_battle_starts_with_every_spell_read_at_the_same_time(monkeypatch):

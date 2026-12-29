@@ -21,7 +21,8 @@ def test_the_reviewed_answers_pass_and_the_report_shows_them_in_full():
                  "ogre: can be affected, counts 4", "living-statue: cannot be affected", "ENCHANTED: living-statue",
                  "the caster cannot cast now: Nobody can speak here",
                  "the caster cannot cast now: No hand is free for the gestures", "protection casting-guidance.shielded: saving throw",
-                 'interrupted when the caster IS_HIT: "A casting that is interrupted before then is spoiled"'):
+                 'interrupted when the caster IS_ATTACKED: "Any attack on the caster before then interrupts the casting"',
+                 'cannot cast while IN_MELEE: "A caster who is engaged in melee cannot concentrate"'):
         assert line in text, line
 
 
@@ -50,7 +51,7 @@ def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, ca
     import aidm.combat.live_policy as live
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
     assert evaluation.main(["--live"]) == 0
-    assert "CB-11 0.2.0 (PROPOSED, sha256 " in capsys.readouterr().out
+    assert "CB-11 0.3.0 (PROPOSED, sha256 " in capsys.readouterr().out
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())
     assert evaluation.main(["--live"]) == 1
     with pytest.raises(SystemExit):

@@ -441,6 +441,11 @@ class CastingDesk:
         if reading.barred and order.action == CAST:
             raise CastRefused("CASTING_PREVENTED", f"{who} cannot cast now. {reading.barred_by_fact}" if reading.barred_by_fact
                               else f"Something here prevents {who} from casting now.")
+        if order.action == CAST and "IN_MELEE" in reading.spoiled_by:
+            # Before the round only what his own side can see may refuse the order; in the magic phase the whole truth counts.
+            engaging = e._engaging_opponents(order.actor_id, known_only=e._accepted_spells.get(order.actor_id) is not order)
+            if engaging:
+                raise CastRefused("CASTER_ENGAGED_IN_MELEE", e._engaged_text(actor, engaging, "concentrate on a spell") + ".")
         way = self._way(order, reading, kept, name, who)
         aim = Aim(definition, reading, way, prepared, kept)
         aim = {SELF: self._at_self, CREATURE: self._at_creature, OBJECT: self._at_object, PLACE: self._at_place}[way.aim](

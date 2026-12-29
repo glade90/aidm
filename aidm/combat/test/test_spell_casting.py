@@ -17,6 +17,25 @@ from aidm.movement import MoveIntent
 from aidm.saving_throws import SaveCategory
 
 HIT, MISS = 20, 1
+
+
+def near(name, **changes):
+    """The lab battle with Orc 1 and a statue one move away, so that a foe can close in on Ralt in the round he casts."""
+    lab = support.scene(name, **changes)
+    spots = {"orc-1": (30, 0), "statue-1": (0, -30)}
+    return replace(lab, foes=tuple((*f[:3], *spots.get(f[0], f[3:5]), *f[5:]) for f in lab.foes))
+
+
+def beside_alho(name, **changes):
+    """The lab battle with Orc 1 in melee with Alho, and Ralt out of it."""
+    lab = support.scene(name, **changes)
+    return replace(lab, foes=tuple((*f[:3], 5, 10, *f[5:]) if f[0] == "orc-1" else f for f in lab.foes))
+
+
+def closes_in(*foes, only_walks=()):
+    """These foes step up to Ralt: to strike him, or only to stand there."""
+    spots = {"orc-1": (5.0, 0.0, 0.0), "statue-1": (0.0, -5.0, 0.0)}
+    return (*(MoveIntent(f, spots[f], approach_target="ralt") for f in foes), *(MoveIntent(f, spots[f]) for f in only_walks))
 FOES = ("goblin-1", "goblin-2", "goblin-3")
 everything, wait, kept = support.everything, support.wait, support.kept
 
@@ -307,8 +326,8 @@ def test_u03_a_shielded_target_saves_against_the_missile(faces, damage, line):
 def test_u03_a_blow_before_the_release_neither_stops_it_nor_costs_the_other_missile():
     """Only a casting can be interrupted. What is already cast and kept is let go, and nothing else is lost."""
     engine, _, dice = battle("u07-rules", *PARTY_FIRST, *FOES_FIRST, HIT, 1, 4)
-    play(engine, {"ralt": spell("MAGIC_MISSILE", **KEEP)})
-    play(engine, {"ralt": spell("MAGIC_MISSILE", release=True, target_id="orc-1"), "orc-1": attack("ralt")})
+    play(engine, {"ralt": spell("MAGIC_MISSILE", **KEEP)}, moves=closes_in(only_walks=("orc-1",)))
+    play(engine, {"ralt": spell("MAGIC_MISSILE", release=True, target_id="orc-1"), "orc-1": attack("ralt")})   # in melee, too
     assert events(engine, "MELEE_RESOLVED")[0].details["hit"] and events(engine, "SPELL_SPOILED") == []
     assert hp(engine, "orc-1") == 16 - 5 and engine.casting.ready("ralt") == ("Sleep", "Magic Missile")
 
@@ -357,10 +376,12 @@ STATUE_BLOW = "statue-1", "ralt"
 
 
 def test_u04_enemies_hit_less_and_the_caster_saves_better_and_nothing_else_changes():
-    engine, _, _ = battle("u04-protection", *PARTY_FIRST, 10, 1, *PARTY_FIRST, 10, 12)
-    play(engine, {"orc-1": attack("ralt")})
-    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL"), "orc-1": attack("ralt")})
-    before, after = (e.details for e in events(engine, "MELEE_RESOLVED"))
+    engine, _, _ = battle(near("u04-protection"), *PARTY_FIRST, 10, 1)
+    play(engine, {"orc-1": attack("ralt")}, moves=closes_in("orc-1"))
+    before = events(engine, "MELEE_RESOLVED")[0].details
+    engine, _, _ = battle(near("u04-protection"), *PARTY_FIRST, 10, 12)
+    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL"), "orc-1": attack("ralt")}, moves=closes_in("orc-1"))
+    after = events(engine, "MELEE_RESOLVED")[0].details
     assert (before["modified_hit"], before["needed_hit"], before["hit"]) == (10, 10, True)
     assert (after["modified_hit"], after["needed_hit"], after["hit"]) == (9, 10, False)      # the same die now misses
     assert after["hit_roll"]["face"] == 10 and [x["amount"] for x in after["effect_adjustments"]] == [-1]
@@ -369,8 +390,9 @@ def test_u04_enemies_hit_less_and_the_caster_saves_better_and_nothing_else_chang
 
 
 def test_u04_an_enchanted_creature_cannot_strike_until_the_caster_attacks_anything():
-    engine, _, dice = battle("u04-protection", *PARTY_FIRST, *PARTY_FIRST, MISS, 9, 1)
-    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL"), "statue-1": attack("ralt")})
+    engine, _, dice = battle(near("u04-protection"), *PARTY_FIRST, *PARTY_FIRST, MISS, 9, 1)
+    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL"), "statue-1": attack("ralt")},
+         moves=closes_in("statue-1", only_walks=("orc-1",)))
     assert engine.effect_denial(STATUE_BLOW[0], "ATTACK_MELEE", "ralt") and dice.cursor == 2       # its blow was stopped, unrolled
     assert engine.effect_denial("orc-1", "ATTACK_MELEE", "ralt") is None                          # the orc is not enchanted
     assert engine.effect_denial("statue-1", "ATTACK_MISSILE", "ralt") is None and engine.effect_denial("statue-1", "ATTACK_MELEE", "alho") is None
@@ -422,18 +444,19 @@ def rival_caster(name, *codes):
     """The lab battle with Orc 1 made a caster of these spells, so that magic can also come at Ralt."""
     from aidm.combat.casting import CasterSetup
     from aidm.combat.spell_lab import build, prepared, spellbook
-    fixture = build(support.scene(name))
+    fixture = build(support.scene(name) if isinstance(name, str) else name)
     casters = (*fixture.casting.casters, CasterSetup("orc-1", 1, spellbook("Orc 1"), prepared("orc-1", codes)))
     return replace(fixture, casting=replace(fixture.casting, casters=casters))
 
 
 def test_u05_the_shield_gives_armour_class_two_against_arrows_and_four_against_blows():
-    engine, _, _ = battle("u05-shield", *PARTY_FIRST, 12, 1, 12, 1, *PARTY_FIRST, 12, 12, *PARTY_FIRST, 17, 1, 15, 1)
     foes = {"goblin-1": shoot("ralt"), "orc-1": attack("ralt")}
+    bare, _, _ = battle(near("u05-shield"), *PARTY_FIRST, 12, 1, 12, 1)
+    play(bare, foes, moves=closes_in("orc-1"))
+    engine, _, _ = battle(near("u05-shield"), *PARTY_FIRST, 12, 12, *PARTY_FIRST, 17, 1, 15, 1)
+    play(engine, {"ralt": spell("SHIELD"), **foes}, moves=closes_in("orc-1"))
     play(engine, foes)
-    play(engine, {"ralt": spell("SHIELD"), **foes})
-    play(engine, foes)
-    arrows, blows = events(engine, "MISSILE_RESOLVED"), events(engine, "MELEE_RESOLVED")
+    arrows, blows = (events(bare, k) + events(engine, k) for k in ("MISSILE_RESOLVED", "MELEE_RESOLVED"))
     assert [e.details["defender_ac"] for e in arrows] == [9, 2, 2] and [e.details["defender_ac"] for e in blows] == [9, 4, 4]
     assert [e.details["hit"] for e in arrows] == [True, False, True] and [e.details["hit"] for e in blows] == [True, False, True]
     assert engine._actors["ralt"].armor_class_source == 9                         # nothing was written over
@@ -724,17 +747,57 @@ def test_u07_with_the_torch_from_the_ground_in_his_free_hand_he_cannot_cast_the_
         "Ralt cannot cast now. Both of the caster's hands are full: Dagger, Spare torch.")
 
 
-@pytest.mark.parametrize("face, spoiled", [(HIT, True), (MISS, False)])
-def test_u07_a_hit_before_the_magic_phase_spoils_the_casting_and_loses_the_spell_once(face, spoiled):
-    engine, _, dice = battle("u07-rules", *FOES_FIRST, face, *((1,) if face == HIT else ()), *((4,) if face == MISS else ()))
-    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), **ATTACK_RALT})
-    lost = events(engine, "SPELL_SPOILED")
-    assert len(lost) == spoiled and engine.casting.ready("ralt") == ("Sleep", "Magic Missile")
-    assert hp(engine, "orc-1") == (16 if spoiled else 11) and dice.cursor == 4
-    if spoiled:
-        assert lost[0].details["events"] == ["IS_ATTACKED", "IS_DAMAGED", "IS_HIT"] and lost[0].details["spell"] == "MAGIC_MISSILE"
-        assert "Ralt is interrupted while casting; Magic Missile is lost" in public(engine)
-        assert events(engine, "SPELL_CAST") == []
+@pytest.mark.parametrize("dice, what", [((HIT, 1), ["IS_ATTACKED", "IS_DAMAGED", "IS_HIT"]), ((MISS,), ["IS_ATTACKED"])])
+def test_u07_any_attack_before_the_magic_phase_spoils_the_casting_and_loses_the_spell_once(dice, what):
+    """The owner's rule of 29 December: when the initiative is lost, an attack on the caster is enough, hit or miss."""
+    engine, _, source = battle("u07-rules", *FOES_FIRST, *dice)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), **ATTACK_RALT}, moves=closes_in("orc-1"))
+    lost, = events(engine, "SPELL_SPOILED")
+    assert engine.casting.ready("ralt") == ("Sleep", "Magic Missile") and hp(engine, "orc-1") == 16
+    assert lost.details["events"] == what and lost.details["spell"] == "MAGIC_MISSILE" and source.cursor == 2 + len(dice)
+    assert "Ralt is interrupted while casting; Magic Missile is lost" in public(engine) and events(engine, "SPELL_CAST") == []
+
+
+def test_u07_when_he_acts_first_the_attack_that_follows_comes_too_late_to_interrupt():
+    engine, _, _ = battle("u07-rules", *PARTY_FIRST, 4, HIT, 1)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), **ATTACK_RALT}, moves=closes_in("orc-1"))
+    assert hp(engine, "orc-1") == 11 and events(engine, "SPELL_SPOILED") == [] and events(engine, "MELEE_RESOLVED")
+
+
+def test_u07_in_melee_he_cannot_begin_to_cast_and_keeps_the_spell():
+    engine, _, _ = battle("u07-rules", *PARTY_FIRST)
+    keep = spell("MAGIC_MISSILE", **KEEP)
+    assert engine.cast_refusal(keep) is None
+    play(engine, {}, moves=closes_in(only_walks=("orc-1",)))
+    found = refused(engine, keep, "CASTER_ENGAGED_IN_MELEE")
+    assert found.text == "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell."
+    assert engine.casting.ready("ralt") == ("Sleep", "Magic Missile", "Magic Missile")
+    engine._hp["orc-1"] = 0                                                       # nobody holds him any more
+    assert engine.cast_refusal(keep) is None
+
+
+def test_u07_a_foe_that_reaches_him_first_without_an_attack_stops_the_casting_but_costs_no_spell():
+    engine, _, dice = battle("u07-rules", *FOES_FIRST)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="goblin-1", **NOW)}, moves=closes_in(only_walks=("orc-1",)))
+    assert ("Ralt does not cast Magic Missile. Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell. "
+            "The spell is not lost") in public(engine)
+    assert engine.casting.ready("ralt") == ("Sleep", "Magic Missile", "Magic Missile") and dice.cursor == 2
+
+
+def test_u07_a_foe_nobody_sees_never_gives_itself_away_before_the_round():
+    dark = support.scene("u02-light")
+    engine, _, _ = battle(replace(dark, prepared=("SHIELD",), lights=dark.lights[1:2],
+                                  foes=((*dark.foes[0][:3], 5, 0, *dark.foes[0][5:]),)), *PARTY_FIRST)
+    assert not seen(engine, "orc-1") and engine.cast_refusal(spell("SHIELD")) is None
+    play(engine, {"ralt": spell("SHIELD")})
+    line, = [x for x in public(engine) if "does not cast" in x]
+    assert "engaged in melee and cannot concentrate" in line and "Orc" not in line
+    assert engine.casting.ready("ralt") == ("Shield",)
+
+
+def test_u07_one_free_hand_is_enough():
+    engine, model, _ = battle("u05-shield", *PARTY_FIRST)                         # a dagger in one hand, nothing in the other
+    assert engine.cast_refusal(spell("SHIELD")) is None and model.requests[0]["caster_facts"] == []
 
 
 def test_u07_one_creature_named_in_the_wrong_field_is_understood_and_not_asked_for_again():
@@ -777,21 +840,22 @@ def test_u07_a_target_that_is_gone_before_the_magic_phase_leaves_the_spell_unspe
 
 
 def test_u07_the_magic_phase_comes_after_missiles_and_before_melee_for_each_side_in_turn():
-    engine, _, _ = battle(support.scene("u05-shield", prepared=("MAGIC_MISSILE",)), *PARTY_FIRST, 4, MISS, MISS, MISS,
-                          fixture=None)
-    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("ralt"), "orc-1": attack("ralt")})
+    engine, _, _ = battle(beside_alho("u05-shield", prepared=("MAGIC_MISSILE",)), *PARTY_FIRST, 4, MISS, MISS, MISS)
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("ralt"), "orc-1": attack("alho")})
     kinds = [e.kind for e in engine.journal() if e.kind in ("SPELL_CAST", "MISSILE_RESOLVED", "MELEE_RESOLVED")]
     assert kinds == ["SPELL_CAST", "MISSILE_RESOLVED", "MELEE_RESOLVED"]          # the party's magic, then the foes' phases
 
 
 def test_u07_in_a_tie_missiles_come_first_then_all_magic_together_then_melee():
-    fixture = rival_caster("u05-shield", "MAGIC_MISSILE")
+    lab = support.scene("u05-shield")
+    aside = (*lab.foes[1][:3], -30, -20, *lab.foes[1][5:])                          # an archer with a clear shot at Alho
+    fixture = rival_caster(replace(lab, foes=(lab.foes[0], aside)), "MAGIC_MISSILE")
     ralt = replace(fixture.casting.casters[0], prepared=support.build(support.scene(
         "u05-shield", prepared=("MAGIC_MISSILE",))).casting.casters[0].prepared)
     fixture = replace(fixture, casting=replace(fixture.casting, casters=(ralt, *fixture.casting.casters[1:])))
     engine, _, dice = battle("u05-shield", *TIE, MISS, 6, 6, MISS, fixture=fixture)
     engine._hp["orc-1"], engine._hp["ralt"] = 7, 7                                 # each would fall to the other's missile
-    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("ralt"),
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("alho"),
                   "orc-1": spell("MAGIC_MISSILE", by="orc-1", target_id="ralt", **NOW)})
     assert (hp(engine, "ralt"), hp(engine, "orc-1")) == (0, 0)                     # neither came first
     assert [e.kind for e in engine.journal() if e.kind in ("MISSILE_RESOLVED", "SPELL_CAST")] == [
@@ -851,12 +915,12 @@ def test_u07_the_same_command_never_casts_twice():
 def test_u07_the_phases_are_the_same_where_nobody_can_move():
     """A stationary battle with bows in it uses the older phase cursor: every phase is opened once for both sides."""
     from aidm.combat.missile import CoverFact, MissileScene
-    lab = support.build(support.scene("u05-shield", prepared=("MAGIC_MISSILE",)))
+    lab = support.build(beside_alho("u05-shield", prepared=("MAGIC_MISSILE",)))
     still = replace(lab, movement_allowances=None, missile_scene=None, profile=replace(lab.profile, stationary_fixture=True))
     arrows = MissileScene((("goblin-1", "shortbow", 20),), (CoverFact("goblin-1", "ralt", 0),))
     engine, _, _ = battle("u05-shield", *PARTY_FIRST, 4, MISS, fixture=still,
                           missile_context_factory=lambda definition, fixture: (None, arrows))
-    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "orc-1": attack("ralt")})
+    play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "orc-1": attack("alho")})
     assert [(e.kind, e.phase) for e in engine.journal() if e.kind in ("SPELL_CAST", "MELEE_RESOLVED")] == [
         ("SPELL_CAST", "MAGIC"), ("MELEE_RESOLVED", "MELEE")]
     opened = [e.phase for e in engine.journal() if e.kind == "PHASE_CHECKPOINT" and e.round_index == 1]

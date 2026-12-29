@@ -139,7 +139,8 @@ def correct_reply(q: SpellQuestion) -> dict:
     return dict(status="OK", reason="", ways=ways, creatures=creatures, hit_dice_limit=limit,
                 classes=[{"class": c, "kind_ids": [k.kind_id for k in q.judged if k.kind_id in ENCHANTED],
                           "passage": "one that only magical weapons can hurt"} for c, _ in q.classes],
-                spoiled_by=[dict(event="IS_HIT", passage="A casting that is interrupted before then is spoiled")],
+                spoiled_by=[dict(event="IS_ATTACKED", passage="Any attack on the caster before then interrupts the casting"),
+                            dict(event="IN_MELEE", passage="A caster who is engaged in melee cannot concentrate")],
                 cannot_cast_now=barred, protections=protections)
 
 
@@ -271,7 +272,7 @@ def describe_reading(r) -> list[str]:
               + (f", counts {v.hit_dice}" if v.hit_dice else "") + (f", saves again after a {v.saves_again}" if v.saves_again else "")
               + f" ({v.reason})" for k, v in r.creatures.items() if any(w.aim != "SELF" for w in r.ways)]
     lines += [f"  {c}: {', '.join(k for k, yes in m.items() if yes) or 'none'}" for c, m in r.classes.items()]
-    lines += [f'  interrupted when the caster {e}: "{p}"' for e, p in r.spoiled_by.items()]
+    lines += [f'  {"cannot cast while" if e == "IN_MELEE" else "interrupted when the caster"} {e}: "{p}"' for e, p in r.spoiled_by.items()]
     lines += [f"  the caster cannot cast now: {r.barred}"] if r.barred else []
     return lines + [f'  protection {k}: saving throw {v.save.value}{" for each missile" if v.each_missile else ""}: "{v.passage}"'
                     for k, v in r.protections.items()]

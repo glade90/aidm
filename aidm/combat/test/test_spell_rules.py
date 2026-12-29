@@ -51,7 +51,7 @@ def test_each_of_the_six_spells_is_read_into_what_python_will_carry_out():
     assert [r.on for r in eyes.results] == ["TARGET", "BEHIND_TARGET"] and eyes.results[1].light_radius_ft == 15
     assert eyes.results[0].lasts == Lasts(6, 1, 0, 0, "TURN")
     assert read["PROTECTION_FROM_EVIL"].classes["ENCHANTED"] == {k: k == "living-statue" for k in KINDS}
-    assert all(r.spoiled_by.keys() == {"IS_HIT"} and r.barred is None for r in read.values())
+    assert all(r.spoiled_by.keys() == {"IS_ATTACKED", "IN_MELEE"} and r.barred is None for r in read.values())
 
 
 def test_a_text_of_the_place_and_a_protection_of_the_target_are_read_too():
