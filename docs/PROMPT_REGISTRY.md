@@ -187,11 +187,14 @@ New task CB-11 `read-spell`, revision 0.8.0: one spell's printed rule, the owner
 | Text | Goes to | Purpose |
 |---|---|---|
 | `TASK-CB-11` 0.8.0 | CB-11 | The instructions |
-| `FRAG-CASTING-GUIDANCE` 0.8.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
+| `FRAG-CASTING-GUIDANCE` 0.9.0 | CB-11, and each condition text to CB-10; `requests` only to DM-01 and CB-02 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text. Since 0.9.0 also how a charmed person takes requests |
 | `FRAG-SPELL-CONTRACT` 0.1.0 | CB-01 context, only when the player speaks about a caster | How to order a spell |
 | `FRAG-DM-SPELL-CONTRACT` 0.1.0 | DM-01 context, only when a listed character is a caster | A spell is a round order, never an ordinary attack |
-| `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.1.0 | CB-01 and CB-02 context, only when a listed actor is under an effect | Follow the conduct an effect asks for |
+| `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.2.0 | CB-01 and CB-02 context, only when a listed actor is under an effect | Follow the conduct an effect asks for. Since 0.2.0 also: an autonomous creature that has a friend on the other side, and what it agreed to |
+| `FRAG-DM-INFLUENCE-CONTRACT` 0.1.0 | DM-01 context, only while a creature listens to a character | What a charmed creature answers to a request: agree, stop or refuse |
 
-No approved instruction text, schema, ceiling or effort changed. A plan without a caster sends the same request as before. A plan with one uses a schema variant with a `spell` object in each order. Bindings: CB-01 1.17.0, CB-02 1.19.0, DM-01 1.16.0; manifest 1.42.0.
+No approved instruction text, schema, ceiling or effort changed. A plan without a caster sends the same request as before. A plan with one uses a schema variant with a `spell` object in each order. While a creature listens to a character, the conversation schema has the existing `npc_order` object with one more operation, `REFUSED`; `NPC_ORDER` and its approved text for standing orders are unchanged. Bindings: CB-01 1.18.0, CB-02 1.20.0, DM-01 1.17.0, CB-11 0.9.0; manifest 1.43.0.
 
-**To approve:** run `python -m aidm.evaluation.spells --live`, review the texts, then change the six `proposed` rows of the manifest to `approved`, move `CB-11` from `PROPOSED_TASK_IDS` to `TASK_IDS` and pin its hash. No other code changes. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).
+**Charm Person after its first UAT, 30 December 2026.** The instructions of CB-11 and all condition texts are unchanged: the nine spell requests of the live check are byte for byte those of 0.8.0, and the seven condition requests differ only in the version label of the guidance. The live results above still count. New and not run live yet: the two texts on requests, checked by `python -m aidm.evaluation.charm_requests --live`.
+
+**To approve:** run `python -m aidm.evaluation.spells --live` and `python -m aidm.evaluation.charm_requests --live`, review the texts, then change the seven `proposed` rows of the manifest to `approved`, move `CB-11` from `PROPOSED_TASK_IDS` to `TASK_IDS` and pin its hash. No other code changes. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).

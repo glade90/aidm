@@ -941,7 +941,7 @@
       "type": "fragment",
       "revision": "0.1.0",
       "path": "tasks/dm/fragments/influence_contract.md",
-      "sha256": "96533df1edc1b4a5dbd3f556e3a52bdcfafa41831b4e2253305c980d478d7930",
+      "sha256": "b380b50ec586d0394d652b30a6165b019de5dc6af02c83f1af28d52ceb7f9989",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 what a charmed creature answers to a request, decided from the spell's own rule",

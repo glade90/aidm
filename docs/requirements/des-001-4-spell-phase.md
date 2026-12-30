@@ -477,7 +477,7 @@ The [House Rules and Interpretations register](../standards/house-rules.md) reco
 
 1. The player says it in the ordinary combat conversation, for one character or for the whole party.
 2. The round planner turns the words into a typed order: the spell, the way it is aimed, and a creature, a carrier or a spot. It is given only what this caster can cast now.
-3. Python checks the order: prepared, allowed here, line of sight, sight, range, kind of creature, own side. A refusal says why. When one detail is missing, only that detail is asked for, and the other characters' orders are kept.
+3. Python checks whether he can cast it there: prepared, allowed here, line of sight, sight, range, own side. A refusal says why. Whether the spell can affect the creature is not part of this check (see below). When one detail is missing, only that detail is asked for, and the other characters' orders are kept.
 4. The round is accepted and initiative is rolled. In the magic phase of the caster's side Python checks everything again.
 5. Every die is rolled before anything changes. Then the spell is spent, and hit points, saving throws, lasting effects and the journal follow in one step.
 6. The GameClock ends what lasts. The Geometry service and the light ledger carry the light. At the end of the fight each spent spell is handed back once.
@@ -491,6 +491,40 @@ The [House Rules and Interpretations register](../standards/house-rules.md) reco
 | Which spells are prepared, and what was spent? | The synthetic Expedition hand-off of DES-001.4.1 |
 
 **No spell, condition or creature is named in the rules code.** Names occur only in data: the catalogue, the guidance texts, the test preparations and the reviewed answers of the evaluation.
+
+### Aiming and effect are separate
+
+Owner's ruling, 30 December 2026: a magic-user can attempt a creature-targeted spell against any enemy he can legally target, whether or not that creature is susceptible.
+
+| | Decided by | Consequence |
+|---|---|---|
+| **Can he cast it there?** Prepared, hands, melee, the place, line of sight, sight, range | Python, before the round and again in the magic phase | Refused with the reason; the spell is kept |
+| **Does it do anything to that creature?** | The model's reading of the spell and of the kind of creature (CB-11) | Only at resolution. The spell and the action are spent, no saving throw is rolled, and the player reads "Charm Person has no effect on Skeleton 1". Why stays in the private journal |
+
+- This holds for all six spells. An area spell already left out whom it cannot affect. Light aimed at eyes it cannot blind appears behind the creature, as after a successful saving throw. A kept Magic Missile is spent.
+- A harmful spell at such a creature is still an attack by the caster, for example for his Protection from Evil.
+- When the model cannot settle whether a creature is affected, the spell is not cast and is kept: that is an open rules question, not immunity.
+- A creature already under the same spell is still refused before casting, because the spell is visibly at work on it.
+
+### Requests to a charmed creature
+
+The caster speaks to it in ordinary words: "Ralt tells the charmed Orc 3 to defend him." It is a friend with its own mind, not a puppet, and the player never controls it.
+
+1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes requests, the kind of creature, the caster's languages and what it agreed to before. The creature agrees, stops, or refuses, and the player reads how it reacts and why.
+2. **The Bookkeeper keeps what it agreed to**, with the charm itself. It is gone in the moment the charm ends, whatever ends it.
+3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its own companions and the agreed instruction, and must give a reason for what it does.
+4. **Python checks and carries out** an ordinary order: range, sight, movement, dice. It judges no request.
+
+| Question | Answer |
+|---|---|
+| Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
+| What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round |
+| Whom can it fight? | Whomever it names, on either side, but never the caster: the charm's own text forbids that. Its attack never passes to somebody else |
+| Does it change sides? | No. It acts with its own side in the initiative, counts for that side's morale, and is still an opponent in the fight |
+| What do its companions do? | They do not know of the charm. Once it has attacked one of them, they can fight it, and contact with it is melee, until the charm ends |
+| Which effects allow this? | Only one whose approved text says how requests are taken (`requests` in the casting guidance). Today that is Charm Person. No code names a spell |
+
+The words of the request, the answer and the instruction are in the private journal as `CREATURE_INSTRUCTED`.
 
 ### Orders
 
@@ -511,7 +545,7 @@ AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 python -m uvicorn aidm.web.app:create_chat_app 
 
 | Battle | Prepared | Exact facts to use |
 |---|---|---|
-| U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 is beside Alho; a skeleton is not a person |
+| U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 stands alone 45 ft away; Orc 4 is beside Alho; a skeleton is not a person. Ralt speaks Common, Chaotic, Orc, Harpy and Hobgoblin, as on his record |
 | U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5. A spare torch lies at Ralt's feet |
 | U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands behind his own Shield |
 | U04 Protection from Evil | Protection from Evil | An orc and a living statue 60 ft away; only magical weapons hurt the statue. Cast before they reach Ralt |
@@ -538,6 +572,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - **Light in the dark.** A spot the caster cannot see cannot be chosen (R3). A thing the caster carries always can; a companion's thing only when the caster sees that companion.
 - **Character Hit Dice.** A first-level character counts as 1. Other levels are not reviewed, so an area spell that would reach one is refused.
 - **Charm.** The next saving throw after a day or a week is on the clock. A month has no agreed length, so the host must say when it has passed.
+- **Charm and the creature's own companions.** For the owner to confirm. The book lets the caster give orders, says that they are usually obeyed, that orders against the victim's nature may be resisted, and that it defends the caster against any threat. It does not say whether it will fight its own companions. The guidance therefore neither grants nor refuses it: the model judges from the kind of creature and what its companions mean to it.
 
 ### Limits
 
@@ -545,7 +580,11 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
-- Not built: shaking a sleeper awake, asking a charmed creature to do something (its text leaves out the requests it would follow), walls that stop an area, more than one missile at different targets, and any other spell.
+- Requests to a charmed creature have not been tried with the live model yet. `python -m aidm.evaluation.charm_requests --live` does that in 13 to 39 short calls a run and saves `reports/charm-check.txt`.
+- A charmed creature that stands in melee cannot simply walk away, not even from the caster's companions. Leaving a melee is DES-004.4.1.
+- The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
+- A fight does not end while a charmed creature is the only opponent left.
+- Not built: shaking a sleeper awake, foes that charm a player's character, walls that stop an area, more than one missile at different targets, and any other spell.
 
 ### Evidence
 
@@ -553,6 +592,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 |---|---|
 | U01–U07, rules, dice, clock and light | `aidm/combat/test/test_spell_casting.py` |
 | Ordinary conversation, browser route, test server | `aidm/combat/test/test_spell_conversation.py` |
+| Requests to a charmed creature: who can ask, who can then fight whom, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
 | Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
 | The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
-| The live evaluation, offline | `aidm/test/test_evaluation_spells.py` |
+| The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py` |
