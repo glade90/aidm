@@ -206,7 +206,10 @@ class MagicPhase:
 
     @staticmethod
     def _cast_events(cast, start):
-        """The verified events of one cast, in the words active effects use. A harmful spell attacks whomever it reaches."""
+        """The verified events of one cast, in the words active effects use. A harmful spell attacks whomever it reaches.
+
+        A creature it cannot affect was attacked all the same: "in any way, hit or miss".
+        """
         caster = cast.order.actor_id
         if cast.order.action == CAST:
             yield [("CASTS", caster, None, None)]
@@ -240,7 +243,9 @@ class MagicPhase:
                       "area_radius_ft": aim.way.area_radius_ft, "in_area": list(aim.members),
                       "hit_dice_rolls": [self._raw(r) for r in cast.pool_rolls],
                       "hit_dice_total": sum(r.face for r in cast.pool_rolls) if cast.pool_rolls else None,
-                      "affected": [s.target_id for s in cast.strikes], "not_affected": [list(x) for x in cast.left_out],
+                      "affected": [s.target_id for s in cast.strikes if s.affected],
+                      "not_affected": [list(x) for x in cast.left_out]
+                                      + [[s.target_id, "CANNOT_BE_AFFECTED"] for s in cast.strikes if not s.affected],
                       "lasting": [{"state": r.state.state, "text": [r.state.text_id, r.state.version], "seconds": seconds,
                                    "rolls": [self._raw(x) for x in dice]} for r, seconds, dice in cast.lasting],
                       "graph_snapshot_version": self.spatial_provider.snapshot().graph_snapshot_version,
@@ -260,10 +265,11 @@ class MagicPhase:
                          {"command_id": command.command_id, "spell": order.spell, "target_id": s.target_id,
                           "saving_throw": _save_row(s.save), "protection_saves": [_save_row(x) for x in s.protection_saves],
                           "missiles": s.missiles, "missiles_stopped": s.stopped,
-                          "hit": s.damage > 0 or (s.save is None or not s.save.success) and s.stopped == 0,
+                          "hit": s.affected and (s.damage > 0 or (s.save is None or not s.save.success) and s.stopped == 0),
                           "damage": s.damage, "damage_rolls": [self._raw(r) for r in s.damage_rolls],
                           "hp_before": start[s.target_id], "hp_after": self._hp[s.target_id], "fell": fell,
                           "states": [r.state.state for r in s.results if r.state], "simultaneous": simultaneous,
+                          **({} if s.affected else {"private_why": self.casting.why_unaffected(aim, s.target_id)}),
                           "player_visible": visible}, text, before=before)
             notice = self._unseen_damage_notice(actor, victim, True, s.damage)
             if notice is not None:
@@ -277,11 +283,14 @@ class MagicPhase:
 
     @staticmethod
     def _strike_text(name, victim, s, way) -> str | None:
+        behind = "; it appears behind" if any(r.on == "BEHIND_TARGET" for r in s.results) else ""
+        if not s.affected:              # what everybody sees; the reason stays with the referee
+            return f"{name} has no effect on {victim}{behind}"
         if s.missiles:
             return (f"{name} hits {victim} for {s.damage} damage" if s.damage else
                     f"{victim}'s protection stops {name}" if s.stopped else f"{name} does {victim} no harm")
         if s.save is not None and s.save.success:
-            return f"{victim} withstands {name}" + ("; it appears behind" if any(r.on == "BEHIND_TARGET" for r in s.results) else "")
+            return f"{victim} withstands {name}{behind}"
         return None                     # what began is told by the effect's own line
 
     # ---- later ----------------------------------------------------------------------------------------------------------------

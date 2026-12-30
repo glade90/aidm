@@ -80,7 +80,6 @@ def test_u01_a_successful_save_leaves_nothing_but_the_spell_is_gone():
 
 @pytest.mark.parametrize("target, code, words", [
     ("orc-2", "OUT_OF_RANGE", "just over 120 ft away; Charm Person reaches 120 ft"),
-    ("skeleton-1", "CANNOT_BE_AFFECTED", "does not work on Skeleton 1"),
     ("alho", "TARGET_IS_ALLY", "own side"), ("ralt", "TARGET_NOT_SEEN", "no such creature"),
     ("nobody", "TARGET_NOT_SEEN", "no such creature"), (None, "TARGET_REQUIRED", "Which creature")])
 def test_u01_an_illegal_target_costs_nothing(target, code, words):
@@ -88,6 +87,48 @@ def test_u01_an_illegal_target_costs_nothing(target, code, words):
     found = refused(engine, spell("CHARM_PERSON", target_id=target), code, source=dice)
     assert words in found.text and found.asks is (target is None)
     assert engine.casting.ready("ralt") == ("Charm Person",) and engine.awaiting_round_declaration()
+
+
+def test_u01_a_creature_the_spell_cannot_affect_may_be_aimed_at_and_the_spell_is_spent_on_it():
+    engine, _, dice = battle("u01-charm", *PARTY_FIRST)
+    play(engine, {"ralt": spell("CHARM_PERSON", target_id="skeleton-1")})
+    cast, = events(engine, "SPELL_CAST")
+    row, = events(engine, "SPELL_RESOLVED")
+    assert engine.casting.ready("ralt") == () and dice.cursor == 2              # spent, and no saving throw is rolled
+    assert cast.details["affected"] == [] and cast.details["not_affected"] == [["skeleton-1", "CANNOT_BE_AFFECTED"]]
+    assert (row.details["saving_throw"], row.details["hit"], row.details["states"]) == (None, False, [])
+    assert states(engine, "skeleton-1") == [] and not events(engine, "EFFECT_APPLIED")
+    lines = "\n".join(public(engine))
+    assert "Ralt casts Charm Person at Skeleton 1" in lines and "Charm Person has no effect on Skeleton 1" in lines
+    why = row.details["private_why"]                                            # why it failed stays with the referee
+    assert why and why not in lines and "undead" not in lines.lower() and "immune" not in lines.lower()
+
+
+def test_an_attempt_against_a_creature_it_cannot_affect_is_an_attack_and_spends_a_kept_missile_too():
+    def nothing_touches_the_statue(packet, answer):
+        for row in answer["creatures"]:
+            if row["kind_id"] == "living-statue":
+                row["can_be_affected"] = False
+    scene = support.scene("u04-protection", prepared=("PROTECTION_FROM_EVIL", "MAGIC_MISSILE"))
+    engine, _, dice = battle(scene, *PARTY_FIRST, *PARTY_FIRST, *PARTY_FIRST, model=RulesModel(change=nothing_touches_the_statue))
+    play(engine, {"ralt": spell("PROTECTION_FROM_EVIL")})
+    assert engine.effect_denial("statue-1", "ATTACK_MELEE", "ralt") is not None
+    play(engine, {"ralt": spell("MAGIC_MISSILE", way="keep-ready")})
+    assert engine.effect_denial("statue-1", "ATTACK_MELEE", "ralt") is not None
+    play(engine, {"ralt": spell("MAGIC_MISSILE", release=True, target_id="statue-1")})
+    assert engine.casting.kept("ralt") == () and hp(engine, "statue-1") == 24 and dice.cursor == 6
+    assert "Magic Missile has no effect on Living statue 1" in public(engine)
+    assert engine.effect_denial("statue-1", "ATTACK_MELEE", "ralt") is None     # he attacked: the protection text answers
+
+
+def test_u02_light_at_the_eyes_of_a_creature_it_cannot_blind_shines_behind_it():
+    def eyeless(packet, answer):
+        for row in answer["creatures"]:
+            row["can_be_affected"] = False
+    engine, _, dice = battle("u02-light", *PARTY_FIRST, model=RulesModel(change=eyeless))
+    play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-1")})
+    assert states(engine, "orc-1") == [] and dice.cursor == 2 and len(magic_lights(engine)) == 1
+    assert "Light has no effect on Orc 1; it appears behind" in public(engine)
 
 
 def test_u01_the_charmed_orc_spares_the_caster_and_an_ally_does_not_break_the_charm():

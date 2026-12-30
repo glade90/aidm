@@ -176,6 +176,7 @@ class Strike:
     stopped: int                                            # missiles that a protection of the target stopped
     protection_saves: tuple[SaveReceipt, ...]
     results: tuple[Result, ...]
+    affected: bool = True                                   # False: the spell reached a creature it can do nothing to
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,8 +503,7 @@ class CastingDesk:
         can = self._judged(aim.reading, target).can_be_affected
         if can is None:
             raise CastRefused("SPELL_NEEDS_RULING", f"Whether {name} works on {other.display_name} needs a ruling.")
-        if not can:
-            raise CastRefused("CANNOT_BE_AFFECTED", f"{name} does not work on {other.display_name}.")
+        # A creature the spell cannot affect may still be aimed at (owner's ruling, 30 Dec 2026): see _outcomes.
         if any(self._under(target, r.state) for r in aim.way.results if r.kind == STATE):
             raise CastRefused("ALREADY_IN_EFFECT", f"{other.display_name} is already under {name}.")
         return replace(aim, target_id=target, distance_ft=distance, members=(target,))
@@ -578,7 +578,9 @@ class CastingDesk:
 
     def _rehearse(self, order, aim, who, name) -> None:
         """Find out now, while the spell is still unspent, whether everything it can leave behind can be administered."""
-        for n, result in enumerate(r for r in aim.way.results if r.state is not None):
+        untouched = aim.way.aim == CREATURE and not self._affects(aim, aim.target_id)
+        for n, result in enumerate(r for r in (self._beside_the_creature(aim.way) if untouched else aim.way.results)
+                                   if r.state is not None):
             holder = aim.target_id if aim.target_id in self._kind else next(
                 (m for m in aim.members if self._judged(aim.reading, m).can_be_affected and not self._under(m, result.state)),
                 order.actor_id)
@@ -700,8 +702,28 @@ class CastingDesk:
                 behind.append((p.effect_id, LeftBehind(result, way.save, dict(p.parameters).get("saves_again_after"))))
         return Cast(order, aim, pool, tuple(lasting), strikes, tuple(left_out), tuple(proposals), tuple(behind))
 
+    def _affects(self, aim, target: str) -> bool:
+        return self._judged(aim.reading, target).can_be_affected is not False
+
+    def why_unaffected(self, aim, target: str) -> str:
+        """The reading's own reason, for the private journal only."""
+        return self._judged(aim.reading, target).reason
+
+    @staticmethod
+    def _missiles(aim, result: Result) -> int:
+        return result.missiles if aim.kept is None else min(result.missiles, aim.kept.remaining_uses)
+
+    @staticmethod
+    def _beside_the_creature(way) -> tuple[Result, ...]:
+        """What the spell still does when it cannot affect the creature it is aimed at: only what does not rest on it."""
+        return tuple(r for r in way.results if r.when in (ALWAYS, SAVE_SUCCEEDS) and r.on == BEHIND_TARGET)
+
     def _strike(self, order, aim, target: str, command_id: str, roll) -> Strike:
         way, numbers = aim.way, count()
+        if not self._affects(aim, target):
+            # Susceptibility decides the outcome, never whether he may try. No saving throw and no damage dice.
+            return Strike(target, None, 0, (), sum(self._missiles(aim, r) for r in way.results if r.kind == DAMAGE), 0, (),
+                          self._beside_the_creature(way), affected=False)
 
         def saves(category, source_ref, passage):
             return self.save(target, category, source_ref, passage, order.actor_id, f"{command_id}:{target}:{next(numbers)}")
@@ -722,7 +744,7 @@ class CastingDesk:
             return False
         damage, rolls, missiles, lost = 0, [], 0, 0
         for result in (r for r in results if r.kind == DAMAGE):
-            for _ in range(result.missiles if aim.kept is None else min(result.missiles, aim.kept.remaining_uses)):
+            for _ in range(self._missiles(aim, result)):
                 missiles += 1
                 if stopped(missiles):
                     lost += 1
