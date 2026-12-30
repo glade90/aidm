@@ -71,7 +71,7 @@ engine = CombatEngine(..., condition_runtime=runtime, effects=desk)      # lit o
 | `effects.classify(name, members)` | One verified classification for every combatant. It can be stated again but never changed |
 | `effects.influences(actor)` | The effects through which their source may ask things of this combatant, with what it agreed to. Only effects whose text is listed in the desk's `requests` (DES-001.4.2) |
 | `instruct_creature(...)`, `effects.instruct(effect_id, instruction, event_id)` | Keep or end what an influenced combatant agreed to. It is held with the effect and is gone with it |
-| `influence_on`, `may_fight`, `at_odds` | Who influences whom, and who may fight whom while that lasts. No side ever changes |
+| `influence_on`, `may_fight`, `fighting` | Who influences whom, who may attack whom while that lasts, and between whom contact is melee. No side ever changes |
 | `effects.rehearse(proposals)` | Raise whatever `apply_effect` would raise, and have the texts read. No effect begins |
 
 `area_members` includes combatants the caster cannot see. It is for the referee side only.

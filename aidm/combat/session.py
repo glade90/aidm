@@ -1898,7 +1898,7 @@ class CombatSessionService:
         roster = {member.encounter_actor_id: member for member in engine.definition.members}
         for ident in allowed_targets:
             defender = roster.get(ident)
-            if defender is None or not engine.may_fight(actor.encounter_actor_id, ident):
+            if defender is None or defender.side_id == actor.side_id:
                 continue
             try:
                 ac, _ = engine.defence_against(defender, actor.encounter_actor_id, engine.declared_action(

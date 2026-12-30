@@ -167,7 +167,8 @@ In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for
 ### Known limits, not defects
 
 - Foes do not cast by themselves.
-- A charmed creature in melee cannot simply walk away, not even from Alho. Leaving a melee is DES-004.4.1. That is why Orc 3 now stands alone and Orc 4 is the one beside Alho.
+- A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1. Standing beside Ralt or Alho is no melee for it, unless Alho and it attack each other.
+- U01 has changed: Orc 3 now stands alone, 45 ft away, and a new Orc 4 stands beside Alho.
 - A charmed creature keeps its side: it acts with the foes in the initiative and counts for their morale, and the fight goes on while it is the last one left.
 - The live check reads the spell records in the repository, not PEQUOD. Only S25-1 reads PEQUOD, and only for the spells in Ralt's review.
 - Outside the spell lab nothing changes until the owner approves CB-11 and its texts.

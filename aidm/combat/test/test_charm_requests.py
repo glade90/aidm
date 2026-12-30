@@ -5,10 +5,13 @@ Then the whole path from the player's sentence to the creature's own plan, behin
 """
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from aidm.combat.batch_modifiers import BatchModifierLedger, target_rule_fact
 from aidm.combat.engine import CombatError
+from aidm.combat.modifiers import RuleBundle
 from aidm.combat.party_plan import (ASSESSMENT_FIELDS, MovementOrder, Proposal, independent_plan, order_dict,
                                      plan_context)
 from aidm.combat.state import Controller
@@ -217,6 +220,31 @@ def test_its_side_plans_together_without_it_and_knows_it_as_a_foe_only_after_it_
     offered = [next(o["targets"] for a in told["actors"] if a["actor_id"] == "orc-4" for o in a["options"] if o["targets"])
                for told in (before.told[0], side)]
     assert "orc-3" not in offered[0] and "orc-3" in offered[1]
+
+
+def test_a_rule_about_the_companion_it_attacks_is_looked_at_as_for_any_other_target():
+    engine, _ = charmed(where=beside_orc_4())
+    rules = (RuleBundle("orc", "v1", "Orcs fight.", ("orc-1", "orc-2", "orc-3")), RuleBundle("slippery", "v1", "Hard to hit.", ("orc-4",)))
+    ledger = BatchModifierLedger(engine, SimpleNamespace(bundles=rules, facts={}, roles={}, scene=""), None)
+    looked_at = lambda target: ledger._subject("orc-3", "ROUND", "ATTACK_MELEE", "handaxe", target)
+    assert [d.encounter_actor_id for d in looked_at("alho").defenders] == ["ralt", "alho"]
+    at_orc_4 = looked_at("orc-4")
+    assert [d.encounter_actor_id for d in at_orc_4.defenders] == ["ralt", "alho", "orc-4"]
+    assert "slippery" in [b.source_id for b in at_orc_4.bundles] and at_orc_4.facts[target_rule_fact("slippery")] is True
+
+
+def test_the_attack_doctrine_of_hostile_creatures_is_not_given_to_one_that_has_a_friend_among_us():
+    engine, _ = charmed()
+    for ident in ("orc-1", "orc-3"):
+        engine._actors[ident] = replace(engine._actors[ident], tactical_source_ref=engine._actors[ident].source_ref,
+                                        tactical_alignment="Chaotic", tactical_description="Aggressive.")
+    engine.current_movement_grants()
+    engine._reviewed_movement = SimpleNamespace(profile=SimpleNamespace(selected=lambda *_: (SimpleNamespace(
+        selected_value={"alignment": "CHAOTIC"}, rule_id="HR-010", revision="v1.0"),)))
+    told = Tactician()
+    independent_plan(engine, ("orc-1", "orc-3"), bundles=(), agent=told, trace_id="t")
+    orc_1, orc_3 = (context["actors"][0] for context in told.told)
+    assert "selected_attack_doctrine" in orc_1 and "selected_attack_doctrine" not in orc_3
 
 
 def test_the_partys_own_autonomous_companion_is_told_who_is_a_friend_of_ours():

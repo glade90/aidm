@@ -520,6 +520,7 @@ The caster speaks to it in ordinary words: "Ralt tells the charmed Orc 3 to defe
 | Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
 | What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round |
 | Whom can it fight? | Whomever it names, on either side, but never the caster: the charm's own text forbids that. Its attack never passes to somebody else |
+| Is it in melee with the caster or his companions? | Not by standing beside them. It never is with the caster, who can go on casting with his bodyguard next to him. With a companion only from the moment one of them attacks the other |
 | Does it change sides? | No. It acts with its own side in the initiative, counts for that side's morale, and is still an opponent in the fight |
 | What do its companions do? | They do not know of the charm. Once it has attacked one of them, they can fight it, and contact with it is melee, until the charm ends |
 | Which effects allow this? | Only one whose approved text says how requests are taken (`requests` in the casting guidance). Today that is Charm Person. No code names a spell |
@@ -573,6 +574,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - **Character Hit Dice.** A first-level character counts as 1. Other levels are not reviewed, so an area spell that would reach one is refused.
 - **Charm.** The next saving throw after a day or a week is on the clock. A month has no agreed length, so the host must say when it has passed.
 - **Charm and the creature's own companions.** For the owner to confirm. The book lets the caster give orders, says that they are usually obeyed, that orders against the victim's nature may be resisted, and that it defends the caster against any threat. It does not say whether it will fight its own companions. The guidance therefore neither grants nor refuses it: the model judges from the kind of creature and what its companions mean to it.
+- **Charm and melee.** The book says that the victim fights the caster's allies when they attack it. So contact alone is no melee between a charmed creature and the caster's companions; an attack by either makes it one.
 
 ### Limits
 
@@ -581,7 +583,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
 - Requests to a charmed creature have not been tried with the live model yet. `python -m aidm.evaluation.charm_requests --live` does that in 13 to 39 short calls a run and saves `reports/charm-check.txt`.
-- A charmed creature that stands in melee cannot simply walk away, not even from the caster's companions. Leaving a melee is DES-004.4.1.
+- A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1.
 - The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
 - A fight does not end while a charmed creature is the only opponent left.
 - Not built: shaking a sleeper awake, foes that charm a player's character, walls that stop an area, more than one missile at different targets, and any other spell.
