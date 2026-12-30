@@ -314,10 +314,26 @@ def report_text(report: dict) -> str:
                               "Please judge the quoted words, the reasons for each creature and what interrupts a casting yourself."])
 
 
+def results(report: dict) -> dict[str, str]:
+    return {**{n: r["result"] for n, r in report["spells"].items()},
+            **{f"condition text {n!r}": r["result"] for n, r in report["states"].items()}}
+
+
+def summary(reports: list[dict]) -> str:
+    """Several runs side by side: an item that passes only sometimes has a text that can be read in two ways."""
+    runs = [results(r) for r in reports]
+    passed = {name: sum(r[name] == "PASS" for r in runs) for name in runs[0]}
+    others = {name: ", ".join(sorted({r[name] for r in runs} - {"PASS"})) for name in runs[0]}
+    return "\n".join(["======== ALL RUNS", *(f"{passed[n]} of {len(runs)} PASS  {n}" + (f"  ({others[n]})" if others[n] else "") for n in passed),
+                      f"ALL RUNS: {sum(passed.values())} of {len(runs) * len(passed)} PASS, {sum(r['calls'] for r in reports)} model calls"])
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--live", action="store_true", required=True, help="Confirm paid model calls")
-    parser.parse_args(argv)
+    parser.add_argument("--times", type=int, choices=range(1, 6), default=1, metavar="1-5",
+                        help="Run the whole check this many times: the model does not always answer alike")
+    times = parser.parse_args(argv).times
     from aidm.combat.live_policy import OpenAIResponsesPolicy
     from aidm.config import DEFAULT_LLM_MODEL, ConfigError, load_config
     from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
@@ -333,17 +349,22 @@ def main(argv=None) -> int:
     prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt
     title = f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}"
     print(title)
-    try:
-        report = evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11"))
-    except ModelOutOfReach:
-        print("The model could not be reached, so the check stopped at the first question. No spell was judged.\n"
-              "Usually OpenAI refuses the key, or there is no connection. A key in this window counts before the one in .env.")
-        return 2
-    print(report_text(report))
-    REPORT.parent.mkdir(exist_ok=True)
-    REPORT.write_text(title + "\n" + report_text(report) + "\n", encoding="utf-8")
+    reports, saved = [], title
+    for n in range(1, times + 1):
+        try:
+            reports.append(evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11")))
+        except ModelOutOfReach:
+            print(f"The model could not be reached, so run {n} stopped at the first question. No spell was judged in it.\n"
+                  "Usually OpenAI refuses the key, or there is no connection. A key in this window counts before the one in .env.")
+            return 2
+        text = (f"\n######## RUN {n} OF {times}\n" if times > 1 else "") + report_text(reports[-1])
+        text += "\n\n" + summary(reports) if n == times > 1 else ""
+        print(text, flush=True)
+        saved += "\n" + text
+        REPORT.parent.mkdir(exist_ok=True)
+        REPORT.write_text(saved + "\n", encoding="utf-8")       # after every run, so that a break loses nothing
     print(f"The whole report is also in {REPORT.resolve()}")
-    return 0 if all(r["result"] == "PASS" for r in (*report["spells"].values(), *report["states"].values())) else 1
+    return 0 if all(result == "PASS" for r in reports for result in results(r).values()) else 1
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -62,9 +62,9 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 ### Step 1: live check
 
-`py -3.12 -m aidm.evaluation.spells --live` makes 16 to 32 short paid calls. The key comes from the environment or `.env`. The report is saved as `reports/spell-check.txt`.
+`py -3.12 -m aidm.evaluation.spells --live --times 3` runs the check three times, with 48 to 96 short paid calls. The model does not always answer alike, so one good run is not enough. Without `--times` it runs once. The key comes from the environment or `.env`. The report is saved as `reports/spell-check.txt`.
 
-**Pass:** 16 of 16. If it stops at the first question, the model was not reached and nothing was judged.
+**Pass:** `ALL RUNS: 48 of 48 PASS`. If it stops at the first question, the model was not reached and nothing was judged.
 
 | Date | CB-11 | Result | Cause of the misses |
 |---|---|---|---|
@@ -72,7 +72,8 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 | 30 December 2026 | 0.3.0 | 13 of 16 | Number of missiles; "weapon or harmful magic"; Light (report cut off) |
 | 30 December 2026 | 0.4.0 | 16 of 16 | None |
 | 30 December 2026 | 0.5.0 | 15 of 16 | Light: the model also let light shine from the blinded eyes. The owner then ruled that this is right |
-| | 0.6.0 | Not run yet | |
+| 30 December 2026 | 0.6.0 | 14 of 16 | The model asked whether creatures have eyes (Light) and which weapons are edged (Sleep). It had answered both before, from the same words |
+| | 0.7.0 | Not run yet | |
 
 ### Step 2: test in the browser
 

@@ -62,7 +62,7 @@ def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, ca
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
     assert evaluation.main(["--live"]) == 0
     told = capsys.readouterr().out
-    assert "CB-11 0.6.0 (PROPOSED, sha256 " in told
+    assert "CB-11 0.7.0 (PROPOSED, sha256 " in told
     saved = (tmp_path / "reports/spell-check.txt").read_text(encoding="utf-8")
     assert saved.strip() in told and "=== LIGHT: PASS" in saved and "offline" not in saved.replace("model gpt", "")
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())
@@ -73,6 +73,29 @@ def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, ca
     assert len(unreachable.requests) <= 2                                         # not sixteen times the same failure
     with pytest.raises(SystemExit):
         evaluation.main([])
+
+
+def test_several_runs_are_saved_together_and_show_what_passes_only_sometimes(monkeypatch, capsys, tmp_path):
+    import aidm.combat.live_policy as live
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    asked = []
+
+    def once_unsure(packet, answer):
+        if packet["spell"]["code"] == "SLEEP":
+            asked.append(1)
+            if len(asked) == 2:
+                answer.update(status="NEEDS_RULING", reason="Which weapons are edged?")
+    monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel(change=once_unsure).policy())
+    assert evaluation.main(["--live", "--times", "3"]) == 1
+    saved = (tmp_path / "reports/spell-check.txt").read_text(encoding="utf-8")
+    assert saved.strip() in capsys.readouterr().out and saved.count("######## RUN ") == 3
+    assert "2 of 3 PASS  SLEEP  (ASKED FOR A RULING)\n" in saved and "3 of 3 PASS  LIGHT\n" in saved
+    assert saved.strip().endswith("ALL RUNS: 47 of 48 PASS, 48 model calls")
+    asked[:] = [1, 1]
+    assert evaluation.main(["--live", "--times", "2"]) == 0
+    with pytest.raises(SystemExit):
+        evaluation.main(["--live", "--times", "6"])
 
 
 def test_the_command_finds_the_key_where_the_game_finds_it(monkeypatch, tmp_path):
