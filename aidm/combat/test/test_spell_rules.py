@@ -48,7 +48,8 @@ def test_each_of_the_six_spells_is_read_into_what_python_will_carry_out():
     charm, = read["CHARM_PERSON"].ways
     assert charm.save is SaveCategory.RODS_STAVES_SPELLS and charm.harmful and read["CHARM_PERSON"].creatures["orc"].saves_again == "MONTH"
     eyes = read["LIGHT"].way("at-the-eyes")
-    assert [r.on for r in eyes.results] == ["TARGET", "BEHIND_TARGET"] and eyes.results[1].light_radius_ft == 15
+    assert [(r.when, r.kind, r.on, r.light_radius_ft) for r in eyes.results] == [
+        ("SAVE_FAILS", "STATE", "TARGET", None), ("SAVE_FAILS", "LIGHT", "TARGET", 15), ("SAVE_SUCCEEDS", "LIGHT", "BEHIND_TARGET", 15)]
     assert eyes.results[0].lasts == Lasts(6, 1, 0, 0, "TURN")
     assert read["PROTECTION_FROM_EVIL"].classes["ENCHANTED"] == {k: k == "living-statue" for k in KINDS}
     assert all(r.spoiled_by.keys() == {"IS_ATTACKED", "IN_MELEE"} and r.barred is None for r in read.values())

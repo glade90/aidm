@@ -166,7 +166,7 @@ def test_a_spell_is_cast_from_ordinary_words_and_the_party_is_told_what_happened
     ("u01-charm", cast("CHARM_PERSON", "charm", "orc-1"), (15,), ("Ralt casts Charm Person at Orc 1", "Orc 1: Charmed takes effect"),
      "orc-1", ["CHARMED"]),
     ("u02-light", cast("LIGHT", "at-the-eyes", "orc-1"), (15,), ("Ralt casts Light at Orc 1", "Orc 1: Blinded takes effect"),
-     "orc-1", ["BLINDED"]),
+     "orc-1", ["BLINDED", "MAGIC LIGHT"]),
     ("u02-light", cast("LIGHT", "at-a-place", point=[20, -12]), (), ("Ralt casts Light at a spot 23 ft away",), "orc-4", []),
     ("u03-missile", cast("MAGIC_MISSILE", "release-at-once", "orc-1"), (4,), ("Magic Missile hits Orc 1 for 5 damage",), "orc-1", []),
     ("u04-protection", cast("PROTECTION_FROM_EVIL", "protect"), (), ("Ralt: Protected from evil takes effect",), "ralt",

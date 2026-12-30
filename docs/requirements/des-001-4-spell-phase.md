@@ -530,6 +530,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - **In melee.** Owner's ruling, 30 December 2026: the DM tells the player that a caster in melee cannot cast. The order is refused before the round with its reason, the player is asked what the caster does instead, and the spell is kept. When a foe reaches him before the magic phase without attacking, he does not cast and also keeps the spell. An opponent that is asleep, held or otherwise unable to act holds nobody. Letting a kept missile fly is not a casting, so melee does not prevent it.
 - **Other factors.** The guidance says that whatever a text or a fact takes away of speech, gestures or attention also prevents casting. The model judges this from the texts of the place and of the effects on the caster; there is no list in the code.
 - **Hands.** Owner's ruling, 29 December 2026: only one hand needs to be free. A caster with a dagger in one hand can cast; one with a torch in the other hand as well cannot.
+- **Light in the eyes.** Owner's interpretation, 30 December 2026: a creature that Light has blinded also gives light, 15 ft in every direction, until the spell ends.
 - **Whom Sleep affects.** Owner's house rule, 30 December 2026: Hit Dice decide, not size. It stands in the guidance text and the model applies it; no code names a creature or a size. An ogre (4+1) can fall asleep. Python only rolls the 2d8 and counts Hit Dice.
 - **Sleep, equal Hit Dice.** Nearest to the centre first, then the order of the encounter. Creatures already asleep are not counted again.
 - **A target that is gone.** The spell is not cast and not lost. Nobody is chosen instead.
@@ -540,7 +541,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 
 ### Limits
 
-- The live checks and their results are in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md). On the present texts: 15 of 16. Open for the owner: whether light also shines from the eyes of a creature that Light has blinded. As built, it does not. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
+- The live checks and their results are in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md). The present texts (0.6.0) have not been checked live yet. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.

@@ -29,8 +29,7 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 - Range 120 ft. As bright as a torch, 15 ft in every direction. Lasts 6 turns plus 1 for each caster level. It is not daylight.
 - Cast at a place, on an object (the light moves with it), or at a creature's eyes.
-- Only a creature whose eyes are the target saves, against spells. If it fails, it is blinded until the spell ends: it sees nothing, cannot move and cannot attack. If it succeeds, the light appears in the air behind it instead.
-- **Open, for the owner:** the book does not say whether light also shines from the eyes of a blinded creature. As built, it does not.
+- Only a creature whose eyes are the target saves, against spells. If it fails, it is blinded until the spell ends: it sees nothing, cannot move and cannot attack. **The light also shines from its eyes, 15 ft in every direction, for the same time.** *Owner's interpretation, 30 December 2026.* If it succeeds, it is not blinded, and the light appears in the air behind it instead.
 
 ### Magic Missile (PM p38 and p40)
 
@@ -72,7 +71,8 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 | 29 December 2026 | 0.1.0 | 5 of 16 | Interruption, full hands and "very large" were not explained |
 | 30 December 2026 | 0.3.0 | 13 of 16 | Number of missiles; "weapon or harmful magic"; Light (report cut off) |
 | 30 December 2026 | 0.4.0 | 16 of 16 | None |
-| 30 December 2026 | 0.5.0 | 15 of 16 | Light: the model also let light shine from the blinded eyes (see Part 1) |
+| 30 December 2026 | 0.5.0 | 15 of 16 | Light: the model also let light shine from the blinded eyes. The owner then ruled that this is right |
+| | 0.6.0 | Not run yet | |
 
 ### Step 2: test in the browser
 
@@ -102,7 +102,7 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | U01-6 | Ralt attacks Orc 3 | The charm ends, even on a miss |
 | **U02 Light** | | |
 | U02-1 | Ralt casts Light at the spot (20, -12) | Orc 4 appears. Orc 5 does not appear and is never named |
-| U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack; or he withstands it and the light appears behind him |
+| U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack, and a 15 ft light shines from him; or he withstands it and the light appears behind him |
 | U02-3 | RESET. Ralt casts Light in Orc 3's eyes | Refused: just over 120 ft away |
 | U02-4 | RESET. Ralt picks up the spare torch. Next round: Ralt casts Light on his dagger | Refused: both hands are full |
 | **U03 Magic Missile** | | |

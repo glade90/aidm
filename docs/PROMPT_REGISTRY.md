@@ -166,20 +166,20 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 
 ## DES-001.4.2 addendum — reading spells (CB-11, proposed 28 Dec 2026)
 
-New task CB-11 `read-spell`, revision 0.5.0: one spell's printed rule, the owner's rulings and the referee guidance in; typed data out. It states the ways to aim the spell, its saving throw, dice, results and duration, which creatures it can affect, what interrupts a casting and whether it can be cast now. Response ceiling 4,096 tokens (the same as CB-06 and CB-10), effort `low`, at most two attempts. Python checks every quotation and number.
+New task CB-11 `read-spell`, revision 0.6.0: one spell's printed rule, the owner's rulings and the referee guidance in; typed data out. It states the ways to aim the spell, its saving throw, dice, results and duration, which creatures it can affect, what interrupts a casting and whether it can be cast now. Response ceiling 4,096 tokens (the same as CB-06 and CB-10), effort `low`, at most two attempts. Python checks every quotation and number.
 
 **First live check, 29 December 2026 (0.1.0, gpt-6-luna): 5 of 16 PASS.** The model gave four different answers to "what interrupts a casting", let a caster with full hands cast, excluded the ogre from Sleep as "very large", and asked for a ruling on the texts for charmed and for a kept missile. Revision 0.2.0 said these things in plain words and was never run live. Revision 0.3.0 adds the owner's rulings of 29 December: any attack before the magic phase interrupts, melee prevents casting, and one free hand is enough. `IN_MELEE` is a new answer for `spoiled_by`.
 
 **Second live check, 30 December 2026 (0.3.0): 13 of 16 PASS.** Every reading of what interrupts or prevents a casting was right. The model asked for a ruling on how many missiles a first-level caster has and on the words "with a weapon or with harmful magic" in the Protection from Evil text; the reading of Light differed. Revision 0.4.0 states the number of missiles and says "in any way" instead. Revision 0.5.0 adds the owner's house rule that Hit Dice, not size, decide whom Sleep affects.
 
-**Third and fourth live checks, 30 December 2026: 16 of 16 PASS on 0.4.0, 15 of 16 on 0.5.0.** The Light text is the same in both. On 0.5.0 the model also let light shine from the eyes of a blinded creature; the book does not settle this, so the owner has to rule. All results: [test specification](SPELL_TEST_SPEC_DES_001_4_2.md).
+**Third and fourth live checks, 30 December 2026: 16 of 16 PASS on 0.4.0, 15 of 16 on 0.5.0.** The Light text is the same in both. On 0.5.0 the model also let light shine from the eyes of a blinded creature; the book does not settle this, and the owner then ruled that the light does shine. Revision 0.6.0 says so. It has not been checked live yet. All results: [test specification](SPELL_TEST_SPEC_DES_001_4_2.md).
 
 **Status: proposed. The owner has not approved it.** `instructions_for` and `fragment_for` refuse all of the following, and only a host with `AIDM_SPELL_LAB=1` uses them:
 
 | Text | Goes to | Purpose |
 |---|---|---|
-| `TASK-CB-11` 0.5.0 | CB-11 | The instructions |
-| `FRAG-CASTING-GUIDANCE` 0.5.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
+| `TASK-CB-11` 0.6.0 | CB-11 | The instructions |
+| `FRAG-CASTING-GUIDANCE` 0.6.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
 | `FRAG-SPELL-CONTRACT` 0.1.0 | CB-01 context, only when the player speaks about a caster | How to order a spell |
 | `FRAG-DM-SPELL-CONTRACT` 0.1.0 | DM-01 context, only when a listed character is a caster | A spell is a round order, never an ordinary attack |
 | `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.1.0 | CB-01 and CB-02 context, only when a listed actor is under an effect | Follow the conduct an effect asks for |

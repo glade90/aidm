@@ -206,12 +206,13 @@ def test_u02_a_light_in_the_eyes_blinds_after_a_failed_save_and_shines_behind_af
     at_eyes = spell("LIGHT", way="at-the-eyes", target_id="orc-2")
     assert engine.point_facts("ralt", "orc-2")["distance_ft"] == 120.0
     play(engine, {"ralt": at_eyes})
-    assert states(engine, "orc-2") == ["BLINDED"] and dice.cursor == 3
+    assert states(engine, "orc-2") == ["BLINDED", "MAGIC LIGHT"] and dice.cursor == 3
     assert engine.effect_denial("orc-2", "ATTACK_MELEE", "alho") and engine.effect_denial("orc-2", "ATTACK_MISSILE", "alho")
     assert engine.effect_denial("orc-2", "MOVE") and engine.effect_denial("orc-2", "OBSERVE")
-    assert not magic_lights(engine)
-    held, = engine.effects.conditions.get_active("orc-2").active
-    assert held.expiry_at_game_seconds - held.applied_at_game_seconds == 4200
+    source, = magic_lights(engine)                          # the owner's interpretation: a light in the eyes still shines
+    assert source.anchor_id == "orc-2" and engine._light_positions()["orc-2"][:2] == (120.0, 0.0)
+    held = engine.effects.conditions.get_active("orc-2").active
+    assert [e.expiry_at_game_seconds - e.applied_at_game_seconds for e in held] == [4200, 4200]
 
     engine, _, dice = battle("u02-light", *PARTY_FIRST, 16)
     play(engine, {"ralt": at_eyes})
@@ -221,17 +222,27 @@ def test_u02_a_light_in_the_eyes_blinds_after_a_failed_save_and_shines_behind_af
     assert "Orc 2 withstands Light; it appears behind" in public(engine)
 
 
+def test_u02_a_creature_with_light_in_its_eyes_shows_what_is_within_fifteen_feet_of_it():
+    dark = support.scene("u02-light")
+    near = tuple((*dark.foes[3][:3], x, y, *dark.foes[3][5:]) if n == 3 else (*dark.foes[4][:3], 37.0078125, -4, *dark.foes[4][5:])
+                 if n == 4 else f for n, f in enumerate(dark.foes) for x, y in ((22, -19),))
+    engine, _, _ = battle(replace(dark, foes=near), *PARTY_FIRST, 15)
+    assert not seen(engine, "orc-4") and not seen(engine, "orc-5")
+    play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-1")})
+    assert seen(engine, "orc-4") and not seen(engine, "orc-5")                          # exactly 15 ft away, and a hair further
+
+
 def test_u02_light_and_blindness_end_after_seven_turns_and_the_dark_returns():
     engine, _, _ = battle(support.scene("u02-light", prepared=("LIGHT", "LIGHT")), *PARTY_FIRST, *PARTY_FIRST, 15, *(PARTY_FIRST * 420))
     play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
     play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-2")})
     wait(engine, 417)
-    assert len(magic_lights(engine)) == 1 and seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED"]
+    assert len(magic_lights(engine)) == 2 and seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED", "MAGIC LIGHT"]
     wait(engine, 1)                                         # the first light has burned 4200 seconds, the second spell 4190
-    assert not magic_lights(engine) and not seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED"]
+    assert [s.anchor_id for s in magic_lights(engine)] == ["orc-2"] and not seen(engine, "orc-4") and seen(engine, "orc-2")
     wait(engine, 1)
     assert states(engine, "orc-2") == [] and engine.effect_denial("orc-2", "ATTACK_MELEE", "alho") is None
-    assert not seen(engine, "orc-2") and "Orc 2: Blinded ends" not in public(engine)    # the torches have burned out by now
+    assert not magic_lights(engine) and not seen(engine, "orc-2")                       # the torches have burned out by now
 
 
 def test_u02_a_higher_level_makes_it_burn_longer_and_a_round_is_shorter_than_a_turn():

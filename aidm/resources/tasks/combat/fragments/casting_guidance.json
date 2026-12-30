@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-30.2",
+  "version": "2026-12-30.3",
   "texts": [
     {
       "id": "casting",
@@ -30,15 +30,15 @@
     {
       "id": "light-aims",
       "spells": ["LIGHT"],
-      "basis": "Players Manual p40; R5 (28 Dec 2026)",
-      "text": "The light may be cast at a place, on an object, or at the eyes of a creature. Only a creature whose eyes are the target makes a saving throw, against spells. If it fails, it is blinded until the spell ends. If it succeeds, it is not blinded, and the light appears in the air behind it instead."
+      "basis": "Players Manual p40; R5 (28 Dec 2026); owner's interpretation of 30 Dec 2026: a light in the eyes still shines",
+      "text": "The light may be cast at a place, on an object, or at the eyes of a creature. Only a creature whose eyes are the target makes a saving throw, against spells. If it fails, two things happen: it is blinded until the spell ends, and the light shines from its eyes for the same time, as large as at any other place, and goes where the creature goes. If it succeeds, it is not blinded, and the light appears in the air behind it instead."
     },
     {
       "id": "magic-light",
       "state": "MAGIC LIGHT",
       "spells": ["LIGHT"],
       "basis": "Players Manual p40; R5 (28 Dec 2026)",
-      "text": "A magical light as bright as a torch shines from the enchanted place or object and goes wherever it goes. It burns no fuel and needs no hand. It is not daylight."
+      "text": "A magical light as bright as a torch shines from the enchanted place, object or creature and goes wherever it goes. It burns no fuel and needs no hand. It is not daylight."
     },
     {
       "id": "blinded",

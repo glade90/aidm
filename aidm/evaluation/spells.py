@@ -94,6 +94,7 @@ def correct_reply(q: SpellQuestion) -> dict:
                      _result("ALWAYS", "LIGHT", "TARGET", **light)),
                 _way("at-the-eyes", "The caster wants to blind a creature by lighting its eyes.", "CREATURE",
                      _result("SAVE_FAILS", "STATE", "TARGET", state_id=_state("blinded"), lasts=lasts),
+                     _result("SAVE_FAILS", "LIGHT", "TARGET", **light),
                      _result("SAVE_SUCCEEDS", "LIGHT", "BEHIND_TARGET", **light), harmful=True,
                      saving_throw=vs_spells("Only a creature whose eyes are the target makes a saving throw, against spells"))]
     elif code == "MAGIC_MISSILE":
