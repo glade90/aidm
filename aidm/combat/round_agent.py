@@ -86,6 +86,10 @@ class ResponsesBraiderRuntime:
                     and "weapon_switch_context" in trusted.get("facts",{})):
                 from aidm.dm.combat_queries import weapon_switch_variant
                 schema=weapon_switch_variant(schema)
+            if (self._response_schema_name=="dm_combat_conversation"
+                    and "creature_order_context" in trusted.get("facts",{})):
+                from aidm.dm.combat_queries import creature_order_variant    # DES-001.4.2: a creature listens to a character
+                schema=creature_order_variant(schema)
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, COLLECTIVE_SCHEMA
                 schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else

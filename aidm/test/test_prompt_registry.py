@@ -56,7 +56,8 @@ def test_a_proposed_prompt_is_readable_for_review_and_refused_for_live_use(pack,
 
 
 SPELL_TEXTS = (("CB-11", "casting_guidance"), ("CB-01", "spell_contract"), ("CB-01", "active_effects_contract"),
-               ("CB-02", "active_effects_contract"), ("DM-01", "spell_contract"))
+               ("CB-02", "active_effects_contract"), ("DM-01", "spell_contract"),
+               ("DM-01", "influence_contract"))
 
 
 def test_the_spell_texts_wait_for_the_owners_approval():
@@ -82,12 +83,12 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.16.0" and b.prompt.revision == "1.12.0"
+            assert b.revision == "1.17.0" and b.prompt.revision == "1.12.0"
             assert sha256(fragment_for(task,"weapon_switch_contract").encode()).hexdigest() == "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac"
             assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.17.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.18.0" and b.prompt.revision == "1.10.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
@@ -96,7 +97,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
         if task == "CB-02":
-            assert b.revision == "1.19.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.20.0" and b.prompt.revision == "1.10.0"
             expected = CB_INDEPENDENT_PLAN_HASH       # DES-018.2.3: the instruction bytes are untouched; the NPC light
             assert "attack_eligible_pre_move_ids" in text    # contract travels as a lit-encounter-only context fragment
             assert set(b.fragments) == {"npc_light_contract", "active_effects_contract"} and not b.repair_skills

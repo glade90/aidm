@@ -6,77 +6,19 @@ finds in each request with the reviewed answers of aidm.evaluation.spells: a req
 from __future__ import annotations
 
 from dataclasses import replace
-import json
 
-from aidm.combat.casting import CAST, RELEASE, CastingHost, SpellOrder
+from aidm.combat.casting import CAST, RELEASE, SpellOrder
 from aidm.combat.dice import FixedRollSource
 from aidm.combat.engine import CombatCommand
-from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.session import CombatSessionService
 from aidm.combat.spell_lab import LAB_PREFIX, SCENES, build
-from aidm.combat.spell_rules import CreatureKind, RuleText, Ruling, SpellQuestion
 from aidm.combat.state import Controller
 from aidm.combat.test.test_party_plan import NarrationPolicy
 from aidm.combat.test.test_target_reassessment import FOES_FIRST, PARTY_FIRST, TIE, OfferedOptionsTransport
-from aidm.evaluation.spells import GUIDANCE, SPELLS, STATE_RULES, STATES, correct_reply
+from aidm.evaluation.spells import GUIDANCE, STATES, ReviewedModel as RulesModel, correct_reply  # noqa: F401 - the tests take them from here
 
 __all__ = ["CAST", "RELEASE", "FOES_FIRST", "PARTY_FIRST", "TIE", "RulesModel", "scene", "battle", "spell", "attack", "shoot",
            "declare", "settle", "play", "events", "public", "hp", "states"]
-
-
-def asked(packet: dict) -> SpellQuestion:
-    """The question a CB-11 request puts, rebuilt from the request alone."""
-    code = packet["spell"]["code"]
-    texts = {t["text_id"]: t["text"] for t in (*packet["guidance"], *packet["states"])}
-    known = tuple(t for t in GUIDANCE.for_spell(code) if texts.get(t.text_id) == t.text)
-    assert len(known) == len(texts), "The request must carry the approved texts and nothing else"
-    assert packet["spell"]["rules"] == SPELLS[code].rules_markdown
-    rows = lambda name: tuple(RuleText(t["text_id"], t["text"], "") for t in packet[name])
-    return SpellQuestion(SPELLS[code], packet["caster_level"], known,
-                         tuple(Ruling(r["ruling_id"], "DURATION" if "lasts" in r["text"] else "AREA", 0, r["text"])
-                               for r in packet["rulings"]),
-                         tuple(CreatureKind(k["kind_id"], k["name"], k["hit_dice"], k["description"], k["intelligence"])
-                               for k in packet["creatures"]),
-                         tuple((w["weapon_id"], w["name"]) for w in packet["weapons"]), rows("in_force"), rows("protections"),
-                         tuple(packet["caster_facts"]))
-
-
-class RulesModel:
-    """Answers "what does this spell do" (CB-11) and "what does this text mean" (CB-10).
-
-    `change` edits a CB-11 answer before it is sent; `faults` are replies or exceptions used up before any proper answer.
-    """
-
-    def __init__(self, *faults, change=None):
-        self.faults, self.change, self.requests = list(faults), change, []
-        self.rules = {STATES[n].text: rules for n, rules in STATE_RULES.items()}
-
-    def __call__(self, body, key, timeout):
-        packet = json.loads(json.loads(body)["input"])
-        self.requests.append(packet)
-        fault = self.faults.pop(0) if self.faults else None
-        if isinstance(fault, Exception):
-            raise fault
-        if fault is not None:
-            text = fault if isinstance(fault, str) else json.dumps(fault)
-        elif packet["task"] == "READ_SPELL":
-            answer = correct_reply(asked(packet))
-            text = json.dumps(answer if self.change is None else self.change(packet, answer) or answer)
-        else:
-            text = json.dumps({"effects": [{"effect_id": e["effect_id"], "status": "OK", "reason": "", "reassess_on": [],
-                                            "rules": [r for r in self.rules[e["rule_text"]]
-                                                      if r["passage"] not in e["handled_elsewhere"]]}
-                                           for e in packet["effects"]]})
-        return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
-
-    def count(self, task):
-        return sum(r["task"] == task for r in self.requests)
-
-    def policy(self):
-        return OpenAIResponsesPolicy(api_key="offline", model="offline", transport=self)
-
-    def host(self):
-        return CastingHost.open(self.policy(), acceptance_test=True)
 
 
 def scene(name, **changes):

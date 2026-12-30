@@ -19,10 +19,13 @@ import json
 from pathlib import Path
 from time import perf_counter
 
+from aidm.combat.casting import CastingHost
 from aidm.combat.conditions import EffectCriteria
 from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText, EffectUnavailable
+from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.spell_lab import KINDS, RULINGS, SILENT_ROOM, SPELLS
-from aidm.combat.spell_rules import Guidance, SpellError, SpellQuestion, SpellReader, SpellUnavailable, parse
+from aidm.combat.spell_rules import (CreatureKind, Guidance, RuleText, Ruling, SpellError, SpellQuestion, SpellReader,
+                                     SpellUnavailable, parse)
 from aidm.evaluation.active_effects import describe, live_settings, meaning as rule_meaning, rule
 from aidm.prompt_registry import proposed_fragment
 from aidm.spell_catalogue import planned_combat
@@ -193,6 +196,63 @@ def state_text(name: str) -> EffectText:
                       source_described_as=t.caster_words)
 
 
+def asked(packet: dict) -> SpellQuestion:
+    """The question a CB-11 request puts, rebuilt from the request alone."""
+    code = packet["spell"]["code"]
+    texts = {t["text_id"]: t["text"] for t in (*packet["guidance"], *packet["states"])}
+    known = tuple(t for t in GUIDANCE.for_spell(code) if texts.get(t.text_id) == t.text)
+    assert len(known) == len(texts), "The request must carry the approved texts and nothing else"
+    assert packet["spell"]["rules"] == SPELLS[code].rules_markdown
+    rows = lambda name: tuple(RuleText(t["text_id"], t["text"], "") for t in packet[name])
+    return SpellQuestion(SPELLS[code], packet["caster_level"], known,
+                         tuple(Ruling(r["ruling_id"], "DURATION" if "lasts" in r["text"] else "AREA", 0, r["text"])
+                               for r in packet["rulings"]),
+                         tuple(CreatureKind(k["kind_id"], k["name"], k["hit_dice"], k["description"], k["intelligence"])
+                               for k in packet["creatures"]),
+                         tuple((w["weapon_id"], w["name"]) for w in packet["weapons"]), rows("in_force"), rows("protections"),
+                         tuple(packet["caster_facts"]))
+
+
+class ReviewedModel:
+    """A stand-in for the model that gives the reviewed answers, at the transport. Not used in play.
+
+    Answers "what does this spell do" (CB-11) and "what does this text mean" (CB-10).
+
+    `change` edits a CB-11 answer before it is sent; `faults` are replies or exceptions used up before any proper answer.
+    """
+
+    def __init__(self, *faults, change=None):
+        self.faults, self.change, self.requests = list(faults), change, []
+        self.rules = {STATES[n].text: rules for n, rules in STATE_RULES.items()}
+
+    def __call__(self, body, key, timeout):
+        packet = json.loads(json.loads(body)["input"])
+        self.requests.append(packet)
+        fault = self.faults.pop(0) if self.faults else None
+        if isinstance(fault, Exception):
+            raise fault
+        if fault is not None:
+            text = fault if isinstance(fault, str) else json.dumps(fault)
+        elif packet["task"] == "READ_SPELL":
+            answer = correct_reply(asked(packet))
+            text = json.dumps(answer if self.change is None else self.change(packet, answer) or answer)
+        else:
+            text = json.dumps({"effects": [{"effect_id": e["effect_id"], "status": "OK", "reason": "", "reassess_on": [],
+                                            "rules": [r for r in self.rules[e["rule_text"]]
+                                                      if r["passage"] not in e["handled_elsewhere"]]}
+                                           for e in packet["effects"]]})
+        return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+
+    def count(self, task):
+        return sum(r["task"] == task for r in self.requests)
+
+    def policy(self):
+        return OpenAIResponsesPolicy(api_key="offline", model="offline", transport=self)
+
+    def host(self):
+        return CastingHost.open(self.policy(), acceptance_test=True)
+
+
 def meaning(reading) -> dict:
     """What a reading does, whatever it calls its ways and whichever words it quotes."""
     names = {w.way: n for n, w in enumerate(sorted(reading.ways, key=lambda w: (w.aim, w.harmful)))}
@@ -334,13 +394,13 @@ def main(argv=None) -> int:
     parser.add_argument("--times", type=int, choices=range(1, 6), default=1, metavar="1-5",
                         help="Run the whole check this many times: the model does not always answer alike")
     times = parser.parse_args(argv).times
-    from aidm.combat.live_policy import OpenAIResponsesPolicy
+    from aidm.combat import live_policy
     from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
     found = live_settings()
     if found is None:
         return 2
     key, model = found
-    policy = OpenAIResponsesPolicy(api_key=key, model=model)         # the same time limits as in play
+    policy = live_policy.OpenAIResponsesPolicy(api_key=key, model=model)         # the same time limits as in play
     approved = is_approved("CB-11")
     prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt
     title = f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}"

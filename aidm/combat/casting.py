@@ -82,6 +82,7 @@ class CasterSetup:
     book: Spellbook
     prepared: tuple[PreparedInstance, ...]
     expedition_id: str = "synthetic-expedition"
+    languages: tuple[str, ...] = ()                         # those on the character's record; empty when none are recorded
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +114,7 @@ class CastingTexts:
     planner: str
     effects: str
     conversation: str
+    influence: str                                          # the DM's: speaking to a creature under somebody's influence
 
 
 class CastingHost:
@@ -134,7 +136,7 @@ class CastingHost:
             return None
         return cls(policy, CastingTexts(prompt("CB-11"), Guidance.from_json(text("CB-11", "casting_guidance")),
                                         text("CB-01", "spell_contract"), text("CB-01", "active_effects_contract"),
-                                        text("DM-01", "spell_contract")))
+                                        text("DM-01", "spell_contract"), text("DM-01", "influence_contract")))
 
     @classmethod
     def for_intent_policy(cls, intent_policy, *, acceptance_test: bool) -> "CastingHost | None":
@@ -143,8 +145,9 @@ class CastingHost:
         return cls.open(policy, acceptance_test=acceptance_test) if isinstance(policy, OpenAIResponsesPolicy) else None
 
     def effect_desk(self, runtime, setup: CastingSetup) -> EffectDesk:
-        return EffectDesk(runtime, self.interpreter, sources={(t.text_id, t.version): t.text
-                                                              for t in self.texts.guidance.states})
+        states = self.texts.guidance.states
+        return EffectDesk(runtime, self.interpreter, sources={(t.text_id, t.version): t.text for t in states},
+                          requests={(t.text_id, t.version): t.requests for t in states if t.requests})
 
     def casting_desk(self, setup: CastingSetup) -> "CastingDesk":
         return CastingDesk(setup, self.reader, self.texts)
@@ -326,6 +329,12 @@ class CastingDesk:
 
     def kept_names(self, actor_id: str) -> tuple[str, ...]:
         return tuple(self._spells[self._spell_of(e)].name for e in self.kept(actor_id))
+
+    def kind_name(self, actor_id: str) -> str:
+        return next(k.name for k in self.setup.creatures if k.kind_id == self._kind[actor_id])
+
+    def languages(self, actor_id: str) -> tuple[str, ...]:
+        return self._casters[actor_id].languages if actor_id in self._casters else ()
 
     def names_a_spell(self, text: str) -> bool:
         """Does the text contain the name of a spell? Evidence that an order may be about magic; it decides nothing."""

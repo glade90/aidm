@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.42.0",
+  "revision": "1.43.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -232,9 +232,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.16.0",
+      "revision": "1.17.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "46aff91642e0394a568d01d9a924d577146ce86ec914f6c446b770c7833ff839",
+      "sha256": "ea1662fb9d6be77489d2aa58684686fd76f336a69118714f5dafd4cd4647140f",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
@@ -250,7 +250,8 @@
         "SK-05@1.2.0",
         "FRAG-NPC-ORDER-CONTRACT@1.1.0",
         "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0",
-        "FRAG-DM-SPELL-CONTRACT@0.1.0"
+        "FRAG-DM-SPELL-CONTRACT@0.1.0",
+        "FRAG-DM-INFLUENCE-CONTRACT@0.1.0"
       ],
       "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending). Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
@@ -273,9 +274,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.17.0",
+      "revision": "1.18.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "d236de935048f1177d3780983db74061c5bca63bfe0f9d91c54e3c445cfb0bc9",
+      "sha256": "24d3eb4c41b2d13fed35ac680afb9647232c27fb1c7ab7c73803dba5960b9f4d",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -290,7 +291,7 @@
         "SK-05@1.2.0",
         "FRAG-MOVEMENT-ROUND@1.7.0",
         "FRAG-SPELL-CONTRACT@0.1.0",
-        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.1.0"
+        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.2.0"
       ],
       "approval": "Owner directive 17 Dec / DES-004.3.12. Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
@@ -313,9 +314,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.19.0",
+      "revision": "1.20.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "49ae1295ab306c9addd8449b6ba9a4a5c236cfdcb65fe175231ce1fad64bddc4",
+      "sha256": "c4dfded7572af5c0df46b788af04ad1df20b1df26d3f37af92ac8c932c9c7423",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate; DES-018.2.3 autonomous light handling contract",
@@ -328,7 +329,7 @@
         "PER-02@1.1.0",
         "SK-01@1.1.0",
         "FRAG-NPC-LIGHT-CONTRACT@1.0.0",
-        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.1.0"
+        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.2.0"
       ],
       "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting). Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
@@ -853,9 +854,9 @@
     {
       "id": "BIND-CB-11",
       "type": "binding",
-      "revision": "0.8.0",
+      "revision": "0.9.0",
       "path": "tasks/combat/read-spell.json",
-      "sha256": "9b33034388ff2fb4446880b19a7ae5284601c2171849ac1162610208f357d7fc",
+      "sha256": "9340deb2e697b8d7a7ea6161441fd1ffe43b24efb3ae95c2dfce23b1a4e3d0b8",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
@@ -866,16 +867,16 @@
       "dependencies": [
         "TASK-CB-11@0.8.0",
         "PER-02@1.1.0",
-        "FRAG-CASTING-GUIDANCE@0.8.0"
+        "FRAG-CASTING-GUIDANCE@0.9.0"
       ],
       "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
     },
     {
       "id": "FRAG-CASTING-GUIDANCE",
       "type": "fragment",
-      "revision": "0.8.0",
+      "revision": "0.9.0",
       "path": "tasks/combat/fragments/casting_guidance.json",
-      "sha256": "2a07073a0375271e78345133a8cb5338ac9637bde96819d2f3db8a81b3b61c14",
+      "sha256": "dd1b86507b655978c6567b897056429b44ed3103d927f971dd1f0e7eb6ab58f7",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 referee guidance and lasting-condition texts for the six castable spells, with sources",
@@ -905,9 +906,9 @@
     {
       "id": "FRAG-ACTIVE-EFFECTS-CONTRACT",
       "type": "fragment",
-      "revision": "0.1.0",
+      "revision": "0.2.0",
       "path": "tasks/combat/fragments/active_effects_contract.md",
-      "sha256": "ad8508526d19074a2efbfdd6b24f18bef82382de18c96ace82d30a64ace212da",
+      "sha256": "6a0d8aec9613f0745d9189a313088491f7dfbf9a3649061d748dca97995b4715",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 planners follow the conduct and limits of active effects",
@@ -928,6 +929,22 @@
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 casting is a round order, never an ordinary attack",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-DM-INFLUENCE-CONTRACT",
+      "type": "fragment",
+      "revision": "0.1.0",
+      "path": "tasks/dm/fragments/influence_contract.md",
+      "sha256": "96533df1edc1b4a5dbd3f556e3a52bdcfafa41831b4e2253305c980d478d7930",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 what a charmed creature answers to a request, decided from the spell's own rule",
       "allowed_tasks": [
         "DM-01"
       ],

@@ -169,6 +169,19 @@ def weapon_switch_variant(schema):
     return variant
 
 
+def creature_order_variant(schema):
+    """DES-001.4.2: only while a creature listens to a character. The standing-order object, with a refusal as an answer."""
+    variant = deepcopy(schema)
+    routes, properties = variant["properties"]["route"]["enum"], variant["properties"]
+    if "NPC_ORDER" not in routes:
+        routes.append("NPC_ORDER")
+    if "npc_order" not in properties:
+        properties["npc_order"] = deepcopy(NPC_COMMAND_ROUND_SCHEMA["properties"]["npc_order"])
+        variant["required"].append("npc_order")
+    properties["npc_order"]["anyOf"][1]["properties"]["operation"]["enum"] = ["SET", "CLEAR", "REFUSED"]
+    return variant
+
+
 @dataclass(frozen=True, slots=True)
 class WeaponSwitch:
     actor_id: str | None
@@ -321,6 +334,20 @@ def _render_statistic(fact):
     return prefix + (" Contributions: " + components + "." if components else "")
 
 
+def _creature_order(order, scope) -> NpcOrderUpdate:
+    """One typed request to a creature under a character's influence, and what it answered. Shape and ids only."""
+    refs = order.get("referenced_actor_ids")
+    if (set(order) != set(NpcOrderUpdate.__dataclass_fields__) or order["operation"] not in ("SET", "CLEAR", "REFUSED")
+            or not isinstance(order["quote"], str) or not order["quote"].strip() or len(order["quote"]) > 4000
+            or not isinstance(refs, list) or len(refs) > 16 or any(not isinstance(a, str) for a in refs)
+            or not set(refs) <= set(scope["known_actor_ids"]) or len(set(refs)) != len(refs)
+            or (order["operation"] == "SET") != isinstance(order["orders"], str)
+            or order["operation"] == "SET" and not 0 < len(order["orders"].strip()) <= 800
+            or order["operation"] != "SET" and (order["orders"] is not None or refs)):
+        raise DecisionError("INVALID_CREATURE_ORDER")
+    return NpcOrderUpdate(**{**order, "referenced_actor_ids": tuple(refs)})
+
+
 @traced("raw")
 def validate_decision(raw: str, facts: dict):
     """Validate routing/shape; conversational evidence is advisory, not authority."""
@@ -391,6 +418,17 @@ def validate_decision(raw: str, facts: dict):
         return ConversationDecision(route, weapon_switch=WeaponSwitch(**switch))
     if switch is not None:
         raise DecisionError("INVALID_WEAPON_SWITCH")
+    creature_scope, to_creature = facts.get("creature_order_context"), None
+    if (creature_scope is not None and isinstance(order, dict)
+            and order.get("npc_actor_id") in [c["actor_id"] for c in creature_scope["creatures"]]):
+        to_creature = _creature_order(order, creature_scope)
+        if route not in ("NPC_ORDER", "ACTION") or not answer or reply_actor is not None or selected:
+            raise DecisionError("INVALID_CREATURE_ORDER")
+        if route == "NPC_ORDER":
+            if obj.get("intent_updates"):
+                raise DecisionError("REQUEST_AND_ROUND_ORDERS_ARE_ACTION")
+            return ConversationDecision(route, answer, npc_order=to_creature)
+        order = None
     if route == "NPC_ORDER":
         if (command_scope is None or not isinstance(order, dict)
                 or set(order) != set(NpcOrderUpdate.__dataclass_fields__)
@@ -480,8 +518,9 @@ def validate_decision(raw: str, facts: dict):
             parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
         if len({u.actor_id for u in parsed}) != len(parsed):
             raise DecisionError("DUPLICATE_INTENT_ACTOR")
-        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None,
-                                    light_commands=lights)
+        return ConversationDecision(route, answer if to_creature else "",
+                                    intent_updates=tuple(parsed) if "intent_updates" in obj else None,
+                                    npc_order=to_creature, light_commands=lights)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))

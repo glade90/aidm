@@ -1,6 +1,6 @@
 {
   "task_id": "CB-01",
-  "revision": "1.17.0",
+  "revision": "1.18.0",
   "prompt": "TASK-CB-01@1.10.0",
   "persona": "PER-02@1.1.0",
   "skills": [
@@ -21,7 +21,7 @@
   "compatibility_fragments": {
     "movement_contract": "FRAG-MOVEMENT-ROUND@1.7.0",
     "spell_contract": "FRAG-SPELL-CONTRACT@0.1.0",
-    "active_effects_contract": "FRAG-ACTIVE-EFFECTS-CONTRACT@0.1.0"
+    "active_effects_contract": "FRAG-ACTIVE-EFFECTS-CONTRACT@0.2.0"
   },
   "components": {
     "PERSONA": "ROUND-PLANNER",

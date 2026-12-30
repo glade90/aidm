@@ -63,6 +63,7 @@ class RuleText:
     state: str | None = None
     caster_words: tuple[str, ...] = ()          # how a state's text refers to the one who created it
     classes: tuple[str, ...] = ()               # classes of creature this text defines
+    requests: str = ""                          # how someone in this state takes what the caster asks; not for a reading
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +110,8 @@ class Guidance:
     def from_json(cls, raw: str) -> "Guidance":
         data = json.loads(raw)
         rows = tuple((RuleText("casting-guidance." + t["id"], t["text"], data["version"], t["basis"], t.get("state"),
-                               tuple(t.get("caster_words", ())), tuple(t.get("classes", ()))), tuple(t["spells"]))
+                               tuple(t.get("caster_words", ())), tuple(t.get("classes", ())), t.get("requests", "")),
+                      tuple(t["spells"]))
                      for t in data["texts"])
         if len({t.text_id for t, _ in rows}) != len(rows) or any(w not in t.text for t, _ in rows for w in t.caster_words):
             raise SpellError("Invalid casting guidance")

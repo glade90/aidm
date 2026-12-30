@@ -424,7 +424,7 @@ def tactical_projection(context):
             row["selected_attack_doctrine"] = {k: v for k, v in doctrine.items() if k != "policy"}
             if "policy" in doctrine:
                 row["attack_doctrine_ref"] = share("attack_doctrine", doctrine)
-        priority = ("actor_id", "name", "engagement_summary", "options", "movement",
+        priority = ("actor_id", "name", "influence", "engagement_summary", "options", "movement",
                     "selected_attack_doctrine", "standing_orders", "own_monster_tactics")
         result["actors"].append({**{k: row[k] for k in priority if k in row}, **row})
     if shared:
@@ -663,6 +663,20 @@ def _party_awareness(engine, ident, visible, snapshot):
     return {"known_allies":allies,"observed_melee_contacts":contacts}
 
 
+def _influence_facts(engine, ident, held, names, visible):
+    """DES-001.4.2: whose friend this autonomous combatant is, what it agreed to, and who else is who. Ids are what it sees."""
+    seen={v["actor_id"] for v in visible} if visible is not None else set(names)
+    side=lambda a: engine._actors[a].side_id
+    return {"friend_id":held.source_id,"friend_name":engine._actors[held.source_id].display_name,
+            "friend_in_sight":held.source_id in seen,
+            "how_it_takes_requests":held.takes_requests,
+            "agreed_instruction":None if held.instruction is None else
+                {"text":held.instruction.text,"about":[{"actor_id":a,"name":engine._actors[a].display_name}
+                                                       for a in held.instruction.concerns]},
+            "friends_companions_ids":[a for a in names if a in seen and side(a)==side(held.source_id) and a!=held.source_id],
+            "own_side_ids":[a for a in names if a in seen and side(a)==side(ident) and a!=ident]}
+
+
 @traced("required","history","draft","human")
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True, collective=False):
     movement=engine._movement_enabled
@@ -684,6 +698,14 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 names[ident]=a.display_name
             elif any(engine.side_observes(i,ident) and engine._side_sees(i,ident) for i in required):
                 names[ident]="Observed opponent"
+        held=engine.influence_on(required[0]) if len(required)==1 else None
+        if held is not None:            # it knows its friend by name, and whomever they have spoken about
+            friend=engine._actors[held.source_id]
+            for ident in tuple(names):
+                other=engine._actors[ident]
+                if other.side_id==friend.side_id:
+                    known=other is friend or held.instruction is not None and ident in held.instruction.concerns
+                    names[ident]=other.display_name if known else f"Companion of {friend.display_name}"
     else:
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
         names={a["actor_id"]:a["name"] for a in public}
@@ -783,7 +805,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                              "observation":"DIRECT" if direct else "OWN_SIDE"}
                 if not human:
                     other=engine._actors[target]
-                    observation["relationship"]="ALLY" if other.side_id==engine._actors[ident].side_id else "OPPONENT"
+                    held=engine.influence_on(ident)
+                    observation["relationship"]=("FRIEND" if held is not None and target==held.source_id else
+                        "COMPANION_OF_FRIEND" if held is not None and other.side_id==engine._actors[held.source_id].side_id else
+                        "OPPONENT" if engine.at_odds(ident,target) else "ALLY")
+                    if engine.has_turned(target):
+                        observation["turned_on_its_own_side"]=True
                     shape=shapes.get(target)
                     if shape is not None and shape.height_ft is not None:
                         observation["apparent_height_ft"]=shape.height_ft
@@ -837,6 +864,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
             if not human and engine._actors[ident].side_id==engine._party:
                 row["allied_awareness"] = _party_awareness(engine,ident,visible,snapshot)
+        if not human and (held:=engine.influence_on(ident)) is not None:
+            row["influence"]=_influence_facts(engine,ident,held,names,visible if movement else None)
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity
@@ -863,6 +892,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
                 admitted.update(a["actor_id"] for a in row.get("allied_awareness",{}).get("known_allies",()))
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
+        if not human and side==engine._party:
+            ours=[{"actor_id":a,"friend_id":held.source_id,"agreed_instruction":held.instruction and held.instruction.text}
+                  for a in result["target_names"] if (held:=engine.influence_on(a)) is not None
+                  and engine._actors[held.source_id].side_id==engine._party]
+            if ours:
+                result["under_our_influence"]=ours
     if engine.lighting_enabled:
         result["lighting"]=engine.lighting_context(required,human=human)
     if collective:
@@ -1337,7 +1372,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         text,history,draft="",(),()
     collective=bool(not human and engine._movement_enabled and required
                     and getattr(agent,"collective_enabled",False)
-                    and all(engine._actors[i].side_id!=engine._party for i in required))
+                    and all(engine._actors[i].side_id!=engine._party and engine.influence_on(i) is None for i in required))
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human, collective=collective)
     if human and active_speaker is not None:
         # Only the selected actor is in this planning packet. First-person
@@ -1350,7 +1385,10 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                   if (continuation_rounds or {}).get(o.actor_id)==n and o.action not in MAGIC_ACTIONS}
         _offer_spells(engine, context, addressed_actors, {*(ordinary_attacks or {}), *(target_alternatives or {}), *repeated},
                       (clarification or {}).get("actor_id"))
-    elif engine.casting is not None and any("active_effects" in row for row in context["actors"]):
+    elif engine.casting is not None and ("under_our_influence" in context or any(
+            "active_effects" in row or "influence" in row
+            or any(v.get("turned_on_its_own_side") for v in row.get("movement",{}).get("visible_actor_positions",()))
+            for row in context["actors"])):
         context["active_effects_contract"]=engine.casting.texts.effects
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human and not engine._movement_enabled:
@@ -1383,6 +1421,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 for row in context["actors"]:
                     actor=engine._actors[row["actor_id"]]
                     if (actor.side_id!=engine.definition.party.side.side_id and actor.origin is Origin.CREATURE
+                            and "influence" not in row
                             and actor.tactical_source_ref is not None
                             and (actor.tactical_description or row.get("source_guidance"))
                             and (actor.tactical_alignment or "").strip().upper()==decision.selected_value["alignment"]):
@@ -1529,6 +1568,11 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     # The model evaluates relevance and competing priorities.
                     # The host requires a rationale for a live replacement,
                     # never judges a verb, chooses a target or forces a tactic.
+                    if engine.influence_on(raw.actor_id) is not None:
+                        if raw.action!="HOLD" and raw.target_id is None:
+                            raise PlanError("INFLUENCED_ACTOR_NAMES_ITS_TARGET",raw.actor_id)
+                        if not getattr(raw,"tactical_reason",None):
+                            raise PlanError("NPC_MANDATE_REASON_REQUIRED",raw.actor_id)
                     if actor.commanding_pc_ref is not None:
                         mandate = engine.standing_order_for(raw.actor_id)
                         reason_text = getattr(raw,"tactical_reason",None)
@@ -1667,17 +1711,20 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
     def changed_mandate(i):
         actor = engine._actors[i]
         return actor.commanding_pc_ref is not None and engine.standing_order_for(i) != actor.standing_orders
-    guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i)
+    influenced = tuple(i for i in required if engine.influence_on(i) is not None)
+    guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i) or i in influenced
                    or any(source_guidance(engine, bundles, i).values()))
     result, lights, left_out = [], [], []
     if guided:
-        groups=(guided,)
+        groups=(tuple(i for i in guided if i not in influenced),)
         if engine._movement_enabled:
             # Never send allied and hostile tactical context together.
             sides=tuple(dict.fromkeys(engine._actors[i].side_id for i in guided))
-            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side) for side in sides)
+            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side and i not in influenced) for side in sides)
             if budget is None:
                 budget=ProposalBudget()
+        # A combatant under somebody's influence follows its own mind: it neither hears nor makes its side's plan.
+        groups=(*filter(None,groups),*((i,) for i in influenced))
         started=perf_counter()
         parallel=(engine._movement_enabled and len(groups)>1
                   and getattr(agent,"parallel_planning",False))
@@ -1705,7 +1752,8 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
                     left_out.extend(dropped)
         else:
             for group in groups:
-                orders, proposed, dropped = propose(group,ProposalBudget() if engine._reviewed_movement is not None else budget)
+                orders, proposed, dropped = propose(group,ProposalBudget() if engine._reviewed_movement is not None
+                                                    or group[0] in influenced else budget)
                 result.extend(orders)
                 lights.extend(proposed)
                 left_out.extend(dropped)

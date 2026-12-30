@@ -262,6 +262,7 @@ class _ActiveEncounter:
     bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
     exploration: ExplorationStandIn | None = None   # trusted host that passes exploration time (UAT lab, tests)
     light_notice: tuple[str, str] | None = None   # (request id, what its light commands did): shown once with the result
+    creature_notice: tuple[str, str] | None = None   # (request id, how a creature took a request): the same way
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
@@ -686,6 +687,48 @@ class CombatSessionService:
                 }
                 facts["scope"]["speaker_contract"]["npc_dialogue"] = fragment_for("DM-01", "npc_order_contract")
         return ident
+
+    @staticmethod
+    def _creature_facts(engine, facts):
+        """DES-001.4.2: the creatures that a character may ask things of now. Absent when there is none.
+
+        What the players can see, the rule of the effect, and the kind of creature: no hit points, no private description.
+        """
+        if engine.casting is None or not engine.awaiting_round_declaration():
+            return
+        shown = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
+        rows = []
+        for ident in shown:
+            held = engine.influence_on(ident)
+            if (held is None or engine._actors[held.source_id].controller is not Controller.HUMAN
+                    or not engine.can_declare(held.source_id) or not engine.can_declare(ident)):
+                continue
+            rows.append({"actor_id": ident, "name": shown[ident], "kind": engine.casting.kind_name(ident),
+                         **({"alignment": a} if (a := engine._actors[ident].tactical_alignment) else {}), "effect": held.label,
+                         "rule_text": held.rule_text, "how_it_takes_requests": held.takes_requests,
+                         "created_by": held.source_id, "created_by_name": shown[held.source_id],
+                         "languages_of_created_by": list(engine.casting.languages(held.source_id)),
+                         "agreed_instruction": held.instruction and held.instruction.text,
+                         "in_melee_with": [shown[t] for t in engine._engaging_opponents(ident) if t in shown]})
+        if rows:
+            facts["creature_order_context"] = {"creatures": rows, "known_actor_ids": list(shown)}
+            facts["influence_contract"] = engine.casting.texts.influence
+
+    def _creature_order(self, active, text, speaker, decision) -> bool:
+        """Hand one grounded request, with the creature's answer, to the engine. True when it was accepted."""
+        engine, order = active.engine, decision.npc_order
+        shown = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
+        held = engine.influence_on(order.npc_actor_id) if order.npc_actor_id in shown else None
+        if (held is None or speaker is not None and speaker["actor_id"] != held.source_id or order.quote not in text
+                or not set(order.referenced_actor_ids) <= set(shown)):
+            return False
+        try:
+            engine.instruct_creature(commander_actor_id=held.source_id, creature_actor_id=order.npc_actor_id,
+                                     operation=order.operation, words=order.quote, text=order.orders,
+                                     concerns=order.referenced_actor_ids, answer=decision.answer)
+        except (CombatError, UnsupportedRule):
+            return False
+        return True
 
     @staticmethod
     def _prior_inputs(active, speaker_id):
@@ -1193,7 +1236,8 @@ class CombatSessionService:
                          if speaker else tuple(active.round_history))
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         decision = None
-        active.light_notice = None
+        active.light_notice = active.creature_notice = None
+        planned_text = text         # what is left to plan once words that are nobody's order have been dealt with
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
         alternatives = {}
@@ -1247,6 +1291,7 @@ class CombatSessionService:
             }
             if engine.casting is not None and any(engine.casting.is_caster(i) for i in scoped):
                 facts["spell_contract"] = engine.casting.texts.conversation
+            self._creature_facts(engine, facts)
             facts["weapon_switch_context"] = {
                 "contract": fragment_for("DM-01", "weapon_switch_contract"),
                 "actors": facts["intent_scope"]["actors"],
@@ -1258,7 +1303,8 @@ class CombatSessionService:
                 if (not isinstance(decision, ConversationDecision) or decision.route not in (
                     "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER", "WEAPON_SWITCH")
                     or (decision.reply_actor_id is not None and decision.route not in reply_routes)
-                    or (decision.route != "NPC_ORDER" and decision.npc_order is not None)
+                    or (decision.npc_order is not None and decision.route != "NPC_ORDER"
+                        and not (decision.route == "ACTION" and "creature_order_context" in facts))
                     or (decision.route != "WEAPON_SWITCH" and decision.weapon_switch is not None)):
                     raise ValueError("Invalid DM route")
             except ModelTransportUnavailable:
@@ -1269,7 +1315,22 @@ class CombatSessionService:
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
             if decision.route == "WEAPON_SWITCH":
                 return self._weapon_switch(request, active, body, text, action_id, speaker, scoped, decision, history)
-            if decision.route == "NPC_ORDER":
+            asked = getattr(decision.npc_order, "npc_actor_id", None)
+            if asked is not None and asked in [c["actor_id"] for c in facts.get("creature_order_context", {}).get("creatures", ())]:
+                if not self._creature_order(active, text, speaker, decision):
+                    return self._result(request, active, body,
+                        message="I couldn't verify that request to the creature. Nothing has changed.",
+                        status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+                planned_text = text.replace(decision.npc_order.quote, " ", 1).strip()
+                if decision.route == "NPC_ORDER" or not re.search(r"\w", planned_text):
+                    # Speaking takes no action and no time: the party's own declaration is still open.
+                    active.seen_actions.add(action_id)
+                    active.conversation_token = active.round_token
+                    active.conversation = [*history, self._conversation_entry(text, decision.answer, speaker)][-4:]
+                    return self._result(request, active, body, message=decision.answer,
+                                        status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+                active.creature_notice = (request.correlation_id, decision.answer)
+            elif decision.route == "NPC_ORDER":
                 return self._npc_order(request, active, body, text, action_id, speaker, decision, history)
             if decision.route in ("INFORMATION","UNKNOWN") or (speaker and decision.route in ("UNSUPPORTED","CLARIFY")):
                 reply = self._party_identity(engine, getattr(decision, "reply_actor_id", None), human=False)
@@ -1321,7 +1382,7 @@ class CombatSessionService:
             focus = None
         budget = ProposalBudget()
         try:
-            proposal = (ask_plan(self._party_agent, engine, text=text, required=plan_scope,
+            proposal = (ask_plan(self._party_agent, engine, text=planned_text, required=plan_scope,
                 history=scope_history, draft=scope_draft,
                 clarification={"actor_id": focus, "question": question,
                                "earlier_player_text": context_inputs},
@@ -1337,7 +1398,7 @@ class CombatSessionService:
                             "RESOLVED_INTENT_REJECTED"):
                 # Keep actual answers; never echo another identical question
                 # or consume initiative on a failed semantic repair.
-                self._remember_round_input(active, text, speaker_id)
+                self._remember_round_input(active, planned_text, speaker_id)
                 active.round_weapon_choices = weapons
                 return self._result(request, active, body,
                     message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
@@ -1384,7 +1445,7 @@ class CombatSessionService:
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
-            self._remember_round_input(active, text, speaker_id)
+            self._remember_round_input(active, planned_text, speaker_id)
             active.round_weapon_choices = weapons
             have = {o.actor_id for o in proposal.orders}
             kept = {i: t for i, t in active.round_refused_attacks.items() if i not in (addressed or ()) or i in lit}
@@ -1837,7 +1898,7 @@ class CombatSessionService:
         roster = {member.encounter_actor_id: member for member in engine.definition.members}
         for ident in allowed_targets:
             defender = roster.get(ident)
-            if defender is None or defender.side_id == actor.side_id:
+            if defender is None or not engine.may_fight(actor.encounter_actor_id, ident):
                 continue
             try:
                 ac, _ = engine.defence_against(defender, actor.encounter_actor_id, engine.declared_action(
@@ -2113,6 +2174,10 @@ class CombatSessionService:
             if active.light_notice[0] == request.correlation_id and message is not None:
                 message = f"{active.light_notice[1]} {message}".strip()
             active.light_notice = None
+        if active.creature_notice is not None:
+            if active.creature_notice[0] == request.correlation_id and message is not None:
+                message = f"{active.creature_notice[1]} {message}".strip()
+            active.creature_notice = None
         snap = engine.snapshot()
         pending = engine._pending
         exhausted_attempts = snap["modifier_pause_attempts"]

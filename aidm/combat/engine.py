@@ -286,6 +286,65 @@ class CombatEngine(MagicPhase):
             within, place, lambda: dict(self.lighting_environment_facts())), bookkeeper=self._bookkeeper)
         self.effects = effects
 
+    # ---- who may fight whom (AIDM-DES-001.4.2). A side is fixed for the whole battle. While a creature is under the
+    # influence of somebody of another side it may also turn on its own, and may then be fought back. It ends with the effect.
+    def influence_on(self, actor_id: str):
+        """The effect by which somebody of another side may ask things of this autonomous combatant now, or None."""
+        actor = self._actors[actor_id]
+        if self.effects is None or actor.controller is not Controller.AGENT:
+            return None
+        return next((i for i in self.effects.influences(actor_id) if self._actors[i.source_id].side_id != actor.side_id), None)
+
+    def has_turned(self, actor_id: str) -> bool:
+        """It has attacked one of its own side under an influence that still holds."""
+        effect_id = self._turned.get(actor_id)
+        return effect_id is not None and (held := self.influence_on(actor_id)) is not None and held.effect_id == effect_id
+
+    def at_odds(self, one: str, other: str) -> bool:
+        """These two are opponents now: each may attack the other, and contact between them is melee."""
+        return one != other and (self._actors[one].side_id != self._actors[other].side_id
+                                 or self.has_turned(one) or self.has_turned(other))
+
+    def may_fight(self, actor_id: str, target_id: str) -> bool:
+        """May this combatant choose that one as a target? Range, sight and what its effects forbid are checked elsewhere."""
+        return self.at_odds(actor_id, target_id) or actor_id != target_id and self.influence_on(actor_id) is not None
+
+    def _may_strike_now(self, actor_id: str, target_id: str) -> bool:
+        """At the attack itself one of its own side is only ever struck when it was named, never as a substitute."""
+        return (self._actors[actor_id].side_id != self._actors[target_id].side_id
+                or self._accepted_targets.get(actor_id) == target_id and self.may_fight(actor_id, target_id))
+
+    def instruct_creature(self, *, commander_actor_id: str, creature_actor_id: str, operation: str, words: str,
+                          text: str | None = None, concerns: tuple[str, ...] = (), answer: str = "") -> None:
+        """What the one who influences a creature asked of it, and whether it agreed: SET, CLEAR or REFUSED.
+
+        The same trusted boundary as set_standing_orders: at the declaration, without an action, a die or time. The
+        Bookkeeper keeps an agreed instruction with the effect. The creature's own planner decides later how to follow it.
+        """
+        from aidm.bookkeeper.effects import Instruction
+        with self._lock:
+            commander, creature = self._actors.get(commander_actor_id), self._actors.get(creature_actor_id)
+            influence = None if creature is None else self.influence_on(creature_actor_id)
+            if (not self.awaiting_round_declaration() or commander is None or influence is None
+                    or influence.source_id != commander_actor_id or commander.side_id != self._party
+                    or commander.controller is not Controller.HUMAN or commander.origin is not Origin.CHARACTER
+                    or not self._player_visible(creature)
+                    or not self.can_declare(commander_actor_id) or not self.can_declare(creature_actor_id)):
+                raise CombatError("This character cannot ask anything of that creature now")
+            if (operation not in ("SET", "CLEAR", "REFUSED") or not isinstance(words, str) or not words.strip()
+                    or (operation == "SET") != (text is not None) or (concerns and text is None)
+                    or text is not None and (not text.strip() or len(text) > 1000)
+                    or not set(concerns) <= set(self._actors)):
+                raise CombatError("Invalid instruction")
+            if operation != "REFUSED":
+                self.effects.instruct(influence.effect_id, None if text is None else
+                                      Instruction(words.strip(), text.strip(), tuple(concerns)),
+                                      f"{self.definition.encounter_id}:instruction:{len(self._events)}")
+            self._append(Phase.PRE_INITIATIVE, "CREATURE_INSTRUCTED", commander.side_id, commander_actor_id,
+                         {"creature_id": creature_actor_id, "effect_id": influence.effect_id, "label": influence.label,
+                          "operation": operation, "words": words.strip(), "instruction": text, "concerns": list(concerns),
+                          "private_answer": answer, "consumed_action": False, "player_visible": False})
+
     def effect_denial(self, actor_id: str, action: str, other_id: str | None = None):
         """Why an active effect prevents this action now (a Denial), or None. CAST is answered for the casting build."""
         return None if self.effects is None else self.effects.denial(actor_id, action, other_id)
@@ -399,6 +458,8 @@ class CombatEngine(MagicPhase):
         if self.effects is None:
             return
         attacker, target = event.actor_id, event.details["target_id"]
+        if self._actors[attacker].side_id == self._actors[target].side_id and (held := self.influence_on(attacker)):
+            self._turned[attacker] = held.effect_id
         attack = "ATTACK_MISSILE" if event.kind == "MISSILE_RESOLVED" else "ATTACK_MELEE"
         rows = [("ATTACKS", attacker, target, attack), ("IS_ATTACKED", target, attacker, attack)]
         if event.details["hit"]:
@@ -648,7 +709,7 @@ class CombatEngine(MagicPhase):
         found = []
         for other in self.definition.members:
             ident = other.encounter_actor_id
-            if (other.side_id == actor.side_id or self._is_dead(ident) or ident in fled
+            if (not self.at_odds(actor_id, ident) or self._is_dead(ident) or ident in fled
                     or (self._condition_state is not None
                         and self._condition_state.named(ident, "ASLEEP", "CONTROLLED", "DEAD"))
                     or self._incapacitated_by_effect(ident)):
@@ -1305,6 +1366,7 @@ class CombatEngine(MagicPhase):
             except UnsupportedRule as exc:
                 raise CombatError(str(exc)) from None
         self._actors = {a.encounter_actor_id: a for a in definition.members}
+        self._turned: dict[str, str] = {}           # combatant -> the influence under which it attacked its own side
         self._standing_orders = {a.source_ref:a.standing_orders for a in definition.party.members
                                  if a.commanding_pc_ref is not None}
         # Bounded encounter-local observation receipts, not authoritative actor
@@ -1951,7 +2013,7 @@ class CombatEngine(MagicPhase):
         result = []
         for target in self.definition.members:
             ident = target.encounter_actor_id
-            if (target.side_id == actor.side_id or self._is_dead(ident)
+            if (not self.may_fight(intent.actor_id, ident) or self._is_dead(ident)
                     or (self._morale and ident in self._morale.escaped_actor_ids)
                     or ((actor.controller is Controller.HUMAN or
                          (self._movement_enabled and actor.side_id==self._party)) and not self._player_visible(target))):
@@ -2060,6 +2122,8 @@ class CombatEngine(MagicPhase):
             return "TARGET_DEFEATED"
         if target_id in fled:
             return "TARGET_WITHDRAWN"
+        if actor_id is not None and not self.may_fight(actor_id, target_id):
+            return "TARGET_NO_LONGER_AN_OPPONENT"           # the influence that set them against each other has ended
         if (actor_id is not None and self._lighting is not None and self._geometry_allows(actor_id, target_id, melee)
                 and not self._observer_sees(actor_id, target_id)):
             return "TARGET_NOT_VISIBLE"
@@ -2095,6 +2159,7 @@ class CombatEngine(MagicPhase):
                 "TARGET_NOT_IN_CONTACT":"is no longer in reach",
                 "TARGET_NOT_IN_RANGE_OR_SIGHT":"can no longer be targeted",
                 "TARGET_PROTECTED_BY_EFFECT":"cannot be attacked now",
+                "TARGET_NO_LONGER_AN_OPPONENT":"is no longer an opponent",
                 "TARGET_NOT_VISIBLE":"can no longer be seen"}[reason]
 
     def _missile_checks(self, actor_id):
@@ -2107,7 +2172,7 @@ class CombatEngine(MagicPhase):
         rows=[]
         for target in self.definition.members:
             ident=target.encounter_actor_id
-            if target.side_id==self._actors[actor_id].side_id or self._is_dead(ident):
+            if not self.may_fight(actor_id,ident) or self._is_dead(ident):
                 continue
             if self._ammo.get((actor_id,weapon),0)<=0:
                 why="OUT_OF_AMMUNITION"
@@ -2300,9 +2365,8 @@ class CombatEngine(MagicPhase):
             return {"kind":"REPLACEMENT_RESOLVED","choice":choice,"target_id":selected,"version":self._version}
 
     def _engaged(self, actor_id):
-        actor=self._actors[actor_id]
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(t.side_id!=actor.side_id and not self._is_dead(t.encounter_actor_id)
+        return any(self.at_odds(actor_id,t.encounter_actor_id) and not self._is_dead(t.encounter_actor_id)
                    and t.encounter_actor_id not in fled
                    and self._melee_contact(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)
@@ -2410,7 +2474,8 @@ class CombatEngine(MagicPhase):
             self._accepted_intentions = tuple(declared.values())
             self._accepted_targets = dict(targets)
             self._accepted_spells = spell_orders
-            self._target_only = target_only
+            # Whom a creature under somebody's influence fights is its own considered choice: never the nearest instead.
+            self._target_only = target_only | {i for i in declared if targets[i] is not None and self.influence_on(i)}
             self._accepted_tactics = dict(tactics)
             self._collective_assessments.update(self._pending_collective_assessments)
             self._pending_collective_assessments.clear()
@@ -3246,7 +3311,8 @@ class CombatEngine(MagicPhase):
                             self._lose_shot_to_melee(actor, engaging)
                             continue
                     eligible = () if magic else tuple(target.encounter_actor_id for target in self.definition.members
-                                     if target.side_id != actor.side_id and not self._is_dead(target.encounter_actor_id)
+                                     if self._may_strike_now(actor_id, target.encounter_actor_id)
+                                     and not self._is_dead(target.encounter_actor_id)
                                      and target.encounter_actor_id not in fled
                                      and (actor.controller is not Controller.HUMAN or self._player_visible(target))
                                      and (self._missile_eligible(actor_id, target.encounter_actor_id)

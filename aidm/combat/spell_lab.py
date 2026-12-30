@@ -54,6 +54,8 @@ KINDS = {k.kind_id: k for k in (
     CreatureKind("fighter", "Human fighter, level 1", "1", "A player character.", 12),
     CreatureKind("magic-user", "Human magic-user, level 1", "1", "A player character.", 16),
 )}
+# As on Ralt's record: Database/tables/inserts/CharacterLanguage_Ralt_B1_Insert.sql.
+RALT_LANGUAGES = ("Common", "Chaotic", "Orc", "Harpy", "Hobgoblin")
 SILENT_ROOM = RuleText("spell-lab.silent-room",
                        "Heavy grey felt covers every wall of this room, and no sound can be made in it.", "1")
 
@@ -99,11 +101,13 @@ def _foe(ident, name, kind, x, y, *items, hp=8, ac=6):
 SCENES = (
     SpellScene(
         LAB_PREFIX + "u01-charm", "U01 · Charm Person",
-        "Ralt has one Charm Person. In daylight Orc 1 stands exactly 120.0 ft away, Orc 2 a hair beyond 120 ft, Orc 3 close to "
-        "Alho, and there is a skeleton, which is not a person.",
+        "Ralt has one Charm Person and speaks Orc. In daylight Orc 1 stands exactly 120.0 ft away, Orc 2 a hair beyond 120 ft, "
+        "Orc 3 on its own 45 ft away and Orc 4 beside Alho. There is a skeleton, which is not a person: the spell can be cast at "
+        "it and does nothing. Once an orc is charmed Ralt can ask it for things in ordinary words.",
         ("CHARM_PERSON",), (RALT, ALHO),
         (_foe("orc-1", "Orc 1", "orc", 120, 0), _foe("orc-2", "Orc 2", "orc", 96.00625, 72.0046875),
-         _foe("orc-3", "Orc 3", "orc", 5, 10), _foe("skeleton-1", "Skeleton 1", "skeleton", 40, -30))),
+         _foe("orc-3", "Orc 3", "orc", 40, 20), _foe("orc-4", "Orc 4", "orc", 5, 10),
+         _foe("skeleton-1", "Skeleton 1", "skeleton", 40, -30))),
     SpellScene(
         LAB_PREFIX + "u02-light", "U02 · Light",
         "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 stands in "
@@ -206,7 +210,8 @@ def build(scene: SpellScene, reference=None) -> BattleFixture:
     definition = replace(
         d, party=replace(d.party, side=replace(d.party.side, members=tuple(map(dress, d.party.side.members)))),
         opposing_forces=(replace(force, side=replace(force.side, members=tuple(map(dress, force.side.members)))),))
-    casters = [CasterSetup("ralt", 1, spellbook("Ralt", *scene.unknown), prepared("ralt", scene.prepared))]
+    casters = [CasterSetup("ralt", 1, spellbook("Ralt", *scene.unknown), prepared("ralt", scene.prepared),
+                           languages=RALT_LANGUAGES)]
     if scene.shielded_rival:
         casters.append(CasterSetup("rival", 1, spellbook("Rival"), prepared("rival", ("SHIELD",))))
     kinds = dict.fromkeys(r[2] for r in rows)

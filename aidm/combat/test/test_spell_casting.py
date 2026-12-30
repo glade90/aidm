@@ -133,17 +133,17 @@ def test_u02_light_at_the_eyes_of_a_creature_it_cannot_blind_shines_behind_it():
 
 def test_u01_the_charmed_orc_spares_the_caster_and_an_ally_does_not_break_the_charm():
     engine, _, _ = battle("u01-charm", *PARTY_FIRST, 2, *PARTY_FIRST, HIT, 3, *PARTY_FIRST, MISS)
-    play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-3")})
-    assert engine.effect_denial("orc-3", "ATTACK_MELEE", "ralt") and engine.effect_denial("orc-3", "ATTACK_MISSILE", "ralt")
-    assert engine.effect_denial("orc-3", "ATTACK_MELEE", "alho") is None      # friendly to the caster only
-    told, = engine.effects.briefing("orc-3")
+    play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-4")})
+    assert engine.effect_denial("orc-4", "ATTACK_MELEE", "ralt") and engine.effect_denial("orc-4", "ATTACK_MISSILE", "ralt")
+    assert engine.effect_denial("orc-4", "ATTACK_MELEE", "alho") is None      # friendly to the caster only
+    told, = engine.effects.briefing("orc-4")
     assert told["created_by"] == "ralt" and told["source_described_as"] == ["the caster"]
     assert told["conduct_to_follow"][0].startswith("The charmed person takes the caster for a trusted friend")
-    play(engine, {"alho": attack("orc-3")})                                     # an ally's blow, and it lands
-    assert states(engine, "orc-3") == ["CHARMED"] and hp(engine, "orc-3") < 8
-    play(engine, {"ralt": attack("orc-3")}, moves=(MoveIntent("ralt", (5.0, 5.0, 0.0), approach_target="orc-3"),))
+    play(engine, {"alho": attack("orc-4")})                                     # an ally's blow, and it lands
+    assert states(engine, "orc-4") == ["CHARMED"] and hp(engine, "orc-4") < 8
+    play(engine, {"ralt": attack("orc-4")}, moves=(MoveIntent("ralt", (5.0, 5.0, 0.0), approach_target="orc-4"),))
     ended, = events(engine, "EFFECT_ENDED")
-    assert states(engine, "orc-3") == [] and ended.details["reason"] == "IS_ATTACKED"      # even a miss
+    assert states(engine, "orc-4") == [] and ended.details["reason"] == "IS_ATTACKED"      # even a miss
 
 
 def test_u01_harmful_magic_from_the_caster_breaks_the_charm_too():

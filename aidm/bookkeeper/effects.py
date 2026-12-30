@@ -81,9 +81,29 @@ class EffectProposal:
 
 
 @dataclass(frozen=True, slots=True)
+class Instruction:
+    """What an influenced combatant agreed to do. It is held with the effect and is gone with it."""
+    words: str                      # as the player said it
+    text: str                       # the same, with everybody named
+    concerns: tuple[str, ...] = ()  # the combatants it names
+
+
+@dataclass(frozen=True, slots=True)
+class Influence:
+    """An active effect whose approved text lets the one who caused it ask things of the affected combatant."""
+    effect_id: str
+    label: str
+    subject_id: str
+    source_id: str
+    rule_text: str
+    takes_requests: str             # the approved text on how such a combatant takes a request
+    instruction: Instruction | None
+
+
+@dataclass(frozen=True, slots=True)
 class EffectChange:
     """One committed change, for the journal and the caller."""
-    kind: str                       # APPLIED, ENDED, EXPIRED, USE_SPENT, CHECK_RECORDED, PASSAGE_SUSPENDED
+    kind: str                       # APPLIED, ENDED, EXPIRED, USE_SPENT, CHECK_RECORDED, PASSAGE_SUSPENDED, INSTRUCTED
     effect_id: str
     subject_id: str
     label: str
@@ -112,12 +132,16 @@ class Denial:
 class EffectDesk:
     def __init__(self, runtime: CombatConditionRuntime, interpreter, *,
                  sources: Mapping[tuple[str, str], str],
+                 requests: Mapping[tuple[str, str], str] | None = None,
                  classifications: Mapping[str, Mapping[str, bool]] | None = None) -> None:
         if not isinstance(runtime, CombatConditionRuntime) or not callable(getattr(interpreter, "interpret", None)):
             raise EffectError("The shared condition runtime and an effect interpreter are required")
         self.runtime, self.conditions = runtime, runtime.conditions
         self._interpreter = interpreter
         self._sources = dict(sources)
+        self._requests = dict(requests or {})       # by source and version: only these effects let anybody be asked
+        if not set(self._requests) <= set(self._sources):
+            raise EffectError("A text on requests belongs to an approved rule text")
         self._classes = {a: dict(v) for a, v in (classifications or {}).items()}
         self._world: EffectWorld | None = None
         self._bookkeeper = None
@@ -126,6 +150,7 @@ class EffectDesk:
         self._cache: dict[str, Interpretation] = {}
         self._events: dict[str, tuple[object, tuple[EffectChange, ...]]] = {}
         self._lights: dict[str, str] = {}
+        self._instructions: dict[str, Instruction] = {}         # by effect id
         self._expiries: list[EffectChange] = []
         self._declared: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}     # handled elsewhere, source's words
 
@@ -273,6 +298,34 @@ class EffectDesk:
                              "uses_remaining": effect.remaining_uses})
             return rows
 
+    def influences(self, actor_id: str) -> tuple[Influence, ...]:
+        """The effects through which somebody else may ask things of this combatant now, oldest first."""
+        with self._lock:
+            return tuple(Influence(e.instance_id, e.code, actor_id, e.source_actor_id, e.criteria.text, text,
+                                   self._instructions.get(e.instance_id))
+                         for e in self.conditions.active_effects()
+                         if e.actor_id == actor_id and e.source_actor_id not in (None, actor_id)
+                         and (text := self._requests.get((e.criteria.source_ref, e.criteria.source_version))))
+
+    def instruct(self, effect_id: str, instruction: Instruction | None, event_id: str) -> tuple[EffectChange, ...]:
+        """Keep what the affected combatant agreed to do, in place of anything earlier; None ends it. The effect is unchanged.
+
+        Whether it agrees is for whoever plays that combatant. This only records it: nothing here makes it act.
+        """
+        def work():
+            effect = self._held(effect_id)
+            if effect_id not in {i.effect_id for i in self.influences(effect.actor_id)}:
+                raise EffectError("Nobody may ask anything of a combatant through this effect")
+            if instruction is None:
+                self._instructions.pop(effect_id, None)
+            elif not isinstance(instruction, Instruction) or not instruction.text.strip() or not instruction.words.strip() \
+                    or not set(instruction.concerns) <= set(self._world.sides):
+                raise EffectError("Typed instruction about combatants of this battle required")
+            else:
+                self._instructions[effect_id] = instruction
+            return (self._change("INSTRUCTED", effect, "ENDED" if instruction is None else "AGREED"),)
+        return self._once(event_id, ("INSTRUCT", effect_id, instruction), work)
+
     # ---- interpretation --------------------------------------------------------------------------------------------
     def _text(self, effect_id, label, criteria, subject, parameters, overlays, uses, check, area, elsewhere,
               described) -> EffectText:
@@ -384,7 +437,7 @@ class EffectDesk:
                 if p.light_radius_ft is not None:
                     self._lights[p.effect_id] = self._bookkeeper.open_effect_light(**self._light(p))
                 changes.append(self._change("APPLIED", self.conditions.find(p.effect_id), "APPLIED"))
-            self._drop_ended_lights()
+            self._drop_what_ended()
             return changes
         return self._once(event_id, ("APPLY", batch), work)
 
@@ -495,7 +548,7 @@ class EffectDesk:
             effect = self._held(effect_id)
             self.conditions.remove(RemoveCondition(self._command(
                 "REMOVE", effect.actor_id, event_id, effect.source_rule_ref), effect_id, effect.source_rule_ref))
-            self._drop_ended_lights()
+            self._drop_what_ended()
             return (self._change("ENDED", effect, reason),)
         return self._once(event_id, ("END", effect_id, reason), work)
 
@@ -505,7 +558,7 @@ class EffectDesk:
             effect = self._held(effect_id)
             self.conditions.consume(ConsumeUse(self._command(
                 "CONSUME", effect.actor_id, event_id, effect.source_rule_ref), effect_id, effect.source_rule_ref, quantity))
-            self._drop_ended_lights()
+            self._drop_what_ended()
             return (self._change("USE_SPENT", effect, "USE_SPENT"),)
         return self._once(event_id, ("SPEND", effect_id, quantity), work)
 
@@ -569,7 +622,7 @@ class EffectDesk:
                 self.conditions.suspend(SuspendPassage(self._command("SUSPEND", effect.actor_id, step, ref),
                                                        effect.instance_id, ref, rule.outcome_passage))
                 changes.append(self._change("PASSAGE_SUSPENDED", effect, event))
-        self._drop_ended_lights()
+        self._drop_what_ended()
         return tuple(changes)
 
     # ---- time and light ------------------------------------------------------------------------------------------------
@@ -578,7 +631,7 @@ class EffectDesk:
         with self._lock:
             expired = tuple(r for result in self.runtime.bridge.reconcile_clock() for r in result.receipts)
             self._expiries.extend(self.expired(expired))
-            self._drop_ended_lights()
+            self._drop_what_ended()
             return expired
 
     def expired(self, receipts: tuple[ExpiryReceipt, ...]) -> tuple[EffectChange, ...]:
@@ -591,7 +644,11 @@ class EffectDesk:
         with self._lock:
             return tuple(self._expiries[cursor:])
 
-    def _drop_ended_lights(self) -> None:
+    def _drop_what_ended(self) -> None:
+        """An ended effect takes its light and whatever was agreed under it along."""
+        for effect_id in tuple(self._instructions):
+            if self.conditions.find(effect_id).status is not ConditionStatus.ACTIVE:
+                del self._instructions[effect_id]
         for effect_id, light_id in tuple(self._lights.items()):
             if self.conditions.find(effect_id).status is not ConditionStatus.ACTIVE:
                 self._bookkeeper.close_effect_light(light_id)
@@ -602,4 +659,6 @@ class EffectDesk:
         with self._lock:
             return tuple({"effect_id": e.instance_id, "label": e.code, "subject_id": e.actor_id,
                           "expires_at": e.expiry_at_game_seconds, "next_check_at": e.next_check_at_game_seconds,
-                          "remaining_uses": e.remaining_uses} for e in self.conditions.active_effects())
+                          "remaining_uses": e.remaining_uses,
+                          **({"agreed_instruction": self._instructions[e.instance_id].text}
+                             if e.instance_id in self._instructions else {})} for e in self.conditions.active_effects())
