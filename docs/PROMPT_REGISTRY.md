@@ -161,3 +161,11 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 **0.5.0 (after the 0.4.0 run):** `source_described_as` carries the exact words by which a text means the effect's source, supplied by the trusted caller. Nobody else a text mentions may be taken for the source. BON tested it live on 28 Dec 2026; the result belongs in the Airtable Story DES-006.3.
 
 **A later change** of text, schema, effort or token limit needs a new evaluation run, a new revision and owner approval. See [Active effects](ACTIVE_EFFECTS_DES_006_3.md).
+
+## DES-001.7.4.3 addendum — plain sense in the combat rule prompts (30 Dec 2026)
+
+**Owner's direction, for every prompt that interprets rules:** the model is used for its judgement, so a prompt must not forbid it. The game rules come from the supplied texts, never from what the model remembers of other editions. The present situation comes from the supplied facts. Everything else is the model's own judgement, as a sensible referee's would be; it asks for a ruling only where such a referee would have to ask.
+
+`SK-01` 1.2.0 says this in three of its variants. CB-06 (combat modifiers, binding 1.6.0) and CB-09 (saving throws, binding 1.2.0) therefore have new instructions. The facts of the battle stay as strict as before: plain sense never creates a modifier and never settles an unknown fact, and `FULL_DAYLIGHT=false` is still not daylight. CB-02, CB-07 and CB-08 only name the new revision; their instructions are unchanged. No schema, effort, token limit or code changed.
+
+**Status:** not checked live. It covers only this part of DES-001.7.4.3; the rest of that Story is open. CB-10 and CB-11 get the same direction in DES-001.4.2.
