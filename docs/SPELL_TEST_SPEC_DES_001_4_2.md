@@ -1,0 +1,154 @@
+# DES-001.4.2 — Spell narratives and test specification
+
+Six first-level Magic-User spells in combat. Part 1 is for the owner to check against the books. Part 2 is for BON.
+
+The texts the game uses are the spell records and `aidm/resources/tasks/combat/fragments/casting_guidance.json`. Part 1 restates them; where the two differ, those texts count. PM is the 1983 *Players Manual*, DMR the *Dungeon Masters Rulebook*.
+
+## Part 1 — What the DM is told
+
+### Rules for every spell (PM p38, DMR p3)
+
+- A spell needs spoken words, gestures and full attention. **One free hand is enough.** With both hands full he cannot cast. *House rule, 29 December 2026.*
+- The caster cannot move or do anything else in that round.
+- Orders are given before initiative. The spell takes effect in the magic phase of the caster's side.
+- **Any attack on the caster before then, hit or miss, interrupts the casting. The spell is lost.** *House rule, 29 December 2026.*
+- **A caster in melee cannot cast.** The DM tells the player so, and the spell is kept. *House rule, 30 December 2026.*
+- Anything else that takes away speech, gestures or attention also prevents casting.
+- A caster who is stopped before he starts keeps the spell.
+
+### Charm Person (PM p39, DMR p14)
+
+- Range 120 ft. One living person. A saving throw against spells negates it.
+- Persons are living humans and human-like creatures: orcs, goblins, hobgoblins, kobolds, gnolls, bugbears, gnomes, troglodytes, lizard men, neanderthals, ogres, pixies and sprites. Not animals, undead, magically created or fantastic creatures, anything bigger than an ogre, or anything of 6 Hit Dice or more.
+- The charmed person takes the caster for a trusted friend and will not attack him. It keeps its own mind, abilities and side.
+- If the caster attacks it in any way, hit or miss, the charm breaks. If anyone else attacks it, it defends itself and the charm stays.
+- It saves again after a day (Intelligence 13 to 18), a week (9 to 12) or a month (3 to 8).
+- *Left out on purpose:* carrying out the caster's requests. Giving orders to a charmed creature is not built.
+
+### Light (PM p40, DMR p24)
+
+- Range 120 ft. As bright as a torch, 15 ft in every direction. Lasts 6 turns plus 1 for each caster level. It is not daylight.
+- Cast at a place, on an object (the light moves with it), or at a creature's eyes.
+- Only a creature whose eyes are the target saves, against spells. If it fails, it is blinded until the spell ends: it sees nothing, cannot move and cannot attack. If it succeeds, the light appears in the air behind it instead.
+- **Open, for the owner:** the book does not say whether light also shines from the eyes of a blinded creature. As built, it does not.
+
+### Magic Missile (PM p38 and p40)
+
+- Range 150 ft. It hits a visible target without an attack roll and without a saving throw, for 1d6+1.
+- One missile at levels 1 to 5, three at level 6, and two more at every fifth level after that.
+- Released at once, or kept and released in the magic phase of a later round. That is the caster's whole action and spends no other spell.
+- A kept missile lasts 1 turn (RI-002; the book gives both 1 round and 1 turn). Melee does not stop its release.
+
+### Protection from Evil (PM p40)
+
+- On the caster only. Lasts 6 turns.
+- Enemies subtract 1 from their rolls to hit him. He adds 1 to every saving throw.
+- Enchanted creatures, those that only magical weapons can hurt, cannot strike him hand to hand. Once he attacks anything in any way, hit or miss, they can. The other benefits stay.
+- It does not stop a Magic Missile.
+
+### Shield (PM p40 and p41)
+
+- On the caster only. Lasts 2 turns.
+- Armour class 2 against missiles and 4 against every other attack. A better armour class of his own is kept.
+- He saves against spells for each Magic Missile that would strike him. A success stops that missile.
+
+### Sleep (PM p41, DMR p21)
+
+- Range 240 ft. A circle with a radius of 22.5 ft (HR-001; the book has a 40 ft square). No saving throw. Lasts 4d4 turns.
+- **Hit Dice decide whom it can affect, not size:** living creatures of 4+1 Hit Dice or less. Undead and magical or fantastic creatures are never affected. *House rule, 30 December 2026.*
+- 2d8 Hit Dice of creatures fall asleep. Additions are ignored: 4+1 counts as 4, 1-1 as 1. The fewest Hit Dice go first, and nobody is affected in part.
+- A sleeper does nothing and sees nothing. A blow that lands wakes it. One blow with an edged weapon can kill it, whatever its hit points.
+
+## Part 2 — Test specification
+
+### Step 1: live check
+
+`py -3.12 -m aidm.evaluation.spells --live` makes 16 to 32 short paid calls. The key comes from the environment or `.env`. The report is saved as `reports/spell-check.txt`.
+
+**Pass:** 16 of 16. If it stops at the first question, the model was not reached and nothing was judged.
+
+| Date | CB-11 | Result | Cause of the misses |
+|---|---|---|---|
+| 29 December 2026 | 0.1.0 | 5 of 16 | Interruption, full hands and "very large" were not explained |
+| 30 December 2026 | 0.3.0 | 13 of 16 | Number of missiles; "weapon or harmful magic"; Light (report cut off) |
+| 30 December 2026 | 0.4.0 | 16 of 16 | None |
+| 30 December 2026 | 0.5.0 | 15 of 16 | Light: the model also let light shine from the blinded eyes (see Part 1) |
+
+### Step 2: test in the browser
+
+In PowerShell, in the same window that has the key in its environment:
+
+```powershell
+$env:AIDM_LIVE_LLM="1"; $env:AIDM_SPELL_LAB="1"
+py -3.12 -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than usual, because the spells are read first.
+
+- The dice are real. RESET and repeat when a case needs another outcome.
+- Use exact distances in round 1, before anyone moves.
+- If a foe attacks Ralt before his magic phase, the spell is lost. That is the rule, not a defect.
+- "Refused" means: the reason is given, Ralt is asked what he does instead, nothing is rolled, and the spell is kept.
+- Unless a case says otherwise, add "Alho holds." to every order.
+
+| Case | Say | Expected |
+|---|---|---|
+| **U01 Charm Person** | | |
+| U01-1 | Ralt casts Charm Person at Orc 2 | Refused: just over 120 ft away |
+| U01-2 | Ralt casts Charm Person at Skeleton 1 | Refused: it does not work on Skeleton 1 |
+| U01-3 | Ralt casts Charm Person. Then answer: Orc 3 | Only the target is asked for, and Alho's order is kept. Orc 3 is charmed, or withstands it |
+| U01-4 | With Orc 3 charmed, play a round | Orc 3 may attack Alho, never Ralt |
+| U01-5 | Alho attacks Orc 3. Ralt holds | The charm stays |
+| U01-6 | Ralt attacks Orc 3 | The charm ends, even on a miss |
+| **U02 Light** | | |
+| U02-1 | Ralt casts Light at the spot (20, -12) | Orc 4 appears. Orc 5 does not appear and is never named |
+| U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack; or he withstands it and the light appears behind him |
+| U02-3 | RESET. Ralt casts Light in Orc 3's eyes | Refused: just over 120 ft away |
+| U02-4 | RESET. Ralt picks up the spare torch. Next round: Ralt casts Light on his dagger | Refused: both hands are full |
+| **U03 Magic Missile** | | |
+| U03-1 | Ralt casts Magic Missile at Orc 2 at once | Refused: just over 150 ft away |
+| U03-2 | Ralt casts Magic Missile at Orc 1 at once | Hits without an attack roll for 1d6+1 |
+| U03-3 | RESET. Ralt casts Magic Missile and keeps it ready | It is kept ready, and one more Magic Missile is left |
+| U03-4 | Next round: Ralt releases the missile at Rival and stabs Orc 1 | He is asked which one he does. Nothing is lost |
+| U03-5 | He releases the missile at Rival | Rival saves because of his Shield. Success: no damage. Failure: 1d6+1 |
+| **U04 Protection from Evil** | | |
+| U04-1 | In round 1: Ralt casts Protection from Evil | It takes effect on Ralt |
+| U04-2 | When both foes are beside Ralt, play a round | The statue cannot strike him. The orc can, at -1 |
+| U04-3 | Ralt attacks Orc 1 | From then on the statue can strike him. The -1 stays |
+| **U05 Shield** | | |
+| U05-1 | Ralt casts Shield | It takes effect. If the goblin shot at him first, hit or miss, one Shield is lost; cast the other |
+| U05-2 | Play rounds in which the foes attack Ralt | The axe needs a total of 15, an arrow 17. Without the spell, 10 |
+| U05-3 | While it lasts and no foe is beside him: Ralt casts Shield | Refused: he already has it (when one is left) |
+| **U06 Sleep** | | |
+| U06-1 | Ralt casts Sleep on the goblins | Goblins fall asleep. The skeleton never does. The ogre can, if 4 Hit Dice are left for it. Goblin 4 is never named |
+| U06-2 | Alho attacks a sleeping goblin | A hit with the sword kills it. A miss does not wake it |
+| **U07 Rules of casting** | | |
+| U07-1 | Ralt casts Shield / Charm Person / Hold Portal | Refused each time: not prepared / not in his spell book / cannot be cast in combat yet |
+| U07-2 | Ralt casts Magic Missile at Goblin 1 at once. Repeat until Orc 1 acts first and attacks Ralt | "Ralt is interrupted while casting; Magic Missile is lost", after a hit and after a miss. It is lost once, and the other one is still there |
+| U07-3 | With Orc 1 beside Ralt: Ralt casts Magic Missile and keeps it ready | Refused: "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell." |
+| U07-4 | In the silent room: Ralt casts Shield | Refused: something here prevents him |
+| **S25, reviewed battle with Ralt** | | |
+| S25-1 | Start the server with the review file as well. Ralt casts Magic Missile at Goblin 1 at once | The log says SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY. The spell record comes from PEQUOD, and the missile hits for 1d6+1 |
+
+### Step 3: proven by automated tests, not by hand
+
+| Subject | Where |
+|---|---|
+| Exact dice and arithmetic; exact edges of range and area | `aidm/combat/test/test_spell_casting.py` |
+| The end of each spell after its full time | the same |
+| Charm: later saving throws after a day, a week and a month | the same |
+| An incoming Magic Missile against Ralt's own Shield (foes do not cast yet) | the same |
+| Ties, repeated commands, missing dice, handing back what was spent | the same |
+| Ordinary words, questions, refusals | `aidm/combat/test/test_spell_conversation.py` |
+| Refusal of faulty readings | `aidm/combat/test/test_spell_rules.py` |
+| Spell records from the database, with a stand-in for PEQUOD | `aidm/test/test_reviewed_casting.py` |
+
+### Recording
+
+In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for each case with the words typed and the reply, and the trace for every failure.
+
+### Known limits, not defects
+
+- Foes do not cast by themselves, and a charmed creature cannot be given orders.
+- The live check reads the spell records in the repository, not PEQUOD. Only S25-1 reads PEQUOD, and only for the spells in Ralt's review.
+- Outside the spell lab nothing changes until the owner approves CB-11 and its texts.
