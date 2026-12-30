@@ -875,7 +875,7 @@
       "type": "fragment",
       "revision": "0.8.0",
       "path": "tasks/combat/fragments/casting_guidance.json",
-      "sha256": "5264ca4ed37122c9c6d0ff5dfb78acfc37f90d9c09e0ae91e48b2620f4c02798",
+      "sha256": "2a07073a0375271e78345133a8cb5338ac9637bde96819d2f3db8a81b3b61c14",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 referee guidance and lasting-condition texts for the six castable spells, with sources",
