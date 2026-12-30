@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-29.2",
+  "version": "2026-12-30.1",
   "texts": [
     {
       "id": "casting",
@@ -51,7 +51,7 @@
       "id": "missile-release",
       "spells": ["MAGIC_MISSILE"],
       "basis": "Players Manual p38 and p40; owner ruling R6 (28 Dec 2026)",
-      "text": "The caster may release the missile at once, as part of the casting, or keep it and release it in the magic phase of a later round. Releasing a kept missile is the caster's whole action for that round and spends no other spell. A missile that is not released in time is gone."
+      "text": "At caster levels 1 to 5 the spell gives one missile. At level 6 it gives three, and two more at every fifth level after that. The caster may release the missile at once, as part of the casting, or keep it and release it in the magic phase of a later round. Releasing a kept missile is the caster's whole action for that round and spends no other spell. A missile that is not released in time is gone."
     },
     {
       "id": "missile-ready",
@@ -72,7 +72,7 @@
       "state": "PROTECTED FROM EVIL",
       "spells": ["PROTECTION_FROM_EVIL"],
       "basis": "Players Manual p40; R7 (28 Dec 2026)",
-      "text": "Enemies subtract 1 from their rolls to hit the protected caster. The protected caster adds 1 to every saving throw. Enchanted creatures cannot strike the protected caster hand to hand. If the protected caster attacks anything, with a weapon or with harmful magic, hit or miss, enchanted creatures may strike the caster hand to hand from then on."
+      "text": "Enemies subtract 1 from their rolls to hit the protected caster. The protected caster adds 1 to every saving throw. Enchanted creatures cannot strike the protected caster hand to hand. If the protected caster attacks anything in any way, hit or miss, enchanted creatures may strike the caster hand to hand from then on."
     },
     {
       "id": "shielded",

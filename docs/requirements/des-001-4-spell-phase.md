@@ -540,7 +540,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 
 ### Limits
 
-- The first live check (29 December, 5 of 16) led to clearer texts, which have not been checked live yet. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment.
+- The live checks so far: 5 of 16 on 29 December and 13 of 16 on 30 December. The texts were made clearer after each; the present ones have not been checked live yet. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.

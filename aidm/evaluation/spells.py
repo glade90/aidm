@@ -4,7 +4,10 @@ Purpose: The model-contract evaluation for CB-11 (what a spell does when cast) a
          CB-10 then administers. It asks exactly what play asks, prints every reading in full and compares its meaning
          with a reviewed answer, so the owner and BON can judge both the wording and the result.
 Usage:   python -m aidm.evaluation.spells --live      # paid: 16 to 32 short calls; needs OPENAI_API_KEY in the environment
+         The key and the model come from the environment or the developer .env, as in the game. The whole report is also
+         written to reports/spell-check.txt, which Git ignores.
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-30 COSTA — reads .env, stops when the model cannot be reached at all, saves the report.
 
 correct_reply() and STATE_RULES are the reviewed answers. The offline tests use them in place of the model, so the engine is
 tested against the same contract this evaluation checks. They are evaluation data: the running game never reads them.
@@ -13,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
+from pathlib import Path
 from time import perf_counter
 
 from aidm.combat.conditions import EffectCriteria
@@ -24,6 +27,7 @@ from aidm.evaluation.active_effects import describe, meaning as rule_meaning, ru
 from aidm.prompt_registry import proposed_fragment
 from aidm.spell_catalogue import planned_combat
 
+REPORT = Path("reports/spell-check.txt")
 GUIDANCE = Guidance.from_json(proposed_fragment("CB-11", "casting_guidance"))
 STATES = {t.text_id.removeprefix("casting-guidance."): t for t in GUIDANCE.states}
 CASTABLE = tuple(c for c, s in SPELLS.items() if planned_combat(s.key))
@@ -208,6 +212,18 @@ _CASES = {**{c: (c, {}) for c in CASTABLE},
           "MAGIC_MISSILE at protected targets": ("MAGIC_MISSILE", dict(protections=(STATES["shielded"], STATES["protected"])))}
 
 
+class ModelOutOfReach(Exception):
+    """The very first question got no answer at all: a wrong key or no connection, which says nothing about the spells."""
+
+
+def difference(name, got, wanted) -> list[str]:
+    """Only what differs. The ways of a spell are long, so each one that does not match is shown on its own."""
+    if name != "ways":
+        return [f"{name}: got {got}; reviewed answer {wanted}"]
+    return [*(f"ways: got {w}" for w in got if w not in wanted), *(f"ways: reviewed answer {w}" for w in wanted if w not in got)] or [
+        f"ways: got {len(got)}; reviewed answer {len(wanted)}"]
+
+
 def evaluate(policy, instructions, effect_instructions=None) -> dict:
     """Read every spell and every condition text as play would and compare with the reviewed answers."""
     reader = SpellReader(policy, instructions=instructions, guidance=GUIDANCE)
@@ -226,9 +242,11 @@ def evaluate(policy, instructions, effect_instructions=None) -> dict:
             continue
         finally:
             row["seconds"] = perf_counter() - started
+            if len(rows) == 1 and row.get("result", "").startswith("NOT READ"):
+                raise ModelOutOfReach
         got = meaning(reading)
         row.update(reading=reading, refused=reader.rejections, result="PASS" if got == wanted else "DIFFERENT",
-                   differences=[f"{k}: got {got[k]}; reviewed answer {wanted[k]}" for k in wanted if got[k] != wanted[k]])
+                   differences=[x for k in wanted if got[k] != wanted[k] for x in difference(k, got[k], wanted[k])])
     interpreter, states = EffectInterpreter(policy, instructions=effect_instructions), {}
     for name, wanted in STATE_RULES.items():
         subject = state_text(name)
@@ -300,19 +318,30 @@ def main(argv=None) -> int:
     parser.add_argument("--live", action="store_true", required=True, help="Confirm paid model calls")
     parser.parse_args(argv)
     from aidm.combat.live_policy import OpenAIResponsesPolicy
-    from aidm.config import DEFAULT_LLM_MODEL
+    from aidm.config import DEFAULT_LLM_MODEL, ConfigError, load_config
     from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not key:
-        print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
+    try:
+        settings = load_config(required_secrets=("OPENAI_API_KEY",))
+        key = settings.get_secret("OPENAI_API_KEY").strip()
+    except ConfigError as exc:
+        print(f"{exc}. Set it in the environment or in .env. Nothing was sent.")
         return 2
-    model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    model = settings.llm_model or DEFAULT_LLM_MODEL
     policy = OpenAIResponsesPolicy(api_key=key, model=model)         # the same time limits as in play
     approved = is_approved("CB-11")
     prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt
-    print(f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}")
-    report = evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11"))
+    title = f"CB-11 {prompt.revision} ({'approved' if approved else 'PROPOSED'}, sha256 {prompt.sha256[:16]}), model {model}"
+    print(title)
+    try:
+        report = evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11"))
+    except ModelOutOfReach:
+        print("The model could not be reached, so the check stopped at the first question. No spell was judged.\n"
+              "Usually OpenAI refuses the key, or there is no connection. A key in this window counts before the one in .env.")
+        return 2
     print(report_text(report))
+    REPORT.parent.mkdir(exist_ok=True)
+    REPORT.write_text(title + "\n" + report_text(report) + "\n", encoding="utf-8")
+    print(f"The whole report is also in {REPORT.resolve()}")
     return 0 if all(r["result"] == "PASS" for r in (*report["spells"].values(), *report["states"].values())) else 1
 
 

@@ -44,18 +44,46 @@ def test_refused_unread_and_undecided_answers_are_told_apart():
     assert "Reply 1 was not accepted" in evaluation.report_text(report)
 
 
-def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, capsys):
+def test_only_the_way_that_differs_is_shown():
+    def longer(packet, answer):
+        if packet["spell"]["code"] == "LIGHT":
+            next(w for w in answer["ways"] if w["aim"] == "OBJECT")["harmful"] = True
+    found = run(RulesModel(change=longer))["spells"]["LIGHT"]["differences"]
+    assert len(found) == 2 and all("OBJECT" in x and "PLACE" not in x for x in found)
+    assert evaluation.difference("ways", [1, 1], [1]) == ["ways: got 2; reviewed answer 1"]
+
+
+def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert evaluation.main(["--live"]) == 2 and "Nothing was sent" in capsys.readouterr().out
     monkeypatch.setenv("OPENAI_API_KEY", "offline")
     import aidm.combat.live_policy as live
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
     assert evaluation.main(["--live"]) == 0
-    assert "CB-11 0.3.0 (PROPOSED, sha256 " in capsys.readouterr().out
+    told = capsys.readouterr().out
+    assert "CB-11 0.4.0 (PROPOSED, sha256 " in told
+    saved = (tmp_path / "reports/spell-check.txt").read_text(encoding="utf-8")
+    assert saved.strip() in told and "=== LIGHT: PASS" in saved and "offline" not in saved.replace("model gpt", "")
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())
     assert evaluation.main(["--live"]) == 1
+    monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: unreachable.policy())
+    unreachable = RulesModel(*[OSError("down")] * 4)
+    assert evaluation.main(["--live"]) == 2 and "No spell was judged" in capsys.readouterr().out
+    assert len(unreachable.requests) <= 2                                         # not sixteen times the same failure
     with pytest.raises(SystemExit):
         evaluation.main([])
+
+
+def test_the_command_finds_the_key_where_the_game_finds_it(monkeypatch, tmp_path):
+    import aidm.combat.live_policy as live
+    monkeypatch.chdir(tmp_path)
+    for name in ("OPENAI_API_KEY", "CI", "AIDM_MODE", "AIDM_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=from-the-file\nAIDM_LLM_MODEL=the-games-model\n", encoding="utf-8")
+    used = {}
+    monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **x: used.update(x) or RulesModel().policy())
+    assert evaluation.main(["--live"]) == 0 and used == {"api_key": "from-the-file", "model": "the-games-model"}
 
 
 def test_an_unknown_spell_has_no_reviewed_answer():
