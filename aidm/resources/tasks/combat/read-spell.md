@@ -27,7 +27,7 @@ kind STATE: a lasting condition begins. state_id names its text.
 kind LIGHT: a light begins. state_id names its text and light gives its size.
 kind HOLD: the magic is kept ready and used later. state_id names its text, missiles is how many are kept, and release_way is the way that is carried out when one is released.
 on: CASTER, TARGET (the creature or thing aimed at, or each creature affected in an area), PLACE (the chosen spot) or BEHIND_TARGET (in the air behind the creature aimed at).
-lasts: how long a STATE, LIGHT or HOLD lasts: a fixed amount, plus per_level for each level of the caster, plus dice when it is rolled. Use 0 for every part that does not occur. null when the texts give no end in time.
+lasts: how long a STATE, LIGHT or HOLD lasts: a fixed amount, plus per_level for each level of the caster, plus dice when it is rolled. Use 0 for every part that does not occur. null when the texts give no end in time. When a text only says that something lasts as long as the spell, quote the words that give the spell's duration.
 Set every field that a kind does not use to null.
 
 SENTENCES OF A STATE THAT ARE NOT AN ONGOING RULE

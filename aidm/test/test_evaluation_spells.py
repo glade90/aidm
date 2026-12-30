@@ -62,7 +62,7 @@ def test_the_command_asks_for_a_key_and_reports_by_its_exit_code(monkeypatch, ca
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel().policy())
     assert evaluation.main(["--live"]) == 0
     told = capsys.readouterr().out
-    assert "CB-11 0.7.0 (PROPOSED, sha256 " in told
+    assert "CB-11 0.8.0 (PROPOSED, sha256 " in told
     saved = (tmp_path / "reports/spell-check.txt").read_text(encoding="utf-8")
     assert saved.strip() in told and "=== LIGHT: PASS" in saved and "offline" not in saved.replace("model gpt", "")
     monkeypatch.setattr(live, "OpenAIResponsesPolicy", lambda **_: RulesModel("not json", "not json").policy())

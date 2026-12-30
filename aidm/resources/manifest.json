@@ -786,9 +786,9 @@
     {
       "id": "TASK-CB-10",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-active-effects.md",
-      "sha256": "3945bd2f209f2d2fb3005d98b9b7e79ff940a85abe1660e8b13b3e7774f41afd",
+      "sha256": "eb638e5e5198e3229f871c0d9e9da14fb50559dda60e5122a0ef9652cd378499",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
@@ -797,14 +797,14 @@
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
+      "approval": "Owner direction 30 Dec 2026: rules from the texts, the situation from the facts, everything else by the model's own judgement (AIDM-DES-001.4.2); 1.0.0 approved 28 Dec 2026 (AIDM-DES-006.3)"
     },
     {
       "id": "BIND-CB-10",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-active-effects.json",
-      "sha256": "7fdbe801aac2db9ec70fabaaa35edf072451594192e1688729e277031d0b543d",
+      "sha256": "009212b44cf5c8d6b6cc58c9439a5d458ec3884b877196b4474a3e30ed91fc2e",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
@@ -813,10 +813,10 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-10@1.0.0",
+        "TASK-CB-10@1.1.0",
         "PER-02@1.1.0"
       ],
-      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
+      "approval": "Owner direction 30 Dec 2026: rules from the texts, the situation from the facts, everything else by the model's own judgement (AIDM-DES-001.4.2); 1.0.0 approved 28 Dec 2026 (AIDM-DES-006.3)"
     },
     {
       "id": "FRAG-WEAPON-SWITCH-CONTRACT",
@@ -837,9 +837,9 @@
     {
       "id": "TASK-CB-11",
       "type": "task",
-      "revision": "0.7.0",
+      "revision": "0.8.0",
       "path": "tasks/combat/read-spell.md",
-      "sha256": "4f5a7241f34ddce8a2527fdd907db9610cd5986e557479c78ea5b8c3ca8c6f52",
+      "sha256": "8331471d7f108787ea60f9cf4b80bbd68cb3d076c64a772b0a5012b0bbcfbdb3",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
@@ -853,9 +853,9 @@
     {
       "id": "BIND-CB-11",
       "type": "binding",
-      "revision": "0.7.0",
+      "revision": "0.8.0",
       "path": "tasks/combat/read-spell.json",
-      "sha256": "918e468a5ab5919e3afd869b1d67f15c55ae9b68660b8f3324913a01d368d8aa",
+      "sha256": "9b33034388ff2fb4446880b19a7ae5284601c2171849ac1162610208f357d7fc",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
@@ -864,18 +864,18 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-11@0.7.0",
+        "TASK-CB-11@0.8.0",
         "PER-02@1.1.0",
-        "FRAG-CASTING-GUIDANCE@0.7.0"
+        "FRAG-CASTING-GUIDANCE@0.8.0"
       ],
       "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
     },
     {
       "id": "FRAG-CASTING-GUIDANCE",
       "type": "fragment",
-      "revision": "0.7.0",
+      "revision": "0.8.0",
       "path": "tasks/combat/fragments/casting_guidance.json",
-      "sha256": "1dd9dd5854a0420bcdf6e3d0711086da5a74d2b8c07784ebc416654d5a0bd371",
+      "sha256": "5264ca4ed37122c9c6d0ff5dfb78acfc37f90d9c09e0ae91e48b2620f4c02798",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 referee guidance and lasting-condition texts for the six castable spells, with sources",

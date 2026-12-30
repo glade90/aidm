@@ -23,7 +23,7 @@ from aidm.combat.conditions import EffectCriteria
 from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText, EffectUnavailable
 from aidm.combat.spell_lab import KINDS, RULINGS, SILENT_ROOM, SPELLS
 from aidm.combat.spell_rules import Guidance, SpellError, SpellQuestion, SpellReader, SpellUnavailable, parse
-from aidm.evaluation.active_effects import describe, meaning as rule_meaning, rule
+from aidm.evaluation.active_effects import describe, live_settings, meaning as rule_meaning, rule
 from aidm.prompt_registry import proposed_fragment
 from aidm.spell_catalogue import planned_combat
 
@@ -335,15 +335,11 @@ def main(argv=None) -> int:
                         help="Run the whole check this many times: the model does not always answer alike")
     times = parser.parse_args(argv).times
     from aidm.combat.live_policy import OpenAIResponsesPolicy
-    from aidm.config import DEFAULT_LLM_MODEL, ConfigError, load_config
     from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
-    try:
-        settings = load_config(required_secrets=("OPENAI_API_KEY",))
-        key = settings.get_secret("OPENAI_API_KEY").strip()
-    except ConfigError as exc:
-        print(f"{exc}. Set it in the environment or in .env. Nothing was sent.")
+    found = live_settings()
+    if found is None:
         return 2
-    model = settings.llm_model or DEFAULT_LLM_MODEL
+    key, model = found
     policy = OpenAIResponsesPolicy(api_key=key, model=model)         # the same time limits as in play
     approved = is_approved("CB-11")
     prompt = (registry().require_task("CB-11") if approved else registry().proposed["CB-11"]).prompt

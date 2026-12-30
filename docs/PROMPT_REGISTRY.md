@@ -148,7 +148,7 @@ fragment `npc_light_contract`. It follows the pattern DM-01 and CB-01 already us
 
 ## DES-006.3 addendum — reading active effects (CB-10, approved 28 Dec 2026)
 
-New task CB-10 `interpret-active-effects`, revision 1.0.0: one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
+New task CB-10 `interpret-active-effects`, revision 1.0.0 (1.1.0 since 30 December 2026, see the DES-001.4.2 addendum): one effect's rule text in, typed rules out. No existing prompt text, schema, token limit or effort changed. Response ceiling 4,096 tokens (the same as CB-06), provider default effort, at most two attempts.
 
 **Status: approved by the owner on 28 Dec 2026.** 1.0.0 is the text of 0.5.0, byte for byte; its rendered hash is pinned in the tests. A new prompt can start as `proposed`: list its id in `PROPOSED_TASK_IDS` and mark its manifest rows `proposed`. `instructions_for` then refuses it with `PROMPT_NOT_APPROVED`, and `proposed_instructions` returns the text for offline tests and evaluation only.
 
@@ -166,7 +166,7 @@ BON ran 0.1.0 live once on 28 Dec 2026 (7 of 7 samples, `gpt-6-luna`). BON ran 0
 
 ## DES-001.4.2 addendum — reading spells (CB-11, proposed 28 Dec 2026)
 
-New task CB-11 `read-spell`, revision 0.7.0: one spell's printed rule, the owner's rulings and the referee guidance in; typed data out. It states the ways to aim the spell, its saving throw, dice, results and duration, which creatures it can affect, what interrupts a casting and whether it can be cast now. Response ceiling 4,096 tokens (the same as CB-06 and CB-10), effort `low`, at most two attempts. Python checks every quotation and number.
+New task CB-11 `read-spell`, revision 0.8.0: one spell's printed rule, the owner's rulings and the referee guidance in; typed data out. It states the ways to aim the spell, its saving throw, dice, results and duration, which creatures it can affect, what interrupts a casting and whether it can be cast now. Response ceiling 4,096 tokens (the same as CB-06 and CB-10), effort `low`, at most two attempts. Python checks every quotation and number.
 
 **First live check, 29 December 2026 (0.1.0, gpt-6-luna): 5 of 16 PASS.** The model gave four different answers to "what interrupts a casting", let a caster with full hands cast, excluded the ogre from Sleep as "very large", and asked for a ruling on the texts for charmed and for a kept missile. Revision 0.2.0 said these things in plain words and was never run live. Revision 0.3.0 adds the owner's rulings of 29 December: any attack before the magic phase interrupts, melee prevents casting, and one free hand is enough. `IN_MELEE` is a new answer for `spoiled_by`.
 
@@ -174,14 +174,18 @@ New task CB-11 `read-spell`, revision 0.7.0: one spell's printed rule, the owner
 
 **Third and fourth live checks, 30 December 2026: 16 of 16 PASS on 0.4.0, 15 of 16 on 0.5.0.** The Light text is the same in both. On 0.5.0 the model also let light shine from the eyes of a blinded creature; the book does not settle this, and the owner then ruled that the light does shine. Revision 0.6.0 says so.
 
-**Fifth live check, 30 December 2026 (0.6.0): 14 of 16 PASS.** The Light ruling was read correctly. The model asked for a ruling on whether creatures have eyes and on which weapons are edged. It had settled both in earlier runs. The cause was the instruction to use only the supplied texts. Revision 0.7.0 keeps the rules to the supplied texts and allows everyday knowledge about ordinary things. It has not been checked live yet. The check can now run several times (`--times 3`), because one run does not show what the model answers only sometimes. All results: [test specification](SPELL_TEST_SPEC_DES_001_4_2.md).
+**Fifth live check, 30 December 2026 (0.6.0): 14 of 16 PASS.** The Light ruling was read correctly. The model asked for a ruling on whether creatures have eyes and on which weapons are edged. It had settled both in earlier runs. The cause was the instruction to use only the supplied texts. Revision 0.7.0 keeps the rules to the supplied texts and allows everyday knowledge about ordinary things. The check can now run several times (`--times 3`), because one run does not show what the model answers only sometimes.
+
+**Sixth live check, 30 December 2026 (0.7.0, three runs): 44 of 48 PASS.** Every refused reply was refused for its quotation and not for its meaning. Python now finds the quoted words in the text and keeps the text's own words (`aidm/combat/quotation.py`); it still refuses another number or a missing "not". Revision 0.8.0 says how to quote a duration that lasts as long as the spell, and that a magic missile also harms a creature that only magical weapons can hurt (the owner has to confirm this). It has not been checked live yet.
+
+**CB-10 1.1.0.** The owner directed on 30 December 2026 that the model must use its own judgement. CB-10 now says: the rules come from the text, the present situation from the supplied facts, and everything else is everyday knowledge. It asks for a ruling only when a sensible referee could not settle the point either. The change is in the paragraph PLAIN SENSE and in the first sentences of NEEDS_RULING. It has not been checked live yet. All results: [test specification](SPELL_TEST_SPEC_DES_001_4_2.md).
 
 **Status: proposed. The owner has not approved it.** `instructions_for` and `fragment_for` refuse all of the following, and only a host with `AIDM_SPELL_LAB=1` uses them:
 
 | Text | Goes to | Purpose |
 |---|---|---|
-| `TASK-CB-11` 0.7.0 | CB-11 | The instructions |
-| `FRAG-CASTING-GUIDANCE` 0.7.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
+| `TASK-CB-11` 0.8.0 | CB-11 | The instructions |
+| `FRAG-CASTING-GUIDANCE` 0.8.0 | CB-11, and each condition text to CB-10 | How the referee applies the six spells, from the owner's clarifications of 28 December, with the source of each text |
 | `FRAG-SPELL-CONTRACT` 0.1.0 | CB-01 context, only when the player speaks about a caster | How to order a spell |
 | `FRAG-DM-SPELL-CONTRACT` 0.1.0 | DM-01 context, only when a listed character is a caster | A spell is a round order, never an ordinary attack |
 | `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.1.0 | CB-01 and CB-02 context, only when a listed actor is under an effect | Follow the conduct an effect asks for |

@@ -11,6 +11,7 @@ Change Log: 2026-12-28 COSTA — first version.
                                model alike; every fault of a reply is named by rule; refused replies are kept for review.
             2026-12-28 COSTA — BON's v0.4.0 run: the caller states which words of the text mean the effect's source.
             2026-12-28 COSTA — AIDM-DES-001.4.2: SharedInterpreter, so one text is read once for a whole service.
+            2026-12-30 COSTA — a slip in copying a quotation is mended, not refused; the text's own words are kept.
 
 Why rules with facts, not answers: an answer ("minus one now") goes stale and has to be asked for again; a rule ("minus
 one when ATTACK.MISSILE is false") does not. A clock tick, a move or a redraw therefore never calls the model. The text is
@@ -29,6 +30,7 @@ from aidm.saving_throws import SaveCategory
 
 from .conditions import EffectCriteria
 from .live_policy import ModelResponseInvalid, ProviderResponseError
+from .quotation import locate
 from .rules_reference import UnsupportedRule
 
 SUBJECT, AGAINST = "SUBJECT", "AGAINST_SUBJECT"
@@ -164,8 +166,10 @@ def _unique(pairs):
     return found
 
 
-def _quoted(passage, text) -> bool:
-    return isinstance(passage, str) and 12 <= len(passage) <= 1000 and passage in text
+def _quoted(passage, text) -> str | None:
+    """The rule text's own words that this passage quotes, or None."""
+    found = locate(passage, (text,)) if isinstance(passage, str) and len(passage) <= 1000 else None
+    return found if found and len(found) >= 12 else None
 
 
 # Which fields each kind of rule uses; every other one must be null.
@@ -189,7 +193,8 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
     used = {k for k in ("action", "roll", "amount", "event", "outcome") if raw[k] is not None}
     if used != _FIELDS[kind] or raw["role"] not in (SUBJECT, AGAINST):
         raise EffectError(f"A {kind} rule uses the wrong fields")
-    if not _quoted(raw["passage"], text):
+    passage = _quoted(raw["passage"], text)
+    if passage is None:
         raise EffectError("A rule must quote its passage exactly from the rule text")
     for name, allowed in (("action", ACTIONS), ("roll", ROLLS), ("event", EVENTS), ("outcome", OUTCOMES)):
         if raw[name] is not None and raw[name] not in allowed:
@@ -209,7 +214,8 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
         raise EffectError("Only an attack or a casting can be prevented against the affected party")
     if (raw["outcome"] == "SUSPEND_PASSAGE") != (raw["outcome_passage"] is not None):
         raise EffectError("Only a suspended passage names a passage")
-    if raw["outcome_passage"] is not None and not _quoted(raw["outcome_passage"], text):
+    stops = None if raw["outcome_passage"] is None else _quoted(raw["outcome_passage"], text)
+    if raw["outcome_passage"] is not None and stops is None:
         raise EffectError("The suspended passage must be quoted exactly from the rule text")
     if raw["outcome"] == "SPEND_USE" and not subject.limited_uses:
         raise EffectError("This effect has no limited uses to spend")
@@ -235,7 +241,7 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
                 hint = "It can be used only in: " + ", ".join(allowed)
             raise EffectError(f"the fact {fact} cannot be used in this kind of rule. {hint}")
     return EffectRule(kind, raw["role"], raw["action"], raw["roll"], amount, raw["event"], raw["outcome"],
-                      raw["outcome_passage"], raw["passage"], tuple(requires))
+                      stops, passage, tuple(requires))
 
 
 def parse(raw: str, subjects: tuple[EffectText, ...], vocabulary) -> tuple[dict, dict[str, str]]:

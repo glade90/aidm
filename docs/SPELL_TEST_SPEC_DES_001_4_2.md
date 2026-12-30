@@ -36,6 +36,7 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 - Range 150 ft. It hits a visible target without an attack roll and without a saving throw, for 1d6+1.
 - One missile at levels 1 to 5, three at level 6, and two more at every fifth level after that.
 - Released at once, or kept and released in the magic phase of a later round. That is the caster's whole action and spends no other spell.
+- The missile is magical, so it also harms a creature that only magical weapons can hurt. **Open: the owner has to confirm this.**
 - A kept missile lasts 1 turn (RI-002; the book gives both 1 round and 1 turn). Melee does not stop its release.
 
 ### Protection from Evil (PM p40)
@@ -73,7 +74,10 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 | 30 December 2026 | 0.4.0 | 16 of 16 | None |
 | 30 December 2026 | 0.5.0 | 15 of 16 | Light: the model also let light shine from the blinded eyes. The owner then ruled that this is right |
 | 30 December 2026 | 0.6.0 | 14 of 16 | The model asked whether creatures have eyes (Light) and which weapons are edged (Sleep). It had answered both before, from the same words |
-| | 0.7.0 | Not run yet | |
+| 30 December 2026 | 0.7.0, three runs | 44 of 48 | Two readings were right but refused, because a quotation was not copied letter for letter. Light: the size of the light was also given as an area. Magic Missile: once the living statue was thought safe from it |
+| | 0.8.0 | Not run yet | |
+
+**Second check, for the lasting effects:** `py -3.12 -m aidm.evaluation.active_effects --live` makes 14 to 28 short paid calls with invented effects. It is needed because CB-10 changed to 1.1.0. **Pass:** every sample.
 
 ### Step 2: test in the browser
 

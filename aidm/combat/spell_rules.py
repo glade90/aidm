@@ -8,6 +8,7 @@ Usage:   guidance = Guidance.from_json(fragment_text)
          reader = SpellReader(policy, instructions=..., guidance=guidance)
          reading = reader.read(SpellQuestion(definition, 1, ...))      # one bounded call; equal questions are asked once
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-30 COSTA — a slip in copying a quotation is mended, not refused; the text's own words are kept.
 
 Same approach as the active effects (aidm.combat.effect_rules): a reading states rules, not answers for one moment. A
 move, a tick of the clock or a redraw therefore never calls the model. It reads again only when one of the texts changed.
@@ -30,6 +31,7 @@ from aidm.spell_catalogue import SpellDefinition
 
 from .effect_rules import Rejection
 from .live_policy import ModelResponseInvalid, ProviderResponseError
+from .quotation import locate
 from .rules_reference import UnsupportedRule
 
 SELF, CREATURE, OBJECT, PLACE = "SELF", "CREATURE", "OBJECT", "PLACE"
@@ -343,14 +345,16 @@ class _Check:
             self.faults.append(fault)
         return bool(ok)
 
-    def quoted(self, passage: str, where: str, text: str | None = None) -> bool:
-        texts = self._texts if text is None else (text,)
-        return self.need(len(passage.strip()) >= 3 and any(passage in t for t in texts),
-                         f"{where}: the passage is not copied exactly from "
-                         + ("one supplied text" if text is None else "the state's text"))
+    def quoted(self, passage: str, where: str, text: str | None = None) -> str:
+        """The text's own words that this passage quotes. A slip in copying is mended here; anything else is a fault."""
+        found = locate(passage, self._texts if text is None else (text,))
+        self.need(found is not None, f"{where}: the passage is not copied exactly from "
+                  + ("one supplied text" if text is None else "the state's text"))
+        return passage if found is None else found
 
-    def numbers(self, passage: str, where: str, *numbers: float, dice: tuple[int, int] | None = None) -> None:
-        self.quoted(passage, where)
+    def numbers(self, passage: str, where: str, *numbers: float, dice: tuple[int, int] | None = None, also: str = "") -> None:
+        """Every number stated must stand in the quoted words, or in the column that is printed for exactly this purpose."""
+        passage = f"{self.quoted(passage, where)} {also}"
         for n in numbers:
             self.need(n == 0 or _says(passage, n), f"{where}: the passage does not contain the number {n:g}")
         if dice is not None and dice != (0, 0):
@@ -367,7 +371,7 @@ class _Check:
     def save(self, raw, where: str) -> SaveCategory | None:
         if raw is None:
             return None
-        self.quoted(raw["passage"], where)
+        raw["passage"] = self.quoted(raw["passage"], where)
         return SaveCategory(raw["category"])
 
     def lasts(self, raw, where: str) -> Lasts | None:
@@ -376,7 +380,8 @@ class _Check:
         value = None
         if raw is not None:
             value = Lasts(raw["amount"], raw["per_level"], raw["dice"], raw["sides"], raw["unit"])
-            self.numbers(raw["passage"], where, value.amount, value.per_level, dice=(value.dice, value.sides))
+            self.numbers(raw["passage"], where, value.amount, value.per_level, dice=(value.dice, value.sides),
+                         also=ruled.text if ruled else spell.duration_text or "")
             self.need(min(value.amount, value.per_level, value.dice, value.sides) >= 0
                       and value.amount + value.per_level + value.dice > 0, f"{where}: not a usable duration")
         known = ((ruled.value, "TURN") if ruled else (spell.duration_turns, "TURN") if spell.duration_turns is not None
@@ -410,10 +415,10 @@ class _Check:
         need(kind != DAMAGE or raw["lasts"] is None, f"{where}: damage does not last")
         need(kind not in (LIGHT, HOLD) or raw["lasts"] is not None, f"{where}: a {kind} needs its duration")
         text = state.text if state else ""
-        settled = tuple(dict.fromkeys(raw["settled_here"]))
-        kill = raw["killing_blow"]
-        for passage in (*settled, *filter(None, (kill and kill["passage"], raw["later_save"]))):
-            self.quoted(passage, where, text)
+        settled = tuple(dict.fromkeys(self.quoted(s, where, text) for s in raw["settled_here"]))
+        kill = raw["killing_blow"] and {**raw["killing_blow"], "passage": self.quoted(raw["killing_blow"]["passage"], where, text)}
+        later_save = raw["later_save"] and self.quoted(raw["later_save"], where, text)
+        for passage in (*settled, *filter(None, (kill and kill["passage"], later_save))):
             need(len(passage) >= 12, f"{where}: quote the whole sentence of the state")
         need(kind != LIGHT or settled, f"{where}: settled_here must list what the state says about the light it gives")
         if kill is not None:
@@ -422,7 +427,7 @@ class _Check:
         light = self.size(raw["light"], f"{where} light")
         need(light is None or light == int(light), f"{where}: the light desk counts whole feet")
         return Result(raw["when"], kind, on, damage, raw["missiles"], raw["release_way"], state, light, lasts, settled,
-                      kill and kill["passage"], tuple(sorted(set(kill["weapon_ids"]))) if kill else (), raw["later_save"])
+                      kill and kill["passage"], tuple(sorted(set(kill["weapon_ids"]))) if kill else (), later_save)
 
     def way(self, raw) -> Way:
         need, name = self.need, raw["way"]
@@ -433,6 +438,9 @@ class _Check:
         need(aim == SELF or (reach or 0) > 0, f"{where}: this spell reaches nothing beyond the caster")
         need(aim != SELF or not raw["harmful"], f"{where}: a spell on the caster alone harms no other creature")
         area = self.size(raw["area"], f"{where} area")
+        if ruled is None and raw["hit_dice"] is None and raw["saving_throw"] is None and raw["results"] and all(
+                r["kind"] == LIGHT and r["on"] == PLACE for r in raw["results"]):
+            area = None                     # the size of the light, given twice: nobody is affected in it
         need(area is None or aim == PLACE, f"{where}: an area is aimed at a PLACE")
         need(ruled is None or area == ruled.value, f"{where}: the area in force is a circle with a radius of "
              + (f"{ruled.value:g} ft" if ruled else ""))
@@ -502,28 +510,29 @@ def parse(raw: str, q: SpellQuestion) -> SpellReading:
         classes[name] = {k: k in x["kind_ids"] for k in known}
     c.need(row["spoiled_by"] and len({e["event"] for e in row["spoiled_by"]}) == len(row["spoiled_by"]),
            "spoiled_by: say, once each, which event interrupts a casting")
-    for e in row["spoiled_by"]:
-        c.quoted(e["passage"], f"spoiled_by {e['event']}")
-    barred = row["cannot_cast_now"]
+    spoiled = {e["event"]: c.quoted(e["passage"], f"spoiled_by {e['event']}") for e in row["spoiled_by"]}
+    barred, by_fact = row["cannot_cast_now"], None
     if barred is not None:
-        source = next((t.text for t in q.in_force if t.text_id == barred["text_id"]), None)
-        c.need(barred["passage"] in q.caster_facts if barred["text_id"] is None else
-               source is not None and barred["passage"].strip() and barred["passage"] in source,
+        # A fact is one short sentence, so the rule that it meets may be quoted instead of it.
+        source = q.quotable() if barred["text_id"] is None and q.caster_facts else [
+            t.text for t in q.in_force if t.text_id == barred["text_id"]]
+        by_fact = barred["text_id"] is None and (locate(barred["passage"], q.caster_facts) or (
+            q.caster_facts[0] if len(q.caster_facts) == 1 else None)) or None
+        c.need(locate(barred["passage"], source) is not None,
                "cannot_cast_now: name the text in in_force, or the caster fact, that prevents the casting, and quote it")
     c.need([p["text_id"] for p in row["protections"]] == [t.text_id for t in q.protections],
            "protections: answer for every supplied protection, in order")
     protections = {}
     for text, p in zip(q.protections, row["protections"]):
         if p["saving_throw"] is not None:
-            c.quoted(p["saving_throw"]["passage"], f"protection {text.text_id!r}", text.text)
-            protections[text.text_id] = Protection(SaveCategory(p["saving_throw"]["category"]), p["each_missile"],
-                                                   p["saving_throw"]["passage"])
+            words = c.quoted(p["saving_throw"]["passage"], f"protection {text.text_id!r}", text.text)
+            protections[text.text_id] = Protection(SaveCategory(p["saving_throw"]["category"]), p["each_missile"], words)
     if c.faults:
         raise SpellError("; ".join(dict.fromkeys(c.faults)))
     return SpellReading(q.spell.key.code, q.key, ways, creatures, classes,
-                        {e["event"]: e["passage"] for e in row["spoiled_by"]},
+                        spoiled,
                         None if barred is None else barred["reason"].strip()[:200] or "The rules prevent it",
-                        barred["passage"] if barred is not None and barred["text_id"] is None else None, protections)
+                        by_fact, protections)
 
 
 @contextmanager

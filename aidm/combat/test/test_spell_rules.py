@@ -132,6 +132,43 @@ def test_a_faulty_reading_is_refused_and_the_fault_is_named(code, change, fault)
     assert fault in str(refused.value), refused.value
 
 
+def test_a_reading_keeps_the_words_of_the_text_when_the_model_copied_them_with_a_slip():
+    """The refusals of the live check of 30 December 2026: a capital letter, a full stop, one small word."""
+    def slips(r):
+        r["hit_dice_limit"]["passage"] = "Living creatures of 4+1 Hit Dice or less."
+        way(r)["results"][0]["settled_here"] = ["one blow with an edged weapon can kill the sleeper, however many hit points it has"]
+        r["spoiled_by"][0]["passage"] = "any attack on a caster before then interrupts casting"
+    reading = edited("SLEEP", slips)
+    assert reading.spoiled_by["IS_ATTACKED"] == "Any attack on the caster before then interrupts the casting"
+    text = STATES["asleep"].text
+    assert all(s in text for s in reading.ways[0].results[0].settled_here)
+
+
+def test_a_duration_may_be_proven_by_the_column_that_prints_it():
+    def as_long_as_the_spell(r):
+        for n in (0, 1):
+            result(r, 2, n)["lasts"]["passage"] = "until the spell ends"
+    assert {r.lasts for r in edited("LIGHT", as_long_as_the_spell).way("at-the-eyes").results} == {Lasts(6, 1, 0, 0, "TURN")}
+    with pytest.raises(SpellError, match="does not contain the number 9"):
+        edited("LIGHT", lambda r: result(r, 2, 0)["lasts"].update(amount=9, passage="until the spell ends"))
+
+
+def test_the_size_of_a_light_given_again_as_an_area_changes_nothing():
+    size = dict(size_ft=30, measure="DIAMETER", passage="Light in a 30'-diameter volume")
+    assert edited("LIGHT", lambda r: way(r).update(area=size)).ways == edited("LIGHT", lambda r: None).ways
+
+
+def test_the_rule_may_be_quoted_for_a_fact_that_prevents_casting_and_the_player_hears_the_fact():
+    full = "Both of the caster's hands are full."
+    asked = question("SHIELD", caster_facts=(full,))
+    reply = correct_reply(asked)
+    reply["cannot_cast_now"] = dict(text_id=None, passage="a caster whose hands are both full cannot", reason="No free hand")
+    assert parse(json.dumps(reply), asked).barred_by_fact == full
+    free = question("SHIELD")
+    with pytest.raises(SpellError, match="that prevents the casting"):          # without such a fact nothing prevents it
+        parse(json.dumps({**correct_reply(free), "cannot_cast_now": reply["cannot_cast_now"]}), free)
+
+
 def test_all_faults_are_named_at_once_so_that_one_correction_can_mend_them():
     def spoil(r):
         way(r)["area"].update(size_ft=99)

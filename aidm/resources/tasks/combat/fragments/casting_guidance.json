@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-30.4",
+  "version": "2026-12-30.5",
   "texts": [
     {
       "id": "casting",
@@ -31,7 +31,7 @@
       "id": "light-aims",
       "spells": ["LIGHT"],
       "basis": "Players Manual p40; R5 (28 Dec 2026); owner's interpretation of 30 Dec 2026: a light in the eyes still shines",
-      "text": "The light may be cast at a place, on an object, or at the eyes of a creature. Only a creature whose eyes are the target makes a saving throw, against spells. If it fails, two things happen: it is blinded until the spell ends, and the light shines from its eyes for the same time, with the same 30-foot diameter, and goes where the creature goes. If it succeeds, it is not blinded, and the light appears in the air behind it instead."
+      "text": "The light may be cast at a place, on an object, or at the eyes of a creature. Only a creature whose eyes are the target makes a saving throw, against spells. If it fails, two things happen until the spell ends: it is blinded, and the light shines from its eyes, with the same 30-foot diameter, and goes where the creature goes. If it succeeds, it is not blinded, and the light appears in the air behind it instead."
     },
     {
       "id": "magic-light",
@@ -50,8 +50,8 @@
     {
       "id": "missile-release",
       "spells": ["MAGIC_MISSILE"],
-      "basis": "Players Manual p38 and p40; owner ruling R6 (28 Dec 2026)",
-      "text": "At caster levels 1 to 5 the spell gives one missile. At level 6 it gives three, and two more at every fifth level after that. The caster may release the missile at once, as part of the casting, or keep it and release it in the magic phase of a later round. Releasing a kept missile is the caster's whole action for that round and spends no other spell. A missile that is not released in time is gone."
+      "basis": "Players Manual p38 and p40; owner ruling R6 (28 Dec 2026); harm to creatures that need magical weapons: owner to confirm",
+      "text": "The missile is magical, so it also harms a creature that only magical weapons can hurt. At caster levels 1 to 5 the spell gives one missile. At level 6 it gives three, and two more at every fifth level after that. The caster may release the missile at once, as part of the casting, or keep it and release it in the magic phase of a later round. Releasing a kept missile is the caster's whole action for that round and spends no other spell. A missile that is not released in time is gone."
     },
     {
       "id": "missile-ready",

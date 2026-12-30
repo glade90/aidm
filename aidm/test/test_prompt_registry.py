@@ -28,11 +28,12 @@ CB_MODIFIER_BATCH_HASH = "4d23cfc01949508d2ac966c0a2a6f9a6c9d1c70e2654d993483855
 
 
 def test_the_approved_effect_prompt_is_exactly_the_text_the_owner_approved():
-    """DES-006.3: 1.0.0 is the 0.5.0 text that BON tested live at 9b69382. Any change needs a new approval."""
+    """DES-006.3: 1.0.0 is the 0.5.0 text that BON tested live at 9b69382. 1.1.0 adds plain sense, as the owner directed on
+    30 December 2026 (DES-001.4.2). Any other change needs a new approval."""
     binding = registry().require_task("CB-10")
-    assert (binding.revision, binding.prompt.revision) == ("1.0.0", "1.0.0")
+    assert (binding.revision, binding.prompt.revision) == ("1.1.0", "1.1.0")
     assert sha256(instructions_for("CB-10").encode()).hexdigest() == (
-        "a50f6264c5a60bf3e529c798211828f23262e22e5ed6c2f5a7ecb16ba4514523")
+        "a92df4beb72c7a5239d42c5009e188148707c371e8f7018e432297fd4860b965")
 
 
 def test_a_proposed_prompt_is_readable_for_review_and_refused_for_live_use(pack, monkeypatch):
