@@ -173,3 +173,14 @@ HR-010 above: playable battles now require profile v1.3, which contains it ([DES
 | A sleeping or controlled carrier keeps its light for now; a fallen carrier's light drops at its last position and keeps its burn time. | Owner, 24 December 2026, DES-018.2.3 | [Illumination](../ILLUMINATION_018_2_3.md) |
 
 **R3 and R6 in the game (DES-001.4.2, 28 December 2026).** Python checks R3 for every spell aimed beyond the caster, at the declaration and again in the magic phase. R6 is part of the referee guidance for CB-11, which waits for the owner's approval. HR-001 and RI-002 come from the selected rules profile. R3 and R6 are not in PEQUOD: storing and selecting them needs its own database Story ([implementation](../requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026)).
+
+## 29 and 30 December 2026 — Owner's rulings on spellcasting (DES-001.4.2)
+
+The 1983 rulebooks leave these points open. Each ruling is a text that the model reads (CB-11 referee guidance), not a rule written in code. The guidance takes effect in the normal game when the owner approves CB-11. No storage ID is assigned and no database change is made; the classification is for BON to confirm.
+
+| Decision reference | Classification | Source and approved decision |
+|---|---|---|
+| DES-001.4.2:OWNER-2026-12-29:CASTING-INTERRUPTION-v1 | HOUSE_RULE | PM p38 and DMR p3 require concentration and name no events. Any attack on the caster before the magic phase, hit or miss, interrupts the casting and the spell is lost. Other things that take away speech, gestures or attention can also prevent casting. |
+| DES-001.4.2:OWNER-2026-12-30:CASTING-IN-MELEE-v1 | HOUSE_RULE | The sources do not say whether a caster in melee can begin a spell. He cannot: the DM tells the player so before the round, and the spell is kept. |
+| DES-001.4.2:OWNER-2026-12-29:CASTING-HANDS-v1 | INTERPRETATION | PM p38 requires gestures. One free hand is enough; with both hands full the caster cannot cast. |
+| DES-001.4.2:OWNER-2026-12-30:SLEEP-HIT-DICE-v1 | HOUSE_RULE | PM p41 and DMR p21 limit Sleep to 4+1 Hit Dice and also leave out very large creatures such as dragons, without saying how large. Hit Dice decide, not size: a living creature of 4+1 Hit Dice or less can be affected. Undead and magical or fantastic creatures stay excluded. |

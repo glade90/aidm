@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-30.1",
+  "version": "2026-12-30.2",
   "texts": [
     {
       "id": "casting",
@@ -84,8 +84,8 @@
     {
       "id": "sleep-victims",
       "spells": ["SLEEP"],
-      "basis": "Players Manual p41; Dungeon Masters Rulebook p21; R8 (28 Dec 2026)",
-      "text": "Only living creatures of 4+1 Hit Dice or less can be affected. Undead, magical or fantastic creatures and very large creatures are not affected. Very large means bigger than an ogre, such as a dragon; an ogre itself can be affected. To count Hit Dice, ignore anything added or taken away: 3+1 counts as 3 and 1-1 counts as 1. The creatures with the fewest Hit Dice are affected first. A creature is not affected unless enough of the rolled Hit Dice are left for all of it. There is no saving throw."
+      "basis": "Players Manual p41; Dungeon Masters Rulebook p21; R8 (28 Dec 2026); house rule of 30 Dec 2026: Hit Dice decide",
+      "text": "Hit Dice decide whom this spell can affect: a living creature of 4+1 Hit Dice or less can be affected, and one with more cannot. Size does not decide it. Where the printed rule leaves out very large creatures such as dragons, it means creatures with too many Hit Dice; a big creature within the limit can be affected. Undead and magical or fantastic creatures are not affected, whatever their Hit Dice. To count Hit Dice, ignore anything added or taken away: 3+1 counts as 3 and 1-1 counts as 1. The creatures with the fewest Hit Dice are affected first. A creature is not affected unless enough of the rolled Hit Dice are left for all of it. There is no saving throw."
     },
     {
       "id": "asleep",
