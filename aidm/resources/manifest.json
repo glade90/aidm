@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.41.0",
+  "revision": "1.41.1",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -50,9 +50,9 @@
     {
       "id": "SK-01",
       "type": "skill",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "skills/interpret-source/SKILL.md",
-      "sha256": "4ddf31b3f877be91f6d56d8b41afbb90eeffe1ab9b411edd1ae87ee10b79285b",
+      "sha256": "a8a4e88da5fcb96b0bcba43e3d8657efc15168a0016a39c6a47e2e3cf3041a27",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -65,7 +65,7 @@
       ],
       "role": "mapped",
       "dependencies": [],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3. Plain sense beside supplied rules and facts, owner direction 30 Dec 2026 (AIDM-DES-001.7.4.3)."
     },
     {
       "id": "SK-02",
@@ -309,9 +309,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.18.0",
+      "revision": "1.18.1",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "d7a405e66cabc1689447adcf9674d1da3db8f11378901cce5e43a182b2fca488",
+      "sha256": "a5f4bbc96f91fca06a130777736ca57e4453326fa1be6b6e3591fe34da402ba5",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate; DES-018.2.3 autonomous light handling contract",
@@ -322,7 +322,7 @@
       "dependencies": [
         "TASK-CB-02@1.10.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0",
+        "SK-01@1.2.0",
         "FRAG-NPC-LIGHT-CONTRACT@1.0.0"
       ],
       "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting)"
@@ -454,9 +454,9 @@
     {
       "id": "BIND-CB-06",
       "type": "binding",
-      "revision": "1.5.0",
+      "revision": "1.6.0",
       "path": "tasks/combat/interpret-melee-modifiers.json",
-      "sha256": "bf80502b84e42c76e043677c65e55acdcd92d625b7595a1463026ca1aa27dc8a",
+      "sha256": "a8cd7c379eabca8a736984aaba6af6bba38e2b54e26a5a038432ae3056d7ee9d",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-001.7.4.5 ordered standing and round modifier batches with complete worked response examples",
@@ -467,10 +467,10 @@
       "dependencies": [
         "TASK-CB-06@1.5.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0",
+        "SK-01@1.2.0",
         "SK-02@1.1.0"
       ],
-      "approval": "DES-001.7.4.5 owner directive 17 Dec"
+      "approval": "DES-001.7.4.5 owner directive 17 Dec. Plain sense beside supplied rules and facts, owner direction 30 Dec 2026 (AIDM-DES-001.7.4.3)."
     },
     {
       "id": "TASK-CB-07",
@@ -491,9 +491,9 @@
     {
       "id": "BIND-CB-07",
       "type": "binding",
-      "revision": "1.2.0",
+      "revision": "1.2.1",
       "path": "tasks/combat/interpret-legacy-modifiers.json",
-      "sha256": "e8753b54f6f7778f805be50e8ad9fc369fd0c12b1442c1d8705b49191390a84e",
+      "sha256": "63c6aaa615dedd5fd126acdd2863555ba65d9f7583b46a076384320e253aed5b",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -504,7 +504,7 @@
       "dependencies": [
         "TASK-CB-07@1.1.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0",
+        "SK-01@1.2.0",
         "SK-02@1.1.0",
         "SK-05@1.2.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
@@ -532,9 +532,9 @@
     {
       "id": "BIND-CB-08",
       "type": "binding",
-      "revision": "1.2.0",
+      "revision": "1.2.1",
       "path": "tasks/combat/repair-legacy-modifiers.json",
-      "sha256": "552dc0bc38af59dd7cf688a5536e545141b142cdafe22878388d0338cf8d7439",
+      "sha256": "e65827b335ee861f85b0dba4de209395393570c85633760bc1d6c46fd1138601",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -545,7 +545,7 @@
       "dependencies": [
         "TASK-CB-08@1.1.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0",
+        "SK-01@1.2.0",
         "SK-02@1.1.0",
         "SK-05@1.2.0",
         "FRAG-REVIEW-COVERAGE@1.0.0",
@@ -574,9 +574,9 @@
     {
       "id": "BIND-CB-09",
       "type": "binding",
-      "revision": "1.1.0",
+      "revision": "1.2.0",
       "path": "tasks/combat/interpret-saving-throw.json",
-      "sha256": "8c9a61fb30a54290e496feee66177bd0333ae29190795c5aa6599913495869f2",
+      "sha256": "a3adc11a64c6efdbc339d2d6b80b5ccfc17959ceb4358aa8321551686fd20653",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-042.3 owner-directed exact decomposition",
@@ -587,10 +587,10 @@
       "dependencies": [
         "TASK-CB-09@1.1.0",
         "PER-02@1.1.0",
-        "SK-01@1.1.0",
+        "SK-01@1.2.0",
         "SK-02@1.1.0"
       ],
-      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3"
+      "approval": "AIDM-DES-042.2-v1.4 / DES-042.3. Plain sense beside supplied rules and facts, owner direction 30 Dec 2026 (AIDM-DES-001.7.4.3)."
     },
     {
       "id": "TASK-LG-01",

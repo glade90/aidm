@@ -24,7 +24,9 @@ DM_LEGACY_SCHEMA_HASH = "e962a88037167ae41c40664aea1bc6d5fcb3f1b43f12ae2272a2989
 DM_STATISTIC_SELECTION_SCHEMA_HASH = "80d1f485acf5b0be3651e32661e5151ceb24b50731289505bb2c65fbf5b754a1"
 CB_INDEPENDENT_PLAN_HASH = "e069e19f190cf1c76f50fdb71e7af2beaf00bd43e6b4b85f065342807e65f649"
 CB_HUMAN_PLAN_HASH = "7d84e93df849f4388ff25fdd15b56e8d454380c6ccb3d8cc502d7c6191b7aea0"
-CB_MODIFIER_BATCH_HASH = "4d23cfc01949508d2ac966c0a2a6f9a6c9d1c70e2654d9934838551d931b00cf"
+# DES-001.7.4.3, owner direction of 30 Dec 2026: rules from the texts, the situation from the facts, plain sense for the rest.
+CB_MODIFIER_BATCH_HASH = "d0a9d3ae7976e08bc822dc50c4799742daf4766c7441af35544e258afbdb5b90"
+CB_SAVING_THROW_HASH = "e9f501b2e3562e1422de3a9b941e507f097a700373c5acbcf3aacba3470b443b"
 
 
 def test_the_approved_effect_prompt_is_exactly_the_text_the_owner_approved():
@@ -74,10 +76,14 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")
             expected = CB_HUMAN_PLAN_HASH
         if task == "CB-06":
-            assert b.revision == "1.5.0" and b.prompt.revision == "1.5.0"
+            assert b.revision == "1.6.0" and b.prompt.revision == "1.5.0"
             expected = CB_MODIFIER_BATCH_HASH
+            assert "never settles an unknown fact" in text and "false is NOT daylight" in text      # facts stay as strict as before
+        if task == "CB-09":
+            assert b.revision == "1.2.0" and b.prompt.revision == "1.1.0"
+            expected = CB_SAVING_THROW_HASH
         if task == "CB-02":
-            assert b.revision == "1.18.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.18.1" and b.prompt.revision == "1.10.0"
             expected = CB_INDEPENDENT_PLAN_HASH       # DES-018.2.3: the instruction bytes are untouched; the NPC light
             assert "attack_eligible_pre_move_ids" in text    # contract travels as a lit-encounter-only context fragment
             assert set(b.fragments) == {"npc_light_contract"} and not b.repair_skills
@@ -291,7 +297,8 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
     independent_changed = {"EV-PLAN-02", "EV-PLAN-02-repair"}
     # Owner-authorised CB-06 batch instructions; legacy mode retains exact schema/input/outcome.
     modifier_changed = {"EV-MOD-01","EV-MOD-01-repair"}
-    changed = dm_changed | cb_changed | independent_changed | modifier_changed
+    saving_changed = {n for n in before if n.startswith("EV-SAVE-01")}
+    changed = dm_changed | cb_changed | independent_changed | modifier_changed | saving_changed
     for name in before:
         if name == "EV-MORALE-01-retry":
             # DES-014.1.2 explicitly replaces the historical CB-08 retry
@@ -314,7 +321,8 @@ def test_offline_exact_baseline_wire_parity(tmp_path):
             assert a["wire_sha256"] != b["wire_sha256"]
             assert b["instructions_sha256"] == (DM_CONVERSATION_HASH if name in dm_changed
                                                 else CB_HUMAN_PLAN_HASH if name in cb_changed
-                                                else CB_MODIFIER_BATCH_HASH if name in modifier_changed else CB_INDEPENDENT_PLAN_HASH)
+                                                else CB_MODIFIER_BATCH_HASH if name in modifier_changed
+                                                else CB_SAVING_THROW_HASH if name in saving_changed else CB_INDEPENDENT_PLAN_HASH)
             excluded = {"wire_sha256", "instructions_sha256"}
             if name in dm_changed:
                 # DES-004.3.12 deliberately separates advisory citations
