@@ -295,19 +295,34 @@ class CombatEngine(MagicPhase):
             return None
         return next((i for i in self.effects.influences(actor_id) if self._actors[i.source_id].side_id != actor.side_id), None)
 
-    def has_turned(self, actor_id: str) -> bool:
-        """It has attacked one of its own side under an influence that still holds."""
-        effect_id = self._turned.get(actor_id)
-        return effect_id is not None and (held := self.influence_on(actor_id)) is not None and held.effect_id == effect_id
+    def _clashed(self, actor_id: str, held) -> set[str]:
+        """Everybody with whom this combatant has exchanged an attack, hit or miss, since that influence began."""
+        return self._clashes.get(held.effect_id, set())
 
-    def at_odds(self, one: str, other: str) -> bool:
-        """These two are opponents now: each may attack the other, and contact between them is melee."""
+    def has_turned(self, actor_id: str) -> bool:
+        """Under an influence that still holds it has attacked one of its own side."""
+        held, side = self.influence_on(actor_id), self._actors[actor_id].side_id
+        return held is not None and any(self._actors[a].side_id == side for a in self._clashed(actor_id, held))
+
+    def opposed(self, one: str, other: str) -> bool:
+        """These two are on different sides, or one of them has turned on the side they share."""
         return one != other and (self._actors[one].side_id != self._actors[other].side_id
                                  or self.has_turned(one) or self.has_turned(other))
 
     def may_fight(self, actor_id: str, target_id: str) -> bool:
         """May this combatant choose that one as a target? Range, sight and what its effects forbid are checked elsewhere."""
-        return self.at_odds(actor_id, target_id) or actor_id != target_id and self.influence_on(actor_id) is not None
+        return self.opposed(actor_id, target_id) or actor_id != target_id and self.influence_on(actor_id) is not None
+
+    def fighting(self, one: str, other: str) -> bool:
+        """Is contact between these two melee? Not between an influenced creature and its friend, nor between it and one of
+        its friend's companions while neither has attacked the other: it fights them only when they attack it (PM p39)."""
+        if not self.opposed(one, other):
+            return False
+        for creature, near in ((one, other), (other, one)):
+            held = self.influence_on(creature)
+            if held is not None and self._actors[held.source_id].side_id == self._actors[near].side_id:
+                return near in self._clashed(creature, held)
+        return True
 
     def _may_strike_now(self, actor_id: str, target_id: str) -> bool:
         """At the attack itself one of its own side is only ever struck when it was named, never as a substitute."""
@@ -450,6 +465,10 @@ class CombatEngine(MagicPhase):
             return
         try:
             for event, actor_id, other_id, attack in reactions:
+                if event == "ATTACKS":                  # noted first: the same attack can end the influence
+                    for creature, other in ((actor_id, other_id), (other_id, actor_id)):
+                        if (held := self.influence_on(creature)) is not None:
+                            self._clashes.setdefault(held.effect_id, set()).add(other)
                 self._journal_effects(self.effects.react(event, actor_id, other_id, event_id, attack=attack))
         except (UnsupportedRule, SpatialError):
             self._effect_failure()
@@ -458,8 +477,6 @@ class CombatEngine(MagicPhase):
         if self.effects is None:
             return
         attacker, target = event.actor_id, event.details["target_id"]
-        if self._actors[attacker].side_id == self._actors[target].side_id and (held := self.influence_on(attacker)):
-            self._turned[attacker] = held.effect_id
         attack = "ATTACK_MISSILE" if event.kind == "MISSILE_RESOLVED" else "ATTACK_MELEE"
         rows = [("ATTACKS", attacker, target, attack), ("IS_ATTACKED", target, attacker, attack)]
         if event.details["hit"]:
@@ -709,7 +726,7 @@ class CombatEngine(MagicPhase):
         found = []
         for other in self.definition.members:
             ident = other.encounter_actor_id
-            if (not self.at_odds(actor_id, ident) or self._is_dead(ident) or ident in fled
+            if (not self.fighting(actor_id, ident) or self._is_dead(ident) or ident in fled
                     or (self._condition_state is not None
                         and self._condition_state.named(ident, "ASLEEP", "CONTROLLED", "DEAD"))
                     or self._incapacitated_by_effect(ident)):
@@ -1366,7 +1383,7 @@ class CombatEngine(MagicPhase):
             except UnsupportedRule as exc:
                 raise CombatError(str(exc)) from None
         self._actors = {a.encounter_actor_id: a for a in definition.members}
-        self._turned: dict[str, str] = {}           # combatant -> the influence under which it attacked its own side
+        self._clashes: dict[str, set[str]] = {}     # influence -> who has exchanged attacks with that creature under it
         self._standing_orders = {a.source_ref:a.standing_orders for a in definition.party.members
                                  if a.commanding_pc_ref is not None}
         # Bounded encounter-local observation receipts, not authoritative actor
@@ -2366,7 +2383,7 @@ class CombatEngine(MagicPhase):
 
     def _engaged(self, actor_id):
         fled=self._morale.escaped_actor_ids if self._morale else ()
-        return any(self.at_odds(actor_id,t.encounter_actor_id) and not self._is_dead(t.encounter_actor_id)
+        return any(self.fighting(actor_id,t.encounter_actor_id) and not self._is_dead(t.encounter_actor_id)
                    and t.encounter_actor_id not in fled
                    and self._melee_contact(actor_id,t.encounter_actor_id)
                    for t in self.definition.members)

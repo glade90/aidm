@@ -808,7 +808,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     held=engine.influence_on(ident)
                     observation["relationship"]=("FRIEND" if held is not None and target==held.source_id else
                         "COMPANION_OF_FRIEND" if held is not None and other.side_id==engine._actors[held.source_id].side_id else
-                        "OPPONENT" if engine.at_odds(ident,target) else "ALLY")
+                        "OPPONENT" if engine.opposed(ident,target) else "ALLY")
                     if engine.has_turned(target):
                         observation["turned_on_its_own_side"]=True
                     shape=shapes.get(target)

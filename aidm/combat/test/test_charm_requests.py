@@ -121,11 +121,41 @@ def test_when_the_caster_attacks_it_and_misses_its_attack_on_a_companion_is_lost
 def test_when_the_charm_ends_after_a_blow_the_former_companions_are_no_opponents_any_more():
     engine, _ = charmed(*PARTY_FIRST, MISS, 19, where=beside_orc_4())
     play(engine, {"orc-3": attack("orc-4")})                                        # nobody asked it to: its own judgement
-    assert engine.at_odds("orc-1", "orc-3")
+    assert engine.opposed("orc-1", "orc-3")
     held = engine.influence_on("orc-3")
     assert engine.make_later_save(held.effect_id, "a-month-later").success and states(engine, "orc-3") == []
-    assert not engine.at_odds("orc-1", "orc-3") and not engine.has_turned("orc-3") and not engine._engaged("orc-4")
+    assert not engine.opposed("orc-1", "orc-3") and not engine.has_turned("orc-3") and not engine._engaged("orc-4")
     assert engine.legal_intent_targets(engine.preflight_attack("orc-4", "ATTACK_MELEE", "handaxe")) == ()
+
+
+def bodyguard(*prepared):
+    """Orc 3 stands in contact with Ralt and with Alho; nobody else is near."""
+    lab = scene("u01-charm", prepared=("CHARM_PERSON", *prepared))
+    return replace(lab, foes=tuple((*f[:3], *{"orc-3": (30, 5), "orc-4": (90, -40)}.get(f[0], f[3:5]), *f[5:]) for f in lab.foes))
+
+
+def test_a_charmed_creature_beside_the_caster_and_his_companion_is_in_melee_with_neither():
+    beside_both = MoveIntent("orc-3", (0.0, 5.0, 0.0))
+    engine, _, _ = battle(bodyguard("MAGIC_MISSILE"), *PARTY_FIRST, 2, *PARTY_FIRST, *PARTY_FIRST, 4)
+    play(engine, {"ralt": CHARM_3})
+    play(engine, {}, moves=(beside_both,))
+    assert engine._in_contact("orc-3", "alho") and engine._in_contact("orc-3", "ralt")
+    assert not any(engine._engaged(a) for a in ("orc-3", "ralt", "alho"))
+    play(engine, {"ralt": spell("MAGIC_MISSILE", way="release-at-once", target_id="orc-4")},     # his bodyguard is no hindrance
+         moves=(MoveIntent("orc-3", (30.0, 5.0, 0.0)),))                                         # and it can walk away
+    assert hp(engine, "orc-4") == 8 - 5 and states(engine, "orc-3") == ["CHARMED"]
+
+
+def test_a_companion_who_attacks_it_is_in_melee_with_it_and_then_it_cannot_just_walk_away():
+    engine, _, _ = battle(bodyguard(), *PARTY_FIRST, 2, *PARTY_FIRST, *PARTY_FIRST, MISS)
+    play(engine, {"ralt": CHARM_3})
+    play(engine, {}, moves=(MoveIntent("orc-3", (0.0, 5.0, 0.0)),))
+    play(engine, {"alho": attack("orc-3")})
+    assert states(engine, "orc-3") == ["CHARMED"] and engine._engaging_opponents("orc-3") == ("alho",)
+    assert not engine._engaged("ralt") and engine.legal_intent_targets(
+        engine.preflight_attack("orc-3", "ATTACK_MELEE", "handaxe")) == ("alho",)
+    with pytest.raises(CombatError, match="cannot disengage"):
+        play(engine, {}, moves=(MoveIntent("orc-3", (30.0, 5.0, 0.0)),))
 
 
 def test_its_blow_never_lands_on_somebody_else_instead():
