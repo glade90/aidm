@@ -158,15 +158,19 @@ def test_the_size_of_a_light_given_again_as_an_area_changes_nothing():
     assert edited("LIGHT", lambda r: way(r).update(area=size)).ways == edited("LIGHT", lambda r: None).ways
 
 
-def test_the_rule_may_be_quoted_for_a_fact_that_prevents_casting_and_the_player_hears_the_fact():
+@pytest.mark.parametrize("named", [None, "casting-guidance.casting"])
+def test_the_rule_may_be_quoted_for_a_fact_that_prevents_casting_and_the_player_hears_the_fact(named):
     full = "Both of the caster's hands are full."
     asked = question("SHIELD", caster_facts=(full,))
     reply = correct_reply(asked)
-    reply["cannot_cast_now"] = dict(text_id=None, passage="a caster whose hands are both full cannot", reason="No free hand")
+    reply["cannot_cast_now"] = dict(text_id=named, passage="a caster whose hands are both full cannot", reason="No free hand")
     assert parse(json.dumps(reply), asked).barred_by_fact == full
     free = question("SHIELD")
     with pytest.raises(SpellError, match="that prevents the casting"):          # without such a fact nothing prevents it
         parse(json.dumps({**correct_reply(free), "cannot_cast_now": reply["cannot_cast_now"]}), free)
+    reply["cannot_cast_now"]["text_id"] = "nowhere"
+    with pytest.raises(SpellError, match="that prevents the casting"):
+        parse(json.dumps(reply), asked)
 
 
 def test_all_faults_are_named_at_once_so_that_one_correction_can_mend_them():

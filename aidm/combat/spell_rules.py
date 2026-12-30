@@ -513,11 +513,11 @@ def parse(raw: str, q: SpellQuestion) -> SpellReading:
     spoiled = {e["event"]: c.quoted(e["passage"], f"spoiled_by {e['event']}") for e in row["spoiled_by"]}
     barred, by_fact = row["cannot_cast_now"], None
     if barred is not None:
-        # A fact is one short sentence, so the rule that it meets may be quoted instead of it.
-        source = q.quotable() if barred["text_id"] is None and q.caster_facts else [
-            t.text for t in q.in_force if t.text_id == barred["text_id"]]
-        by_fact = barred["text_id"] is None and (locate(barred["passage"], q.caster_facts) or (
-            q.caster_facts[0] if len(q.caster_facts) == 1 else None)) or None
+        # A fact is one short sentence without an id, so the rule that it meets may be named and quoted instead of it.
+        source, rules = [t.text for t in q.in_force if t.text_id == barred["text_id"]], {None, *(t.text_id for t in q.texts)}
+        if not source and q.caster_facts and barred["text_id"] in rules:
+            source = q.quotable()
+            by_fact = locate(barred["passage"], q.caster_facts) or (q.caster_facts[0] if len(q.caster_facts) == 1 else None)
         c.need(locate(barred["passage"], source) is not None,
                "cannot_cast_now: name the text in in_force, or the caster fact, that prevents the casting, and quote it")
     c.need([p["text_id"] for p in row["protections"]] == [t.text_id for t in q.protections],
