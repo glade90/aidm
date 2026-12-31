@@ -682,11 +682,20 @@ class CombatEngine(MagicPhase):
                    and model.sees(a.encounter_actor_id, target_id) for a in self.definition.members)
 
     def _side_sees(self, actor_id: str, target_id: str) -> bool:
-        """The actor's side, collectively, sees an OPPOSING target. Same-side targets are never gated here."""
+        """The side the actor acts with, collectively, sees an OPPOSING target. Same-side targets are never gated here."""
         if self._lighting is None:
             return True
-        actor, target = self._actors[actor_id], self._actors[target_id]
-        return target.side_id == actor.side_id or self._side_has_sight(actor.side_id, target_id)
+        return self.acts_for(target_id) == self.acts_for(actor_id) or any(
+            i != target_id and self._observer_sees(i, target_id) for i in self._lookouts(actor_id))
+
+    def _lookouts(self, actor_id: str) -> list[str]:
+        """Whose observations this combatant shares: its own, and those of everybody of the side it acts with.
+
+        DES-001.4.2: so a creature that was won over is told what its friend and his companions see, like any companion of
+        theirs, and no longer what its former side sees. What it alone sees stays with it: the players see with their own eyes.
+        """
+        side = self.acts_for(actor_id)
+        return [i for i, a in self._actors.items() if i == actor_id or a.side_id == side == self.acts_for(i)]
 
     def _party_sees(self, target_id: str) -> bool:
         if self._lighting is None or self._actors[target_id].side_id == self._party:
@@ -2055,11 +2064,10 @@ class CombatEngine(MagicPhase):
         A target may not report its own position by merely being on the roster.
         Keep the existing hostile own-side scope pending collective awareness.
         """
-        actor, target = self._actors[actor_id], self._actors[target_id]
-        if actor.side_id == target.side_id and actor.side_id != self._party:
+        side = self.acts_for(actor_id)
+        if side == self.acts_for(target_id) and side != self._party:
             return self.actor_observes(actor_id,target_id)
-        return any(a.side_id == actor.side_id and self.actor_observes(a.encounter_actor_id,target_id)
-                   for a in self.definition.members)
+        return any(self.actor_observes(i,target_id) for i in self._lookouts(actor_id))
 
     def _verified_unable_to_observe(self, actor_id):
         return bool(self._condition_state is not None and self._condition_state.named(actor_id,"ASLEEP","DEAD")

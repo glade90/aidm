@@ -524,6 +524,7 @@ The caster gives it orders in ordinary words, as to the party's other NPCs (DES-
 | Who can attack it? | Everybody. Named by the player it is a target like any other: it must be in sight and in reach, and nothing more. An attack by the caster ends the charm, hit or miss; one by a companion does not. "The nearest" never means it |
 | Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. Nor another creature that was won over for the same side. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
 | Without an order? | It fights on the caster's side by its own judgement |
+| What does it see? | What it sees itself, and what the caster and his companions see, like any companion of theirs. No longer what its former side sees. What it alone sees is not shown to the players |
 | Whose initiative? | The caster's side's, from the next declaration on |
 | Is it in melee with the caster or his companions? | Not by standing beside them. It never is with the caster, who can go on casting with his bodyguard next to him. With a companion only from the moment one of them attacks the other |
 | What does the party gain? | "The nearest" and area spells spare it unless the player names it. The DM no longer counts it among the opponents. The fight is won when only it is left, unless it is fighting one of the party |

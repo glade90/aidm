@@ -629,6 +629,35 @@ def test_a_request_and_a_companions_order_leave_only_ralts_own_action_to_ask_for
             "ralt": None, "alho": "orc-4", "orc-3": "orc-4"}
 
 
+def test_the_charmed_creature_reaches_its_target_although_a_companion_has_stepped_into_its_view():
+    """Alho goes first and then stands between them. The orc used to stay where it was: it saw Orc 4 no longer with its own eyes."""
+    t = beside([plan(hold("ralt"))], [request("Ralt tells Orc 3 to attack Orc 4.", "Attack Orc 4.", about=("orc-4",),
+                                              also=[plain("alho", HERS, "orc-4")]), spoken("ralt", text="Ralt holds position.")],
+               MISS, HIT, 3, creature=[strikes("orc-4")])
+    with t.open():
+        t.say(TOLD)
+        out = t.say("Ralt holds position.")
+        assert "💨 Alho misses Orc 4 using Longsword." in out["message"] and "⚔️ Orc 3 hits Orc 4 for 3 damage using Handaxe." in out["message"]
+
+
+def test_whom_a_creature_shares_its_eyes_with_follows_the_side_it_acts_with():
+    # Alho stands between Orc 3 and Orc 4, and Orc 3 between Alho and the skeleton far behind it.
+    spots = {"orc-3": (20, 10), "orc-4": (-20, 10), "skeleton-1": (60, 10), "orc-1": (0, 60)}
+    lab = scene("u01-charm")
+    lab = replace(lab, foes=tuple((*f[:3], *spots[f[0]], *f[5:]) for f in lab.foes if f[0] in spots))
+    engine, _, _ = battle(lab, *PARTY_FIRST, 2, 19)
+    own = engine.actor_observes
+    assert not own("orc-3", "orc-4") and own("ralt", "orc-4") and not own("alho", "skeleton-1") and own("orc-3", "skeleton-1")
+    assert not engine.side_observes("orc-3", "orc-4") and "orc-3" in engine._lookouts("orc-1")            # before the charm
+    play(engine, {"ralt": CHARM_3})
+    assert states(engine, "orc-3") == ["CHARMED"]
+    assert engine.side_observes("orc-3", "orc-4") and engine._side_sees("orc-3", "orc-4")                  # its friend sees Orc 4
+    assert {"ralt", "alho", "orc-3"} == set(engine._lookouts("orc-3"))
+    assert "orc-3" not in engine._lookouts("orc-1") and "orc-3" not in engine._lookouts("alho")            # it reports to nobody
+    assert engine.make_later_save(engine.influence_on("orc-3").effect_id, "a-month-later").success         # and after it
+    assert not engine.side_observes("orc-3", "orc-4") and "orc-3" in engine._lookouts("orc-1")
+
+
 def test_one_characters_order_alone_is_kept_and_the_other_is_asked_for():
     t = table([plan(hold("ralt")), plan(hold())], [spoken("ralt", text="Ralt holds position."), spoken("alho", text="So does Alho.")],
               dice=PARTY_FIRST)
