@@ -641,21 +641,27 @@ def test_the_charmed_creature_reaches_its_target_although_a_companion_has_steppe
 
 
 def test_whom_a_creature_shares_its_eyes_with_follows_the_side_it_acts_with():
-    # Alho stands between Orc 3 and Orc 4, and Orc 3 between Alho and the skeleton far behind it.
-    spots = {"orc-3": (20, 10), "orc-4": (-20, 10), "skeleton-1": (60, 10), "orc-1": (0, 60)}
+    # In one line: Orc 4, Alho, Orc 3, the skeleton, Orc 1. Everybody hides whoever is behind him; Ralt stands beside the line.
+    spots = {"orc-3": (20, 10), "orc-4": (-20, 10), "skeleton-1": (60, 10), "orc-1": (100, 10)}
     lab = scene("u01-charm")
     lab = replace(lab, foes=tuple((*f[:3], *spots[f[0]], *f[5:]) for f in lab.foes if f[0] in spots))
     engine, _, _ = battle(lab, *PARTY_FIRST, 2, 19)
     own = engine.actor_observes
     assert not own("orc-3", "orc-4") and own("ralt", "orc-4") and not own("alho", "skeleton-1") and own("orc-3", "skeleton-1")
     assert not engine.side_observes("orc-3", "orc-4") and "orc-3" in engine._lookouts("orc-1")            # before the charm
+    assert not own("orc-1", "orc-3") and not engine.side_observes("orc-1", "orc-3")
     play(engine, {"ralt": CHARM_3})
     assert states(engine, "orc-3") == ["CHARMED"]
     assert engine.side_observes("orc-3", "orc-4") and engine._side_sees("orc-3", "orc-4")                  # its friend sees Orc 4
     assert {"ralt", "alho", "orc-3"} == set(engine._lookouts("orc-3"))
     assert "orc-3" not in engine._lookouts("orc-1") and "orc-3" not in engine._lookouts("alho")            # it reports to nobody
+    assert engine.side_observes("orc-1", "orc-3")                          # the skeleton sees it, and it is one of the others now
     assert engine.make_later_save(engine.influence_on("orc-3").effect_id, "a-month-later").success         # and after it
     assert not engine.side_observes("orc-3", "orc-4") and "orc-3" in engine._lookouts("orc-1")
+    alone, _, _ = battle(replace(lab, foes=tuple(f for f in lab.foes if f[0] in ("orc-3", "orc-4"))), *PARTY_FIRST, 2)
+    assert alone._side_sees("orc-4", "orc-3")                              # nobody needs to see one of his own...
+    play(alone, {"ralt": CHARM_3})
+    assert not alone._side_sees("orc-4", "orc-3") and not alone.side_observes("orc-4", "orc-3")            # ...until it is not
 
 
 def test_one_characters_order_alone_is_kept_and_the_other_is_asked_for():
