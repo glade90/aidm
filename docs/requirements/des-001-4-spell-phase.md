@@ -476,8 +476,8 @@ The [House Rules and Interpretations register](../standards/house-rules.md) reco
 ### How a spell is cast
 
 1. The player says it in the ordinary combat conversation, for one character or for the whole party.
-2. The round planner turns the words into a typed order: the spell, the way it is aimed, and a creature, a carrier or a spot. It is given only what this caster can cast now.
-3. Python checks whether he can cast it there: prepared, allowed here, line of sight, sight, range, own side. A refusal says why. Whether the spell can affect the creature is not part of this check (see below). When one detail is missing, only that detail is asked for, and the other characters' orders are kept.
+2. The round planner writes the words down as a typed order: the spell, the way it is aimed, and a creature, a carrier or a spot. It is given only what this caster can cast now, and not what a spell does or for whom it is: it judges nothing. What the player did not say stays open in the order.
+3. Python checks whether he can cast it there: prepared, allowed here, line of sight, sight, range, own side. A refusal says why. Whether the spell can affect the creature is not part of this check (see below). When one detail is missing, the host asks for that detail alone, and the other characters' orders are kept.
 4. The round is accepted and initiative is rolled. In the magic phase of the caster's side Python checks everything again.
 5. Every die is rolled before anything changes. Then the spell is spent, and hit points, saving throws, lasting effects and the journal follow in one step.
 6. The GameClock ends what lasts. The Geometry service and the light ledger carry the light. At the end of the fight each spent spell is handed back once.
@@ -521,6 +521,7 @@ The caster gives it orders in ordinary words, as to the party's other NPCs (DES-
 |---|---|
 | Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
 | What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round, also one for the caster himself ("Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 with his dagger"). Both parts count, and only what nobody has said yet is asked for |
+| Who can attack it? | Everybody. Named by the player it is a target like any other: it must be in sight and in reach, and nothing more. An attack by the caster ends the charm, hit or miss; one by a companion does not. "The nearest" never means it |
 | Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. Nor another creature that was won over for the same side. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
 | Without an order? | It fights on the caster's side by its own judgement |
 | Whose initiative? | The caster's side's, from the next declaration on |
@@ -539,19 +540,30 @@ The words of the request, the answer and the instruction are in the private jour
 - A caster's words about a spell, his answer to a question about one, and an attack while he keeps magic ready always go to the round planner. The host never turns them into a weapon attack.
 - Only players order spells. Foes do not cast by themselves yet.
 
+**What is said is kept, and what is missing is asked for in plain words** (since 31 December 2026, for every order and not only for spells):
+
+- When the planner answers an order for a spell with a refusal or a question of its own, the host sends it back once (`SPELL_ORDER_REQUIRED`). What it says then stands, because the player may really want a spell and a blow in the same round.
+- When the DM has read orders for some characters and none for the others, the host keeps those orders and asks "What does Ralt do this round?" It never makes up an order and shows no code. If every word of the player is already settled, it does so without a further model call.
+- An order that the rules refuse does not count as an answer to a question. The next order may lead to questions of its own. After two questions about one matter without progress, the host asks once more in its own words, and what is clear stays.
+- When a named target cannot be attacked now, the DM says why: it has fallen, has withdrawn, is out of sight or out of reach, or is on the character's own side. Of a creature that the party has never seen he does not even say whether it exists.
+- The technical log now has the reason for each of these cases (`validation_reason`, `host_refusal`).
+
 ### Test battles for UAT
 
 Start the normal chat server with the live model and the switch. `OPENAI_API_KEY` must already be in the process environment. No review file is needed.
 
 ```bash
-AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 python -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
+AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 AIDM_HTML_TRACE=1 python -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
 ```
 
-"Select Battle" then lists eight short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells.
+`AIDM_HTML_TRACE=1` is for the [trace log](../PATCH_0_3_5_6_TRACE.md) on the page.
+
+"Select Battle" then lists nine short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells. As in a reviewed battle, the fallen are in nobody's way and hide nobody (HR-009 v1.1).
 
 | Battle | Prepared | Exact facts to use |
 |---|---|---|
 | U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 stands alone 45 ft away; Orc 4 is beside Alho; a skeleton is not a person. Ralt speaks Common, Chaotic, Orc, Harpy and Hobgoblin, as on his record |
+| U01 Beside a charmed orc | none left | Orc 3 is charmed before the battle begins and stands 10 ft from Alho, the nearest creature to her and to Ralt. Orc 4 is 30 ft from her |
 | U02 Light | Light | Dark. Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (20, -12) shows Orc 4 (15.0 ft from it) and not Orc 5. A spare torch lies at Ralt's feet |
 | U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands behind his own Shield |
 | U04 Protection from Evil | Protection from Evil | An orc and a living statue 60 ft away; only magical weapons hurt the statue. Cast before they reach Ralt |
@@ -587,7 +599,8 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
-- Orders to a charmed creature: `python -m aidm.evaluation.charm_requests --live` tries them with the live model, in 13 to 39 short calls a run. BON's two runs on `cbae58c` gave 23 of 26; what that led to is in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md#step-1-live-check). The present texts have not been run live yet.
+- Orders to a charmed creature: `python -m aidm.evaluation.charm_requests --live` tries them with the live model, in 13 to 39 short calls a run. On `9d9bc84`: 39 of 39 in three runs. The texts have not changed since.
+- From the player's sentence to the accepted orders: `python -m aidm.evaluation.spell_orders --live`, 35 to 45 short calls a run. New since 31 December 2026 and **not run live yet**. The browser test of 30 December found faults on this way that the earlier checks could not see, because they had no round planner in them. What was found is in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md#step-2-test-in-the-browser).
 - The plan of a charmed creature is sent with `low` reasoning effort, like the plan of the side it came from (DES-035.8). Without it two of nine live replies were cut off at our own limit of 1,200 tokens. This setting is proposed, together with the texts.
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1.
 - The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
@@ -602,4 +615,4 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 | A charmed creature: who can give it orders, who can then fight whom, initiative, morale, the end of the fight, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
 | Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
 | The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
-| The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py` |
+| The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py`, `aidm/test/test_evaluation_spell_orders.py` |

@@ -64,6 +64,16 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 ## Part 2 — Test specification
 
+### Before you start: get the version under test
+
+```powershell
+git fetch https://github.com/glade90/aidm.git story/costa/AIDM-DES-001-4-2-20261228
+git checkout --detach FETCH_HEAD
+git rev-parse HEAD
+```
+
+The last line must show the SHA under test. In the UAT checkout a plain `git fetch origin` does not get this branch.
+
 ### Step 1: live check
 
 `py -3.12 -m aidm.evaluation.spells --live --times 3` runs the check three times, with 48 to 96 short paid calls. The model does not always answer alike, so one good run is not enough. Without `--times` it runs once. The key comes from the environment or `.env`. The report is saved as `reports/spell-check.txt`.
@@ -88,6 +98,7 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 | Date | Version | Result | Cause of the misses, and what was done |
 |---|---|---|---|
+| 30 December 2026 | `9d9bc84`, three runs | 39 of 39 | None |
 | 30 December 2026 | `cbae58c`, two runs; the third stopped at the report file | 23 of 26 | All three misses were a fault of the check. "Orc 3 attacks Orc 4" names Orc 3 too, so the reply listed it, as its instructions ask ("everybody the orders name"). The check wanted Orc 4 alone. Now the creature that carries the order out may be listed or not |
 
 The same runs showed four things that had passed and should not have:
@@ -97,16 +108,22 @@ The same runs showed four things that had passed and should not have:
 - 21.6 s for one plan: `MODEL_UNAVAILABLE` was no outage. OpenAI answered both times (HTTP 200), but the model had used up our limit of 1,200 tokens with thinking. Such a plan now asks for low effort, as the plans of the other foes do. A real outage is reported as "the provider did not answer".
 - 11.3 s for another plan: `ALLOWANCE_EXCEEDED` was the model's own arithmetic. It chose a point more than 30 ft away; Python refused it, and the second try was right. The orc now gets a point on the way to its friend that is within its 30 ft.
 
-**The first check once more, for the charm texts only:** `py -3.12 -m aidm.evaluation.spells --live --only charm --times 3`, with 6 to 12 short calls. **Pass:** `ALL RUNS: 6 of 6 PASS`. One sentence of the charm text changed after the owner's ruling. The other eight spell requests are byte for byte the same as in the runs above, the other six condition requests except for a version label. The second check needs no new run.
+**The first check once more, for the charm texts only:** `py -3.12 -m aidm.evaluation.spells --live --only charm --times 3`, with 6 to 12 short calls. **Pass:** `ALL RUNS: 6 of 6 PASS`. Result on 30 December 2026 (`9d9bc84`): 6 of 6. One sentence of the charm text changed after the owner's ruling. The other eight spell requests are byte for byte the same as in the runs above, the other six condition requests except for a version label. The second check needs no new run.
+
+**Fourth check, from the player's sentence to the accepted orders:** `py -3.12 -m aidm.evaluation.spell_orders --live --times 3`. It holds 13 short conversations with the real DM and the real round planner in the test battles, with about 110 short paid calls in three runs. Seven of them are the cases that failed in the browser on 30 December. The other six give one plain sentence for each of the other five spells, and one that asks for two actions at once. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the DM's replies in the report say what is still needed and why. The report is `reports/spell-orders.txt`.
+
+This check is new, because the planner's instructions for spells have changed (`FRAG-SPELL-CONTRACT` 0.2.0). **The first three checks need no new run**: everything they send is the same as on `9d9bc84`.
 
 ### Step 2: test in the browser
 
 In PowerShell, in the same window that has the key in its environment:
 
 ```powershell
-$env:AIDM_LIVE_LLM="1"; $env:AIDM_SPELL_LAB="1"
+$env:AIDM_LIVE_LLM="1"; $env:AIDM_SPELL_LAB="1"; $env:AIDM_HTML_TRACE="1"
 py -3.12 -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
 ```
+
+`AIDM_HTML_TRACE` shows the trace log on the page. Without it the section is missing. It keeps the complete requests and replies on this computer, so use it for tests only. For every failure, export the comment from there.
 
 Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than usual, because the spells are read first.
 
@@ -120,17 +137,19 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 |---|---|---|
 | **U01 Charm Person** | | |
 | U01-1 | Ralt casts Charm Person at Orc 2 | Refused: just over 120 ft away |
-| U01-2 | Ralt casts Charm Person at Skeleton 1 | He casts it. No saving throw is rolled, "Charm Person has no effect on Skeleton 1", and the spell is gone. The DM does not say why |
-| U01-3 | RESET. Ralt casts Charm Person. Then answer: Orc 3 | Only the target is asked for, and Alho's order is kept. Orc 3 is charmed, or withstands it |
+| U01-2 | RESET. Ralt casts Charm Person at Skeleton 1 | The DM does not object. He casts it. No saving throw is rolled, "Charm Person has no effect on Skeleton 1", and the spell is gone. The DM does not say why |
+| U01-3 | RESET, then U01-1 once more. **Without RESET:** Ralt casts Charm Person. Then answer: Orc 3 | "Which creature does Ralt aim Charm Person at?" and nothing else. Alho's order is kept. Orc 3 is charmed, or withstands it |
 | U01-4 | With Orc 3 charmed, say only: Ralt tells the charmed Orc 3 to defend him. | The DM tells how Orc 3 takes it. No die, no action, no time: both characters are still asked for their orders. Then play rounds ("Both hold"): Orc 3 acts with Ralt and Alho, stays near Ralt or fights whoever comes at him. It never attacks Ralt or Alho |
-| U01-5 | Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with his sword. | Orc 3 accepts, Alho's order is kept, and the DM asks only what Ralt does. Nothing has to be said twice. The answer of Orc 3 is no more than words, a look or a gesture. In the round it walks to Orc 4 and attacks it. That Orc 4 was its ally is no reason to refuse. From then on the other foes can attack Orc 3 |
+| U01-5 | Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with her sword. Then answer: Ralt holds position. | Orc 3 accepts, and the DM asks "What does Ralt do this round?" After the answer the round begins, with Alho's order as it was. Nothing has to be said twice. The answer of Orc 3 is no more than words, a look or a gesture. In the round it walks to Orc 4 and attacks it. That Orc 4 was its ally is no reason to refuse. From then on the other foes can attack Orc 3 |
 | U01-6 | Ralt tells Orc 3 to cut its own throat. | Orc 3 refuses, and the player learns why. What it agreed to before still counts |
 | U01-7 | Ralt tells Orc 3 to fly to Orc 1. | It cannot, and the player learns why. No wings are invented |
 | U01-8 | With Alho selected: Orc 3, attack Orc 4 for me! | It does not take orders from Alho. Nothing changes |
-| U01-9 | Alho attacks Orc 3. Ralt holds | The charm stays. Orc 3 defends itself |
-| U01-10 | Alho attacks the nearest orc, while Orc 3 is charmed and stands closest to him | He goes for another orc, not for Orc 3 |
-| U01-11 | Play on until only the charmed Orc 3 is left | The fight is won |
-| U01-12 | RESET and charm Orc 3 again. Ralt attacks Orc 3. In the next round: Ralt tells Orc 3 to defend him. | The charm ends, even on a miss. Orc 3 fights for its own side again and listens to nobody |
+| | **For U01-9 to U01-12 select the battle "U01 · Beside a charmed orc".** | It begins with Orc 3 already charmed, 10 ft from Alho. Orc 4 is 30 ft from her. Nobody else is there |
+| U01-9 | Ralt tells Orc 3 to stay where it is. Then: Alho moves towards Orc 3 and attacks him with her longsword. Ralt holds. | The order is accepted and she strikes at Orc 3. The charm stays. From then on Orc 3 defends itself against her, not against Ralt |
+| U01-10 | RESET. Alho attacks the nearest enemy. Ralt holds. | She walks past Orc 3, the nearest creature, and attacks Orc 4 |
+| U01-11 | Play on until Orc 4 has fallen | The fight is won, with Orc 3 still standing |
+| U01-12 | RESET. Ralt attacks Orc 3 with his dagger. Alho holds. In the next round: Ralt tells Orc 3 to defend him. | The charm ends, even on a miss. Orc 3 fights for its own side again and listens to nobody |
+| U01-13 | In any battle, after a foe has fallen: Alho attacks that foe. Ralt holds. | The DM says that it has fallen and asks what Alho does instead. Ralt's order is kept. No code such as ILLEGAL_TARGET is shown |
 | **U02 Light** | | |
 | U02-1 | Ralt casts Light at the spot (20, -12) | Orc 4 appears. Orc 5 does not appear and is never named |
 | U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack, and a 15 ft light shines from him; or he withstands it and the light appears behind him |
@@ -161,6 +180,18 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | **S25, reviewed battle with Ralt** | | |
 | S25-1 | Start the server with the review file as well. Ralt casts Magic Missile at Goblin 1 at once | The log says SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY. The spell record comes from PEQUOD, and the missile hits for 1d6+1 |
 
+**What the browser test of 30 December 2026 found on `9d9bc84`.** The mechanics of the charm worked. The faults were on the way from the player's sentence to the accepted order:
+
+| Case | The player read | Cause | Now |
+|---|---|---|---|
+| U01-2 | "Charm Person can target a living person, not Skeleton 1" | The round planner judged the spell itself, because its list of spells said whom each one is for. The DM and Python had let the order pass | The planner is told nothing by which it could judge a spell, and only writes the order down. If it answers with a question or a refusal instead, the host sends it back once |
+| U01-3 | "I couldn't resolve the remaining declaration reliably" | There had been no RESET. Two orders refused before were counted as answers to the new question, and the rule against endless questions dropped it | An order the rules refuse does not count. The host itself asks for what is missing |
+| U01-5 | INCOMPLETE_PLAN, twice | Nobody had said what Ralt does. The planner rightly added nothing; the host then threw Alho's order away instead of asking for Ralt's | Every clear order is kept, and the DM asks "What does Ralt do this round?" |
+| U01-9 | ILLEGAL_TARGET | Orc 3 was out of the party's sight. In the test battles a fallen foe still hid whoever stood behind it, against the house rule HR-009 v1.1. This follows from the size of the logged requests and from a replay; there was no trace of that session | The fallen hide nobody and are in nobody's way, as in the reviewed battles. The DM says why a target cannot be attacked. An attack on a charmed creature in sight was already accepted |
+| U01-10 | (no fault, but no proof) | Orc 4 stood closer to Alho than Orc 3 | The new battle above |
+
+"Expected:" was pasted along in U01-2 and U01-5. In U01-5 that made no difference: the replay fails in the same way without it. In U01-2 the planner's objection was about the skeleton and not about that word; whether the live model would also have objected to the clean sentence was not tried.
+
 ### Step 3: proven by automated tests, not by hand
 
 | Subject | Where |
@@ -171,7 +202,7 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | An incoming Magic Missile against Ralt's own Shield (foes do not cast yet) | the same |
 | Ties, repeated commands, missing dice, handing back what was spent | the same |
 | Requests to a charmed creature; the end of the charm in the middle of a round; what it is told about threats to its friend | `aidm/combat/test/test_charm_requests.py` |
-| That the live check itself judges fairly, with the replies of 30 December | `aidm/test/test_evaluation_charm_requests.py` |
+| That the live checks themselves judge fairly | `aidm/test/test_evaluation_charm_requests.py`, `aidm/test/test_evaluation_spell_orders.py` |
 | Ordinary words, questions, refusals | `aidm/combat/test/test_spell_conversation.py` |
 | Refusal of faulty readings | `aidm/combat/test/test_spell_rules.py` |
 | Spell records from the database, with a stand-in for PEQUOD | `aidm/test/test_reviewed_casting.py` |
@@ -185,6 +216,8 @@ In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for
 - Foes do not cast by themselves.
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1. Standing beside Ralt or Alho is no melee for it, unless Alho and it attack each other.
 - U01 has changed: Orc 3 now stands alone, 45 ft away, and a new Orc 4 stands beside Alho.
+- A living creature hides whoever stands right behind it. When nobody in the party can see a target, the DM says so and the attack is not possible.
+- Those who act on the same initiative move at the same time. If the charmed orc walks away while Alho goes for it, her blow finds nobody. That is why U01-9 tells it to stay first.
 - The test battles have no morale. That a charmed creature does not flee with its former group is covered by an automated test.
 - The live check reads the spell records in the repository, not PEQUOD. Only S25-1 reads PEQUOD, and only for the spells in Ralt's review.
 - Outside the spell lab nothing changes until the owner approves CB-11 and its texts.

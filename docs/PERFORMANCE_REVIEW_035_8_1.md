@@ -174,6 +174,12 @@ Session B's 25 DECLAREs by what the human-plan call decided:
 - A retry after `incomplete` repeats the same facts at the same limit, and its repair reason, `MODEL_UNAVAILABLE`, does not tell the model that it ran out of space (R3).
 - `alternative_reposition_options` offers points at exactly the full allowance with 15 digits. A model that copies one with fewer digits can exceed the allowance by a hair, which costs a repair call.
 
+**Browser test of the same evening on `9d9bc84`** (technical log, 23:24 to 23:48 New York):
+
+- The four plans of the charmed creature at `low` effort took 0.9 to 1.6 s with 53 to 149 reasoning tokens, each at the first try.
+- In rounds 4 and 5, with foes walking in, 15.1 and 12.2 s passed between the reply to the hostile plan and its acceptance, without any logged call: the movement steps of section 3.2, still unrecorded (R1).
+- Three declarations cost nine planner calls (16.8 s) only to be dropped. One of them now needs no planner call, the others one each.
+
 ## 5. Does it deteriorate? (items 5, 6)
 
 **With the number of combatants.** The application scales faster than linearly but is small (section 3.5). CB-06 cost scales with subjects: 2.7 to 3.0 s with 4 subjects, 2.8 to 4.2 s with 7, 2.8 to 5.5 s with 9 (least squares over the 14 ROUND calls: 1.7 s + 0.27 s per subject). The movement stage does not scale with the number of movers (section 3.2).

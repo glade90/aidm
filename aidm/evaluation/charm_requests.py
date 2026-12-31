@@ -258,18 +258,21 @@ def evaluate(policy) -> dict:
     return {"rows": [*(say(policy, c) for c in SAID), *(decide(policy, c) for c in PLANNED)]}
 
 
-def report_text(report: dict) -> str:
+CLOSING = "Please judge the answers yourself: do they sound like a charmed orc, and do they say why when it refuses?"
+
+
+def report_text(report: dict, closing: str = CLOSING) -> str:
     lines = []
     for r in report["rows"]:
         lines += ["", f"=== {r['name']}: {'DIFFERENT' if r['wrong'] else 'PASS'} in {r['seconds']:.1f} s", f"  {r['said']}",
                   *(f"  {x}" for x in r["lines"]), *(f"Different: {x}" for x in r["wrong"])]
     passed = sum(not r["wrong"] for r in report["rows"])
-    return "\n".join(lines + ["", f"TOTAL: {passed} of {len(report['rows'])} PASS",
-                              "Please judge the answers yourself: do they sound like a charmed orc, and do they say why when it refuses?"])
+    return "\n".join(lines + ["", f"TOTAL: {passed} of {len(report['rows'])} PASS", closing])
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def run_live(argv, *, doc, report: Path, title, texts, evaluate, closing) -> int:
+    """The command of a live conversation check: confirm, run it so many times, print and save everything, tell by the exit code."""
+    parser = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--live", action="store_true", required=True, help="Confirm paid model calls")
     parser.add_argument("--times", type=int, choices=range(1, 6), default=1, metavar="1-5", help="Run the whole check this many times")
     times = parser.parse_args(argv).times
@@ -278,23 +281,28 @@ def main(argv=None) -> int:
     if found is None:
         return 2
     policy = live_policy.OpenAIResponsesPolicy(api_key=found[0], model=found[1])
-    texts = {r.id: r for r in registry().resources.values()}
-    saved = "Charm requests: " + ", ".join(f"{i} {texts[i].revision} ({'approved' if texts[i].approved else 'proposed'}, sha256 {texts[i].sha256[:16]})" for i in (
-        "FRAG-DM-INFLUENCE-CONTRACT", "FRAG-ACTIVE-EFFECTS-CONTRACT")) + f", model {found[1]}"
+    rows = {r.id: r for r in registry().resources.values()}
+    saved = f"{title}: " + ", ".join(f"{i} {rows[i].revision} ({'approved' if rows[i].approved else 'proposed'}, "
+                                     f"sha256 {rows[i].sha256[:16]})" for i in texts) + f", model {found[1]}"
     print(saved)
     reports = []
     for n in range(1, times + 1):
         reports.append(evaluate(policy))
-        text = (f"\n######## RUN {n} OF {times}\n" if times > 1 else "") + report_text(reports[-1])
+        text = (f"\n######## RUN {n} OF {times}\n" if times > 1 else "") + report_text(reports[-1], closing)
         print(text, flush=True)
         saved += "\n" + text
-        written = save_report(REPORT, saved + "\n")
-    good = sum(not r["wrong"] for report in reports for r in report["rows"])
-    total = sum(len(report["rows"]) for report in reports)
+        written = save_report(report, saved + "\n")
+    good = sum(not r["wrong"] for one in reports for r in one["rows"])
+    total = sum(len(one["rows"]) for one in reports)
     last = f"ALL RUNS: {good} of {total} PASS"
-    written = save_report(REPORT, saved + "\n" + last + "\n") or written
+    written = save_report(report, saved + "\n" + last + "\n") or written
     print(last + (f"\nThe whole report is also in {written.resolve()}" if written else ""))
     return 0 if good == total else 1
+
+
+def main(argv=None) -> int:
+    return run_live(argv, doc=__doc__, report=REPORT, title="Charm requests",
+                    texts=("FRAG-DM-INFLUENCE-CONTRACT", "FRAG-ACTIVE-EFFECTS-CONTRACT"), evaluate=evaluate, closing=CLOSING)
 
 
 if __name__ == "__main__":  # pragma: no cover
