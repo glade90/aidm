@@ -167,6 +167,13 @@ Session B's 25 DECLAREs by what the human-plan call decided:
 - **Caching:** about 40% of input tokens are served from the provider cache (93,034 of 232,517 in session A, 211,714 of 503,324 in session B): the static instruction prefix. CB-05 never caches (its prompt is 800 to 1,000 tokens, under the provider's usual 1,024-token minimum). The request bodies carry no `prompt_cache_key`.
 - **Batching:** CB-06 already assesses all combatants in one call; CB-02 already plans each side in one call. What remains serial is DM-01 then CB-01.
 
+**Later evidence, 30 December 2026** (AIDM-DES-001.4.2, BON's live evaluation on `cbae58c`, technical log). Recorded for R2 and R3; nothing outside that Story was changed.
+
+- Nine CB-02 plans for one creature, at the provider's default effort and the 1,200-token limit: two ended `incomplete` with 1,200 and 1,081 reasoning tokens, two more came within 45 tokens of the limit. One plan took three tries and 21.6 s. Its two failures were HTTP 200 replies, not outages, although the planner's code calls them `MODEL_UNAVAILABLE`. In the same log 24 hostile plans at `low` effort used 60 to 337 reasoning tokens.
+- The approved plan of the party's own NPC has the same limit and effort, so the same risk. That is a case for R2.
+- A retry after `incomplete` repeats the same facts at the same limit, and its repair reason, `MODEL_UNAVAILABLE`, does not tell the model that it ran out of space (R3).
+- `alternative_reposition_options` offers points at exactly the full allowance with 15 digits. A model that copies one with fewer digits can exceed the allowance by a hair, which costs a repair call.
+
 ## 5. Does it deteriorate? (items 5, 6)
 
 **With the number of combatants.** The application scales faster than linearly but is small (section 3.5). CB-06 cost scales with subjects: 2.7 to 3.0 s with 4 subjects, 2.8 to 4.2 s with 7, 2.8 to 5.5 s with 9 (least squares over the 14 ROUND calls: 1.7 s + 0.27 s per subject). The movement stage does not scale with the number of movers (section 3.2).

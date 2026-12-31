@@ -16,6 +16,7 @@ from aidm.combat.modifiers import RuleBundle
 from aidm.combat.morale import MoraleProcessor, MoraleSubject, MoraleSubjectType
 from aidm.combat.party_plan import (ASSESSMENT_FIELDS, MovementOrder, Proposal, independent_plan, order_dict,
                                      plan_context)
+from aidm.combat.session import CombatSessionService
 from aidm.combat.state import Controller
 from aidm.combat.test.spell_support import *
 from aidm.combat.test.test_read_only_queries import reply as dm_reply
@@ -272,6 +273,69 @@ def test_an_orc_charmed_while_it_was_attacking_does_not_strike_a_companion_in_it
     assert hp(engine, "orc-4") == 8 and hp(engine, "ralt") == 30
 
 
+def test_the_creature_that_carries_it_out_is_not_one_of_those_the_instruction_is_about():
+    engine, _ = charmed()
+    ask(engine, "Orc 3 attacks Orc 4.", concerns=("orc-3", "orc-4"))
+    assert engine.influence_on("orc-3").instruction.concerns == ("orc-4",)
+    assert events(engine, "CREATURE_INSTRUCTED")[-1].details["concerns"] == ["orc-4"]
+
+
+def around(engine):
+    """What Orc 3 is told about its friend's situation, by opponent, and the rest."""
+    told = plan_context(engine, ("orc-3",), human=False)["actors"][0]["influence"].get("around_friend")
+    return told and {row["actor_id"]: row for row in told["opponents_nearest_to_friend_first"]}, told
+
+
+def test_it_sees_who_comes_at_its_friend_and_who_has_struck_at_him_and_is_told_no_more_than_that():
+    engine, _ = charmed(*PARTY_FIRST, *PARTY_FIRST, MISS)
+    ask(engine)
+    near, told = around(engine)
+    assert [r["actor_id"] for r in told["opponents_nearest_to_friend_first"]] == ["orc-4", "skeleton-1", "orc-1", "orc-2"]
+    assert near["skeleton-1"] == {"actor_id": "skeleton-1", "gap_to_friend_ft": 45.0, "in_melee_with_friend": False,
+                                  "came_closer_to_friend_last_round_ft": 0.0, "attacked_friend_last_round": False}
+    play(engine, {}, moves=(MoveIntent("skeleton-1", (16.0, -12.0, 0.0)),))
+    near, _ = around(engine)
+    assert near["skeleton-1"]["gap_to_friend_ft"] == 15.0 and near["skeleton-1"]["came_closer_to_friend_last_round_ft"] == 30.0
+    play(engine, {"skeleton-1": attack("ralt")}, moves=(MoveIntent("skeleton-1", (4.0, -3.0, 0.0)),))
+    near, _ = around(engine)
+    assert near["skeleton-1"] == {"actor_id": "skeleton-1", "gap_to_friend_ft": 0.0, "in_melee_with_friend": True,
+                                  "came_closer_to_friend_last_round_ft": 15.0, "attacked_friend_last_round": True}
+    assert not near["orc-4"]["attacked_friend_last_round"] and "alho" not in near
+
+
+def test_the_way_to_its_friend_is_one_the_referee_accepts_even_when_it_is_copied_with_fewer_digits():
+    engine, _ = charmed(*PARTY_FIRST)
+    _, told = around(engine)
+    way = told["way_to_friend_this_round"]
+    assert told["own_gap_to_friend_ft"] == 39.7 and way["distance_ft"] == 29.9 and way["gap_then_left_ft"] == 9.8
+    assert way["destination"][:2] == [round(x, 1) for x in way["destination"][:2]]
+    play(engine, {}, moves=(MoveIntent("orc-3", tuple(way["destination"])),))
+    assert around(engine)[1]["own_gap_to_friend_ft"] == 9.8
+
+
+def test_it_is_told_nothing_about_a_friend_whom_it_cannot_see(monkeypatch):
+    engine, _ = charmed()
+    sees = type(engine).actor_observes
+    monkeypatch.setattr(type(engine), "actor_observes", lambda self, a, b: b != "ralt" and sees(self, a, b))
+    monkeypatch.setattr(type(engine), "side_observes", lambda self, a, b: b != "ralt")
+    row = plan_context(engine, ("orc-3",), human=False)["actors"][0]["influence"]
+    assert row["friend_in_sight"] is False and "around_friend" not in row
+
+
+def test_two_creatures_won_over_for_the_same_side_are_no_opponents_of_each_other():
+    lab = beside_orc_4()
+    engine, _, _ = battle(replace(lab, prepared=("CHARM_PERSON", "CHARM_PERSON")), *PARTY_FIRST, 2, *PARTY_FIRST, 2)
+    play(engine, {"ralt": CHARM_3})
+    assert engine.may_fight("orc-3", "orc-4")
+    play(engine, {"ralt": spell("CHARM_PERSON", target_id="orc-4")})
+    assert states(engine, "orc-3") == states(engine, "orc-4") == ["CHARMED"]
+    assert engine.at_peace("orc-3", "orc-4") and not engine.may_fight("orc-3", "orc-4") and not engine.may_fight("orc-4", "orc-3")
+    row = plan_context(engine, ("orc-3",), human=False)["actors"][0]
+    assert "orc-4" in row["influence"]["friends_companions_ids"] and "orc-4" not in row["influence"]["former_ally_ids"]
+    assert {v["actor_id"]: v["relationship"] for v in row["movement"]["visible_actor_positions"]}["orc-4"] == "COMPANION_OF_FRIEND"
+    assert "orc-4" not in {t for o in row["options"] for t in o["targets"]}
+
+
 class Tactician:
     """Plans one group at a time as the live model does; keeps what each group was told. Everybody holds."""
     collective_enabled = True
@@ -398,14 +462,14 @@ DEFEND = "Ralt tells the charmed Orc 3 to defend him."
 
 
 def test_ralt_tells_the_charmed_orc_to_defend_him_and_its_own_plan_follows():
-    t = table([BOTH_HOLD], [request(DEFEND, "Defend Ralt.", about=("ralt",), answer="Orc 3 bares its tusks and steps up to Ralt."),
+    t = table([BOTH_HOLD], [request(DEFEND, "Defend Ralt.", about=("ralt",), answer="Orc 3 bares its tusks and nods."),
                             spoken("ralt", "alho", text="Both hold.")],
               strikes("orc-4", reason="Orc 4 threatens Ralt."), dice=PARTY_FIRST)
     with t.open():
         t.say(t.first)
         rolled, version = t.dice.cursor, t.engine.version
         out = t.say(DEFEND)
-        assert out["message"].startswith("Orc 3 bares its tusks and steps up to Ralt.")
+        assert out["message"].startswith("Orc 3 bares its tusks and nods.")
         assert "declare round 2 intentions for Ralt, Alho" in out["message"]            # speaking took nobody's action
         assert (t.dice.cursor, t.engine.version, t.engine.round_index) == (rolled, version, 2)
         assert t.engine.influence_on("orc-3").instruction.text == "Defend Ralt."
@@ -459,6 +523,64 @@ def test_an_order_to_attack_a_former_companion_goes_together_with_the_partys_own
         assert "Orc 3 growls" not in out["message"]                                     # told once
         assert "Orc 3 hits Orc 4" in out["message"] and "Orc 4 falls" in out["message"]
         assert t.engine._actors["orc-3"].side_id == t.engine._actors["orc-1"].side_id
+
+
+AT_ONCE = "Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 with his dagger."
+MIXED = "Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with his sword."
+
+
+@pytest.mark.parametrize("said, quote, own, read, who", [
+    # BON's sentence, quoted as it should be: only Alho's part is left for the party's planner.
+    (MIXED, "Ralt tells Orc 3 to attack Orc 4.", {"alho": "Alho attacks Orc 4 with his sword."}, "Alho attacks Orc 4 with his sword.", ["alho"]),
+    # The request was quoted too widely, over Alho's order: nothing of the message may get lost.
+    (MIXED, MIXED, {"alho": "Alho attacks Orc 4 with his sword."}, MIXED, ["alho"]),
+    # The one who asks acts as well, in the same sentence: it stays clear who attacks.
+    (AT_ONCE, "Ralt tells Orc 3 to attack Orc 4", {"ralt": "attacks Orc 4 with his dagger"},
+     "Ralt speaks to Orc 3 and attacks Orc 4 with his dagger.", ["ralt"]),
+    (AT_ONCE, "Ralt tells Orc 3 to attack Orc 4", {"ralt": AT_ONCE}, "Ralt speaks to Orc 3 and attacks Orc 4 with his dagger.", ["ralt"]),
+    ("Ralt tells Orc 3 to attack Orc 4. Ralt and Alho hold.", "Ralt tells Orc 3 to attack Orc 4.",
+     {"ralt": "Ralt and Alho hold.", "alho": "Ralt and Alho hold."}, "Ralt speaks to Orc 3. Ralt and Alho hold.", ["alho", "ralt"])])
+def test_one_message_may_hold_an_order_for_the_creature_and_the_partys_own_orders(said, quote, own, read, who):
+    t = table([plan(hold(), ask=("ralt", "What does Ralt do?"))],
+              [request(quote, "Orc 3 attacks Orc 4.", about=("orc-3", "orc-4"), answer="Orc 3 growls.",
+                       also=[also_reported(a, words) for a, words in own.items()])])
+    with t.open():
+        t.say(t.first)
+        out = t.say(said)
+        assert out["message"].startswith("Orc 3 growls.")
+        assert t.engine.influence_on("orc-3").instruction.concerns == ("orc-4",)
+        asked = t.planner.asked()[-1]
+        assert asked["request"]["original_player_text"] == read
+        assert sorted(asked["addressed_actor_ids"]) == who
+
+
+def test_a_light_order_in_the_same_message_is_not_lost_either():
+    engine, _ = charmed()
+    said = "Ralt tells Orc 3 to guard him. Alho drops the torch."
+    left = lambda quote: CombatSessionService._without_the_request(engine, said, SimpleNamespace(
+        npc_order=SimpleNamespace(npc_actor_id="orc-3", quote=quote), intent_updates=None,
+        light_commands=(SimpleNamespace(quote="Alho drops the torch"),)))
+    assert left("Ralt tells Orc 3 to guard him.") == "Alho drops the torch." and left(said) == said
+
+
+def test_after_bons_sentence_only_ralt_is_asked_and_everything_said_before_is_carried_out():
+    t = table([plan({**hold(), "action": "ATTACK_MELEE", "weapon_ref": None, "target_id": "orc-4", "approach": True},
+                    ask=("ralt", "What does Ralt do?")), plan(hold("ralt"))],
+              [request("Ralt tells Orc 3 to attack Orc 4.", "Orc 3 attacks Orc 4.", about=("orc-3", "orc-4"),
+                       answer="Orc 3 bares its teeth.", also=[also_reported("alho", "Alho attacks Orc 4 with his sword.")]),
+               spoken("ralt", text="Ralt holds.")],
+              strikes("orc-4"), dice=(*PARTY_FIRST, MISS, MISS))
+    with t.open():
+        t.say(t.first)
+        row = t.planner.plans[0]["orders"][0]
+        row["weapon_ref"] = t.engine._wielded_refs["alho"]
+        out = t.say(MIXED)
+        assert out["message"].startswith("Orc 3 bares its teeth.") and "What does Ralt do?" in out["message"]
+        assert [o.actor_id for o in t.svc._sessions["s1"].round_draft] == ["alho"]
+        t.say("Ralt holds.")
+        accepted = events(t.engine, "ROUND_INTENTIONS_ACCEPTED")[-1].details
+        assert {i["actor_id"]: i["target_preference"] for i in accepted["intents"] if i["actor_id"] in ("ralt", "alho", "orc-3")} == {
+            "ralt": None, "alho": "orc-4", "orc-3": "orc-4"}
 
 
 @pytest.mark.parametrize("words, answer", [

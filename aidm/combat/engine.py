@@ -317,11 +317,11 @@ class CombatEngine(MagicPhase):
         return self._actors[actor_id if held is None else held.source_id].side_id
 
     def at_peace(self, one: str, other: str) -> bool:
-        """One of the two is an influenced creature, the other its friend or one of his companions, and neither has attacked
-        the other since: it fights them only when they attack it (PM p39)."""
+        """One of the two is an influenced creature, the other its friend, one of his companions or another creature won over
+        for them, and neither has attacked the other since: it fights them only when they attack it (PM p39)."""
         for creature, near in ((one, other), (other, one)):
             held = self.influence_on(creature)
-            if held is not None and self._actors[held.source_id].side_id == self._actors[near].side_id:
+            if held is not None and self._actors[held.source_id].side_id == self.acts_for(near):
                 return near not in self._clashed(creature, held)
         return False
 
@@ -346,6 +346,7 @@ class CombatEngine(MagicPhase):
 
         The same trusted boundary as set_standing_orders: at the declaration, without an action, a die or time. The
         Bookkeeper keeps an agreed instruction with the effect. The creature's own planner decides later how to follow it.
+        `concerns` are the others whom the instruction names: a mention of the creature that carries it out says nothing new.
         """
         from aidm.bookkeeper.effects import Instruction
         with self._lock:
@@ -362,9 +363,10 @@ class CombatEngine(MagicPhase):
                     or text is not None and (not text.strip() or len(text) > 1000)
                     or not set(concerns) <= set(self._actors)):
                 raise CombatError("Invalid instruction")
+            concerns = tuple(a for a in concerns if a != creature_actor_id)
             if operation != "REFUSED":
                 self.effects.instruct(influence.effect_id, None if text is None else
-                                      Instruction(words.strip(), text.strip(), tuple(concerns)),
+                                      Instruction(words.strip(), text.strip(), concerns),
                                       f"{self.definition.encounter_id}:instruction:{len(self._events)}")
             self._append(Phase.PRE_INITIATIVE, "CREATURE_INSTRUCTED", commander.side_id, commander_actor_id,
                          {"creature_id": creature_actor_id, "effect_id": influence.effect_id, "label": influence.label,

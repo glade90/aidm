@@ -15,6 +15,7 @@ Offline tests use the same texts and expectations, so the evaluation checks the 
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from aidm.combat.conditions import EffectCriteria
 from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText
@@ -221,6 +222,22 @@ def live_settings() -> tuple[str, str] | None:
     except ConfigError as exc:
         print(f"{exc}. Set it in the environment or in .env. Nothing was sent.")
         return None
+
+
+def save_report(path: Path, text: str) -> Path | None:
+    """Write a report and return where it went. A paid check never stops because a file cannot be written.
+
+    On Windows that happens when another program holds the file open: Tee-Object with the same name, or an editor. The report
+    then goes beside it under another name, and if that fails too it is still on the screen.
+    """
+    for where in (path, path.with_stem(path.stem + "-2"), path.with_stem(path.stem + "-3")):
+        try:
+            where.parent.mkdir(parents=True, exist_ok=True)
+            where.write_text(text, encoding="utf-8")
+            return where
+        except OSError as exc:
+            print(f"Could not write {where} ({type(exc).__name__}): does another program have it open? The check goes on.", flush=True)
+    return None
 
 
 def main(argv=None) -> int:

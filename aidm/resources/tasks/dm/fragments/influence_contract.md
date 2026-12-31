@@ -13,7 +13,7 @@ Set npc_order:
 - operation SET when it agrees. orders: what it agreed to do, short and faithful, with names in place of he, him, me or it. referenced_actor_ids: the exact ids of everybody the orders name. If it already has an agreed_instruction, the new one takes its place: keep what the player did not change.
 - operation CLEAR when it is told to stop doing what it agreed to. orders is null and referenced_actor_ids is [].
 - operation REFUSED when it does not understand, cannot do it, or will not. orders is null and referenced_actor_ids is []. Nothing changes.
-answer, never null here: one or two sentences for the player, what the character sees and hears of the creature's reaction. You make that reaction up; it is not an invented fact. When it refuses or cannot, make the reason plain from what it says or does. It has done nothing yet, so do not describe the deed or promise that it succeeds. Do not mention hidden facts, rules, ids or this list. reply_actor_id is null.
+answer, never null here: one or two sentences for the player, what the character sees and hears of the creature's reaction. You make that reaction up; it is not an invented fact. The round has not begun and it is still where it stands: tell only its words, a look or a gesture on the spot. It takes no step, nears nobody and begins no part of what was asked; the round will show that. Do not promise that it succeeds. When it refuses or cannot, the player must learn why from what it says or shows: that it will not is no reason. Do not mention hidden facts, rules, ids or this list. reply_actor_id is null.
 
 Speaking costs no action and is nobody's order for the round.
 - The message holds only the request: route NPC_ORDER, intent_updates [] and light_commands [].

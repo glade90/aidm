@@ -22,7 +22,9 @@ from .narration_contract import parse_narration_response
 
 
 _INSTRUCTIONS = instructions_for("CB-03")
-# DES-035.8 (T07, owner approved 25 Dec 2026): the hostile side's collective CB-02 plan only, repairs included.
+# DES-035.8 (T07, owner approved 25 Dec 2026): the hostile side's collective CB-02 plan, repairs included.
+# DES-001.4.2 (proposed, goes with its texts): also the plan of a creature that a spell has taken out of that collective plan.
+# At the provider's default it could spend its whole 1,200-token answer on reasoning (two of nine live plans, 30 Dec 2026).
 # Every other request sends no reasoning field and keeps the provider's default.
 HOSTILE_PLAN_REASONING_EFFORT = "low"
 
@@ -103,12 +105,15 @@ class ResponsesBraiderRuntime:
                 from .party_plan import spell_plan_variant    # DES-001.4.2: a player's plan with magic at hand only
                 schema=spell_plan_variant(schema)
             collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
+            influenced=(schema is not None and self._response_schema_name=="combat_round_plan"
+                        and trusted["request"].get("operation")=="INDEPENDENT"
+                        and any("influence" in a for a in trusted.get("actors",())))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
                 max_output_tokens=4096 if collective else self._max_output_tokens,
                 max_text_chars=32000 if collective else self._max_text_chars,
                 response_schema=schema,
-                **({"reasoning_effort": HOSTILE_PLAN_REASONING_EFFORT} if collective else {}),
+                **({"reasoning_effort": HOSTILE_PLAN_REASONING_EFFORT} if collective or influenced else {}),
                 **({"response_schema_name": self._response_schema_name}
                    if self._response_schema_name != "melee_modifiers" else {}))
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:

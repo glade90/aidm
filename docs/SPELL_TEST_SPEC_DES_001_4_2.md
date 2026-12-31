@@ -82,7 +82,20 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 **Second check, for the lasting effects:** `py -3.12 -m aidm.evaluation.active_effects --live` makes 14 to 28 short paid calls with invented effects. It is needed because CB-10 changed to 1.1.0. **Pass:** every sample. Result on 30 December 2026: 14 of 14, in two runs.
 
-**Third check, for orders to a charmed creature:** `py -3.12 -m aidm.evaluation.charm_requests --live --times 3` says ten sentences to a charmed Orc 3 and lets it plan three rounds, with 39 to 117 short paid calls in three runs. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the answers in the report sound like a charmed orc. The report is saved as `reports/charm-check.txt`. Not run yet.
+**Third check, for orders to a charmed creature:** `py -3.12 -m aidm.evaluation.charm_requests --live --times 3` says ten sentences to a charmed Orc 3 and lets it plan three rounds, with 39 to 117 short paid calls in three runs. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the answers in the report sound like a charmed orc and give a reason when it refuses.
+
+**Type the commands of this step exactly as they stand here.** Each one shows the report and also writes it to its own file: `reports/charm-check.txt` or `reports/spell-check.txt`. Do not add `| Tee-Object reports/charm-check.txt` or `> reports/charm-check.txt`: PowerShell then holds the same file open, and Windows refuses the second writer (`PermissionError: [Errno 13]`). For a copy of your own, use another name: `| Tee-Object reports/bon-copy.txt`. If the file is in use all the same, the check now goes on and saves the report as `charm-check-2.txt`.
+
+| Date | Version | Result | Cause of the misses, and what was done |
+|---|---|---|---|
+| 30 December 2026 | `cbae58c`, two runs; the third stopped at the report file | 23 of 26 | All three misses were a fault of the check. "Orc 3 attacks Orc 4" names Orc 3 too, so the reply listed it, as its instructions ask ("everybody the orders name"). The check wanted Orc 4 alone. Now the creature that carries the order out may be listed or not |
+
+The same runs showed four things that had passed and should not have:
+
+- One answer told the deed before the round: "... then moves to attack". The text for the DM is clearer now, and the check fails such an answer.
+- "Defend Ralt" passed although the orc saw no threat. The skeleton 15 ft from Ralt still counted as its ally, and nobody told it how near an opponent was to Ralt. Since the owner's ruling its former allies are its opponents; now it also gets the facts around its friend. In the check the skeleton really walks 30 ft towards Ralt first. The orc passes when it attacks the skeleton, or goes nearer to Ralt or to the skeleton and says that the skeleton is why. How it defends him stays its own choice.
+- 21.6 s for one plan: `MODEL_UNAVAILABLE` was no outage. OpenAI answered both times (HTTP 200), but the model had used up our limit of 1,200 tokens with thinking. Such a plan now asks for low effort, as the plans of the other foes do. A real outage is reported as "the provider did not answer".
+- 11.3 s for another plan: `ALLOWANCE_EXCEEDED` was the model's own arithmetic. It chose a point more than 30 ft away; Python refused it, and the second try was right. The orc now gets a point on the way to its friend that is within its 30 ft.
 
 **The first check once more, for the charm texts only:** `py -3.12 -m aidm.evaluation.spells --live --only charm --times 3`, with 6 to 12 short calls. **Pass:** `ALL RUNS: 6 of 6 PASS`. One sentence of the charm text changed after the owner's ruling. The other eight spell requests are byte for byte the same as in the runs above, the other six condition requests except for a version label. The second check needs no new run.
 
@@ -110,7 +123,7 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | U01-2 | Ralt casts Charm Person at Skeleton 1 | He casts it. No saving throw is rolled, "Charm Person has no effect on Skeleton 1", and the spell is gone. The DM does not say why |
 | U01-3 | RESET. Ralt casts Charm Person. Then answer: Orc 3 | Only the target is asked for, and Alho's order is kept. Orc 3 is charmed, or withstands it |
 | U01-4 | With Orc 3 charmed, say only: Ralt tells the charmed Orc 3 to defend him. | The DM tells how Orc 3 takes it. No die, no action, no time: both characters are still asked for their orders. Then play rounds ("Both hold"): Orc 3 acts with Ralt and Alho, stays near Ralt or fights whoever comes at him. It never attacks Ralt or Alho |
-| U01-5 | Ralt commands Orc 3 to attack Orc 4. Alho holds. | Orc 3 accepts, and the DM asks only what Ralt does. It walks to Orc 4 and attacks it. That Orc 4 was its ally is no reason to refuse. From then on the other foes can attack Orc 3 |
+| U01-5 | Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with his sword. | Orc 3 accepts, Alho's order is kept, and the DM asks only what Ralt does. Nothing has to be said twice. The answer of Orc 3 is no more than words, a look or a gesture. In the round it walks to Orc 4 and attacks it. That Orc 4 was its ally is no reason to refuse. From then on the other foes can attack Orc 3 |
 | U01-6 | Ralt tells Orc 3 to cut its own throat. | Orc 3 refuses, and the player learns why. What it agreed to before still counts |
 | U01-7 | Ralt tells Orc 3 to fly to Orc 1. | It cannot, and the player learns why. No wings are invented |
 | U01-8 | With Alho selected: Orc 3, attack Orc 4 for me! | It does not take orders from Alho. Nothing changes |
@@ -157,7 +170,8 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | Charm: later saving throws after a day, a week and a month | the same |
 | An incoming Magic Missile against Ralt's own Shield (foes do not cast yet) | the same |
 | Ties, repeated commands, missing dice, handing back what was spent | the same |
-| Requests to a charmed creature; the end of the charm in the middle of a round | `aidm/combat/test/test_charm_requests.py` |
+| Requests to a charmed creature; the end of the charm in the middle of a round; what it is told about threats to its friend | `aidm/combat/test/test_charm_requests.py` |
+| That the live check itself judges fairly, with the replies of 30 December | `aidm/test/test_evaluation_charm_requests.py` |
 | Ordinary words, questions, refusals | `aidm/combat/test/test_spell_conversation.py` |
 | Refusal of faulty readings | `aidm/combat/test/test_spell_rules.py` |
 | Spell records from the database, with a stand-in for PEQUOD | `aidm/test/test_reviewed_casting.py` |

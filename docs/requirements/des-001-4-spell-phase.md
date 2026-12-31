@@ -512,16 +512,16 @@ Owner's ruling, 30 December 2026: a charmed orc attacks its own allies, and in e
 
 The caster gives it orders in ordinary words, as to the party's other NPCs (DES-004.3.13): "Ralt tells the charmed Orc 3 to defend him." It plans for itself how to carry them out. The player does not choose its moves or its dice.
 
-1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes orders, the kind of creature, the caster's languages and what it agreed to before. As a rule it accepts. It refuses only what the book lets it refuse: an order in a language it does not understand, one against its nature, or suicide; and what it cannot do. That somebody was its ally is no reason. The player reads how it reacts and why.
+1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes orders, the kind of creature, the caster's languages and what it agreed to before. As a rule it accepts. It refuses only what the book lets it refuse: an order in a language it does not understand, one against its nature, or suicide; and what it cannot do. That somebody was its ally is no reason. The player reads how it reacts and why. This is its answer, not the deed: words, a look or a gesture on the spot. What it does is told by the round, and only then.
 2. **The Bookkeeper keeps what it agreed to**, with the charm itself. It is gone in the moment the charm ends, whatever ends it.
-3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its former allies and the agreed instruction, and must give a reason for what it does.
+3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its former allies and the agreed instruction, and must give a reason for what it does. As far as it sees its friend, it is also told how things stand around him (`around_friend`): how near each opponent is, whether it is in melee with him, whether it came closer or attacked him last round, and a point on the way to him that is within its movement allowance. These are facts, no orders: to attack the threat, to stand by its friend or something else is its own decision.
 4. **Python checks and carries out** an ordinary order: range, sight, movement, dice. It judges no order.
 
 | Question | Answer |
 |---|---|
 | Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
-| What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round |
-| Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
+| What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round, also one for the caster himself ("Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 with his dagger"). Both parts count, and only what nobody has said yet is asked for |
+| Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. Nor another creature that was won over for the same side. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
 | Without an order? | It fights on the caster's side by its own judgement |
 | Whose initiative? | The caster's side's, from the next declaration on |
 | Is it in melee with the caster or his companions? | Not by standing beside them. It never is with the caster, who can go on casting with his bodyguard next to him. With a companion only from the moment one of them attacks the other |
@@ -587,7 +587,8 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
-- Orders to a charmed creature have not been tried with the live model yet. `python -m aidm.evaluation.charm_requests --live` does that in 13 to 39 short calls a run and saves `reports/charm-check.txt`.
+- Orders to a charmed creature: `python -m aidm.evaluation.charm_requests --live` tries them with the live model, in 13 to 39 short calls a run. BON's two runs on `cbae58c` gave 23 of 26; what that led to is in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md#step-1-live-check). The present texts have not been run live yet.
+- The plan of a charmed creature is sent with `low` reasoning effort, like the plan of the side it came from (DES-035.8). Without it two of nine live replies were cut off at our own limit of 1,200 tokens. This setting is proposed, together with the texts.
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1.
 - The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
 - Not built: shaking a sleeper awake, foes that charm a player's character, walls that stop an area, more than one missile at different targets, and any other spell.

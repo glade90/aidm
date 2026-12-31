@@ -76,6 +76,7 @@ bindings. Changing one needs owner approval, a test that pins it, and an entry h
 |---|---|---|---|
 | `reasoning.effort` | CB-02, hostile collective plan only, first attempt and repairs (`round_agent.HOSTILE_PLAN_REASONING_EFFORT`) | `low` | DES-035.8, ALEK / Owner, 25 Dec 2026 ([evidence](PERFORMANCE_ROUND_1_035_8.md)) |
 | `reasoning.effort` | CB-11, both attempts (`spell_rules.SpellReader.EFFORT`) | `low` | **Pending**, with the prompt (DES-001.4.2) |
+| `reasoning.effort` | CB-02, the plan of a creature that a spell has won over, all attempts (same constant as the hostile plan, which it has left) | `low` | **Pending**, with the texts (DES-001.4.2) |
 
 Every other request, including CB-01, the allied and stationary CB-02 plans and the CB-02S movement steps, sends no
 `reasoning` field and so runs at the provider's default. No resource, revision or hash changed for this setting.
@@ -191,10 +192,12 @@ New task CB-11 `read-spell`, revision 0.8.0: one spell's printed rule, the owner
 | `FRAG-SPELL-CONTRACT` 0.1.0 | CB-01 context, only when the player speaks about a caster | How to order a spell |
 | `FRAG-DM-SPELL-CONTRACT` 0.1.0 | DM-01 context, only when a listed character is a caster | A spell is a round order, never an ordinary attack |
 | `FRAG-ACTIVE-EFFECTS-CONTRACT` 0.3.0 | CB-01 and CB-02 context, only when a listed actor is under an effect or a creature fights for us | Follow the conduct an effect asks for; how a charmed creature plans; that nobody of the party attacks one unasked |
-| `FRAG-DM-INFLUENCE-CONTRACT` 0.2.0 | DM-01 context, only while a creature listens to a character | What a charmed creature answers to an order: accept, stop or refuse |
+| `FRAG-DM-INFLUENCE-CONTRACT` 0.3.0 | DM-01 context, only while a creature listens to a character | What a charmed creature answers to an order: accept, stop or refuse |
 
-No approved instruction text, schema, ceiling or effort changed. A plan without a caster sends the same request as before. A plan with one uses a schema variant with a `spell` object in each order. While a creature listens to a character, the conversation schema has the existing `npc_order` object with one more operation, `REFUSED`; `NPC_ORDER` and its approved text for standing orders are unchanged. Bindings: CB-01 1.19.0, CB-02 1.21.0, DM-01 1.18.0, CB-11 0.10.0; manifest 1.44.0.
+No approved instruction text, schema, ceiling or effort changed. A plan without a caster sends the same request as before. A plan with one uses a schema variant with a `spell` object in each order. While a creature listens to a character, the conversation schema has the existing `npc_order` object with one more operation, `REFUSED`; `NPC_ORDER` and its approved text for standing orders are unchanged. Bindings: CB-01 1.19.0, CB-02 1.21.0, DM-01 1.19.0, CB-11 0.10.0; manifest 1.45.0.
 
 **Charm Person after its first UAT, 30 December 2026.** The instructions of CB-11 are unchanged. In the charm text "abilities and side" is now "abilities", by the owner's ruling that a charmed creature is in effect the caster's NPC. That changes one of the nine spell requests and one of the seven condition requests; the rest are the same except for the version label of the guidance, and their live results above still count. To run live: the charm texts (`python -m aidm.evaluation.spells --live --only charm`) and the two texts on orders (`python -m aidm.evaluation.charm_requests --live`).
+
+**After BON's first live runs, 31 December 2026.** `FRAG-DM-INFLUENCE-CONTRACT` 0.3.0 changes two sentences: the creature's answer is a reaction on the spot and tells nothing of the deed, and a refusal gives its reason. No other text changed. CB-02 gets one more object of facts for a charmed creature (`around_friend`); its text needs no change for that.
 
 **To approve:** run `python -m aidm.evaluation.spells --live` and `python -m aidm.evaluation.charm_requests --live`, review the texts, then change the seven `proposed` rows of the manifest to `approved`, move `CB-11` from `PROPOSED_TASK_IDS` to `TASK_IDS` and pin its hash. No other code changes. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).

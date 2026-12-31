@@ -26,7 +26,7 @@ from aidm.combat.live_policy import OpenAIResponsesPolicy
 from aidm.combat.spell_lab import KINDS, RULINGS, SILENT_ROOM, SPELLS
 from aidm.combat.spell_rules import (CreatureKind, Guidance, RuleText, Ruling, SpellError, SpellQuestion, SpellReader,
                                      SpellUnavailable, parse)
-from aidm.evaluation.active_effects import describe, live_settings, meaning as rule_meaning, rule
+from aidm.evaluation.active_effects import describe, live_settings, meaning as rule_meaning, rule, save_report
 from aidm.prompt_registry import proposed_fragment
 from aidm.spell_catalogue import planned_combat
 
@@ -426,9 +426,9 @@ def main(argv=None) -> int:
         text += "\n\n" + summary(reports) if n == times > 1 else ""
         print(text, flush=True)
         saved += "\n" + text
-        REPORT.parent.mkdir(exist_ok=True)
-        REPORT.write_text(saved + "\n", encoding="utf-8")       # after every run, so that a break loses nothing
-    print(f"The whole report is also in {REPORT.resolve()}")
+        written = save_report(REPORT, saved + "\n")              # after every run, so that a break loses nothing
+    if written:
+        print(f"The whole report is also in {written.resolve()}")
     return 0 if all(result == "PASS" for r in reports for result in results(r).values()) else 1
 
 

@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.44.0",
+  "revision": "1.45.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -232,9 +232,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.18.0",
+      "revision": "1.19.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "6194102931fe774248a5b94c1724f6af5dab436097a045766d073df0c989cac9",
+      "sha256": "7ce492f59feb192a3e133a6933c9cd3aa684376a303f6bcecd6318a0d81951a3",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
@@ -251,7 +251,7 @@
         "FRAG-NPC-ORDER-CONTRACT@1.1.0",
         "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0",
         "FRAG-DM-SPELL-CONTRACT@0.1.0",
-        "FRAG-DM-INFLUENCE-CONTRACT@0.2.0"
+        "FRAG-DM-INFLUENCE-CONTRACT@0.3.0"
       ],
       "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending). Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
@@ -939,9 +939,9 @@
     {
       "id": "FRAG-DM-INFLUENCE-CONTRACT",
       "type": "fragment",
-      "revision": "0.2.0",
+      "revision": "0.3.0",
       "path": "tasks/dm/fragments/influence_contract.md",
-      "sha256": "f287049d286c970c355b353eea7ea51c41eb5877376dc10e0f95e61fbaef32e5",
+      "sha256": "ce01452febf8451f2141d072c78a942586dcef2b8d40662e55f9396cf5d15b26",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 what a charmed creature answers to a request, decided from the spell's own rule",

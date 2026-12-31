@@ -493,6 +493,9 @@ class PartyPlanAgent(Braider):
             domain_validation("ERROR", "ROUND_PLAN")
             raise ModelTransportUnavailable()
         if result.error_code is not None:
+            # Not an outage (that is ModelTransportUnavailable above): the provider answered, but the reply was cut off at our
+            # own output limit or was no usable text. The technical log has its provider_status and token counts.
+            LOG.warning("round_plan reply_unusable operation=%s provider_reached=True",operation)
             raise PlanError("MODEL_UNAVAILABLE")
         return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT",collective=bool(context.get("collective_tactics")),
                               lit=operation=="INDEPENDENT" and isinstance(context.get("lighting"),dict),
@@ -663,18 +666,70 @@ def _party_awareness(engine, ident, visible, snapshot):
     return {"known_allies":allies,"observed_melee_contacts":contacts}
 
 
-def _influence_facts(engine, ident, held, names, visible):
+def _around_friend(engine, ident, friend, opponents, snapshot, grants):
+    """DES-001.4.2: what this combatant can see of its friend's danger, and the way to him. Facts only: what to do about them
+    is its own decision. A party NPC gets facts of the same kind for its standing orders (allied_awareness).
+    """
+    from aidm.movement import footprint_gap
+    graph,version=engine.spatial_provider,snapshot.graph_snapshot_version
+    at={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in snapshot.nodes}
+    shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
+    def gap(who,spot=None):
+        value=footprint_gap(spot or at[who],shapes[who],at[friend],shapes[friend])
+        return None if value is None else round(max(value,0.0),1)
+    earlier,struck={},set()
+    for event in engine.journal_for_round(engine.round_index-1) if engine.round_index>1 else ():
+        if event.kind=="MOVEMENT_COMMITTED":
+            for receipt in event.details["receipts"]:
+                earlier.setdefault(receipt["actor_id"],tuple(receipt["origin"]))
+        elif event.kind in ("MELEE_RESOLVED","MISSILE_RESOLVED") and event.details.get("target_id")==friend:
+            struck.add(event.actor_id)
+    foes=[]
+    for foe in opponents:
+        near=graph.get_facts(friend,foe,expected_version=version)
+        row={"actor_id":foe,"gap_to_friend_ft":gap(foe),
+             "in_melee_with_friend":near.melee_eligible is True and near.has_line_of_sight is True}
+        if engine.round_index>1:
+            before=gap(foe,earlier[foe]) if foe in earlier else row["gap_to_friend_ft"]
+            row["came_closer_to_friend_last_round_ft"]=(None if before is None or row["gap_to_friend_ft"] is None else
+                                                        round(max(before-row["gap_to_friend_ft"],0.0),1))
+            row["attacked_friend_last_round"]=foe in struck
+        foes.append(row)
+    result={"own_gap_to_friend_ft":gap(ident),"opponents_nearest_to_friend_first":sorted(
+        foes,key=lambda f:(f["gap_to_friend_ft"] is None,f["gap_to_friend_ft"] or 0.0,f["actor_id"]))}
+    grant=next((g for g in grants if g.actor_id==ident),None)
+    if grant is not None and grant.feet>0 and not engine._engaged(ident):
+        try:
+            receipt=graph.best_approach(ident,friend,grants,expected_version=version,round_index=engine.round_index)
+            # A round point a hair short of the limit: whoever copies it with fewer digits must not exceed the allowance.
+            here,there=at[ident],receipt.destination
+            if receipt.actual_feet>1:
+                part=1-0.1/receipt.actual_feet
+                spot=(*(round(a+(b-a)*part,1) for a,b in zip(here[:2],there[:2])),there[2])
+                receipt=graph.preview_move(MoveIntent(ident,spot),grants,expected_version=version,round_index=engine.round_index)
+                result["way_to_friend_this_round"]={"destination":list(receipt.destination),"distance_ft":round(receipt.actual_feet,1),
+                                                    "gap_then_left_ft":gap(ident,receipt.destination)}
+        except SpatialError:
+            pass                    # no straight way that the referee would accept: then none is offered
+    return result
+
+
+def _influence_facts(engine, ident, held, names, visible, snapshot=None, grants=()):
     """DES-001.4.2: whose friend this autonomous combatant is, what it agreed to, and who else is who. Ids are what it sees."""
     seen={v["actor_id"] for v in visible} if visible is not None else set(names)
-    side=lambda a: engine._actors[a].side_id
+    ours=engine._actors[held.source_id].side_id
+    others=[a for a in names if a in seen and a not in (ident,held.source_id)]
+    opponents=[a for a in others if engine.acts_for(a)!=ours]
     return {"friend_id":held.source_id,"friend_name":engine._actors[held.source_id].display_name,
             "friend_in_sight":held.source_id in seen,
             "how_it_takes_requests":held.takes_requests,
             "agreed_instruction":None if held.instruction is None else
                 {"text":held.instruction.text,"about":[{"actor_id":a,"name":engine._actors[a].display_name}
                                                        for a in held.instruction.concerns]},
-            "friends_companions_ids":[a for a in names if a in seen and side(a)==side(held.source_id) and a!=held.source_id],
-            "former_ally_ids":[a for a in names if a in seen and side(a)==side(ident) and a!=ident]}
+            "friends_companions_ids":[a for a in others if engine.acts_for(a)==ours],
+            "former_ally_ids":opponents,
+            **({"around_friend":_around_friend(engine,ident,held.source_id,opponents,snapshot,grants)}
+               if snapshot is not None and held.source_id in seen else {})}
 
 
 @traced("required","history","draft","human")
@@ -807,7 +862,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     other=engine._actors[target]
                     held=engine.influence_on(ident)
                     observation["relationship"]=("FRIEND" if held is not None and target==held.source_id else
-                        "COMPANION_OF_FRIEND" if held is not None and other.side_id==engine._actors[held.source_id].side_id else
+                        "COMPANION_OF_FRIEND" if held is not None and engine.acts_for(target)==engine._actors[held.source_id].side_id else
                         "FORMER_ALLY" if held is not None else "OPPONENT" if engine.opposed(ident,target) else "ALLY")
                     if engine.has_turned(target):
                         observation["turned_on_its_own_side"]=True
@@ -865,7 +920,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             if not human and engine._actors[ident].side_id==engine._party:
                 row["allied_awareness"] = _party_awareness(engine,ident,visible,snapshot)
         if not human and (held:=engine.influence_on(ident)) is not None:
-            row["influence"]=_influence_facts(engine,ident,held,names,visible if movement else None)
+            row["influence"]=(_influence_facts(engine,ident,held,names,visible,snapshot,grant_tuple) if movement else
+                              _influence_facts(engine,ident,held,names,None))
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity

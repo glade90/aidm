@@ -736,6 +736,23 @@ class CombatSessionService:
         return True
 
     @staticmethod
+    def _without_the_request(engine, text, decision) -> str:
+        """The message without the request to the creature: what the party's own planner still has to read.
+
+        Nothing the DM read as an order of a party member may get lost with the request. When the one who asks also acts
+        ("Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 himself"), a short note keeps who is meant; when the request was
+        quoted too widely, the whole message stays.
+        """
+        quote, own = decision.npc_order.quote, decision.intent_updates or ()
+        friend = engine.influence_on(decision.npc_order.npc_actor_id).source_id
+        note = " "
+        if any(u.actor_id == friend for u in own):
+            asked = engine._actors[decision.npc_order.npc_actor_id].display_name
+            note = f"{engine._actors[friend].display_name} speaks to {asked}" + (quote.strip()[-1] if quote.strip()[-1] in ".!?" else "")
+        rest = text.replace(quote, note, 1).strip()
+        return rest if all(o.quote in rest or o.quote not in quote for o in (*own, *decision.light_commands)) else text
+
+    @staticmethod
     def _prior_inputs(active, speaker_id):
         # Historical first-person statements from another PC are not a new
         # instruction from this speaker. Party input remains collective.
@@ -1326,7 +1343,7 @@ class CombatSessionService:
                     return self._result(request, active, body,
                         message="I couldn't verify that request to the creature. Nothing has changed.",
                         status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
-                planned_text = text.replace(decision.npc_order.quote, " ", 1).strip()
+                planned_text = self._without_the_request(active.engine, text, decision)
                 if decision.route == "NPC_ORDER" or not re.search(r"\w", planned_text):
                     # Speaking takes no action and no time: the party's own declaration is still open.
                     active.seen_actions.add(action_id)

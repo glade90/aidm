@@ -83,7 +83,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
         b = r.require_task(task)
         text = instructions_for(task)
         if task == "DM-01":
-            assert b.revision == "1.18.0" and b.prompt.revision == "1.12.0"
+            assert b.revision == "1.19.0" and b.prompt.revision == "1.12.0"
             assert sha256(fragment_for(task,"weapon_switch_contract").encode()).hexdigest() == "ea8edf7d58849c74a878d04c3cc4327d61589bbff23e6c1fcd945eddd30d52ac"
             assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
