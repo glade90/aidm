@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 from aidm.combat.conditions import EffectCriteria
 from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText
@@ -214,8 +215,13 @@ def report_text(report: dict) -> str:
 
 
 def live_settings() -> tuple[str, str] | None:
-    """(key, model) from where the game itself takes them, the environment or the developer .env; None when there is no key."""
+    """(key, model) from where the game itself takes them, the environment or the developer .env; None when there is no key.
+
+    Every live check starts here, so its output is made safe here too: a Windows pipe (| Tee-Object) has no emoji and few other
+    signs, and one of them in a reply must not end a paid run. The saved report always has them.
+    """
     from aidm.config import DEFAULT_LLM_MODEL, ConfigError, load_config
+    getattr(sys.stdout, "reconfigure", lambda **_: None)(errors="replace")
     try:
         settings = load_config(required_secrets=("OPENAI_API_KEY",))
         return settings.get_secret("OPENAI_API_KEY").strip(), settings.llm_model or DEFAULT_LLM_MODEL

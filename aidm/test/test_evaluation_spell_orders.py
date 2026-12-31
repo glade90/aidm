@@ -1,5 +1,7 @@
 """AIDM-DES-001.4.2 — the live check from a player's sentence to the accepted orders, offline: right replies pass, others show."""
+import io
 import json
+import sys
 
 import pytest
 
@@ -126,6 +128,19 @@ def test_a_provider_that_does_not_answer_is_told_from_a_wrong_reply():
         raise TimeoutError
     away = OpenAIResponsesPolicy(api_key="offline", model="offline", transport=silent)
     assert check.talk(away, check.TALKS[0])["wrong"] == [check.NO_ANSWER]
+
+
+def test_an_emoji_in_a_windows_pipe_does_not_end_a_paid_run(monkeypatch, tmp_path):
+    """`| Tee-Object` gives Python an output in cp1252. The DM's replies are full of signs that it does not have."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-key")
+    monkeypatch.setattr(live_policy, "OpenAIResponsesPolicy", lambda **_: Model().policy())
+    pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", pipe)
+    assert check.main(["--live"]) == 0
+    pipe.flush()
+    shown, saved = pipe.buffer.getvalue().decode("cp1252"), (tmp_path / "reports" / "spell-orders.txt").read_text(encoding="utf-8")
+    assert "? Ralt casts Shield." in shown and "✨ Ralt casts Shield." in saved and "13 of 13 PASS" in shown
 
 
 def test_the_command_names_the_texts_and_saves_the_report(monkeypatch, capsys, tmp_path):

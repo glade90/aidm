@@ -289,9 +289,9 @@ def run_live(argv, *, doc, report: Path, title, texts, evaluate, closing) -> int
     for n in range(1, times + 1):
         reports.append(evaluate(policy))
         text = (f"\n######## RUN {n} OF {times}\n" if times > 1 else "") + report_text(reports[-1], closing)
-        print(text, flush=True)
         saved += "\n" + text
-        written = save_report(report, saved + "\n")
+        written = save_report(report, saved + "\n")               # first, so that whatever happens to the output costs nothing
+        print(text, flush=True)
     good = sum(not r["wrong"] for one in reports for r in one["rows"])
     total = sum(len(one["rows"]) for one in reports)
     last = f"ALL RUNS: {good} of {total} PASS"
