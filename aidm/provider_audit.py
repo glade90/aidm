@@ -163,13 +163,21 @@ _ROUND_PLAN_REASONS = frozenset((
     # DES-018.2.3: an autonomous combatant's light handling (fixed labels only; no ids, quotes or reasons are recorded).
     "INVALID_LIGHT_COMMANDS", "INVALID_LIGHT_COMMAND", "DUPLICATE_LIGHT_COMMAND", "LIGHT_ACTOR_NOT_AUTHORISED",
     "LIGHT_COMMAND_LIMIT", "LIGHT_SOURCE_CONFLICT", "LIGHT_COMMAND_REFUSED", "LIGHT_ACTION_REPLACES_ATTACK",
-    # DES-001.4.2: a player's order to cast or release a spell.
-    "SPELL_DETAILS_REQUIRED", "SPELL_IS_THE_WHOLE_ACTION",
+    # DES-001.4.2: a player's order to cast or release a spell, and what a creature under somebody's influence owes.
+    "SPELL_DETAILS_REQUIRED", "SPELL_IS_THE_WHOLE_ACTION", "SPELL_ORDER_REQUIRED",
+    "INFLUENCED_ACTOR_NAMES_ITS_TARGET", "NPC_MANDATE_REASON_REQUIRED",
+    # The rest of what the round planner can be sent back for: without these the log said REJECTED and not why.
+    "CLARIFICATION_NO_PROGRESS", "RESOLVED_INTENT_REJECTED", "RESOLVED_TARGET_CHANGED", "UNAUTHORISED_WEAPON_PROPOSAL",
+    "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", "INVALID_TARGET_POLICY", "INVALID_TACTICAL_MANEUVER",
+    "UNJUSTIFIED_TACTICAL_MANEUVER", "UNBOUND_OFFENSIVE_MOVEMENT",
 ))
 
 
-def domain_validation(status, layer, *, reason=None):
-    """Only fixed outcome, contract and allowlisted reason labels."""
+def domain_validation(status, layer, *, reason=None, host_refusal=None):
+    """Only fixed outcome, contract and allowlisted reason labels.
+
+    host_refusal: the referee's own code for an order that was understood and is not possible now (the DM asks again).
+    """
     turn = _TURN.get()
     if turn is None or turn.last is None or turn.workflow is None:
         return
@@ -183,6 +191,8 @@ def domain_validation(status, layer, *, reason=None):
     if (status != "PASSED" and isinstance(reason, str) and
             reason in reasons.get(layer, ())):
         fields["validation_reason"] = reason
+    if isinstance(host_refusal, str) and re.fullmatch(r"[A-Z][A-Z_]{2,39}", host_refusal):
+        fields["host_refusal"] = host_refusal
     turn.workflow.validation(fields, failed=status != "PASSED")
     report=html_trace()
     if report is not None:

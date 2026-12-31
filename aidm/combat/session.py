@@ -34,7 +34,7 @@ from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
                                     required_ids, independent_plan, validate_order, options_for, order_dict,
-                                    ground_intent_updates, ground_weapon_switch, _ordinary_order)
+                                    ground_intent_updates, ground_weapon_switch, ask_for_orders, _ordinary_order)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, WeaponSwitch, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
@@ -250,6 +250,7 @@ class _ActiveEncounter:
     round_token_index: int | None = None
     round_focus: str | None = None
     round_question: str | None = None
+    round_questions_put: int = 0    # questions about the present matter that led to nothing yet: a new order starts afresh
     round_draft: tuple[Order, ...] = ()
     round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
     round_inputs: list[str] = field(default_factory=list)
@@ -638,25 +639,23 @@ class CombatSessionService:
     def _ask_who_is_left(engine, scope, proposal, settled):
         """Never question a character whose action is spent, whatever the round planner asked (DES-018.2.3, 25 Dec).
 
-        Returns (proposal, settled). A question put to such a character settles it instead; the next character without
-        an order is asked in the host's words, or the round goes ahead when there is none. A question put to the right
-        character that still talks about a finished one is replaced by the host's own.
+        Returns (proposal, settled). A question put to such a character, or to the whole party, settles it instead; those
+        still without an order are asked in the host's words, or the round goes ahead when there is none. A question put to
+        the right character that still talks about a finished one is replaced by the host's own.
         """
         name = lambda i: engine._actors[i].display_name
         spent = {i for i in scope if i not in CombatSessionService._outstanding(engine, scope)} | set(settled)
         if proposal.status != "CLARIFY" or not spent:
             return proposal, settled
-        if proposal.clarify_actor in spent:
+        if proposal.clarify_actor is None or proposal.clarify_actor in spent:
             orders = tuple(o for o in proposal.orders if o.actor_id != proposal.clarify_actor)
             have = {o.actor_id for o in orders}
             settled = {**settled, **{i: CombatSessionService._finished_order(engine, i)
                                      for i in scope if i in spent and i not in have}}
-            left = next((i for i in scope if i not in have and i not in settled), None)
-            if left is None:
-                return Proposal("PLAN", orders), settled
-            return Proposal("CLARIFY", orders, left, f"What does {name(left)} do this round?"), settled
+            left = [i for i in scope if i not in have and i not in settled]
+            return ask_for_orders(engine, left, orders) if left else Proposal("PLAN", orders), settled
         if any(re.search(rf"(?<!\w){re.escape(name(i))}(?!\w)", proposal.message or "", re.IGNORECASE) for i in spent):
-            proposal = replace(proposal, message=f"What does {name(proposal.clarify_actor)} do this round?")
+            proposal = ask_for_orders(engine, [proposal.clarify_actor], proposal.orders)
         return proposal, settled
 
     @classmethod
@@ -950,6 +949,7 @@ class CombatSessionService:
             fixture_target_immobile=(self._fixture_target_immobile if fixture_id in self._synthetic_movement_ids else
                                      (lambda *_: False) if authored is not None else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
+            dead_occupancy=selected.dead_occupancy if selected is not None else None,
             lighting=lighting,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
@@ -1402,6 +1402,9 @@ class CombatSessionService:
         ordinary = {**freed, **ordinary}
         if focus in freed:
             focus = None
+        unread = planned_text
+        for part in (*(decision.intent_updates or ()), *decision.light_commands) if decision is not None else ():
+            unread = unread.replace(part.quote, " ", 1)
         budget = ProposalBudget()
         try:
             proposal = (ask_plan(self._party_agent, engine, text=planned_text, required=plan_scope,
@@ -1411,13 +1414,13 @@ class CombatSessionService:
                 trace_id=request.correlation_id, budget=budget,
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
-                continuation_rounds=continuation_rounds, active_speaker=speaker)
+                continuation_rounds=continuation_rounds, active_speaker=speaker, questions_put=active.round_questions_put,
+                fully_read=decision is not None and not re.search(r"\w", unread))
                 if plan_scope else Proposal("PLAN", ()))
         except ModelTransportUnavailable:
             return self._provider_before_commit(request, active, body)
         except PlanError as exc:
-            if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
-                            "RESOLVED_INTENT_REJECTED"):
+            if exc.code == "RESOLVED_INTENT_REJECTED":
                 # Keep actual answers; never echo another identical question
                 # or consume initiative on a failed semantic repair.
                 self._remember_round_input(active, planned_text, speaker_id)
@@ -1460,10 +1463,12 @@ class CombatSessionService:
                 question = active.round_question if active.round_focus == focus and active.round_question else (
                     f"{engine._actors[focus].display_name}: declare your intention for this round.")
                 proposal = replace(proposal, status="CLARIFY", orders=orders,
-                                   clarify_actor=focus, message=question)
+                                   clarify_actor=focus, message=question, new_order=True)
             else:
                 proposal = replace(proposal, orders=orders)
         if proposal.status == "CLARIFY":
+            asked_before = active.round_focus == proposal.clarify_actor and active.round_draft == proposal.orders
+            active.round_questions_put = 0 if proposal.new_order else 1 + (active.round_questions_put if asked_before else 0)
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
@@ -1621,6 +1626,7 @@ class CombatSessionService:
         active.round_token_index = None
         active.round_focus = None
         active.round_question = None
+        active.round_questions_put = 0
         active.round_draft = ()
         active.round_inputs.clear()
         active.round_input_speakers.clear()

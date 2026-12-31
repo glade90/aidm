@@ -1,10 +1,12 @@
 """AIDM-DES-001.4.2 — spell lab: one short, exact test preparation for each castable spell (UAT and automated tests).
 
-Purpose: Give BON one independent battle for each spell suite U01–U06, and two for the shared rules U07, in which the
-         test Magic-User Ralt has exactly the prepared spells named here. The browser, the conversation, the rules and
-         the dice are the game's own; only the people, their places and the prepared spells are invented.
+Purpose: Give BON one independent battle for each spell suite U01–U06, a second one for U01 that begins with an orc already
+         charmed, and two for the shared rules U07, in which the test Magic-User Ralt has exactly the prepared spells named
+         here. The browser, the conversation, the rules and the dice are the game's own; only the people, their places and
+         the prepared spells are invented.
 Usage:   fixtures = spell_lab_fixtures()          # selectable BattleFixture snapshots, TEST_ONLY
 Change Log: 2026-12-28 COSTA — first version.
+            2026-12-31 COSTA — the battle beside a charmed orc; the fallen are in nobody's way, as in a reviewed battle.
 
 What is invented on purpose
   * Prepared spells: a synthetic Expedition hand-off (DES-001.4.1). They say nothing about Ralt's real spells.
@@ -58,6 +60,8 @@ KINDS = {k.kind_id: k for k in (
 RALT_LANGUAGES = ("Common", "Chaotic", "Orc", "Harpy", "Hobgoblin")
 SILENT_ROOM = RuleText("spell-lab.silent-room",
                        "Heavy grey felt covers every wall of this room, and no sound can be made in it.", "1")
+# The owner's rule HR-009 v1.1 (15 Dec 2026), as in every reviewed battle: the fallen are in nobody's way and hide nobody.
+FALLEN = {"block_movement": False, "block_los": False}
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +77,7 @@ class SpellScene:
     lights: tuple[LightSeed, ...] = ()
     scene_rules: tuple[RuleText, ...] = ()
     enabled: bool = True
-    shielded_rival: bool = False                            # the rival's own Shield is in effect as the battle begins
+    already_cast: tuple[SpellOrder, ...] = ()               # spells that took hold before the battle begins
     bounds: tuple = ((-40, -60), (160, 110))
 
     @property
@@ -109,6 +113,13 @@ SCENES = (
          _foe("orc-3", "Orc 3", "orc", 40, 20), _foe("orc-4", "Orc 4", "orc", 5, 10),
          _foe("skeleton-1", "Skeleton 1", "skeleton", 40, -30))),
     SpellScene(
+        LAB_PREFIX + "u01-charmed", "U01 · Beside a charmed orc",
+        "The battle begins with Orc 3 already charmed by Ralt, who has no spell left. Orc 3 stands 10 ft from Alho and is the "
+        "creature nearest to her and to him. Orc 4 stands 30 ft from Alho, so she can reach it in one round. Nobody else is here.",
+        ("CHARM_PERSON",), (RALT, ALHO),
+        (_foe("orc-3", "Orc 3", "orc", 10, 10), _foe("orc-4", "Orc 4", "orc", 0, 40)),
+        already_cast=(SpellOrder("ralt", CAST, "CHARM_PERSON", target_id="orc-3"),)),
+    SpellScene(
         LAB_PREFIX + "u02-light", "U02 · Light",
         "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 stands in "
         "Alho's torchlight, Orc 2 exactly 120.0 ft away and Orc 3 a hair beyond. Orc 4 and Orc 5 stand in the dark: a light "
@@ -126,7 +137,7 @@ SCENES = (
         "magic-user is 60 ft away behind his own Shield, so he makes a saving throw against each missile.",
         ("MAGIC_MISSILE", "MAGIC_MISSILE"), (RALT, ALHO),
         (_foe("orc-1", "Orc 1", "orc", 150, 0), _foe("orc-2", "Orc 2", "orc", 120.00625, 90.0046875),
-         _foe("rival", "Rival", "rival", 48, -36, DAGGER, hp=20, ac=9)), shielded_rival=True),
+         _foe("rival", "Rival", "rival", 48, -36, DAGGER, hp=20, ac=9)), already_cast=(SpellOrder("rival", CAST, "SHIELD"),)),
     SpellScene(
         LAB_PREFIX + "u04-protection", "U04 · Protection from Evil",
         "Ralt has one Protection from Evil. An ordinary orc and a living statue, which only magical weapons can hurt, both "
@@ -212,13 +223,13 @@ def build(scene: SpellScene, reference=None) -> BattleFixture:
         opposing_forces=(replace(force, side=replace(force.side, members=tuple(map(dress, force.side.members)))),))
     casters = [CasterSetup("ralt", 1, spellbook("Ralt", *scene.unknown), prepared("ralt", scene.prepared),
                            languages=RALT_LANGUAGES)]
-    if scene.shielded_rival:
+    if "rival" in by_id:
         casters.append(CasterSetup("rival", 1, spellbook("Rival"), prepared("rival", ("SHIELD",))))
     kinds = dict.fromkeys(r[2] for r in rows)
     setup = CastingSetup(tuple(SPELLS.values()), tuple(casters), tuple(KINDS[k] for k in kinds),
                          tuple((r[0], r[2]) for r in rows), tuple(RULINGS.items()), scene.enabled, scene.scene_rules,
-                         (SpellOrder("rival", CAST, "SHIELD"),) if scene.shielded_rival else ())
-    return replace(fixture, definition=definition, profile=profile, casting=setup, display_label=scene.label,
+                         scene.already_cast)
+    return replace(fixture, definition=definition, profile=profile, casting=setup, dead_occupancy=FALLEN, display_label=scene.label,
                    missile_scene=MissileScene(tuple((a, "shortbow", 20) for a in archers), ()) if archers else None)
 
 

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aidm.bookkeeper.test.test_light_completion_live import also_reported
+from aidm.combat import party_plan
 from aidm.combat.round_agent import CombatRoundAgent
 from aidm.combat.spell_lab import SCENES
 from aidm.combat.party_plan import (MOVEMENT_SCHEMA, SPELL_MOVEMENT_SCHEMA, MovementOrder, PlanError, order_dict, parse_proposal,
@@ -194,10 +195,13 @@ def test_a_spell_already_read_costs_no_further_call_in_the_round():
 
 
 # ---- only what is missing is asked for -------------------------------------------------------------------------------------
-@pytest.mark.parametrize("first", [plan(cast("CHARM_PERSON", "charm"), hold()),
-                                   plan(hold(), ask=("ralt", "Which creature does Ralt aim Charm Person at?"))])
+WITHOUT_TARGET = [plan(cast("CHARM_PERSON", "charm"), hold())]                       # the planner writes down what was said...
+ASKS_ITSELF = [plan(hold(), ask=("ralt", "Which creature does Ralt aim Charm Person at?"))] * 2     # ...or insists on asking
+
+
+@pytest.mark.parametrize("first", [WITHOUT_TARGET, ASKS_ITSELF])
 def test_a_missing_target_is_asked_for_alone_and_nothing_starts(first):
-    table = Table("u01-charm", [first, plan(cast("CHARM_PERSON", "charm", "orc-1"))], dice=(2,))
+    table = Table("u01-charm", [*first, plan(cast("CHARM_PERSON", "charm", "orc-1"))], dice=(2,))
     with table.open():
         out = table.say("Ralt casts Charm Person and Alho holds.")
         assert out["message"].endswith("Which creature does Ralt aim Charm Person at?") and "instead" not in out["message"]
@@ -207,23 +211,142 @@ def test_a_missing_target_is_asked_for_alone_and_nothing_starts(first):
         table.dm.proposals.spoken = ("ralt",)
         out = table.say("Orc 1")
         assert states(table.engine, "orc-1") == ["CHARMED"] and "Alho holds position" in out["message"]
-        second = table.planner.asked()[1]
+        *before, second = table.planner.asked()
+        assert [(c["request"].get("repair_reason") or {}).get("code") for c in before] == [None, "SPELL_ORDER_REQUIRED"][:len(first)]
         assert second["clarification"]["actor_id"] == "ralt" and second["draft"][0]["actor_id"] == "alho"
         assert len(events(table.engine, "SPELL_CAST")) == 1 and table.engine.casting.ready("ralt") == ()
 
 
-@pytest.mark.parametrize("first", [plan(cast("CHARM_PERSON", "charm"), hold()), plan(hold(), ask=("ralt", "Which creature?"))])
+@pytest.mark.parametrize("first", [WITHOUT_TARGET, ASKS_ITSELF])
 @pytest.mark.parametrize("claim", [dict(ordinary_attack=True, target_id="orc-3"), dict(target_alternatives=["orc-3", "orc-1"]),
                                    dict(ordinary_attack=True, target_id="orc-3", weapon_ref="dagger", weapon_quote="Orc 3")])
 def test_the_answer_to_a_question_about_a_spell_is_never_taken_for_a_dagger_blow(claim, first):
     """The conversation step may see only "Orc 3" and call it an ordinary attack. The question it answers was about magic."""
-    table = Table("u01-charm", [first, plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
+    table = Table("u01-charm", [*first, plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
     with table.open():
         table.say("Ralt casts Charm Person and Alho holds.")
         table.dm.proposals.scripted = [{**dm_reply("ACTION"), "light_commands": [], "intent_updates": [
             {**also_reported("ralt", "Orc 3"), **claim}]}]
         out = table.say("Orc 3")
         assert events(table.engine, "MELEE_RESOLVED") == [] and states(table.engine, "orc-3") == ["CHARMED"], out["message"]
+
+
+# ---- the planner writes down what the player says: it does not judge the spell (BON's browser test, 30 December) ------------
+AT_THE_SKELETON = "Ralt casts Charm Person at Skeleton 1. Alho holds."
+NOT_AT_A_SKELETON = "Charm Person can target a living person, not Skeleton 1. What should Ralt do instead?"
+
+
+def codes(table):
+    return [(c["request"].get("repair_reason") or {}).get("code") for c in table.planner.asked()]
+
+
+@pytest.mark.parametrize("before", [
+    [], [plan(hold(), ask=("ralt", NOT_AT_A_SKELETON))],                                   # what gpt-6-luna answered that evening
+    [{"status": "UNSUPPORTED", "orders": [], "clarify_actor": None, "message": NOT_AT_A_SKELETON}]])
+def test_a_spell_at_a_creature_it_cannot_affect_is_cast_and_spent_whatever_the_planner_thinks(before):
+    table = Table("u01-charm", [*before, plan(cast("CHARM_PERSON", "charm", "skeleton-1"), hold())])
+    with table.open():
+        out = table.say(AT_THE_SKELETON)
+        assert codes(table) == [None, "SPELL_ORDER_REQUIRED"][:len(before) + 1]
+        assert "✨ Ralt casts Charm Person at Skeleton 1." in out["message"] and "instead" not in out["message"]
+        assert "✨ Charm Person has no effect on Skeleton 1." in out["message"] and "✋ Alho holds position." in out["message"]
+        assert table.engine.round_index == 2 and table.engine.casting.ready("ralt") == () and states(table.engine, "skeleton-1") == []
+        assert table.dice.cursor == 2                                                      # initiative alone: nothing to save against
+
+
+def test_nor_can_the_planner_refuse_the_creature_that_the_player_gives_as_an_answer():
+    """The answer alone names no spell. The question it answers does."""
+    table = Table("u01-charm", [WITHOUT_TARGET[0], plan(ask=("ralt", NOT_AT_A_SKELETON)), plan(cast("CHARM_PERSON", "charm", "skeleton-1"))])
+    with table.open():
+        table.say("Ralt casts Charm Person. Alho holds.")
+        table.dm.proposals.spoken = ("ralt",)
+        assert "✨ Charm Person has no effect on Skeleton 1." in table.say("At the skeleton.")["message"]
+        assert codes(table) == [None, None, "SPELL_ORDER_REQUIRED"]
+
+
+def test_the_planner_is_told_nothing_by_which_it_could_judge_a_spell():
+    table = Table("u07-rules", [plan(hold("ralt"), hold())])
+    with table.open():
+        table.say("Ralt casts Sleep at the goblins. Alho holds.")
+        sleep, missile = table.planner.asked()[0]["actors"][0]["spells"]["can_cast"]
+        assert sleep == {"spell": "SLEEP", "name": "Sleep", "range_ft": 240,
+                         "ways": [{"way": "sleep", "aim": "PLACE", "reaches_creatures_within_ft": 22.5}]}
+        assert set(missile) == {"spell", "name", "range_ft", "ways"}
+        assert [set(w) for w in missile["ways"]] == [{"way", "choose_when", "aim"}] * 2    # here there is something to choose
+        rules = table.planner.asked()[0]["spell_contract"]
+        assert "do not judge it" in rules and "SPELL_ORDER_REQUIRED" in rules
+
+
+def test_a_question_that_only_the_player_can_answer_is_still_asked_once_the_planner_insists():
+    words, question = "Ralt casts Magic Missile at Orc 1 and stabs Orc 1. Alho holds.", "Does Ralt cast Magic Missile or stab Orc 1?"
+    table = Table("u07-rules", [plan(hold(), ask=("ralt", question))] * 2)
+    with table.open():
+        out = table.say(words)
+        assert out["message"].endswith(question) and codes(table) == [None, "SPELL_ORDER_REQUIRED"]
+        assert [o.actor_id for o in table.svc._sessions["s1"].round_draft] == ["alho"] and table.dice.cursor == 0
+
+
+def test_questions_that_have_nothing_to_do_with_a_spell_are_not_sent_back():
+    table = Table("u07-rules", [plan(hold("ralt"), ask=("alho", "Whom does Alho attack?")), plan(hold(), ask=("ralt", "Whom does Ralt attack?"))])
+    with table.open():
+        assert table.say("Alho attacks one of them. Ralt holds.")["message"].endswith("Whom does Alho attack?")
+        assert table.say("Alho holds. Ralt attacks one of them.")["message"].endswith("Whom does Ralt attack?")
+        assert codes(table) == [None, None]
+
+
+def test_the_tries_spent_on_the_players_words_are_not_taken_from_the_enemies_plan():
+    table = Table("u01-charm", [ASKS_ITSELF[0], plan(cast("CHARM_PERSON", "charm", "orc-3")), plan(cast("CHARM_PERSON", "charm", "orc-3"), hold())],
+                  dice=(2,))
+    with table.open():
+        out = table.say("Ralt casts Charm Person at Orc 3. Alho holds.")
+        assert codes(table) == [None, "SPELL_ORDER_REQUIRED", "INCOMPLETE_PLAN"]
+        assert table.engine.round_index == 2 and states(table.engine, "orc-3") == ["CHARMED"], out["message"]
+
+
+def test_the_log_is_given_the_referees_reason_for_a_refusal(monkeypatch):
+    told = []
+    monkeypatch.setattr(party_plan, "domain_validation", lambda *a, **k: told.append((*a, k)))
+    table = Table("u01-charm", [plan(cast("CHARM_PERSON", "charm", "orc-2"), hold()), WITHOUT_TARGET[0], plan(hold("ralt"), hold())])
+    with table.open():
+        for words in ("Ralt casts Charm Person at Orc 2. Alho holds.", "Ralt casts Charm Person. Alho holds.", "Both hold."):
+            table.say(words)
+    assert [x for x in told if x[2] != {"host_refusal": None}] == [
+        ("PASSED", "ROUND_PLAN", {"host_refusal": code}) for code in ("OUT_OF_RANGE", "TARGET_REQUIRED")] and len(told) == 4
+
+
+REFUSED_TWICE = [plan(cast("CHARM_PERSON", "charm", "orc-2"), hold()), plan(cast("SHIELD"), hold())]
+
+
+@pytest.mark.parametrize("then", [WITHOUT_TARGET, ASKS_ITSELF])
+def test_orders_refused_earlier_in_the_round_do_not_use_up_the_questions_about_a_new_one(then):
+    """BON went on without RESET. The two earlier orders were taken for answers, so every question was dropped as one too many."""
+    table = Table("u01-charm", [*REFUSED_TWICE, *then, plan(cast("CHARM_PERSON", "charm", "orc-3"))], dice=(2,))
+    with table.open():
+        assert table.say("Ralt casts Charm Person at Orc 2. Alho holds.")["message"].endswith("What does Ralt do instead?")
+        assert table.say("Ralt casts Shield. Alho holds.")["message"].endswith("What does Ralt do instead?")
+        out = table.say("Ralt casts Charm Person. Alho holds.")
+        assert out["message"] == "The round has not started.\n\nWhich creature does Ralt aim Charm Person at?"
+        assert [o.actor_id for o in table.svc._sessions["s1"].round_draft] == ["alho"] and table.dice.cursor == 0
+        table.dm.proposals.spoken = ("ralt",)
+        out = table.say("Orc 3")
+        assert states(table.engine, "orc-3") == ["CHARMED"] and "✋ Alho holds position." in out["message"]
+        assert "CLARIFICATION_NO_PROGRESS" not in codes(table)
+
+
+def test_a_planner_that_never_stops_asking_is_stopped_and_the_host_asks_plainly():
+    """The rule against endless questions stays: two about one matter, then the host's own words, and what is clear is kept."""
+    ask = [plan(hold(), ask=("ralt", f"Which spell does Ralt mean, number {n}?")) for n in range(5)]
+    table = Table("u07-rules", ask)
+    with table.open():
+        assert table.say("Ralt does some magic. Alho holds.")["message"].endswith("number 0?")
+        table.dm.proposals.spoken = ("ralt",)
+        assert table.say("The strong one.")["message"].endswith("number 1?")
+        out = table.say("The one with the lights.")
+        assert out["message"].endswith("your other answers are retained. What does Ralt do this round?")
+        assert codes(table) == [None, None, None, *["CLARIFICATION_NO_PROGRESS"] * 2] and table.dice.cursor == 0
+        assert [o.actor_id for o in table.svc._sessions["s1"].round_draft] == ["alho"]
+        table.planner.plans.append(plan(hold("ralt")))
+        assert "✋ Ralt holds position." in table.say("Ralt holds.")["message"] and table.engine.round_index == 2
 
 
 def test_letting_a_kept_missile_fly_is_never_taken_for_a_dagger_blow():
@@ -494,7 +617,7 @@ def lab_app(**environ):
     return create_chat_app(settings=settings, logger=FakeLogger(), intent_policy=policy), model
 
 
-def test_the_spell_lab_offers_its_eight_battles_only_on_a_server_that_asked_for_them():
+def test_the_spell_lab_offers_its_battles_only_on_a_server_that_asked_for_them():
     app, _ = lab_app()
     with TestClient(app) as client:
         assert "spell-lab-" not in client.get("/chat").text

@@ -150,7 +150,6 @@ def test_start_declaration_complete_round_inheritance_and_replay():
 
 @pytest.mark.parametrize("bad",[
     plan(replace(ALHO,weapon_ref="not-owned"),SHO),
-    plan(ALHO,replace(SHO,target_id="secret-actor")),
     plan(replace(ALHO,provenance="INHERITED",inherit_round=1),SHO),
 ])
 def test_illegal_plan_never_rolls_or_silently_substitutes(bad):
@@ -161,6 +160,17 @@ def test_illegal_plan_never_rolls_or_silently_substitutes(bad):
         assert result["status"]=="NEEDS_PLAYER_INPUT"
         assert "No initiative was rolled" in result["message"]
         assert state(a,source)==before and len(t.calls)==1 and not policy.calls
+
+
+def test_an_impossible_target_is_never_replaced_and_costs_nobody_else_an_order():
+    app,svc,t,source,policy,_=make([plan(ALHO,replace(SHO,target_id="secret-actor")),plan(ALHO,SHO)])
+    with TestClient(app) as client:
+        v=start(client); a=svc._sessions["s1"]; before=(a.engine.version,a.engine.journal(),source.cursor)
+        result=declare(client,v,"An invalid order")
+        assert result["status"]=="NEEDS_PLAYER_INPUT" and result["message"]==(
+            "The round has not started.\n\nNobody in the party can see that target now. What does Sho-Rembo do instead?")
+        assert (a.engine.version,a.engine.journal(),source.cursor)==before and len(t.calls)==1 and not policy.calls
+        assert [o.actor_id for o in a.round_draft]==["alho"]
 
 
 @pytest.mark.parametrize("bad",[

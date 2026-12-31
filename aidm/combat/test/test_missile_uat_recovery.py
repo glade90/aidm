@@ -337,6 +337,13 @@ def test_when_everybody_else_is_settled_the_refusal_needs_no_model_call(contact)
     p = ask_plan(NoModel(), engine, text="Alho shoots.", required=("alho", "sho-rembo", "ralt"), draft=held,
                  authorized_weapons={"alho": "shortbow"}, ordinary_attacks={"alho": G[3]}, addressed_actors={"alho"})
     assert p.status == "CLARIFY" and p.clarify_actor == "alho" and p.orders == held
+    # Nor when nobody spoke for the others and the DM found an order in every word.
+    asked = dict(text="Alho shoots.", required=("alho", "sho-rembo", "ralt"), authorized_weapons={"alho": "shortbow"},
+                 ordinary_attacks={"alho": G[3]}, addressed_actors={"alho"})
+    p = ask_plan(NoModel(), engine, **asked, fully_read=True)
+    assert (p.status, p.clarify_actor, p.orders) == ("CLARIFY", "alho", ()) and "instead?" in p.message
+    with pytest.raises(AssertionError, match="already knows"):              # some words are left: the planner has to read them
+        ask_plan(NoModel(), engine, **asked)
 
 
 def test_repeating_last_rounds_shot_from_inside_a_melee_is_refused_with_the_reason(apart):

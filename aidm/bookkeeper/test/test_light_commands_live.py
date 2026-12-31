@@ -308,12 +308,13 @@ def test_putting_out_the_only_light_removes_the_foes_from_what_can_be_attacked()
         assert table.source("t1")["state"] == "UNLIT"
         after = {a["action"]: a["targets"] for a in options_for(table.engine, "exp-0")}
         assert list(after) == ["HOLD"], "nobody the party cannot see can be named any more"
-        # A planner that names the now-unseen foe anyway is refused by the host: nothing is declared, nothing rolls.
+        # A planner that names the now-unseen foe anyway is refused by the host, which says why: nothing is declared or rolled.
         assert not table.events("ROUND_INTENTIONS_ACCEPTED") and not table.events("SIDE_INITIATIVE")
         assert table.engine.round_index == 1 and table.dice.cursor == 0
         assert out["status"] == "NEEDS_PLAYER_INPUT"
-        assert out["message"].startswith("Explorer 1: Torch put out. The round was not accepted (ILLEGAL_TARGET).")
-        assert "foes the party can no longer see cannot be attacked" in out["message"]
+        # Before the torch went out the party had seen it, so it is called by its name.
+        assert out["message"] == ("Explorer 1: Torch put out. The round has not started.\n\n"
+                                  "Nobody in the party can see Creature 0 now. What does Explorer 0 do instead?")
 
 
 def test_a_light_changes_what_the_party_may_attack_at_declaration_and_at_execution():

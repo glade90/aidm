@@ -14,9 +14,10 @@ from aidm.combat.engine import CombatError
 from aidm.combat.dice import Die, DiceRoller, FixedRollSource
 from aidm.combat.modifiers import RuleBundle
 from aidm.combat.morale import MoraleProcessor, MoraleSubject, MoraleSubjectType
-from aidm.combat.party_plan import (ASSESSMENT_FIELDS, MovementOrder, Proposal, independent_plan, order_dict,
+from aidm.combat.party_plan import (ASSESSMENT_FIELDS, MovementOrder, Proposal, ask_for_orders, independent_plan, order_dict,
                                      plan_context)
 from aidm.combat.session import CombatSessionService
+from aidm.combat.spell_lab import SWORD
 from aidm.combat.state import Controller
 from aidm.combat.test.spell_support import *
 from aidm.combat.test.test_read_only_queries import reply as dm_reply
@@ -581,6 +582,247 @@ def test_after_bons_sentence_only_ralt_is_asked_and_everything_said_before_is_ca
         accepted = events(t.engine, "ROUND_INTENTIONS_ACCEPTED")[-1].details
         assert {i["actor_id"]: i["target_preference"] for i in accepted["intents"] if i["actor_id"] in ("ralt", "alho", "orc-3")} == {
             "ralt": None, "alho": "orc-4", "orc-3": "orc-4"}
+
+
+# ---- BON's browser test of 30 December: every clear order is kept, and the DM asks plainly for the one that is missing --------
+TOLD = "Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with her sword."
+HERS = "Alho attacks Orc 4 with her sword."
+
+
+def plain(actor, words, target, **fields):
+    """The DM's reading of a plain attack that names nothing special: the host makes the order itself."""
+    return {**also_reported(actor, words), "ordinary_attack": True, "target_id": target, **fields}
+
+
+def swings(target, actor="alho", weapon=None, **fields):
+    return {**hold(actor), "action": "ATTACK_MELEE", "weapon_ref": weapon, "target_id": target, "approach": True, **fields}
+
+
+def told(also, *plans, then=("ralt",), said="Ralt holds position.", dice=(*PARTY_FIRST, MISS, MISS)):
+    return table(list(plans), [request("Ralt tells Orc 3 to attack Orc 4.", "Orc 3 attacks Orc 4.", about=("orc-3", "orc-4"),
+                                       answer="Orc 3 nods grimly.", also=also), spoken(*then, text=said)], strikes("orc-4"), dice=dice)
+
+
+def tries(t):
+    return [(c["request"].get("repair_reason") or {}).get("code") for c in t.planner.asked()][1:]      # without round 1
+
+
+@pytest.mark.parametrize("also, first", [
+    ([plain("alho", HERS, "orc-4")], []),                                       # as that evening: the host needs no planner for it
+    ([also_reported("alho", HERS)], [plan(swings("orc-4"))]),                   # the planner reads it, and has nothing for Ralt
+    ([also_reported("alho", HERS)], [plan(swings("orc-4"), ask=("ralt", "What does Ralt do?"))])])
+def test_a_request_and_a_companions_order_leave_only_ralts_own_action_to_ask_for(also, first):
+    t = told(also, *first, plan(hold("ralt")))
+    with t.open():
+        t.say(t.first)
+        rolled = t.dice.cursor
+        out = t.say(TOLD)
+        assert out["message"].startswith("Orc 3 nods grimly.") and "INCOMPLETE" not in out["message"]
+        assert out["message"].endswith("What does Ralt do this round?" if not first or first[0]["status"] == "PLAN" else "What does Ralt do?")
+        assert t.dice.cursor == rolled and len(tries(t)) == len(first)
+        draft, = t.svc._sessions["s1"].round_draft
+        assert (draft.actor_id, draft.target_id) == ("alho", "orc-4")
+        out = t.say("Ralt holds position.")
+        assert "using Longsword" in out["message"] and "✋ Ralt holds position." in out["message"] and t.engine.round_index == 3
+        accepted = events(t.engine, "ROUND_INTENTIONS_ACCEPTED")[-1].details
+        assert {i["actor_id"]: i["target_preference"] for i in accepted["intents"] if i["actor_id"] in ("ralt", "alho", "orc-3")} == {
+            "ralt": None, "alho": "orc-4", "orc-3": "orc-4"}
+
+
+def test_one_characters_order_alone_is_kept_and_the_other_is_asked_for():
+    t = table([plan(hold("ralt")), plan(hold())], [spoken("ralt", text="Ralt holds position."), spoken("alho", text="So does Alho.")],
+              dice=PARTY_FIRST)
+    with t.open():
+        t.say(t.first)
+        out = t.say("Ralt holds position.")
+        assert out["message"].endswith("What does Alho do this round?") and tries(t) == [None]
+        assert [o.actor_id for o in t.svc._sessions["s1"].round_draft] == ["ralt"]
+        t.say("So does Alho.")
+        assert t.engine.round_index == 3
+
+
+THREE = replace(scene("u01-charm"), people=(*scene("u01-charm").people, ("sho", "Sho", "fighter", -10, 0, 30, 4, SWORD)))
+
+
+def test_several_characters_without_an_order_are_asked_for_in_one_question_to_the_party():
+    t = Table(THREE, [plan(hold("ralt"), hold("sho"))], dm=[
+        {**spoken(text=HERS), "intent_updates": [plain("alho", HERS, "orc-4")]}, spoken("ralt", "sho", text="Both hold.")], dice=(MISS,))
+    with t.open():
+        out = t.say(HERS)
+        assert out["message"].endswith("What do Ralt and Sho do this round?") and t.planner.asked() == []
+        asked = t.view["next_decision"]
+        assert (asked["actor_id"], asked["input_kind"], asked["input_label"]) == (None, "PARTY_CLARIFICATION", "Party:")
+        assert "✋ Sho holds position." in t.say("Both hold.")["message"] and t.engine.round_index == 2
+
+
+@pytest.mark.parametrize("done, left", [((), "What do Ralt and Sho do this round?"), (("ralt",), "What does Sho do this round?"),
+                                        (("ralt", "sho"), None)])
+def test_a_question_to_the_party_leaves_out_whoever_has_already_acted(done, left):
+    engine, _, _ = battle(THREE)
+    row = lambda who: MovementOrder(who, "HOLD", None, None, "EXPLICIT", None, None)
+    asked, settled = CombatSessionService._ask_who_is_left(engine, ("ralt", "alho", "sho"), ask_for_orders(
+        engine, ["ralt", "sho"], (row("alho"),)), {i: row(i) for i in done})
+    assert (asked.status, asked.message) == (("PLAN", None) if left is None else ("CLARIFY", left)) and set(settled) == set(done)
+    assert [o.actor_id for o in asked.orders] == ["alho"]
+
+
+def test_an_order_the_player_did_give_is_looked_for_again_and_then_asked_for_in_plain_words():
+    words = "Alho does something clever. Ralt holds."
+    t = table([plan(hold("ralt"))] * 3, [spoken("ralt", "alho", text=words)])
+    with t.open():
+        t.say(t.first)
+        out = t.say(words)
+        assert tries(t) == [None, "INCOMPLETE_PLAN", "INCOMPLETE_PLAN"]
+        assert t.planner.asked()[-1]["request"]["repair_reason"]["actor_id"] == "alho"
+        assert out["message"] == ("The round has not started.\n\nThat is still not clear to me; your other answers are retained. "
+                                  "What does Alho do this round?")
+        assert [o.actor_id for o in t.svc._sessions["s1"].round_draft] == ["ralt"]
+
+
+@pytest.mark.parametrize("again", [plan(swings("orc-4"), ask=("ralt", "Does Ralt hold?")), plan(ask=("ralt", "Does Ralt hold?"))])
+def test_a_question_about_one_character_does_not_cost_the_other_his_order(again):
+    words = "Ralt waits, perhaps. Alho attacks Orc 4 with her sword."
+    t = table([plan(ask=("ralt", "Does Ralt hold?")), again], [spoken("ralt", "alho", text=words)])
+    with t.open():
+        t.say(t.first)
+        out = t.say(words)
+        assert out["message"].endswith("Does Ralt hold?") and tries(t) == [None, "INCOMPLETE_PLAN"]        # looked for once, not for ever
+        assert [o.actor_id for o in t.svc._sessions["s1"].round_draft] == [o["actor_id"] for o in again["orders"]]
+
+
+@pytest.mark.parametrize("words", ["Alho attacks Orc 4 and Ralt keeps out of it.", "Alho attacks Orc 4 while her friend waits."])
+def test_words_the_dm_found_no_order_in_are_still_read_by_the_planner(words):
+    said = [plain("alho", "Alho attacks Orc 4", "orc-4")]
+    t = table([plan(hold("ralt"))], [{**spoken(text=words), "intent_updates": said}], dice=(*PARTY_FIRST, MISS))
+    with t.open():
+        t.say(t.first)
+        assert "✋ Ralt holds position." in t.say(words)["message"] and t.engine.round_index == 3
+
+
+# ---- an attack on the charmed creature itself ---------------------------------------------------------------------------------
+BESIDE = "u01-charmed"
+AT_HIM = "Alho moves towards Orc 3 and attacks him with her longsword. Ralt holds."
+
+
+def beside(plans, replies, *dice, creature=()):
+    """The lab battle that begins with Orc 3 charmed: its saving throw is a 6, then the party wins the initiative."""
+    made = Table(BESIDE, plans, dm=replies, dice=(1, *dice))
+    made.planner = CreaturePlanner(made.planner.plans, *creature)
+    made.svc._party_plan_agent = made.svc._party_agent = made.planner.agent()
+    return made
+
+
+def test_the_battle_beside_a_charmed_orc_always_begins_with_it_charmed():
+    engine, _, dice = battle(BESIDE, 20, 19, 2)                                     # two saving throws that succeed do not count
+    assert states(engine, "orc-3") == ["CHARMED"] and dice.cursor == 3 and engine.casting.ready("ralt") == ()
+    assert engine.influence_on("orc-3").source_id == "ralt" and engine.round_index == 1 and engine.awaiting_round_declaration()
+
+
+@pytest.mark.parametrize("reading", ["PLANNER", "HOST"])
+def test_a_companion_may_attack_a_charmed_creature_by_name_and_the_charm_stays(reading):
+    own = [also_reported("alho", AT_HIM) if reading == "PLANNER" else plain("alho", AT_HIM.partition(" Ralt")[0], "orc-3"),
+           also_reported("ralt", "Ralt holds.")]
+    t = beside([plan(swings("orc-3"), hold("ralt")) if reading == "PLANNER" else plan(hold("ralt"))],
+               [{**spoken(text=AT_HIM), "intent_updates": own}], HIT, 3)
+    with t.open():
+        assert states(t.engine, "orc-3") == ["CHARMED"] and t.engine.nearest_target("alho", ("orc-3", "orc-4")) == "orc-4"
+        out = t.say(AT_HIM)
+        assert "⚔️ Alho hits Orc 3 for 3 damage using Longsword." in out["message"] and "ILLEGAL_TARGET" not in out["message"]
+        assert states(t.engine, "orc-3") == ["CHARMED"] and events(t.engine, "EFFECT_ENDED") == []         # only its friend can break it
+        assert "orc-3" in t.view["next_decision"]["allowed_targets"]
+        assert t.engine.may_fight("orc-3", "alho") and not t.engine.may_fight("orc-3", "ralt")            # it defends itself against her
+
+
+def test_the_caster_who_attacks_it_breaks_his_own_charm():
+    words = "Ralt attacks Orc 3 with his dagger. Alho holds."
+    t = beside([plan(swings("orc-3", "ralt"), hold())], [spoken("ralt", "alho", text=words)], MISS)
+    with t.open():
+        out = t.say(words)
+        assert "💨 Ralt misses Orc 3 using Dagger." in out["message"] and states(t.engine, "orc-3") == []
+        assert [e.details["reason"] for e in events(t.engine, "EFFECT_ENDED")] == ["IS_ATTACKED"]
+
+
+@pytest.mark.parametrize("own, first", [(plain("alho", "Alho attacks the nearest enemy.", None), plan(hold("ralt"))),
+                                        (also_reported("alho", "Alho attacks the nearest enemy."), plan(swings(None), hold("ralt")))])
+def test_the_nearest_enemy_is_never_the_charmed_one_although_it_stands_closest(own, first):
+    words = "Alho attacks the nearest enemy. Ralt holds."
+    t = beside([first], [{**spoken(text=words), "intent_updates": [own, also_reported("ralt", "Ralt holds.")]}], HIT, 3)
+    with t.open():
+        far = {a: t.engine.spatial_provider.get_facts("alho", a).distance_ft for a in ("orc-3", "orc-4")}
+        assert far == {"orc-3": 10.0, "orc-4": 30.0}
+        out = t.say(words)
+        assert "⚔️ Alho hits Orc 4 for 3 damage using Longsword." in out["message"] and "Alho hits Orc 3" not in out["message"]
+
+
+# ---- why somebody cannot be attacked --------------------------------------------------------------------------------------------
+def refusal(where, target, *dice, before=lambda e: None, words="Alho attacks it. Ralt holds.", said=None):
+    """(the DM's question, the game) after an order whose target cannot be attacked now."""
+    t = Table(where, [plan(swings(target, **(said or {})), hold("ralt"))], dice=dice)
+    with t.open():
+        before(t.engine)
+        rolled, version = t.dice.cursor, t.engine.version
+        out = t.say(words)
+        assert out["status"] == "NEEDS_PLAYER_INPUT" and out["error"] is None and len(t.planner.asked()) == 1
+        assert (t.dice.cursor, t.engine.version) == (rolled, version) and t.engine.awaiting_round_declaration()
+        assert [o.actor_id for o in t.svc._sessions["s1"].round_draft] == ["ralt"]                        # his order is kept
+        return out["message"].removeprefix("The round has not started.\n\n"), t
+
+
+def fell(who):
+    def strike(engine):
+        engine._hp[who] = 0
+        engine._refresh_dead_occupancy()
+    return strike
+
+
+@pytest.mark.parametrize("where, target, how, says", [
+    ("u01-charm", "orc-4", dict(before=fell("orc-4")), "Orc 4 has fallen."),
+    ("u01-charm", "ralt", {}, "Ralt is on Alho's own side."),
+    ("u01-charm", "alho", {}, "Alho is on Alho's own side."),
+    # Never seen by anybody: the answer is the same whether or not there is such a creature.
+    ("u06-sleep", "goblin-4", dict(words="Alho attacks Goblin 4. Ralt holds."), "Nobody in the party can see that target now."),
+    ("u06-sleep", "goblin-9", dict(words="Alho attacks Goblin 9. Ralt holds."), "Nobody in the party can see that target now."),
+    ("u01-charm", "orc-1", dict(said=dict(approach=False)), "Orc 1 is not within Alho's reach.")])
+def test_the_player_is_told_why_a_target_cannot_be_attacked_and_asked_again(where, target, how, says):
+    message, _ = refusal(where, target, **how)
+    assert message == f"{says} What does Alho do instead?"
+
+
+def test_when_there_is_nobody_to_attack_the_player_is_told_so_and_no_more():
+    message, t = refusal(scene("u06-sleep", foes=scene("u06-sleep").foes[-1:]), None)      # the one goblin that nobody can see
+    assert message == "Alho sees nobody to attack now. What does Alho do instead?" and "Goblin" not in json.dumps(t.view)
+
+
+def test_whoever_has_gone_out_of_sight_is_named_and_the_planner_knows_whom_the_player_means(monkeypatch):
+    t = Table("u01-charm", [plan(swings("orc-3"), hold("ralt")), plan(cast("CHARM_PERSON", "charm", "orc-3"), hold())])
+    with t.open():
+        see = type(t.engine)._party_sees
+        assert t.engine.out_of_sight() == {}
+        monkeypatch.setattr(type(t.engine), "_party_sees", lambda self, who: who != "orc-3" and see(self, who))
+        out = t.say("Alho attacks Orc 3. Ralt holds.")
+        assert out["message"].endswith("Nobody in the party can see Orc 3 now. What does Alho do instead?")
+        asked = t.planner.asked()[-1]
+        assert asked["seen_earlier_and_out_of_sight_now"] == {"orc-3": "Orc 3"} and "orc-3" not in asked["target_names"]
+        assert "position_ft" in json.dumps(asked) and json.dumps(asked).count("orc-3") == 1           # its name, not its place
+
+
+def test_the_fallen_hide_nobody_and_stand_in_nobodys_way():
+    """HR-009 v1.1. In the lab battles they did, so behind the fallen Orc 4 nobody saw Orc 3 any more (BON, 30 December)."""
+    engine, _, _ = battle(replace(scene("u01-charm"), foes=(*scene("u01-charm").foes[:2], (*scene("u01-charm").foes[2][:3], 10, 10,
+                          *scene("u01-charm").foes[2][5:]), scene("u01-charm").foes[3])))
+    assert not engine._observer_sees("alho", "orc-3")                    # the living do hide whoever stands behind them
+    fell("orc-4")(engine)
+    assert engine._observer_sees("alho", "orc-3")
+    way = engine.spatial_provider.best_approach("alho", "orc-3", engine.current_movement_grants(), round_index=engine.round_index,
+                                                expected_version=engine.spatial_provider.snapshot().graph_snapshot_version)
+    assert way.destination == (5.0, 10.0, 0.0)                           # where Orc 4 lies
+
+
+def test_a_fallen_friend_is_no_longer_one_of_those_who_fight_for_us():
+    engine, _ = charmed()
+    assert plan_context(engine, ("alho",))["under_our_influence"][0]["actor_id"] == "orc-3"
+    fell("orc-3")(engine)
+    assert "under_our_influence" not in plan_context(engine, ("alho",))
 
 
 @pytest.mark.parametrize("words, answer", [

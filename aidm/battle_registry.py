@@ -47,6 +47,8 @@ class BattleFixture:
     movement_allowances: object | None = field(default=None, kw_only=True, repr=False)
     # Test preparations only: authored arrows for a synthetic fixture (a reviewed battle uses reviewed_missile_scene).
     missile_scene: object | None = field(default=None, kw_only=True, repr=False)
+    # Test preparations only: whether the fallen are in the way (a reviewed battle takes this from its own rules profile).
+    dead_occupancy: object | None = field(default=None, kw_only=True, repr=False)
     # DES-001.4.2: the casters, spells and creature facts of this battle (aidm.combat.casting.CastingSetup), if it has any.
     casting: object | None = field(default=None, kw_only=True, repr=False)
     # Optional safe selector text (a trusted fixture title, never source data); the default label is unchanged.

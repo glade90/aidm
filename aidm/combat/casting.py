@@ -95,7 +95,7 @@ class CastingSetup:
     rulings: tuple[tuple[str, Ruling], ...] = ()            # spell code -> an approved decision from the rules profile
     enabled: bool = True                                    # the scene's explicit capability; it permits nobody by itself
     scene_rules: tuple[RuleText, ...] = ()                  # what the module or the place says that can bear on casting
-    already_cast: tuple[SpellOrder, ...] = ()               # test preparations: spells that are in effect as the battle begins
+    already_cast: tuple[SpellOrder, ...] = ()               # test preparations: spells that took hold before the battle begins
 
     def __post_init__(self) -> None:
         kinds, known = {k.kind_id for k in self.creatures}, {s.key for s in self.spells}
@@ -267,7 +267,10 @@ class CastingDesk:
             self._receipts[c.actor_id] = []
         for order in self.setup.already_cast:       # a test preparation: the same path as in play, before anybody acts
             earlier = f"before-the-battle.{order.actor_id}"
-            cast = self.resolve(order, earlier)
+            for n in range(1000):                               # it took hold: a saving throw that succeeds is thrown again
+                cast = self.resolve(order, f"{earlier}.{n}")
+                if not any(s.save is not None and s.save.success for s in cast.strikes):
+                    break
             self.spend(order, cast.aim.prepared, earlier)
             self.remember(cast)
             engine.apply_effect(cast.proposals, earlier)
@@ -390,7 +393,11 @@ class CastingDesk:
         return self.reader.read(self.question(actor_id, code))
 
     def menu(self, actor_id: str) -> dict:
-        """What the planner needs to turn the player's words into an order. Player knowledge only; it decides nothing."""
+        """What the planner needs to write the player's words down as an order. Player knowledge only; it decides nothing.
+
+        What a spell does, and to whom, is left out: that is read from its rule, and shows when the spell takes effect. With
+        a single way there is nothing to choose either.
+        """
         codes = tuple(dict.fromkeys(p.spell.code for p in self._unspent(actor_id))) if self.setup.enabled else ()
         asked, ready = {c: self.question(actor_id, c) for c in codes}, []
         with self.reader.read_all([q for q in asked.values() if not self.reader.answered(q)]):
@@ -403,8 +410,8 @@ class CastingDesk:
             if reading is None:
                 ready.append({**row, "ways": []})           # it cannot be used: naming it brings the referee's reason
                 continue
-            ready.append({**row, "range_ft": d.range_feet, "what_it_does": d.effect_text, "ways": [
-                {"way": w.way, "choose_when": w.choose_when, "aim": w.aim,
+            ready.append({**row, "range_ft": d.range_feet, "ways": [
+                {"way": w.way, **({"choose_when": w.choose_when} if len(reading.ways) > 1 else {}), "aim": w.aim,
                  **({"reaches_creatures_within_ft": w.area_radius_ft} if w.area_radius_ft else {})} for w in reading.ways]})
         now = self.engine.effects.now
         return {"can_cast": ready,

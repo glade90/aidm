@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.45.0",
+  "revision": "1.46.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -274,9 +274,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.19.0",
+      "revision": "1.20.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "147efc1c50abef01f648524a54f3ade208ea8bb7c403b5a59f19da7bc868b757",
+      "sha256": "c4a6a2cb90314c246f25a1bfbcc27b50bacebf5c06d0bba3a20f756a41e27bd6",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -290,7 +290,7 @@
         "SK-03@1.2.0",
         "SK-05@1.2.0",
         "FRAG-MOVEMENT-ROUND@1.7.0",
-        "FRAG-SPELL-CONTRACT@0.1.0",
+        "FRAG-SPELL-CONTRACT@0.2.0",
         "FRAG-ACTIVE-EFFECTS-CONTRACT@0.3.0"
       ],
       "approval": "Owner directive 17 Dec / DES-004.3.12. Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
@@ -890,9 +890,9 @@
     {
       "id": "FRAG-SPELL-CONTRACT",
       "type": "fragment",
-      "revision": "0.1.0",
+      "revision": "0.2.0",
       "path": "tasks/combat/fragments/spell_contract.md",
-      "sha256": "0d6132b3112b616fae69ec0efe440f86038b200fb5fbaeb02bf153175a6ab826",
+      "sha256": "14b86e81f8a6959a02838780ce9fcccee132aecbf80aa73e243cc014085f3207",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 orders to cast or release a spell in the ordinary round declaration",

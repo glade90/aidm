@@ -395,6 +395,18 @@ def test_unapproved_domain_validation_reason_is_not_logged(logs):
     assert "PRIVATE-ARBITRARY-REASON" not in logs.read_text(encoding="utf-8")
 
 
+def test_why_the_host_refused_an_order_is_logged_as_its_code_and_nothing_else(logs):
+    """BON, 30 December: the log said PASSED for a plan whose spell could not be cast, and nobody could see why the DM asked again."""
+    policy=OpenAIResponsesPolicy(api_key="fake",model="fixture-model",transport=lambda *args: response("{}"))
+    with audit_turn("host-refusal","turn-1"):
+        for code in ("OUT_OF_RANGE",None,"Orc 2 is just over 120 ft away"):
+            with provider_task("PLAN"):
+                policy._invoke(instructions="private",input_text="private",response_schema={})
+                domain_validation("PASSED","ROUND_PLAN",host_refusal=code)
+    assert [r["telemetry"].get("host_refusal") for r in rows(logs,"llm.domain_validation")]==["OUT_OF_RANGE",None,None]
+    assert "120 ft" not in logs.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("full", [False, True])
 def test_explicit_full_trace_replays_exact_dm_payload_and_all_attempts(logs,tmp_path,monkeypatch,full):
     from aidm.dm.combat_queries import CombatConversationAgent, DecisionError, validate_decision

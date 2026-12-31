@@ -803,6 +803,34 @@ class CombatEngine(MagicPhase):
                                      f"{actor.display_name} needs {needs} for the {item.label} and is carrying: {carried}.")
             return None
 
+    def target_refusal(self, actor_id: str, action: str, target_id: str | None, *, approach: bool = False) -> AttackRefusal:
+        """Why an attack on this opponent, or without one on anybody, is not legal now. Ask only when it is not.
+
+        Read only and own-side knowledge only: whoever is out of sight is called by name only when the party has seen him in
+        this battle. Of anybody else the answer does not even tell whether there is such a creature.
+        """
+        with self._lock:
+            actor, target = self._actors[actor_id], self._actors.get(target_id)
+            who, melee = actor.display_name, action != "ATTACK_MISSILE"
+            if target_id is None:
+                return AttackRefusal("NOBODY_TO_ATTACK", f"{who} sees nobody to attack now." if melee else
+                                     f"{who} has no clear shot at anybody now.")
+            if target is not None and target.side_id == actor.side_id:
+                return AttackRefusal("TARGET_ON_OWN_SIDE", f"{target.display_name} is on {who}'s own side.")
+            if target is None or not self._player_visible(target):
+                return AttackRefusal("TARGET_NOT_SEEN", "Nobody in the party can see "
+                                     f"{target.display_name if target_id in self._seen_by_party else 'that target'} now.")
+            fled = self._morale.escaped_actor_ids if self._morale else ()
+            reason, name = self._unavailable_reason(target_id, fled, melee, actor_id), target.display_name
+            if reason not in ("TARGET_DEFEATED", "TARGET_WITHDRAWN") and (
+                    approach or self.effect_denial(actor_id, action, target_id) is not None):
+                reason = "TARGET_PROTECTED_BY_EFFECT"       # distance and contact are no reason for someone on the way there
+            return AttackRefusal(reason, {
+                "TARGET_NOT_IN_CONTACT": f"{name} is not within {who}'s reach.",
+                "TARGET_NOT_VISIBLE": f"{who} cannot see {name} now.",
+                "TARGET_NOT_IN_RANGE_OR_SIGHT": f"{who} has no clear shot at {name} now."}.get(
+                    reason, f"{name} {self._unavailable_text(reason)}."))
+
     def weapon_hands_facts(self, actor_id: str, weapon_ref: str) -> dict[str, Any] | None:
         """The hands question for ONE equipped weapon, with the currently wielded weapon already put away.
 
@@ -1344,10 +1372,11 @@ class CombatEngine(MagicPhase):
                  missile_scene: MissileScene | None = None,
                  managed_rounds: bool = False,
                  round_movement=None, movement_allowances=None,
-                 fixture_target_immobile=None, reviewed_movement=None,
+                 fixture_target_immobile=None, reviewed_movement=None, dead_occupancy=None,
                  lighting=None, effects=None, casting=None) -> None:
         self.effects = None
         self._accepted_spells: dict[str, Any] = {}      # DES-001.4.2: this round's orders to cast or release, by caster
+        self._seen_by_party: set[str] = set()           # everybody whom a player view has shown so far in this battle
         self._effect_expiry_cursor = 0
         self._effect_changes_seen: list = []
         if not isinstance(surprise, SurpriseResult):
@@ -1520,7 +1549,7 @@ class CombatEngine(MagicPhase):
             raise CombatError("Invalid or duplicate clock composition")
         self.clock_runtime = condition_runtime if condition_runtime is not None else clock_runtime
         self._condition_state = condition_state
-        self._dead_occupancy_policy = reviewed_movement.dead_occupancy_policy if reviewed_movement is not None else None
+        self._dead_occupancy_policy = reviewed_movement.dead_occupancy_policy if reviewed_movement is not None else dead_occupancy
         self._refresh_dead_occupancy()
         # The specialist Combat Agent supplies a typed proposal BEFORE submit;
         # this deterministic engine never calls an LLM or parses narratives.
@@ -4023,6 +4052,11 @@ class CombatEngine(MagicPhase):
         with self._lock:
             return tuple(e.public_message for e in self._events if e.public_message)
 
+    def out_of_sight(self) -> dict[str, str]:
+        """Opponents that the party has seen in this battle and cannot see now, by id: their names, and nothing else."""
+        with self._lock:
+            return {i: a.display_name for i, a in self._actors.items() if i in self._seen_by_party and not self._player_visible(a)}
+
     def player_view(self) -> dict[str, Any]:
         """Allowlist only; hidden monster HP, AC, traits and tactics omitted."""
         with self._lock:
@@ -4042,6 +4076,7 @@ class CombatEngine(MagicPhase):
                 if self.condition_runtime is not None:
                     obj["conditions"] = list(self.condition_runtime.player_safe_codes(actor.encounter_actor_id))
                 shown.append(obj)
+            self._seen_by_party.update(row["actor_id"] for row in shown)
             return {"encounter_id": self.definition.encounter_id,
                     "session_id": self.session_id, "version": self._version,
                     "round_index": self._round, "outcome": self._outcome,

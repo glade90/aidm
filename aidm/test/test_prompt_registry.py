@@ -88,7 +88,7 @@ def test_exact_source_prompt_hashes_and_active_resource_identity():
             assert "SELECTED-PC NPC STANDING-ORDER EXCEPTION" in fragment_for(task,"npc_order_contract")
             expected = DM_CONVERSATION_HASH
         elif task == "CB-01":
-            assert b.revision == "1.19.0" and b.prompt.revision == "1.10.0"
+            assert b.revision == "1.20.0" and b.prompt.revision == "1.10.0"
             assert "latest original_player_text" in fragment_for(task,"movement_contract")
             assert "ordinary melee attack against a distant target" in fragment_for(task,"movement_contract")
             assert "plain attack is stationary" not in fragment_for(task,"movement_contract")

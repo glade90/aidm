@@ -228,6 +228,7 @@ class Proposal:
     assessment: dict | None = None
     light_commands: tuple[LightProposal, ...] = ()      # an autonomous group's accepted light handling (lit encounters)
     light_dropped: tuple = ()                           # (proposal, code, message) left out on the last permitted attempt
+    new_order: bool = False                             # the question asks for another order, not for a detail of this one
 
 
 def _unique(pairs):
@@ -932,6 +933,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             "accepted_history": [{"round": n, "orders": [order_dict(o,movement_enabled=movement) for o in orders]}
                                  for n, orders in history] if human else [],
             "draft": [order_dict(o,movement_enabled=movement) for o in draft] if human else []}
+    if human and (gone:=engine.out_of_sight()):
+        result["seen_earlier_and_out_of_sight_now"]=gone        # so that an order naming one of them is not taken for another
     if movement:
         result["movement_mode"]=("REVIEWED_DATABASE" if engine._reviewed_movement is not None else "SYNTHETIC_FIXTURE")
         result["graph_version"]=snapshot.graph_snapshot_version
@@ -951,7 +954,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
         if human or side==engine._party:
             ours=[{"actor_id":a,"friend_id":held.source_id,"agreed_instruction":held.instruction and held.instruction.text}
                   for a in (names if human else result["target_names"]) if (held:=engine.influence_on(a)) is not None
-                  and engine._actors[held.source_id].side_id==engine._party]
+                  and engine._actors[held.source_id].side_id==engine._party and not engine._is_dead(a)]
             if ours:
                 result["under_our_influence"]=ours
     if engine.lighting_enabled:
@@ -1140,14 +1143,41 @@ def _refused_attack(engine, ident, weapon):
     return reason
 
 
-def _refusal_question(engine, required, refused):
+def ask_for_orders(engine, missing, orders, *, before="") -> Proposal:
+    """The host's question for the whole order of everybody who has none yet. It goes to the party when they are several."""
+    names, one = [engine._actors[i].display_name for i in missing], len(missing) == 1
+    who = names[0] if one else f"{', '.join(names[:-1])} and {names[-1]}"
+    return Proposal("CLARIFY", tuple(orders), missing[0] if one else None,
+                    f"{before}What {'does' if one else 'do'} {who} do this round?", new_order=True)
+
+
+def _ask_about(engine, required, refused, orders):
     """The host's own question about orders the rules refuse now. True by construction, so never a model's wording."""
     who = next(i for i in required if i in refused)
     if getattr(refused[who], "asks", False):        # DES-001.4.2: only one detail of a spell is missing, so ask just that
         others = dict.fromkeys(refused[i].text for i in required if i in refused and i != who)
-        return who, " ".join((*others, refused[who].text))
+        return Proposal("CLARIFY", orders, who, " ".join((*others, refused[who].text)))
     reasons = " ".join(dict.fromkeys(refused[i].text for i in required if i in refused))
-    return who, f"{reasons} What does {engine._actors[who].display_name} do instead?"
+    return Proposal("CLARIFY", orders, who, f"{reasons} What does {engine._actors[who].display_name} do instead?", new_order=True)
+
+
+def _names(engine, ident, words) -> bool:
+    return re.search(rf"(?<!\w){re.escape(engine._actors[ident].display_name)}(?!\w)", words, re.IGNORECASE) is not None
+
+
+def _target_refused(engine, order):
+    """Why the opponent of this order, or any opponent at all, cannot be attacked now: the referee's words for its player."""
+    return engine.target_refusal(order.actor_id, order.action, order.target_id, approach=getattr(order, "approach", False))
+
+
+def _spell_left_out(engine, context, proposal, text, clarification):
+    """The caster whose player orders a spell, when the planner answers with words of its own instead of writing that down."""
+    asked = clarification or {}
+    return next((row["actor_id"] for row in context["actors"] if proposal.status != "PLAN" and "spells" in row
+                 and proposal.clarify_actor in (None, row["actor_id"])
+                 and all(o.actor_id != row["actor_id"] for o in proposal.orders)
+                 and engine.casting.names_a_spell(
+                     f"{text} {asked.get('question') or ''}" if asked.get("actor_id") == row["actor_id"] else text)), None)
 
 
 def _why_refused(engine, order):
@@ -1421,8 +1451,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
              target_alternatives=None, unverified_weapon_claims=None, continuation_rounds=None,
-             active_speaker=None):
-    """At most three attempts; partial rows are not committed intentions."""
+             active_speaker=None, questions_put=None, fully_read=False):
+    """At most three attempts; partial rows are not committed intentions.
+
+    `questions_put` counts the questions that the present matter has already led to without an answer that settled anything.
+    `fully_read`: the DM found orders in every word of the text, so there is nothing left in it for the planner to find.
+    """
     started=perf_counter()
     if not human:
         text,history,draft="",(),()
@@ -1492,6 +1526,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     continuation_rounds = continuation_rounds or {}
     resolved = {}
     refused = {}        # actor -> why the attack its player ordered is not legal now (DES-001.3.2)
+    questions_put = len((clarification or {}).get("earlier_player_text", ())) if questions_put is None else questions_put
     if human:
         # Only the currently wielded or independently authorised weapon is
         # offered to the planner. Other inventory is not a tactical menu.
@@ -1528,7 +1563,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 if reason is not None:
                     refused[ident] = reason
                     continue
-                repeated[ident] = _continuation_order(engine, ident, n, required, history, authorized_weapons)
+                try:
+                    repeated[ident] = _continuation_order(engine, ident, n, required, history, authorized_weapons)
+                except PlanError as exc:
+                    if exc.code != "ILLEGAL_TARGET":
+                        raise
+                    refused[ident] = _target_refused(engine, before)
             context["resolved_continuations"] = [
                 order_dict(o,movement_enabled=engine._movement_enabled) for o in repeated.values()]
             resolved.update(repeated)
@@ -1548,22 +1588,35 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     existing.update(resolved)
     for ident in refused:
         existing.pop(ident, None)
-    if refused and all(i in resolved or i in refused or (
+    # Whom the DM read no order for. When it read orders in every word, and no word names them, there is none to be found.
+    unasked = {i for i in required if addressed_actors and active_speaker is None and i not in addressed_actors}
+    silent = {i for i in unasked if fully_read and not _names(engine, i, text)}
+    if refused and all(i in resolved or i in refused or i in silent or (
             i in existing and addressed_actors is not None and i not in addressed_actors) for i in required):
         # Everybody else is settled and Python knows the reason: no model call can add anything.
-        return Proposal("CLARIFY", tuple(existing[i] for i in required if i in existing),
-                        *_refusal_question(engine, required, refused))
+        return _ask_about(engine, required, refused, tuple(existing[i] for i in required if i in existing))
+    left = [i for i in required if i not in existing]
+    if left and silent.issuperset(left) and set(addressed_actors) <= set(resolved):
+        return ask_for_orders(engine, left, (existing[i] for i in required if i in existing))
     budget = budget if budget is not None else ProposalBudget()
+    insisted = set()    # what the planner has been asked for once more in this declaration: then its answer stands
     for attempt in range(1, 4):
         budget.consume()
         begin_attempt(attempt)
+        merged = dict(existing)
         try:
             p = agent.propose_plan(operation="HUMAN" if human else "INDEPENDENT", text=text,
                                    context=context, repair_reason=reason, trace_id=trace_id)
             if not isinstance(p, Proposal):
                 raise PlanError("UNTYPED_PROPOSAL")
+            if (human and "SPELL_ORDER_REQUIRED" not in insisted
+                    and (caster := _spell_left_out(engine, context, p, text, clarification)) is not None):
+                # DES-001.4.2: whether and at whom it can be cast is not the planner's to judge, and the host asks for what is
+                # missing. What it answers now stands: the player may really want a spell and a blow at once.
+                insisted.add("SPELL_ORDER_REQUIRED")
+                raise PlanError("SPELL_ORDER_REQUIRED", caster)
             if p.status == "UNSUPPORTED" and refused:
-                p = Proposal("CLARIFY", (), *_refusal_question(engine, required, refused))
+                p = _ask_about(engine, required, refused, ())
             if p.status == "UNSUPPORTED":
                 if human and set(existing) == set(required) and resolved:
                     raise PlanError("RESOLVED_INTENT_REJECTED")
@@ -1571,7 +1624,6 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 return p
             if p.clarify_actor is not None and p.clarify_actor not in required:
                 raise PlanError("INVALID_CLARIFICATION_ACTOR")
-            merged = dict(existing)
             if human and repair_choices is not None:
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
@@ -1635,13 +1687,21 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         if (mandate and mandate != actor.standing_orders and
                                 (not isinstance(reason_text,str) or not 0<len(reason_text.strip())<=240)):
                             raise PlanError("NPC_MANDATE_REASON_REQUIRED",raw.actor_id)
-                o=raw if collective else bind_movement_order(engine,raw,human=human)
-                if o.actor_id in existing and o != existing[o.actor_id] and (
-                        not human or o.provenance!="EXPLICIT" or repair_choices is not None
-                        or (addressed_actors is not None and o.actor_id not in addressed_actors)):
-                    raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
-                validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
-                               authorized_weapons=authorized_weapons)
+                try:
+                    o=raw if collective else bind_movement_order(engine,raw,human=human)
+                    if o.actor_id in existing and o != existing[o.actor_id] and (
+                            not human or o.provenance!="EXPLICIT" or repair_choices is not None
+                            or (addressed_actors is not None and o.actor_id not in addressed_actors)):
+                        raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
+                    validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
+                                   authorized_weapons=authorized_weapons)
+                except PlanError as exc:
+                    if not human or exc.code != "ILLEGAL_TARGET":
+                        raise
+                    # Never another target in its place: tell the player why, and keep everybody else's order.
+                    refused[raw.actor_id]=_target_refused(engine,raw)
+                    merged.pop(raw.actor_id,None)
+                    continue
                 merged[o.actor_id] = o
             if human and target_alternatives:
                 focus = next(i for i in required if i in target_alternatives)
@@ -1649,7 +1709,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 question = f"Which target should {engine._actors[focus].display_name} attack: " + " or ".join(labels) + "?"
                 p = Proposal("CLARIFY", p.orders, focus, question)
             if refused:
-                p = Proposal("CLARIFY", p.orders, *_refusal_question(engine, required, refused))
+                p = _ask_about(engine, required, refused, p.orders)
             if human and p.status == "CLARIFY" and (p.clarify_actor in resolved or (
                     addressed_actors is not None and p.clarify_actor in existing
                     and p.clarify_actor not in addressed_actors)):
@@ -1667,12 +1727,21 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 # Do not permit rephrasing the same unresolved focus to
                 # create an unlimited loop. One different follow-up is
                 # allowed; additional questions require partial-plan progress.
-                no_progress = (merged == existing and
-                               len(clarification.get("earlier_player_text",())) >= 2)
+                no_progress = merged == existing and questions_put >= 2
                 if same_question or no_progress:
                     raise PlanError("CLARIFICATION_NO_PROGRESS",p.clarify_actor)
-            if p.status == "PLAN" and set(merged) != set(required):
-                raise PlanError("INCOMPLETE_PLAN")
+            left = [i for i in required if i not in merged]
+            if p.status == "PLAN" and left:
+                if not unasked.issuperset(left):
+                    raise PlanError("INCOMPLETE_PLAN", left[0] if human else None)
+                p = ask_for_orders(engine, left, p.orders)      # neither the DM nor the planner found an order for these
+            elif human and p.status == "CLARIFY" and "INCOMPLETE_PLAN" not in insisted:
+                # A question about one character must not cost another the order that the player has just given.
+                lost = next((i for i in left if i in (addressed_actors or ()) and i != p.clarify_actor
+                             and i not in refused and i not in target_alternatives), None)
+                if lost is not None:
+                    insisted.add("INCOMPLETE_PLAN")
+                    raise PlanError("INCOMPLETE_PLAN", lost)
             lights = dropped = ()
             if not human and p.status == "PLAN" and p.light_commands:
                 lights, dropped = validate_npc_lights(engine, p.light_commands, merged, required,
@@ -1707,12 +1776,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     sum(getattr(o,"movement",None) is not None for o in merged.values()),
                     sum(o.action!="HOLD" for o in merged.values()),
                     sum(o.action=="HOLD" for o in merged.values()))
-            domain_validation("PASSED", "ROUND_PLAN")
+            domain_validation("PASSED", "ROUND_PLAN", host_refusal=next((r.code for r in refused.values()), None))
             if engine._movement_enabled:
                 LOG.warning("movement_timing operation=%s context_ms=%.3f plan_and_validation_ms=%.3f attempts=%d actors=%d",
                     "HUMAN" if human else "INDEPENDENT",context_ms,(perf_counter()-started)*1000-context_ms,attempt,len(required))
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
-                            p.clarify_actor, p.message, light_commands=lights, light_dropped=dropped)
+                            p.clarify_actor, p.message, light_commands=lights, light_dropped=dropped, new_order=p.new_order)
         except PlanError as exc:
             domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN", reason=exc.code)
             reason = {"code": exc.code, "actor_id": exc.actor_id}
@@ -1735,12 +1804,18 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 LOG.warning("movement_plan validation_detail=%s",exc.detail)
             # An explicit illegal weapon/target must not be silently replaced
             # by a different legal choice during model repair.
-            if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
+            if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION",
                     "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE",
                     "DRAFT_ACTOR_CHANGED","MOVEMENT_REPAIR_CHANGED_ACTION"):
                 raise
             if budget.remaining <= 0:
                 break
+    unclear = reason["actor_id"] if reason["code"] == "CLARIFICATION_NO_PROGRESS" else None
+    left = [i for i in required if i not in merged or i == unclear]
+    if human and left and reason["code"] in ("INCOMPLETE_PLAN", "CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED"):
+        # Every order that is clear stays. The host asks for the one that is not, in words of its own.
+        return ask_for_orders(engine, left, (merged[x] for x in required if x in merged and x not in left),
+                              before="That is still not clear to me; your other answers are retained. ")
     raise PlanError(reason["code"], reason["actor_id"],reason.get("detail"))
 
 
@@ -1777,8 +1852,6 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
             # Never send allied and hostile tactical context together.
             sides=tuple(dict.fromkeys(engine._actors[i].side_id for i in guided))
             groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side and i not in influenced) for side in sides)
-            if budget is None:
-                budget=ProposalBudget()
         # A combatant under somebody's influence follows its own mind: it neither hears nor makes its side's plan.
         groups=(*filter(None,groups),*((i,) for i in influenced))
         started=perf_counter()
@@ -1808,7 +1881,8 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
                     left_out.extend(dropped)
         else:
             for group in groups:
-                orders, proposed, dropped = propose(group,ProposalBudget() if engine._reviewed_movement is not None
+                # Tries spent on the players' words are not taken from anybody else's plan.
+                orders, proposed, dropped = propose(group,ProposalBudget() if engine._movement_enabled
                                                     or group[0] in influenced else budget)
                 result.extend(orders)
                 lights.extend(proposed)
