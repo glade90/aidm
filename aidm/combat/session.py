@@ -713,6 +713,11 @@ class CombatSessionService:
         if rows:
             facts["creature_order_context"] = {"creatures": rows, "known_actor_ids": list(shown)}
             facts["influence_contract"] = engine.casting.texts.influence
+            with_us = {row["name"] for row in rows if engine._is_with_the_party(row["actor_id"])}
+            if with_us:
+                left = [n for n in facts["opponents"]["remaining"] if n not in with_us]
+                facts["opponents"] = {**facts["opponents"], "remaining": left, "remaining_count": len(left),
+                                      "fighting_for_the_party_now": sorted(with_us)}
 
     def _creature_order(self, active, text, speaker, decision) -> bool:
         """Hand one grounded request, with the creature's answer, to the engine. True when it was accepted."""

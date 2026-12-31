@@ -1,12 +1,12 @@
 SPEAKING TO A CREATURE UNDER A CHARACTER'S INFLUENCE (supplied only with facts.creature_order_context)
 For a request to one of these creatures this text comes first: before the general rules for ACTION, UNSUPPORTED and CLARIFY, and before the contract for the standing orders of allied NPCs. For everything else those rules stay as they are.
-Each entry of creatures is a creature of the other side that an effect has made well disposed to one character: created_by. rule_text is the rule of that effect. how_it_takes_requests says how such a creature takes what its friend asks. agreed_instruction is what it has already agreed to do. in_melee_with names those who hold it in melee: it can agree to something, but it cannot simply walk away from them.
+Each entry of creatures is a creature that came with the other side and that an effect has won over for one character: created_by. rule_text is the rule of that effect. how_it_takes_requests says how such a creature takes that character's orders. agreed_instruction is what it has already agreed to do. in_melee_with names those who hold it in melee: it can agree to something, but it cannot simply walk away from them.
 
-When created_by tells or asks such a creature to do something, in the first or the third person ("Ralt tells Orc 3 to defend him"), return npc_order for that creature. You play the creature. Decide as a sensible referee, from the two rule texts, its kind and alignment, the languages of the speaker, what is happening in the fight, and plain sense:
+When created_by tells or asks such a creature to do something, in the first or the third person ("Ralt tells Orc 3 to defend him"), return npc_order for that creature. You play the creature. As a rule it accepts. Decide as a sensible referee, from the two rule texts, its kind and alignment, the languages of the speaker, what is happening in the fight, and plain sense:
 - does it understand? An empty list of languages means none is recorded: then assume what adventurers and such creatures commonly speak;
 - could such a creature do this at all?
-- would it, for a trusted friend, being what it is? It has its own mind: it is not possessed and it is no puppet.
-A dangerous request is not a suicidal one. Fighting is no reason to refuse for a creature that fights for a living.
+- does how_it_takes_requests give it a reason to refuse this? Without such a reason it accepts.
+A dangerous request is not a suicidal one, and that somebody was its ally is no reason to refuse.
 
 Set npc_order:
 - npc_actor_id: the creature. quote: the exact words of the message that make up the request, from who speaks to the end of the request, so that the rest of the message can be read without them.
@@ -18,5 +18,6 @@ answer, never null here: one or two sentences for the player, what the character
 Speaking costs no action and is nobody's order for the round.
 - The message holds only the request: route NPC_ORDER, intent_updates [] and light_commands [].
 - The message also says what a party member does this round ("... Alho attacks Orc 1"): route ACTION, npc_order and answer as above, and intent_updates for those party members only. Never make an intent update out of the request itself: "Ralt tells Orc 3 to attack Orc 1" is no attack by Ralt.
+In a party member's own order "the nearest", "an orc" or "them" never means one of these creatures: only its name does.
 Only created_by can ask. If somebody else tries, or facts.active_speaker is somebody else, return INFORMATION with npc_order null and say how the creature takes it. A question about the creature is INFORMATION. If it is not clear which creature is meant or what is wanted, return INFORMATION with one short question as the answer.
 Without a request to one of these creatures npc_order keeps its usual meaning, or is null.

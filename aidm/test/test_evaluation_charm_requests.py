@@ -66,12 +66,12 @@ def test_a_wrong_decision_is_shown_and_never_counts():
                                                         "orders": "Attack Orc 4.", "referenced_actor_ids": ["orc-4"]})
         if case.name == "impossible":
             answer["answer"] = ""
-        if case.name == "attacks the companion it was asked to attack":
-            answer["orders"][0]["target_id"] = "alho"
+        if case.name == "attacks the former ally it was told to attack":
+            answer["orders"][0]["target_id"] = "orc-1"
     text = check.report_text(check.evaluate(Model(change).policy()))
     assert "TOTAL: 7 of 13 PASS" in text, text
     for line in ("decided SET; reviewed REFUSED", "about orc-4; reviewed ralt", "orders for alho, ralt; reviewed alho",
-                 "decided SET; reviewed None", "the model gave no usable answer", "target alho; reviewed orc-4"):
+                 "decided SET; reviewed None", "the model gave no usable answer", "target orc-1; reviewed orc-4"):
         assert "Different: " + line in text, text
 
 
@@ -85,7 +85,7 @@ def test_the_command_saves_the_report_and_tells_by_its_exit_code(monkeypatch, ca
     told = capsys.readouterr().out
     saved = (tmp_path / "reports/charm-check.txt").read_text(encoding="utf-8")
     assert "ALL RUNS: 26 of 26 PASS" in told and "ALL RUNS: 26 of 26 PASS" in saved and "offline-key" not in saved + told
-    assert "FRAG-DM-INFLUENCE-CONTRACT 0.1.0 (proposed, sha256 " in saved
+    assert "FRAG-DM-INFLUENCE-CONTRACT 0.2.0 (proposed, sha256 " in saved
     monkeypatch.setattr(live_policy, "OpenAIResponsesPolicy", lambda **_: Model(lambda c, a: a.update(route="UNKNOWN") if "route" in a else None).policy())
     assert check.main(["--live"]) == 1
     with pytest.raises(SystemExit):

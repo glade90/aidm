@@ -506,24 +506,29 @@ Owner's ruling, 30 December 2026: a magic-user can attempt a creature-targeted s
 - When the model cannot settle whether a creature is affected, the spell is not cast and is kept: that is an open rules question, not immunity.
 - A creature already under the same spell is still refused before casting, because the spell is visibly at work on it.
 
-### Requests to a charmed creature
+### A charmed creature is the caster's NPC
 
-The caster speaks to it in ordinary words: "Ralt tells the charmed Orc 3 to defend him." It is a friend with its own mind, not a puppet, and the player never controls it.
+Owner's ruling, 30 December 2026: a charmed orc attacks its own allies, and in effect it becomes an NPC under the control of the caster. For its behaviour in a fight this replaces the earlier statements in this document that a charm changes no side and gives no control.
 
-1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes requests, the kind of creature, the caster's languages and what it agreed to before. The creature agrees, stops, or refuses, and the player reads how it reacts and why.
+The caster gives it orders in ordinary words, as to the party's other NPCs (DES-004.3.13): "Ralt tells the charmed Orc 3 to defend him." It plans for itself how to carry them out. The player does not choose its moves or its dice.
+
+1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes orders, the kind of creature, the caster's languages and what it agreed to before. As a rule it accepts. It refuses only what the book lets it refuse: an order in a language it does not understand, one against its nature, or suicide; and what it cannot do. That somebody was its ally is no reason. The player reads how it reacts and why.
 2. **The Bookkeeper keeps what it agreed to**, with the charm itself. It is gone in the moment the charm ends, whatever ends it.
-3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its own companions and the agreed instruction, and must give a reason for what it does.
-4. **Python checks and carries out** an ordinary order: range, sight, movement, dice. It judges no request.
+3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its former allies and the agreed instruction, and must give a reason for what it does.
+4. **Python checks and carries out** an ordinary order: range, sight, movement, dice. It judges no order.
 
 | Question | Answer |
 |---|---|
 | Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
 | What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round |
-| Whom can it fight? | Whomever it names, on either side, but never the caster: the charm's own text forbids that. Its attack never passes to somebody else |
+| Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
+| Without an order? | It fights on the caster's side by its own judgement |
+| Whose initiative? | The caster's side's, from the next declaration on |
 | Is it in melee with the caster or his companions? | Not by standing beside them. It never is with the caster, who can go on casting with his bodyguard next to him. With a companion only from the moment one of them attacks the other |
-| Does it change sides? | No. It acts with its own side in the initiative, counts for that side's morale, and is still an opponent in the fight |
-| What do its companions do? | They do not know of the charm. Once it has attacked one of them, they can fight it, and contact with it is melee, until the charm ends |
-| Which effects allow this? | Only one whose approved text says how requests are taken (`requests` in the casting guidance). Today that is Charm Person. No code names a spell |
+| What does the party gain? | "The nearest" and area spells spare it unless the player names it. The DM no longer counts it among the opponents. The fight is won when only it is left, unless it is fighting one of the party |
+| What do its former allies lose? | It counts as controlled, so as lost to its group for morale, and it does not flee with them. They do not know of the charm: they can fight it once it has attacked one of them |
+| When the charm ends? | Everything is as before, at once. On record it belonged to its old side all along, so nothing has to be undone |
+| Which effects allow this? | Only one whose approved text says how requests are taken (`requests` in the casting guidance). Today that is Charm Person. The rules code names no spell |
 
 The words of the request, the answer and the instruction are in the private journal as `CREATURE_INSTRUCTED`.
 
@@ -573,19 +578,18 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 - **Light in the dark.** A spot the caster cannot see cannot be chosen (R3). A thing the caster carries always can; a companion's thing only when the caster sees that companion.
 - **Character Hit Dice.** A first-level character counts as 1. Other levels are not reviewed, so an area spell that would reach one is refused.
 - **Charm.** The next saving throw after a day or a week is on the clock. A month has no agreed length, so the host must say when it has passed.
-- **Charm and the creature's own companions.** For the owner to confirm. The book lets the caster give orders, says that they are usually obeyed, that orders against the victim's nature may be resisted, and that it defends the caster against any threat. It does not say whether it will fight its own companions. The guidance therefore neither grants nor refuses it: the model judges from the kind of creature and what its companions mean to it.
+- **Charm and the creature's own allies.** Owner's ruling, 30 December 2026: it attacks them, and in effect becomes an NPC under the caster's control. The book's own limits stay: a language it understands, orders against its nature, suicide. The initiative, the end of the fight, morale and "the nearest" follow from the ruling and are described above.
 - **Charm and melee.** The book says that the victim fights the caster's allies when they attack it. So contact alone is no melee between a charmed creature and the caster's companions; an attack by either makes it one.
 
 ### Limits
 
-- The live checks and their results are in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md). On the present texts (0.8.0): 47 of 48 in three runs; the one refusal was a fault of the check, mended since. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
+- The live checks and their results are in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md). On 0.8.0: 47 of 48 in three runs; the one refusal was a fault of the check, mended since. Since then only the two charm texts have changed ("abilities and side" is now "abilities"), so only they need a new run: `--only charm`. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
 - Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
 - START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
 - R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
-- Requests to a charmed creature have not been tried with the live model yet. `python -m aidm.evaluation.charm_requests --live` does that in 13 to 39 short calls a run and saves `reports/charm-check.txt`.
+- Orders to a charmed creature have not been tried with the live model yet. `python -m aidm.evaluation.charm_requests --live` does that in 13 to 39 short calls a run and saves `reports/charm-check.txt`.
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1.
 - The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
-- A fight does not end while a charmed creature is the only opponent left.
 - Not built: shaking a sleeper awake, foes that charm a player's character, walls that stop an area, more than one missile at different targets, and any other spell.
 
 ### Evidence
@@ -594,7 +598,7 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. The
 |---|---|
 | U01–U07, rules, dice, clock and light | `aidm/combat/test/test_spell_casting.py` |
 | Ordinary conversation, browser route, test server | `aidm/combat/test/test_spell_conversation.py` |
-| Requests to a charmed creature: who can ask, who can then fight whom, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
+| A charmed creature: who can give it orders, who can then fight whom, initiative, morale, the end of the fight, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
 | Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
 | The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
 | The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py` |

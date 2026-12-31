@@ -114,3 +114,13 @@ def test_an_unknown_spell_has_no_reviewed_answer():
     with pytest.raises(KeyError):
         evaluation.correct_reply(evaluation.SpellQuestion(SPELLS["READ_MAGIC"], 1, ()))
     assert json.dumps(evaluation.correct_reply(evaluation.question("SHIELD")))
+
+
+def test_only_the_texts_that_changed_can_be_run_again(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-key")
+    monkeypatch.setattr("aidm.combat.live_policy.OpenAIResponsesPolicy", lambda **_: evaluation.ReviewedModel().policy())
+    assert evaluation.main(["--live", "--only", "charm"]) == 0
+    assert "TOTAL: 2 of 2 PASS, 2 model calls" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        evaluation.main(["--live", "--only", "fireball"])

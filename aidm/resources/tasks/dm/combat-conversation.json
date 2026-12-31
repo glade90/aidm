@@ -1,6 +1,6 @@
 {
   "task_id": "DM-01",
-  "revision": "1.17.0",
+  "revision": "1.18.0",
   "prompt": "TASK-DM-01@1.12.0",
   "persona": "PER-01@1.1.0",
   "skills": [
@@ -23,7 +23,7 @@
     "npc_order_contract": "FRAG-NPC-ORDER-CONTRACT@1.1.0",
     "weapon_switch_contract": "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0",
     "spell_contract": "FRAG-DM-SPELL-CONTRACT@0.1.0",
-    "influence_contract": "FRAG-DM-INFLUENCE-CONTRACT@0.1.0"
+    "influence_contract": "FRAG-DM-INFLUENCE-CONTRACT@0.2.0"
   },
   "components": {
     "PERSONA": "PAUSED-COMBAT-DM",

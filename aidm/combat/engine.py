@@ -286,8 +286,10 @@ class CombatEngine(MagicPhase):
             within, place, lambda: dict(self.lighting_environment_facts())), bookkeeper=self._bookkeeper)
         self.effects = effects
 
-    # ---- who may fight whom (AIDM-DES-001.4.2). A side is fixed for the whole battle. While a creature is under the
-    # influence of somebody of another side it may also turn on its own, and may then be fought back. It ends with the effect.
+    # ---- who fights whom (AIDM-DES-001.4.2). A combatant's side is a record that never changes during a battle. While it is
+    # under the influence of somebody of another side it acts for that one, as an NPC companion does (owner's ruling, 30 Dec
+    # 2026): it may fight its former allies, not its friend's companions, and shares its friend's initiative. All of it ends
+    # with the effect. The Bookkeeper owns the effect; the creature's own planner decides what it does.
     def influence_on(self, actor_id: str):
         """The effect by which somebody of another side may ask things of this autonomous combatant now, or None."""
         actor = self._actors[actor_id]
@@ -309,24 +311,33 @@ class CombatEngine(MagicPhase):
         return one != other and (self._actors[one].side_id != self._actors[other].side_id
                                  or self.has_turned(one) or self.has_turned(other))
 
-    def may_fight(self, actor_id: str, target_id: str) -> bool:
-        """May this combatant choose that one as a target? Range, sight and what its effects forbid are checked elsewhere."""
-        return self.opposed(actor_id, target_id) or actor_id != target_id and self.influence_on(actor_id) is not None
+    def acts_for(self, actor_id: str) -> str:
+        """The side this combatant acts with now: its own, or its friend's while an influence holds."""
+        held = self.influence_on(actor_id)
+        return self._actors[actor_id if held is None else held.source_id].side_id
 
-    def fighting(self, one: str, other: str) -> bool:
-        """Is contact between these two melee? Not between an influenced creature and its friend, nor between it and one of
-        its friend's companions while neither has attacked the other: it fights them only when they attack it (PM p39)."""
-        if not self.opposed(one, other):
-            return False
+    def at_peace(self, one: str, other: str) -> bool:
+        """One of the two is an influenced creature, the other its friend or one of his companions, and neither has attacked
+        the other since: it fights them only when they attack it (PM p39)."""
         for creature, near in ((one, other), (other, one)):
             held = self.influence_on(creature)
             if held is not None and self._actors[held.source_id].side_id == self._actors[near].side_id:
-                return near in self._clashed(creature, held)
-        return True
+                return near not in self._clashed(creature, held)
+        return False
+
+    def may_fight(self, actor_id: str, target_id: str) -> bool:
+        """May this combatant choose that one as a target? Range, sight and what its effects forbid are checked elsewhere."""
+        if self.influence_on(actor_id) is not None:
+            return actor_id != target_id and not self.at_peace(actor_id, target_id)
+        return self.opposed(actor_id, target_id)
+
+    def fighting(self, one: str, other: str) -> bool:
+        """Is contact between these two melee?"""
+        return self.opposed(one, other) and not self.at_peace(one, other)
 
     def _may_strike_now(self, actor_id: str, target_id: str) -> bool:
-        """At the attack itself one of its own side is only ever struck when it was named, never as a substitute."""
-        return (self._actors[actor_id].side_id != self._actors[target_id].side_id
+        """At the attack itself a former ally, or a creature that is with us, is only ever struck when it was named."""
+        return (self._actors[actor_id].side_id != self._actors[target_id].side_id and not self.at_peace(actor_id, target_id)
                 or self._accepted_targets.get(actor_id) == target_id and self.may_fight(actor_id, target_id))
 
     def instruct_creature(self, *, commander_actor_id: str, creature_actor_id: str, operation: str, words: str,
@@ -1807,7 +1818,7 @@ class CombatEngine(MagicPhase):
                             if (self._missile_scene is not None or self._managed_rounds) and intent.action == "ATTACK_MELEE" else actor)
                 verified = melee_intent(self.provider, selected, self.profile, intent.action,
                                        inherent_delay_source=intent.inherent_delay_source)
-            verified = replace(verified, provenance=intent.provenance)
+            verified = replace(verified, provenance=intent.provenance, side_id=self.acts_for(intent.actor_id))
             if intent.action == "ATTACK_MELEE" and self._thrown_item_exhausted(intent.actor_id, intent.weapon_ref):
                 raise UnsupportedRule("Thrown weapon no longer available")
             if intent.action not in NO_WEAPON:
@@ -1950,7 +1961,8 @@ class CombatEngine(MagicPhase):
         if action == "HOLD":
             if weapon_ref is not None or delay_source is not None:
                 raise UnsupportedRule("Hold cannot specify weapon or delay")
-            return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance)
+            return replace(melee_intent(self.provider, actor, self.profile, action), provenance=provenance,
+                           side_id=self.acts_for(actor_id))
         if not self.can_declare(actor_id):
             raise UnsupportedRule("Actor cannot declare an attack")
         if action in MAGIC_ACTIONS:         # what the spell itself needs is checked with its details (casting.check)
@@ -1985,7 +1997,7 @@ class CombatEngine(MagicPhase):
         else:
             raise UnsupportedRule("Unsupported declared action")
         self._check_light_declaration(actor, intent)
-        return replace(intent, provenance=provenance)
+        return replace(intent, provenance=provenance, side_id=self.acts_for(actor_id))
 
     def actor_observes(self, actor_id, target_id):
         """Single observer's current verified perception, never its own location.
@@ -2087,7 +2099,8 @@ class CombatEngine(MagicPhase):
             ranked=[]
             for a in self.definition.members:
                 t=a.encounter_actor_id
-                if (t in eligible and a.side_id!=self._actors[actor_id].side_id and not self._is_dead(t)
+                if (t in eligible and a.side_id!=self._actors[actor_id].side_id and not self.at_peace(actor_id,t)
+                        and not self._is_dead(t)
                         and not (self._morale and t in self._morale.escaped_actor_ids)):
                     if not self._side_sees(actor_id,t):
                         continue
@@ -2700,7 +2713,12 @@ class CombatEngine(MagicPhase):
         for side in order:
             lane(side,"MELEE",True,actors(side,"MELEE",True))
         for a in self._reserved_defenders:
-            lane(self._actors[a].side_id,"MELEE",self._declared[a].delayed,(a,))
+            lane(self._round_side(a),"MELEE",self._declared[a].delayed,(a,))
+
+    def _round_side(self, actor_id: str) -> str:
+        """Whose initiative it acts on this round: fixed by its declaration, whatever happens to an influence meanwhile."""
+        declared = self._declared.get(actor_id)
+        return self._actors[actor_id].side_id if declared is None else declared.side_id
 
     @traced("order","tied")
     def _execute_fixture_movement(self, order, *, tied):
@@ -2720,7 +2738,7 @@ class CombatEngine(MagicPhase):
         for i in intents:
             if i.actor_id not in self._actors:
                 raise CombatError("Unknown movement actor")
-            if self._actors[i.actor_id].side_id not in order:
+            if self._round_side(i.actor_id) not in order:
                 continue
             if (self._round,i.actor_id) in self._movement_done:
                 raise CombatError("Movement already consumed")
@@ -2741,7 +2759,7 @@ class CombatEngine(MagicPhase):
         else:
             batches=[]
             for side in order:
-                side_moves=tuple(i for i in moving if self._actors[i.actor_id].side_id==side)
+                side_moves=tuple(i for i in moving if self._round_side(i.actor_id)==side)
                 if any(i.coordinated for i in side_moves):
                     batches.append(side_moves)
                 else:
@@ -2962,6 +2980,12 @@ class CombatEngine(MagicPhase):
                 "source_ref": actor.sex_source_ref if forms else None,
                 "weapon_ref": weapon_ref, "weapon_label": label, "text": text}
 
+    def _is_with_the_party(self, actor_id: str) -> bool:
+        """An opponent under a party member's influence that is fighting nobody of the party."""
+        return self.acts_for(actor_id) == self._party and all(
+            self.at_peace(actor_id, m.encounter_actor_id) or self._is_dead(m.encounter_actor_id)
+            for m in self.definition.party.members)
+
     def _check_outcome(self) -> None:
         self._release_fallen_lights()
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
@@ -2973,7 +2997,7 @@ class CombatEngine(MagicPhase):
         # without falsely tagging those members as withdrawn.
         neutralised = self._morale.unavailable_members_of_broken_groups() if self._morale else frozenset()
         foes_alive = any(self._hp[a.encounter_actor_id] > 0 and a.encounter_actor_id not in fled
-                         and a.encounter_actor_id not in neutralised
+                         and a.encounter_actor_id not in neutralised and not self._is_with_the_party(a.encounter_actor_id)
                          for s in self.definition.sides[1:] for a in s.members)
         if not foes_alive or not party_alive:
             self._outcome = "PARTY_VICTORY" if party_alive else "PARTY_DEFEAT" if foes_alive else "UNRESOLVED_MUTUAL_DEFEAT"
@@ -3415,8 +3439,10 @@ class CombatEngine(MagicPhase):
                 # Other conditions are NOT synonymous with being unable to act.
                 statuses = tuple(c.code for c in active
                                  if c.code in ("ASLEEP", "CONTROLLED", "DEAD"))
-            if "CONTROLLED" not in statuses and self._incapacitated_by_effect(actor.encounter_actor_id):
-                statuses = (*statuses, "CONTROLLED")      # the morale processor's generic "cannot act at present"
+            if "CONTROLLED" not in statuses and (self._incapacitated_by_effect(actor.encounter_actor_id)
+                                                 or self.influence_on(actor.encounter_actor_id) is not None):
+                # The morale processor's generic "lost to its group at present": it cannot act, or acts for somebody else.
+                statuses = (*statuses, "CONTROLLED")
             facts.append(MoraleActor(
                 actor.encounter_actor_id, actor.origin.value,
                 self._initial_hp[actor.encounter_actor_id],

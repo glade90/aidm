@@ -11,12 +11,15 @@ import pytest
 
 from aidm.combat.batch_modifiers import BatchModifierLedger, target_rule_fact
 from aidm.combat.engine import CombatError
+from aidm.combat.dice import Die, DiceRoller, FixedRollSource
 from aidm.combat.modifiers import RuleBundle
+from aidm.combat.morale import MoraleProcessor, MoraleSubject, MoraleSubjectType
 from aidm.combat.party_plan import (ASSESSMENT_FIELDS, MovementOrder, Proposal, independent_plan, order_dict,
                                      plan_context)
 from aidm.combat.state import Controller
 from aidm.combat.test.spell_support import *
 from aidm.combat.test.test_read_only_queries import reply as dm_reply
+from aidm.combat.test.test_spell_casting import refused
 from aidm.combat.test.test_spell_conversation import Planner, Table, also_reported, cast, hold, plan
 from aidm.dm.combat_queries import DecisionError, creature_order_variant, ROUND_SCHEMA, validate_decision
 from aidm.movement import MoveIntent
@@ -55,7 +58,7 @@ def test_what_the_creature_agreed_to_is_kept_by_the_bookkeeper_with_the_charm_an
     ask(engine)
     held = engine.influence_on("orc-3")
     assert (held.source_id, held.label, held.instruction.text, held.instruction.concerns) == ("ralt", "CHARMED", "Defend Ralt.", ("ralt",))
-    assert "one friend" in held.takes_requests and "one friend" not in held.rule_text       # the spell reading never sees it
+    assert "NPC companion" in held.takes_requests and "NPC companion" not in held.rule_text  # the spell reading never sees it
     assert engine.effects.open_effects()[0]["agreed_instruction"] == "Defend Ralt."
     ask(engine, "Attack Orc 4.", concerns=("orc-4",))                                      # the newest one counts
     assert engine.influence_on("orc-3").instruction.text == "Attack Orc 4."
@@ -93,7 +96,8 @@ def test_a_charmed_creature_can_turn_on_its_own_side_which_can_then_fight_back_a
     sides = {a: m.side_id for a, m in engine._actors.items()}
     targets = lambda who: engine.legal_intent_targets(engine.preflight_attack(who, "ATTACK_MELEE", "handaxe"))
     assert targets("orc-3") == ("orc-4",) and targets("orc-4") == ()         # the others do not know it yet
-    assert engine.may_fight("orc-3", "alho") and engine.effect_denial("orc-3", "ATTACK_MELEE", "ralt")
+    assert not engine.may_fight("orc-3", "alho") and not engine.may_fight("orc-3", "ralt")     # it is with them now
+    assert engine.effect_denial("orc-3", "ATTACK_MELEE", "ralt") and engine.may_fight("alho", "orc-3")
     assert not engine._engaged("orc-3") and not engine._engaged("orc-4")
     ask(engine, "Attack Orc 4.", concerns=("orc-4",))
     play(engine, {"orc-3": attack("orc-4")})
@@ -159,6 +163,93 @@ def test_a_companion_who_attacks_it_is_in_melee_with_it_and_then_it_cannot_just_
         engine.preflight_attack("orc-3", "ATTACK_MELEE", "handaxe")) == ("alho",)
     with pytest.raises(CombatError, match="cannot disengage"):
         play(engine, {}, moves=(MoveIntent("orc-3", (30.0, 5.0, 0.0)),))
+
+
+def flat(engine):
+    """The initiative lanes and the walkers of the last round, in order."""
+    last = max(e.round_index for e in engine.journal())
+    rows = [e for e in engine.journal() if e.round_index == last]
+    return ([(e.details["phase"], tuple(e.details["actor_ids"])) for e in rows if e.kind == "INITIATIVE_LANE_STARTED" and e.details["actor_ids"]],
+            [e.actor_id for e in rows if e.kind == "MOVEMENT_RESOLVED"])
+
+
+@pytest.mark.parametrize("dice, lanes", [
+    (PARTY_FIRST, [("ralt", "alho", "orc-3"), ("orc-1", "orc-2", "orc-4", "skeleton-1")]),
+    (FOES_FIRST, [("orc-1", "orc-2", "orc-4", "skeleton-1"), ("ralt", "alho", "orc-3")])])
+def test_it_acts_on_the_initiative_of_its_friend(dice, lanes):
+    engine, _ = charmed(*dice)
+    step = lambda who, x, y: MoveIntent(who, (float(x), float(y), 0.0))
+    play(engine, {}, moves=(step("orc-3", 40, 25), step("orc-1", 110, 0), step("ralt", 2, 0)))
+    held, walked = flat(engine)
+    assert [set(ids) for _, ids in held] == [set(ids) for ids in lanes]
+    assert (walked.index("orc-3") < walked.index("orc-1")) is (dice is PARTY_FIRST)
+    assert engine._actors["orc-3"].side_id == engine._actors["orc-1"].side_id       # on record it is still one of them
+
+
+def test_the_fight_is_won_when_the_last_one_standing_is_his():
+    lab = scene("u01-charm")
+    alone = replace(lab, foes=tuple(f for f in lab.foes if f[0] == "orc-3"))
+    engine, _, _ = battle(alone, *PARTY_FIRST, 2)
+    play(engine, {"ralt": CHARM_3})
+    assert engine.outcome == "PARTY_VICTORY" and hp(engine, "orc-3") == 8
+    open_effects = events(engine, "EFFECTS_STILL_ACTIVE")[-1].details["effects"]
+    assert [(e["label"], e["subject_id"]) for e in open_effects] == [("CHARMED", "orc-3")]                          # handed over with the charm on it
+
+
+def test_the_fight_goes_on_while_the_last_one_is_fighting_one_of_the_party():
+    engine, _, _ = battle(bodyguard(), *PARTY_FIRST, 2, *PARTY_FIRST, *PARTY_FIRST, MISS)
+    play(engine, {"ralt": CHARM_3})
+    play(engine, {}, moves=(MoveIntent("orc-3", (0.0, 5.0, 0.0)),))
+    play(engine, {"alho": attack("orc-3")})
+    for ident in ("orc-1", "orc-2", "orc-4", "skeleton-1"):
+        engine._hp[ident] = 0
+    engine._check_outcome()
+    assert engine.outcome is None and not engine._is_with_the_party("orc-3")
+    engine._clashes.clear()
+    assert engine._is_with_the_party("orc-3")
+
+
+def test_it_is_lost_to_its_group_and_does_not_flee_with_it():
+    engine, _ = charmed()
+    group = MoraleSubject("orcs", MoraleSubjectType.MONSTER_GROUP, ("orc-1", "orc-3", "orc-4"), 8, "Rules.Monster.ORC.1983")
+    start = tuple(replace(a, statuses=()) for a in engine._morale_facts())
+    morale = MoraleProcessor((group,), start, roller=DiceRoller(FixedRollSource((6, 6))),
+                             dice=(Die("morale-A", 6, "white"), Die("morale-B", 6, "white")))
+    engine._hp["orc-4"] = 0                                                         # two of three are lost: one fell, one is Ralt's
+    check, *_, fled = morale.observe("orc-4-fell", engine._morale_facts())
+    assert check.details["check_number"] == 2 and fled.details["escaped_actor_ids"] == ["orc-1"]
+    assert "orc-3" not in morale.escaped_actor_ids
+
+
+def test_attack_the_nearest_never_means_the_one_who_fights_for_us():
+    beside = MoveIntent("orc-3", (0.0, 5.0, 0.0))
+    engine, _, _ = battle(bodyguard(), *PARTY_FIRST, 2, *PARTY_FIRST)
+    everybody = ("orc-1", "orc-2", "orc-3", "orc-4", "skeleton-1")
+    assert engine.nearest_target("alho", everybody) == "orc-3"
+    play(engine, {"ralt": CHARM_3})
+    play(engine, {}, moves=(beside,))
+    assert engine.nearest_target("alho", everybody) == "skeleton-1"
+    assert engine.legal_intent_targets(engine.preflight_attack("alho", "ATTACK_MELEE", engine._actors["alho"].wielded_weapon_ref)) == ("orc-3",)   # when he is named
+
+
+def test_an_area_spell_spares_the_one_who_fights_for_us_unless_the_player_says_otherwise():
+    lab = bodyguard("SLEEP")
+    lab = replace(lab, foes=tuple((*f[:3], *{"orc-3": (30, 5), "orc-4": (32, 12)}.get(f[0], f[3:5]), *f[5:]) for f in lab.foes))
+    engine, _, dice = battle(lab, *PARTY_FIRST, 2)
+    at_both = spell("SLEEP", way="sleep", point_ft=(31.0, 8.0))
+    engine.casting.check(at_both)                                                    # both are foes: nothing to ask
+    play(engine, {"ralt": CHARM_3})
+    assert "also reaches Orc 3" in refused(engine, at_both, "REACHES_OWN_SIDE").text
+
+
+def test_what_it_was_about_to_do_to_the_party_when_the_charm_took_hold_is_lost():
+    lab = bodyguard()
+    lab = replace(lab, foes=tuple((*f[:3], *{"orc-3": (5, 10)}.get(f[0], f[3:5]), *f[5:]) for f in lab.foes))    # beside Alho
+    engine, _, dice = battle(lab, *PARTY_FIRST, 2)
+    play(engine, {"ralt": CHARM_3, "orc-3": attack("alho")})
+    lost, = events(engine, "NO_LEGAL_MELEE_TARGET")
+    assert lost.details["private_unavailable_reason"] == "TARGET_NO_LONGER_AN_OPPONENT"
+    assert hp(engine, "alho") == 30 and dice.cursor == 3
 
 
 def test_its_blow_never_lands_on_somebody_else_instead():
@@ -323,6 +414,7 @@ def test_ralt_tells_the_charmed_orc_to_defend_him_and_its_own_plan_follows():
         assert "Orc" in creature["languages_of_created_by"] and creature["agreed_instruction"] is None
         assert "armour" not in json.dumps(creature).casefold() and "hp" not in creature and "hit_points" not in creature
         assert t.facts()["influence_contract"].startswith("SPEAKING TO A CREATURE")
+        assert t.facts()["opponents"]["fighting_for_the_party_now"] == ["Orc 3"] and t.facts()["opponents"]["remaining_count"] == 4
 
         t.say("Both hold.")
         assert t.facts()["creature_order_context"]["creatures"][0]["agreed_instruction"] == "Defend Ralt."
@@ -331,10 +423,10 @@ def test_ralt_tells_the_charmed_orc_to_defend_him_and_its_own_plan_follows():
         assert [a["actor_id"] for a in own["actors"]] == ["orc-3"] and "collective_tactics" not in own
         row, = own["actors"]
         assert row["influence"]["friend_id"] == "ralt" and row["influence"]["friends_companions_ids"] == ["alho"]
-        assert set(row["influence"]["own_side_ids"]) == {"orc-1", "orc-2", "orc-4", "skeleton-1"}
+        assert set(row["influence"]["former_ally_ids"]) == {"orc-1", "orc-2", "orc-4", "skeleton-1"}
         assert row["influence"]["agreed_instruction"] == {"text": "Defend Ralt.", "about": [{"actor_id": "ralt", "name": "Ralt"}]}
         seen = {v["actor_id"]: v["relationship"] for v in row["movement"]["visible_actor_positions"]}
-        assert (seen["ralt"], seen["alho"], seen["orc-4"]) == ("FRIEND", "COMPANION_OF_FRIEND", "ALLY")
+        assert (seen["ralt"], seen["alho"], seen["orc-4"]) == ("FRIEND", "COMPANION_OF_FRIEND", "FORMER_ALLY")
         assert (own["target_names"]["ralt"], own["target_names"]["alho"]) == ("Ralt", "Companion of Ralt")
         assert others["target_names"]["ralt"] == "Observed opponent"
         melee = next(o for o in row["options"] if o["action"] == "ATTACK_MELEE")
@@ -360,6 +452,8 @@ def test_an_order_to_attack_a_former_companion_goes_together_with_the_partys_own
         out = t.say(said)
         assert out["message"].startswith("Orc 3 growls and lifts its axe.") and "What does Ralt do?" in out["message"]
         asked = t.planner.asked()[-1]
+        assert asked["under_our_influence"] == [{"actor_id": "orc-3", "friend_id": "ralt", "agreed_instruction": "Attack Orc 4."}]
+        assert "under_our_influence lists" in asked["active_effects_contract"]
         assert asked["request"]["original_player_text"] == "Alho holds." and [a["actor_id"] for a in asked["actors"]] == ["ralt", "alho"]
         out = t.say("Ralt holds.")
         assert "Orc 3 growls" not in out["message"]                                     # told once

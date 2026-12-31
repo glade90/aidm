@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-30.6",
+  "version": "2026-12-30.7",
   "texts": [
     {
       "id": "casting",
@@ -23,10 +23,10 @@
       "id": "charmed",
       "state": "CHARMED",
       "spells": ["CHARM_PERSON"],
-      "basis": "Players Manual p39; Dungeon Masters Rulebook p14; R4 (28 Dec 2026); requests: Players Manual p39, its last two sentences an interpretation of 30 Dec 2026 for the owner to confirm",
+      "basis": "Players Manual p39; Dungeon Masters Rulebook p14; R4 (28 Dec 2026); requests: Players Manual p39 and the owner's ruling of 30 Dec 2026: it attacks its own allies and is in effect an NPC under the caster's control",
       "caster_words": ["the caster"],
-      "text": "The charmed person takes the caster for a trusted friend and treats the caster as one. It will not attack the caster. It keeps its own mind, abilities and side. If the caster attacks the charmed person in any way, hit or miss, the charm is broken. If anyone else attacks it, it defends itself as usual and the charm stays. When a check falls due and the charmed person's saving throw succeeds, the charm is broken.",
-      "requests": "When the caster speaks a language that the charmed person understands, the caster can ask it for things, the way one friend asks another, and as a rule it does them. It may refuse what goes against its nature: its alignment and its habits. It never does what would be suicide. Asked or not, it tries to protect the caster from whatever it takes for a danger, real or not. The caster's companions are not its friends, and it fights back when one of them attacks it. Whether it turns on its own companions when its friend asks, or when they threaten its friend, depends on what kind of creature it is and how much they mean to it. That is neither granted nor refused by the charm itself."
+      "text": "The charmed person takes the caster for a trusted friend and treats the caster as one. It will not attack the caster. It keeps its own mind and abilities. If the caster attacks the charmed person in any way, hit or miss, the charm is broken. If anyone else attacks it, it defends itself as usual and the charm stays. When a check falls due and the charmed person's saving throw succeeds, the charm is broken.",
+      "requests": "While the charm lasts the charmed person acts as an NPC companion of the caster. It fights on the caster's side and follows the caster's orders, given in a language that it understands. Its former allies are its opponents now: it attacks them when it is told to, and without being told when they are a danger to the caster. That one of them was its friend is no reason to refuse. Like any companion it decides for itself how to carry out an order. It may refuse what goes against its nature in some other way: its alignment and its habits. It never does what would be suicide. It protects the caster from whatever it takes for a danger, real or not. It leaves the caster's companions alone, and fights back when one of them attacks it."
     },
     {
       "id": "light-aims",

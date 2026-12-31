@@ -7,7 +7,7 @@ Usage:   python -m aidm.evaluation.spells --live      # paid: 16 to 32 short cal
          The key and the model come from the environment or the developer .env, as in the game. The whole report is also
          written to reports/spell-check.txt, which Git ignores.
 Change Log: 2026-12-28 COSTA — first version.
-            2026-12-30 COSTA — reads .env, stops when the model cannot be reached at all, saves the report.
+            2026-12-30 COSTA — reads .env, stops when the model cannot be reached at all, saves the report; --only.
 
 correct_reply() and STATE_RULES are the reviewed answers. The offline tests use them in place of the model, so the engine is
 tested against the same contract this evaluation checks. They are evaluation data: the running game never reads them.
@@ -285,11 +285,15 @@ def difference(name, got, wanted) -> list[str]:
         f"ways: got {len(got)}; reviewed answer {len(wanted)}"]
 
 
-def evaluate(policy, instructions, effect_instructions=None) -> dict:
-    """Read every spell and every condition text as play would and compare with the reviewed answers."""
+def evaluate(policy, instructions, effect_instructions=None, only: str = "") -> dict:
+    """Read every spell and every condition text as play would and compare with the reviewed answers.
+
+    `only`: just those whose name contains this word, when a change touched no other text.
+    """
+    word = only.casefold()
     reader = SpellReader(policy, instructions=instructions, guidance=GUIDANCE)
     rows = {}
-    for name, (code, changes) in _CASES.items():
+    for name, (code, changes) in ((n, c) for n, c in _CASES.items() if word in n.casefold()):
         q = question(code, **changes)
         row = rows[name] = {"reading": None, "refused": (), "differences": [], "reason": ""}
         wanted = meaning(parse(json.dumps(correct_reply(q)), q))
@@ -309,7 +313,7 @@ def evaluate(policy, instructions, effect_instructions=None) -> dict:
         row.update(reading=reading, refused=reader.rejections, result="PASS" if got == wanted else "DIFFERENT",
                    differences=[x for k in wanted if got[k] != wanted[k] for x in difference(k, got[k], wanted[k])])
     interpreter, states = EffectInterpreter(policy, instructions=effect_instructions), {}
-    for name, wanted in STATE_RULES.items():
+    for name, wanted in ((n, w) for n, w in STATE_RULES.items() if word in n.casefold()):
         subject = state_text(name)
         row = states[name] = {"rules": [], "refused": (), "differences": [], "reason": ""}
         started = perf_counter()
@@ -393,7 +397,11 @@ def main(argv=None) -> int:
     parser.add_argument("--live", action="store_true", required=True, help="Confirm paid model calls")
     parser.add_argument("--times", type=int, choices=range(1, 6), default=1, metavar="1-5",
                         help="Run the whole check this many times: the model does not always answer alike")
-    times = parser.parse_args(argv).times
+    parser.add_argument("--only", default="", metavar="WORD", help="Only spells and conditions with this word in their name")
+    asked = parser.parse_args(argv)
+    times, only = asked.times, asked.only
+    if not any(only.casefold() in n.casefold() for n in (*_CASES, *STATE_RULES)):
+        parser.error(f"no spell or condition has {only!r} in its name")
     from aidm.combat import live_policy
     from aidm.prompt_registry import is_approved, instructions_for, proposed_instructions, registry
     found = live_settings()
@@ -408,7 +416,8 @@ def main(argv=None) -> int:
     reports, saved = [], title
     for n in range(1, times + 1):
         try:
-            reports.append(evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11")))
+            reports.append(evaluate(policy, instructions_for("CB-11") if approved else proposed_instructions("CB-11"),
+                                    only=only))
         except ModelOutOfReach:
             print(f"The model could not be reached, so run {n} stopped at the first question. No spell was judged in it.\n"
                   "Usually OpenAI refuses the key, or there is no connection. A key in this window counts before the one in .env.")

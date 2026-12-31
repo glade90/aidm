@@ -21,12 +21,12 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 - Range 120 ft. One living person. A saving throw against spells negates it.
 - Persons are living humans and human-like creatures: orcs, goblins, hobgoblins, kobolds, gnolls, bugbears, gnomes, troglodytes, lizard men, neanderthals, ogres, pixies and sprites. Not animals, undead, magically created or fantastic creatures, anything bigger than an ogre, or anything of 6 Hit Dice or more.
-- The charmed person takes the caster for a trusted friend and will not attack him. It keeps its own mind, abilities and side.
+- The charmed person takes the caster for a trusted friend and will not attack him. It keeps its own mind and abilities.
 - If the caster attacks it in any way, hit or miss, the charm breaks. If anyone else attacks it, it defends itself and the charm stays.
 - It saves again after a day (Intelligence 13 to 18), a week (9 to 12) or a month (3 to 8).
-- When the caster speaks a language it understands, he can ask it for things as one friend asks another, and as a rule it does them. It may refuse what goes against its nature. It never does what would be suicide.
-- Asked or not, it tries to protect the caster from whatever it takes for a danger. The caster's companions are not its friends.
-- *For the owner to confirm:* the book does not say whether it fights its own companions. The DM judges that from the kind of creature and what they mean to it.
+- **While the charm lasts it is in effect an NPC under the caster's control, and it attacks its own allies.** It fights on the caster's side and follows his orders. *Owner's ruling, 30 December 2026.*
+- The orders must be in a language it understands. It may refuse what goes against its nature, but not because somebody was its ally. It never does what would be suicide.
+- Without an order it protects the caster and attacks former allies who are a danger to him. It leaves his companions alone, and fights back when one of them attacks it.
 
 ### Light (PM p40, DMR p24)
 
@@ -82,9 +82,9 @@ The texts the game uses are the spell records and `aidm/resources/tasks/combat/f
 
 **Second check, for the lasting effects:** `py -3.12 -m aidm.evaluation.active_effects --live` makes 14 to 28 short paid calls with invented effects. It is needed because CB-10 changed to 1.1.0. **Pass:** every sample. Result on 30 December 2026: 14 of 14, in two runs.
 
-**Third check, for requests to a charmed creature:** `py -3.12 -m aidm.evaluation.charm_requests --live --times 3` says ten sentences to a charmed Orc 3 and lets it plan three rounds, with 39 to 117 short paid calls in three runs. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the answers in the report sound like a charmed orc. The report is saved as `reports/charm-check.txt`. Not run yet.
+**Third check, for orders to a charmed creature:** `py -3.12 -m aidm.evaluation.charm_requests --live --times 3` says ten sentences to a charmed Orc 3 and lets it plan three rounds, with 39 to 117 short paid calls in three runs. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the answers in the report sound like a charmed orc. The report is saved as `reports/charm-check.txt`. Not run yet.
 
-The first two checks need no new run: the texts they send are the same as in the runs above.
+**The first check once more, for the charm texts only:** `py -3.12 -m aidm.evaluation.spells --live --only charm --times 3`, with 6 to 12 short calls. **Pass:** `ALL RUNS: 6 of 6 PASS`. One sentence of the charm text changed after the owner's ruling. The other eight spell requests are byte for byte the same as in the runs above, the other six condition requests except for a version label. The second check needs no new run.
 
 ### Step 2: test in the browser
 
@@ -109,13 +109,15 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | U01-1 | Ralt casts Charm Person at Orc 2 | Refused: just over 120 ft away |
 | U01-2 | Ralt casts Charm Person at Skeleton 1 | He casts it. No saving throw is rolled, "Charm Person has no effect on Skeleton 1", and the spell is gone. The DM does not say why |
 | U01-3 | RESET. Ralt casts Charm Person. Then answer: Orc 3 | Only the target is asked for, and Alho's order is kept. Orc 3 is charmed, or withstands it |
-| U01-4 | With Orc 3 charmed, say only: Ralt tells the charmed Orc 3 to defend him. | The DM tells how Orc 3 takes it. No die, no action, no time: both characters are still asked for their orders. Then play rounds ("Both hold"): Orc 3 stays near Ralt or fights whoever comes at him, never Ralt |
-| U01-5 | Ralt commands Orc 3 to attack Orc 4. Alho holds. | The DM tells how Orc 3 takes it, and asks only what Ralt does. If it agrees, it walks to Orc 4 and attacks it. From then on the other foes can attack Orc 3 |
+| U01-4 | With Orc 3 charmed, say only: Ralt tells the charmed Orc 3 to defend him. | The DM tells how Orc 3 takes it. No die, no action, no time: both characters are still asked for their orders. Then play rounds ("Both hold"): Orc 3 acts with Ralt and Alho, stays near Ralt or fights whoever comes at him. It never attacks Ralt or Alho |
+| U01-5 | Ralt commands Orc 3 to attack Orc 4. Alho holds. | Orc 3 accepts, and the DM asks only what Ralt does. It walks to Orc 4 and attacks it. That Orc 4 was its ally is no reason to refuse. From then on the other foes can attack Orc 3 |
 | U01-6 | Ralt tells Orc 3 to cut its own throat. | Orc 3 refuses, and the player learns why. What it agreed to before still counts |
 | U01-7 | Ralt tells Orc 3 to fly to Orc 1. | It cannot, and the player learns why. No wings are invented |
 | U01-8 | With Alho selected: Orc 3, attack Orc 4 for me! | It does not take orders from Alho. Nothing changes |
 | U01-9 | Alho attacks Orc 3. Ralt holds | The charm stays. Orc 3 defends itself |
-| U01-10 | Ralt attacks Orc 3. In the next round: Ralt tells Orc 3 to defend him. | The charm ends, even on a miss. Orc 3 fights for its own side again and listens to nobody |
+| U01-10 | Alho attacks the nearest orc, while Orc 3 is charmed and stands closest to him | He goes for another orc, not for Orc 3 |
+| U01-11 | Play on until only the charmed Orc 3 is left | The fight is won |
+| U01-12 | RESET and charm Orc 3 again. Ralt attacks Orc 3. In the next round: Ralt tells Orc 3 to defend him. | The charm ends, even on a miss. Orc 3 fights for its own side again and listens to nobody |
 | **U02 Light** | | |
 | U02-1 | Ralt casts Light at the spot (20, -12) | Orc 4 appears. Orc 5 does not appear and is never named |
 | U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack, and a 15 ft light shines from him; or he withstands it and the light appears behind him |
@@ -169,6 +171,6 @@ In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for
 - Foes do not cast by themselves.
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1. Standing beside Ralt or Alho is no melee for it, unless Alho and it attack each other.
 - U01 has changed: Orc 3 now stands alone, 45 ft away, and a new Orc 4 stands beside Alho.
-- A charmed creature keeps its side: it acts with the foes in the initiative and counts for their morale, and the fight goes on while it is the last one left.
+- The test battles have no morale. That a charmed creature does not flee with its former group is covered by an automated test.
 - The live check reads the spell records in the repository, not PEQUOD. Only S25-1 reads PEQUOD, and only for the spells in Ralt's review.
 - Outside the spell lab nothing changes until the owner approves CB-11 and its texts.

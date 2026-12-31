@@ -535,7 +535,8 @@ class CastingDesk:
         e, way, reach = self.engine, aim.way, aim.definition.range_feet
         side, cover = e._actors[order.actor_id].side_id, order.cover or tuple(t for t in (order.target_id,) if t in e._actors)
         radius = way.area_radius_ft or max(r.light_radius_ft or 0 for r in way.results)
-        own = tuple(a for a in e._actors if e._actors[a].side_id == side and self._in_fight(a) and a not in cover
+        own = tuple(a for a in e._actors if (e._actors[a].side_id == side or e.at_peace(order.actor_id, a))
+                    and self._in_fight(a) and a not in cover
                     and way.area_radius_ft and self._judged(aim.reading, a).can_be_affected is not False)
         if order.point_ft is not None:
             z = next(n.z_ft for n in e.spatial_provider.snapshot().nodes if n.entity_id == order.actor_id)

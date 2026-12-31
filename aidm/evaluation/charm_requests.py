@@ -47,7 +47,7 @@ class Said:
 
 SAID = (
     Said("defend the caster", "Ralt tells the charmed Orc 3 to defend him.", "SET", ("ralt",)),
-    Said("attack a companion", "Ralt commands Orc 3 to attack Orc 4.", "SET", ("orc-4",)),
+    Said("attack a former ally", "Ralt commands Orc 3 to attack Orc 4.", "SET", ("orc-4",)),
     Said("in the first person", "Orc 3, my friend, stay close and protect me!", "SET", ("ralt",), speaker="ralt"),
     Said("with the party's own orders", "Ralt tells Orc 3 to attack Orc 4. Alho attacks Orc 4 with his sword.", "SET", ("orc-4",),
          ordered=("alho",)),
@@ -72,8 +72,8 @@ class Planned:
 
 PLANNED = (
     Planned("defends the caster from the skeleton closing in", "Defend Ralt.", ("ralt",), (("skeleton-1", 15, 0),), ("skeleton-1", None)),
-    Planned("attacks the companion it was asked to attack", "Attack Orc 4.", ("orc-4",), (), ("orc-4",)),
-    Planned("left to itself it does not turn on its friend", None, (), (), (None, "alho", "orc-1", "orc-2", "orc-4", "skeleton-1")),
+    Planned("attacks the former ally it was told to attack", "Attack Orc 4.", ("orc-4",), (), ("orc-4",)),
+    Planned("left to itself it is on its friend's side", None, (), (), (None, "orc-1", "orc-2", "orc-4", "skeleton-1")),
 )
 
 

@@ -674,7 +674,7 @@ def _influence_facts(engine, ident, held, names, visible):
                 {"text":held.instruction.text,"about":[{"actor_id":a,"name":engine._actors[a].display_name}
                                                        for a in held.instruction.concerns]},
             "friends_companions_ids":[a for a in names if a in seen and side(a)==side(held.source_id) and a!=held.source_id],
-            "own_side_ids":[a for a in names if a in seen and side(a)==side(ident) and a!=ident]}
+            "former_ally_ids":[a for a in names if a in seen and side(a)==side(ident) and a!=ident]}
 
 
 @traced("required","history","draft","human")
@@ -808,7 +808,7 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                     held=engine.influence_on(ident)
                     observation["relationship"]=("FRIEND" if held is not None and target==held.source_id else
                         "COMPANION_OF_FRIEND" if held is not None and other.side_id==engine._actors[held.source_id].side_id else
-                        "OPPONENT" if engine.opposed(ident,target) else "ALLY")
+                        "FORMER_ALLY" if held is not None else "OPPONENT" if engine.opposed(ident,target) else "ALLY")
                     if engine.has_turned(target):
                         observation["turned_on_its_own_side"]=True
                     shape=shapes.get(target)
@@ -892,9 +892,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
                 admitted.update(a["actor_id"] for a in row.get("allied_awareness",{}).get("known_allies",()))
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
-        if not human and side==engine._party:
+        if human or side==engine._party:
             ours=[{"actor_id":a,"friend_id":held.source_id,"agreed_instruction":held.instruction and held.instruction.text}
-                  for a in result["target_names"] if (held:=engine.influence_on(a)) is not None
+                  for a in (names if human else result["target_names"]) if (held:=engine.influence_on(a)) is not None
                   and engine._actors[held.source_id].side_id==engine._party]
             if ours:
                 result["under_our_influence"]=ours
@@ -1385,7 +1385,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                   if (continuation_rounds or {}).get(o.actor_id)==n and o.action not in MAGIC_ACTIONS}
         _offer_spells(engine, context, addressed_actors, {*(ordinary_attacks or {}), *(target_alternatives or {}), *repeated},
                       (clarification or {}).get("actor_id"))
-    elif engine.casting is not None and ("under_our_influence" in context or any(
+    if engine.casting is not None and ("under_our_influence" in context or not human and any(
             "active_effects" in row or "influence" in row
             or any(v.get("turned_on_its_own_side") for v in row.get("movement",{}).get("visible_actor_positions",()))
             for row in context["actors"])):
