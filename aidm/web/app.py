@@ -196,12 +196,13 @@ def create_chat_app(
             from aidm.combat.spell_lab import spell_lab_fixtures
             present = {f.fixture_id for f in battle_fixtures}
             battle_fixtures = (*battle_fixtures, *(f for f in spell_lab_fixtures() if f.fixture_id not in present))
+        host = settings if settings is not None else load_config()
         service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures, casting_host=casting_host,
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
                                        condition_runtime_factory=condition_runtime_factory,
                                        whole_party=managed, missile_context_factory=missile_context_factory,
                                        require_authoritative_rules=require_authoritative_rules,
-                                       lighting_lab=bool((settings if settings is not None else load_config()).lighting_lab))
+                                       lighting_lab=host.lighting_lab, referee_journal=host.html_trace)
         fixture_options = service.public_fixture_options()
         lab_service = service
         combat_session_handler = service.handle
@@ -315,7 +316,7 @@ def create_chat_app(
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
         if app.state.html_trace_archive is not None:
-            page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"')
+            page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"').replace('id="referee-note" hidden','id="referee-note"')
         if lab_enabled:
             from aidm.web.lighting_lab import PANEL_HTML
             page = page.replace("<!-- trusted lighting lab -->", PANEL_HTML)

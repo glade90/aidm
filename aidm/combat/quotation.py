@@ -4,6 +4,7 @@ Purpose: A reading must rest on words that really stand in the approved text. Th
          always copy them letter for letter. Python finds the place and keeps the text's own words, never the model's.
 Usage:   real = locate("The sleeper sees nothing.", (text,))      # the text's own words, or None
 Change Log: 2026-12-30 COSTA — first version: a reading was refused because of a capital letter or one small word.
+            2027-01-01 COSTA — sentence(): a quoted passage in full, for somebody who reads it without the rest.
 
 Forgiven: capital letters, marks, articles, words of the text left out, and in a longer quotation one or two small slips.
 What is never forgiven: a number, or a word that turns a rule round (not, no, only, unless ...), that the quotation has
@@ -32,6 +33,16 @@ def _weighty(words: Iterable[str]) -> frozenset[str]:
 def _ends(text: str) -> int:
     """How many sentences end inside this stretch, so that words of two rules are never joined into one."""
     return len(re.findall(r"[.!?;](?=\s)", text.strip()))
+
+
+def sentence(passage: str, text: str) -> str:
+    """The whole sentence (or sentences) of the text in which this passage stands. The passage itself when it is not there."""
+    at = text.find(passage)
+    if at < 0:
+        return passage
+    begins = max((m.end() for m in re.finditer(r"[.!?]\s+", text) if m.end() <= at), default=0)
+    ends = next((m.end() for m in re.finditer(r"[.!?](?=\s|$)", text) if m.end() >= at + len(passage)), len(text))
+    return text[begins:ends].strip()
 
 
 def _alignments(wanted: list[str], words: list[str], slips: int):

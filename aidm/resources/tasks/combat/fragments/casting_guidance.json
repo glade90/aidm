@@ -80,6 +80,7 @@
       "state": "SHIELDED",
       "spells": ["SHIELD"],
       "basis": "Players Manual p40 and p41",
+      "for_later_spells": ["The shielded caster makes a saving throw against spells for each magic missile that would strike, and a success stops that missile."],
       "text": "Against missiles the shielded caster has armour class 2. Against every other attack the shielded caster has armour class 4. The shielded caster makes a saving throw against spells for each magic missile that would strike, and a success stops that missile."
     },
     {

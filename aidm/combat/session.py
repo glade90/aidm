@@ -41,7 +41,8 @@ from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
 from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
 from aidm.bookkeeper.service import Bookkeeper, CombatLighting
 from aidm.bookkeeper.effects import EffectDesk
-from aidm.combat.casting import CastingHost
+from aidm.combat.calculation import lines as calculation_lines
+from aidm.combat.casting import CastingHost, PreparationRefused
 from aidm.combat.initiative import MAGIC_ACTIONS
 from aidm.combat.spell_rules import SpellUnavailable
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
@@ -103,7 +104,7 @@ def _matching_targets(text: str, targets: tuple[str, ...],
     return tuple(result)
 # DES-001.4.2: what a spell and an active effect do, as far as the engine wrote a line for the players.
 _MAGIC_EVENTS = ("SPELL_CAST", "SPELL_RELEASED", "SPELL_RESOLVED", "SPELL_NO_VISIBLE_EFFECT", "SPELL_SPOILED", "SPELL_NOT_CAST",
-                 "EFFECT_APPLIED", "EFFECT_ENDED", "EFFECT_EXPIRED", "ACTION_PREVENTED_BY_EFFECT")
+                 "EFFECT_APPLIED", "EFFECT_ENDED", "EFFECT_EXPIRED", "EFFECT_PASSAGE_SUSPENDED", "ACTION_PREVENTED_BY_EFFECT")
 # Display-only cues are derived from verified engine events. In particular,
 # FALL means incapacitated/out of the fight, not confirmed dead.
 _COMBAT_CUE_EMOJI = {
@@ -303,6 +304,7 @@ class CombatSessionService:
         fixture_target_immobile: Callable | None = None,
         lighting_lab: bool = False,
         casting_host: CastingHost | None = None,
+        referee_journal: bool = False,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -337,9 +339,10 @@ class CombatSessionService:
             f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
             for f in planned
         }
-        if type(require_authoritative_rules) is not bool or type(lighting_lab) is not bool:
+        if any(type(x) is not bool for x in (require_authoritative_rules, lighting_lab, referee_journal)):
             raise ValueError("Invalid reference authority gate")
         self._require_authoritative_rules = require_authoritative_rules
+        self._referee_journal = referee_journal    # the operator's diagnostics (AIDM_HTML_TRACE, never in production)
         self._lighting_lab = lighting_lab          # the host's AIDM_LIGHTING_LAB opt-in (never allowed in production)
         if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
             raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
@@ -985,6 +988,8 @@ class CombatSessionService:
             if current is None:
                 try:
                     current = self._fresh_encounter(request.session_id, fixture_id)
+                except PreparationRefused as exc:
+                    return self._not_prepared(request, exc)
                 except SpellUnavailable:
                     return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
                 except Exception:
@@ -1013,6 +1018,12 @@ class CombatSessionService:
                              if self._prototype_encounter is not None
                              else "Combat begins."),
                 )
+
+    @staticmethod
+    def _not_prepared(request, exc) -> InternalResult:
+        """A test battle whose own spells could not take hold. Nothing was begun or replaced."""
+        return make_result(request, ResultStatus.BLOCKED, error_code=ErrorCode.UNSUPPORTED_RULE, safe_summary=(
+            f"This battle could not be prepared. {exc} Nothing was started. Choose it again to have the spell read once more."))
 
     @staticmethod
     def _prepare_rules(active) -> None:
@@ -1060,6 +1071,8 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 try:
                     fresh = self._fresh_encounter(request.session_id, fixture_id or current.fixture_id)
+                except PreparationRefused as exc:
+                    return self._not_prepared(request, exc)
                 except SpellUnavailable:
                     return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
                 except Exception:
@@ -1093,9 +1106,11 @@ class CombatSessionService:
         shown = request.candidates[:20]
         names = ", ".join(f"{engine._actors[t].display_name} ({round(d, 1):g} ft)" for t, d in shown)
         original = engine._actors[request.original_target_id].display_name
-        why = engine._unavailable_text(request.reason)
         attack = "missile" if request.phase == "MISSILE" else "melee"
-        prompt = (f"{actor.display_name}: {original} {why}. Choose a replacement for this {attack} attack "
+        why = ((engine.guarded_text(request.actor_id, request.original_target_id, f"ATTACK_{attack.upper()}")
+                if request.reason == "TARGET_PROTECTED_BY_EFFECT" else None)
+               or f"{original} {engine._unavailable_text(request.reason)}")
+        prompt = (f"{actor.display_name}: {why}. Choose a replacement for this {attack} attack "
                   f"({names}) by name or number, say NEAREST, or FORFEIT the attack.")
         return {"actor_id": request.actor_id, "prompt": prompt[:1000], "decision_token": request.token,
                 "allowed_targets": [t for t, _ in request.candidates],
@@ -1984,11 +1999,15 @@ class CombatSessionService:
         return
 
     @staticmethod
-    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True) -> tuple[list[dict[str, Any]], int]:
+    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True,
+                       referee: bool = False) -> tuple[list[dict[str, Any]], int]:
         """Project internal journal only through a strict event/field allowlist.
 
         No monster AC/HP, hidden identity, intent prompts, source secrets,
         private event details or raw unrestricted serialisation.
+
+        `referee` adds to each entry what only the referee may know, and the entries that the players do not get at all. It is
+        for the journal panel of a host that runs with the operator's diagnostics. A message, a model and a player never get it.
         """
         events = engine.journal()
         player_ids = {
@@ -2001,6 +2020,7 @@ class CombatSessionService:
             a["actor_id"]: a["name"] for a in engine.player_view()["actors"]
             if a["side_id"] != engine.definition.party.side.side_id
         }
+        names = {a.encounter_actor_id: a.display_name for a in engine.definition.members}
         allowed = []
         # Tied initiative commits one aggregate HP result for *all* attacks.
         # That result is repeated on each MELEE_RESOLVED event, including
@@ -2026,7 +2046,6 @@ class CombatSessionService:
             if e.seq <= after:
                 continue
             text = e.public_message
-            roll = None
             cue = None
             if e.kind == "SIDE_INITIATIVE":
                 cue = "INITIATIVE"
@@ -2120,7 +2139,6 @@ class CombatSessionService:
                 display = d.get("attack_display_context")
                 if deterministic_display and isinstance(display, Mapping):
                     text = display["text"]
-                raw_attack, raw_damage = d.get("hit_roll"), d.get("damage_roll")
                 # Own party casualties are player-observable, including when
                 # enemy initiative incapacitates the retainer before his turn.
                 # Never display a creature's exact HP in this projection.
@@ -2141,35 +2159,18 @@ class CombatSessionService:
                         # Out of the fight is NOT a death vs unconscious ruling.
                         text += f". {visible_foes[target_id]} falls"
                         cue = "FALL"
-                # Publish the signed total of all applied contributions, not
-                # only deterministic Strength. The journal remains authoritative;
-                # this does not run rules, consume dice or expose source text.
-                interpreted = d.get("modifier_interpretation") or {}
-                hit_modifier = d["hit_modifier"]["amount"] + interpreted.get("special_hit", 0)
-                damage_modifier = (d["damage_modifier"]["amount"]
-                                   + interpreted.get("special_damage", 0)
-                                   if raw_damage else None)
-                roll = {
-                    "attack_face": raw_attack["face"] if raw_attack else None,
-                    "attack_die_id": raw_attack["die_id"] if raw_attack else None,
-                    "attack_modifier": hit_modifier if raw_attack else None,
-                    "attack_total": d.get("modified_hit"),
-                    "damage_face": raw_damage["face"] if raw_damage else None,
-                    "damage_die_id": raw_damage["die_id"] if raw_damage else None,
-                    "damage_modifier": damage_modifier,
-                    "damage_total": d.get("damage"),
-                    "damage_floor_applied": (raw_damage is not None
-                                             and raw_damage["face"] + damage_modifier < 0
-                                             and d.get("damage") == 0),
-                    "hit": d.get("hit"),
-                }
-            if text:
+            # DES-001.4.2: every roll written out from the numbers recorded with it. Nothing is calculated or decided here.
+            told, private = calculation_lines(e, names, player_ids.keys())
+            if text or (referee and private):
                 item = {
                     "seq": e.seq, "round": e.round_index, "phase": e.phase,
-                    "kind": e.kind, "text": text,
+                    "kind": e.kind, "text": text or "(not told to the players) " + " → ".join(
+                        names[x] for x in dict.fromkeys((e.actor_id, d.get("target_id"))) if x in names),
                 }
-                if roll is not None:
-                    item["roll"] = roll
+                if text and told:
+                    item["calculations"] = told
+                if referee and (private := private if text else [*told, *private]):
+                    item["referee"] = private
                 if cue is not None:
                     item["cue"] = cue
                 allowed.append(item)
@@ -2270,7 +2271,7 @@ class CombatSessionService:
             "outcome": engine.outcome,
             "awaiting_player": next_prompt is not None,
             "next_decision": next_prompt,
-            "new_log_entries": public_log,
+            "new_log_entries": (self._public_events(engine, cursor, referee=True)[0] if self._referee_journal else public_log),
             "log_next_cursor": last_seq,
             "party_status": party,  # Owner-visible HP during the encounter.
             "available_speakers": self._speaker_options(engine) if not engine.outcome else [],
@@ -2431,11 +2432,14 @@ class CombatSessionService:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
                     narration_started=perf_counter()
                     try:
-                        if getattr(self._policy,"supports_verified_actor_identity",False):
-                            flavour = self._policy.narrate(verified_events=narratable,
+                        narrator = self._policy
+                        if engine.casting is not None and callable(getattr(narrator, "narrator_of_magic", None)):
+                            narrator = narrator.narrator_of_magic()
+                        if getattr(narrator,"supports_verified_actor_identity",False):
+                            flavour = narrator.narrate(verified_events=narratable,
                                 verified_actor_pronouns=self._narration_identities(engine,narratable))
                         else:
-                            flavour = self._policy.narrate(verified_events=narratable)
+                            flavour = narrator.narrate(verified_events=narratable)
                     finally:
                         if engine._movement_enabled:
                             _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)

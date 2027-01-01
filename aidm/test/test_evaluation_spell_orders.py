@@ -34,7 +34,7 @@ PLANS = {
     "Ralt attacks Orc 3 with his dagger. Alho holds.": [order("ralt", "ATTACK_MELEE", "orc-3"), order("alho")],
     "Alho attacks the nearest enemy. Ralt holds.": [order("ralt"), order("alho", "ATTACK_MELEE")],
     "Ralt casts Sleep at the three goblins. Alho holds.": [cast("SLEEP", "sleep", cover=GOBLINS), order("alho")],
-    "Ralt casts Light at the spot (20, -12). Alho holds.": [cast("LIGHT", "at-a-place", point=[20, -12]), order("alho")],
+    "Ralt casts Light at the spot (75, 2). Alho holds.": [cast("LIGHT", "at-a-place", point=[75, 2]), order("alho")],
     "Ralt casts Magic Missile and lets it fly at Orc 1. Alho holds.": [cast("MAGIC_MISSILE", "release-at-once", "orc-1"), order("alho")],
     "Ralt casts Protection from Evil. Alho holds.": [cast("PROTECTION_FROM_EVIL", "protect"), order("alho")],
     "Ralt casts Shield. Alho holds.": [cast("SHIELD", "shield"), order("alho")],
@@ -85,7 +85,7 @@ def test_the_reviewed_replies_pass_and_the_whole_conversation_is_shown():
                  "DM: The round has not started. / Which creature does Ralt aim Charm Person at?",
                  "DM: Orc 3 nods. The round has not started. / What does Ralt do this round?",
                  "Orc 2 is just over 120 ft away; Charm Person reaches 120 ft. What does Ralt do instead?",
-                 "orders: ralt HOLD; alho ATTACK_MELEE at orc-4", "orders: ralt CAST LIGHT at (20, -12); alho HOLD",
+                 "orders: ralt HOLD; alho ATTACK_MELEE at orc-4", "orders: ralt CAST LIGHT at (75, 2); alho HOLD",
                  "Shield or the dagger?   (the planner needed 2 tries)"):
         assert line in text, line
 

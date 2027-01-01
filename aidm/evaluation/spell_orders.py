@@ -77,7 +77,7 @@ TALKS = (
          (Said("Ralt casts Sleep at the three goblins. Alho holds.", {"ralt": "CAST SLEEP", **HOLDS}),),
          {"goblin-1": ["ASLEEP"], "goblin-2": ["ASLEEP"], "goblin-3": ["ASLEEP"]}),
     Talk("Light at a spot", "u02-light",
-         (Said("Ralt casts Light at the spot (20, -12). Alho holds.", {"ralt": "CAST LIGHT at (20, -12)", **HOLDS}),)),
+         (Said("Ralt casts Light at the spot (75, 2). Alho holds.", {"ralt": "CAST LIGHT at (75, 2)", **HOLDS}),)),
     Talk("Magic Missile thrown at once", "u07-rules",
          (Said("Ralt casts Magic Missile and lets it fly at Orc 1. Alho holds.",
                {"ralt": "CAST MAGIC_MISSILE at orc-1", **HOLDS}),)),

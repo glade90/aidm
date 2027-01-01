@@ -276,13 +276,7 @@ def test_two_real_rounds_roll_math_human_handoff_and_terminal_in_browser_api():
         assert evro[0]["cue"] == "FALL"  # Source-backed HP fell to zero.
         assert "💀" in a1["message"]
         assert "✋" in a1["message"]  # Alho held.
-        roll = evro[0]["roll"]
-        assert roll["attack_face"] == 12
-        assert roll["attack_modifier"] == 3 and roll["attack_total"] == 15
-        assert roll["damage_face"] == 5
-        assert roll["damage_modifier"] == 3 and roll["damage_total"] == 8
-        assert roll["attack_die_id"].startswith("fixture-evro")
-        assert roll["damage_die_id"].startswith("fixture-evro")
+        assert evro[0]["calculations"] == ["d20 12 + 3 (Strength) = 15", "damage d8 5 + 3 (Strength) = 8"]
         assert service._sessions["s1"].engine.snapshot()["hp"]["orc-01"] == 0
 
         a2 = act(client, v1, "Sho holds position", action_id="action-2")
@@ -698,11 +692,10 @@ def test_tied_initiative_miss_does_not_take_credit_for_simultaneous_defeat():
         miss = next(x for x in resolved if x["text"].startswith("Alho misses"))
         assert miss["cue"] == "MISS"
         assert "falls" not in miss["text"]
-        assert miss["roll"]["hit"] is False
-        assert miss["roll"]["damage_total"] == 0
+        assert len(miss["calculations"]) == 1 and miss["calculations"][0].startswith("d20 2"), "no damage is rolled for a miss"
         evro = next(x for x in resolved if x["text"].startswith("Evro hits"))
         assert evro["cue"] == "HIT"
-        assert evro["roll"]["damage_total"] == 8
+        assert evro["calculations"][1].endswith(" = 8")
         assert "falls" not in evro["text"]
 
         commits = [x for x in view["new_log_entries"]

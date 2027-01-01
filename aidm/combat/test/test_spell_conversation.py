@@ -168,7 +168,7 @@ def test_a_spell_is_cast_from_ordinary_words_and_the_party_is_told_what_happened
      "orc-1", ["CHARMED"]),
     ("u02-light", cast("LIGHT", "at-the-eyes", "orc-1"), (15,), ("Ralt casts Light at Orc 1", "Orc 1: Blinded takes effect"),
      "orc-1", ["BLINDED", "MAGIC LIGHT"]),
-    ("u02-light", cast("LIGHT", "at-a-place", point=[20, -12]), (), ("Ralt casts Light at a spot 23 ft away",), "orc-4", []),
+    ("u02-light", cast("LIGHT", "at-a-place", point=[75, 2]), (), ("Ralt casts Light at a spot 75 ft away",), "orc-4", []),
     ("u03-missile", cast("MAGIC_MISSILE", "release-at-once", "orc-1"), (4,), ("Magic Missile hits Orc 1 for 5 damage",), "orc-1", []),
     ("u04-protection", cast("PROTECTION_FROM_EVIL", "protect"), (), ("Ralt: Protected from evil takes effect",), "ralt",
      ["PROTECTED FROM EVIL"]),
@@ -445,7 +445,8 @@ def test_the_same_again_is_a_new_casting_and_needs_another_preparation():
     table = Table("u07-rules", [plan(cast("MAGIC_MISSILE", "release-at-once", "orc-1"), hold())] * 2, dice=(4, *PARTY_FIRST, 4))
     with table.open():
         table.say("Ralt casts Magic Missile at Orc 1. Alho holds.")
-        for words in ("Magic Missile hits Orc 1 for 5 damage", "Ralt has already cast Magic Missile. What does Ralt do instead?"):
+        for words in ("Magic Missile hits Orc 1 for 5 damage",
+                      "Ralt prepared Magic Missile twice, and has none left. What does Ralt do instead?"):
             table.dm.proposals.scripted = again(table.engine.round_index - 1)
             assert words in table.say("The same again.")["message"] and table.engine.casting.ready("ralt") == ("Sleep",)
         assert len(events(table.engine, "SPELL_CAST")) == 2
@@ -490,7 +491,7 @@ def test_whoever_plans_for_a_charmed_creature_is_told_how_it_now_behaves():
 
 def test_a_technical_failure_while_reading_a_spell_changes_nothing_and_can_be_retried():
     model = RulesModel(*[OSError("down")] * 2)
-    table = Table("u05-shield", [plan(cast("SHIELD", "shield"), hold())], model=model)
+    table = Table("archer", [plan(cast("SHIELD", "shield"), hold())], model=model)
     with table.open():
         before = table.engine.version
         out = table.say("Ralt casts Shield. Alho holds.")
@@ -662,7 +663,7 @@ def test_when_circumstances_change_the_remaining_spells_are_read_once_more_and_o
 
 def test_a_spell_whose_reading_is_refused_stays_on_the_list_with_its_reason():
     broken = {**support.correct_reply(question("SHIELD")), "status": "NEEDS_RULING", "reason": "Two texts disagree"}
-    table = Table("u05-shield", [plan(cast("SHIELD"), hold())], model=RulesModel(broken))
+    table = Table("archer", [plan(cast("SHIELD"), hold())], model=RulesModel(broken))
     with table.open():
         out = table.say("Ralt casts Shield. Alho holds.")
         assert out["message"].endswith("Shield needs a ruling before it can be cast. What does Ralt do instead?")
@@ -696,3 +697,23 @@ def test_a_battle_whose_opening_spell_cannot_be_read_does_not_start_and_can_be_t
         assert first["error"]["code"] == "DEPENDENCY_UNAVAILABLE" and first["combat"] is None
         assert client.post("/api/turn", json=body).json()["combat"]["party_status"][0]["conditions"] == []
         assert states(table.engine, "rival") == ["SHIELDED"]
+
+
+def test_the_switch_for_the_trace_is_the_one_switch_for_the_referees_lines(monkeypatch, tmp_path):
+    """The page shows them on a developer's server with the trace on, and nowhere else. They need no setting of their own."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for trace in ("0", "1"):
+        app, _ = lab_app(AIDM_MODE="development", AIDM_SPELL_LAB="1", AIDM_HTML_TRACE=trace)
+        service = app.state.registry.get("combat_session").__self__
+        with TestClient(app) as client:
+            assert service._referee_journal is (trace == "1")
+            assert ('id="referee-note" hidden' in client.get("/chat").text) is (trace == "0")
+            client.post("/api/turn", json={"session_id": "s1", "combat": {"kind": "START", "fixture_id": "spell-lab-u07-rules"}})
+            active = service._sessions["s1"]
+            support.play(active.engine, {"ralt": spell("MAGIC_MISSILE", way="keep-ready")})
+            seen = client.post("/api/turn", json={"session_id": "s1", "combat": {
+                "kind": "VIEW_LOG", "encounter_id": active.encounter_id}}).json()["combat"]["new_log_entries"]
+            cast_row, = [r for r in seen if r["kind"] == "SPELL_CAST"]
+            assert cast_row["referee"] == ([] if trace == "0" else [
+                "uses up Magic Missile; still prepared: Sleep, Magic Missile", "Magic missile ready lasts 1 turn"])

@@ -13,6 +13,7 @@ from aidm.combat.spell_lab import SILENT_ROOM
 from aidm.combat.spell_rules import Lasts, SpellError
 from aidm.combat.test.spell_support import *
 from aidm.combat.test import spell_support as support
+from aidm.evaluation.spells import settled
 from aidm.movement import MoveIntent
 from aidm.saving_throws import SaveCategory
 
@@ -225,18 +226,21 @@ def test_u02_a_light_at_a_spot_shines_exactly_fifteen_feet_and_burns_seven_turns
     engine, _, dice = battle("u02-light", *PARTY_FIRST)
     assert not seen(engine, "orc-4") and not seen(engine, "orc-5")
     before = engine.effects.now
-    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
-    assert engine.point_facts("ralt", (32.0, -21.0, 0.0))["visible"] and seen(engine, "orc-4") and not seen(engine, "orc-5")
+    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(75.0, 2.0))})
+    assert engine.point_facts("ralt", (87.0, -7.0, 0.0))["visible"] and seen(engine, "orc-4") and not seen(engine, "orc-5")
     light, = engine.effects.conditions.active_effects()
     assert (light.code, light.applied_at_game_seconds, light.expiry_at_game_seconds) == ("MAGIC LIGHT", before, before + 4200)
     source, = magic_lights(engine)
-    assert source.position == (20.0, -12.0, 0.0) and dice.cursor == 2          # no saving throw for a place
-    assert "Ralt casts Light at a spot 23 ft away" in public(engine)
+    assert source.position == (75.0, 2.0, 0.0) and dice.cursor == 2          # no saving throw for a place
+    assert "Ralt casts Light at a spot 75 ft away" in public(engine)
 
 
 def test_u02_a_light_on_a_carried_thing_goes_where_its_bearer_goes():
-    engine, _, _ = battle("u02-light", *PARTY_FIRST, *PARTY_FIRST)
+    lab = support.scene("u02-light")
+    engine, _, _ = battle(replace(lab, foes=(lab.foes[0], (*lab.foes[4][:3], 10.9953125, -24.00625, *lab.foes[4][5:]))),
+                          *PARTY_FIRST, *PARTY_FIRST)
     play(engine, {"ralt": spell("LIGHT", way="on-an-object", target_id="ralt")})
+    assert not seen(engine, "orc-5")
     source, = magic_lights(engine)
     play(engine, {}, moves=(MoveIntent("ralt", (0.0, -20.0, 0.0)),))
     assert engine._light_positions()[source.anchor_id][:2] == (0.0, -20.0) and seen(engine, "orc-5")
@@ -265,17 +269,17 @@ def test_u02_a_light_in_the_eyes_blinds_after_a_failed_save_and_shines_behind_af
 
 def test_u02_a_creature_with_light_in_its_eyes_shows_what_is_within_fifteen_feet_of_it():
     dark = support.scene("u02-light")
-    near = tuple((*dark.foes[3][:3], x, y, *dark.foes[3][5:]) if n == 3 else (*dark.foes[4][:3], 37.0078125, -4, *dark.foes[4][5:])
-                 if n == 4 else f for n, f in enumerate(dark.foes) for x, y in ((22, -19),))
-    engine, _, _ = battle(replace(dark, foes=near), *PARTY_FIRST, 15)
+    spots = {"orc-1": (22, -4), "orc-4": (22, -19), "orc-5": (37.0078125, -4)}        # only the first stands in Alho's torchlight
+    engine, _, _ = battle(replace(dark, foes=tuple((*f[:3], *spots[f[0]], *f[5:]) for f in dark.foes if f[0] in spots)),
+                          *PARTY_FIRST, 15)
     assert not seen(engine, "orc-4") and not seen(engine, "orc-5")
     play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-1")})
     assert seen(engine, "orc-4") and not seen(engine, "orc-5")                          # exactly 15 ft away, and a hair further
 
 
 def test_u02_light_and_blindness_end_after_seven_turns_and_the_dark_returns():
-    engine, _, _ = battle(support.scene("u02-light", prepared=("LIGHT", "LIGHT")), *PARTY_FIRST, *PARTY_FIRST, 15, *(PARTY_FIRST * 420))
-    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
+    engine, _, _ = battle("u02-light", *PARTY_FIRST, *PARTY_FIRST, 15, *(PARTY_FIRST * 420))
+    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(75.0, 2.0))})
     play(engine, {"ralt": spell("LIGHT", way="at-the-eyes", target_id="orc-2")})
     wait(engine, 417)
     assert len(magic_lights(engine)) == 2 and seen(engine, "orc-4") and states(engine, "orc-2") == ["BLINDED", "MAGIC LIGHT"]
@@ -291,7 +295,7 @@ def test_u02_a_higher_level_makes_it_burn_longer_and_a_round_is_shorter_than_a_t
     caster, = fixture.casting.casters
     fixture = replace(fixture, casting=replace(fixture.casting, casters=(replace(caster, level=3),)))
     engine, _, _ = battle("u02-light", *PARTY_FIRST, fixture=fixture)
-    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(20.0, -12.0))})
+    play(engine, {"ralt": spell("LIGHT", way="at-a-place", point_ft=(75.0, 2.0))})
     light, = engine.effects.conditions.active_effects()
     assert light.expiry_at_game_seconds - light.applied_at_game_seconds == (6 + 3) * 600
     assert engine.casting._seconds(Lasts(3, 1, 0, 0, "ROUND"), 2, None) == ((3 + 2) * 10, ())
@@ -301,7 +305,7 @@ def test_u02_a_destination_behind_something_is_refused_for_every_kind_of_aim(mon
     engine, _, dice = battle("u02-light", *PARTY_FIRST)
     real = engine.point_facts
     monkeypatch.setattr(engine, "point_facts", lambda *a: {**real(*a), "line_of_sight": False})
-    for order in (dict(way="at-the-eyes", target_id="orc-1"), dict(way="at-a-place", point_ft=(20.0, -4.0)),
+    for order in (dict(way="at-the-eyes", target_id="orc-1"), dict(way="at-a-place", point_ft=(20.0, 4.0)),
                   dict(way="on-an-object", target_id="alho")):
         found = engine.cast_refusal(spell("LIGHT", **order))
         assert found.code == "DESTINATION_BLOCKED" and "no clear line of sight" in found.text and dice.cursor == 0
@@ -503,9 +507,9 @@ def rival_caster(name, *codes):
 
 def test_u05_the_shield_gives_armour_class_two_against_arrows_and_four_against_blows():
     foes = {"goblin-1": shoot("ralt"), "orc-1": attack("ralt")}
-    bare, _, _ = battle(near("u05-shield"), *PARTY_FIRST, 12, 1, 12, 1)
+    bare, _, _ = battle(near("archer"), *PARTY_FIRST, 12, 1, 12, 1)
     play(bare, foes, moves=closes_in("orc-1"))
-    engine, _, _ = battle(near("u05-shield"), *PARTY_FIRST, 12, 12, *PARTY_FIRST, 17, 1, 15, 1)
+    engine, _, _ = battle(near("archer"), *PARTY_FIRST, 12, 12, *PARTY_FIRST, 17, 1, 15, 1)
     play(engine, {"ralt": spell("SHIELD"), **foes}, moves=closes_in("orc-1"))
     play(engine, foes)
     arrows, blows = (events(bare, k) + events(engine, k) for k in ("MISSILE_RESOLVED", "MELEE_RESOLVED"))
@@ -517,7 +521,7 @@ def test_u05_the_shield_gives_armour_class_two_against_arrows_and_four_against_b
 
 
 def test_u05_a_better_armour_class_is_kept_and_the_shield_ends_after_two_turns():
-    lab = support.scene("u05-shield")
+    lab = support.scene("archer")
     ralt = (*lab.people[0][:6], 3, *lab.people[0][7:])                              # armour class 3
     engine, _, _ = battle(replace(lab, people=(ralt, *lab.people[1:])), *(PARTY_FIRST * 120))
     play(engine, {"ralt": spell("SHIELD")})
@@ -870,7 +874,7 @@ def test_u07_what_begins_before_the_magic_phase_stops_a_casting_but_not_the_memo
     from aidm.bookkeeper.effects import EffectProposal
     from aidm.combat.conditions import EffectCriteria
     engine.apply_effect(EffectProposal("gas", "ASLEEP", "ralt", EffectCriteria(asleep.text_id, asleep.version, asleep.text), "t",
-                                       duration_seconds=10), "gas-1")
+                                       duration_seconds=10, handled_elsewhere=settled("asleep")), "gas-1")
     settle(engine, {})
     assert events(engine, "INCAPACITATED_SKIP")[0].actor_id == "ralt" and events(engine, "SPELL_CAST") == []
     assert engine.casting.ready("ralt") == ("Sleep", "Magic Missile", "Magic Missile")
@@ -880,7 +884,7 @@ def test_u07_what_begins_before_the_magic_phase_stops_a_casting_but_not_the_memo
 
 def test_u07_a_target_that_is_gone_before_the_magic_phase_leaves_the_spell_unspent():
     engine, _, _ = battle(support.scene("u07-rules", foes=(
-        support.scene("u05-shield").foes[1], *support.scene("u07-rules").foes[2:])), *PARTY_FIRST)
+        support.scene("archer").foes[1], *support.scene("u07-rules").foes[2:])), *PARTY_FIRST)
     order = spell("MAGIC_MISSILE", target_id="goblin-1", **NOW)
     declare(engine, {"ralt": order})
     engine._hp["goblin-1"] = 0
@@ -892,20 +896,20 @@ def test_u07_a_target_that_is_gone_before_the_magic_phase_leaves_the_spell_unspe
 
 
 def test_u07_the_magic_phase_comes_after_missiles_and_before_melee_for_each_side_in_turn():
-    engine, _, _ = battle(beside_alho("u05-shield", prepared=("MAGIC_MISSILE",)), *PARTY_FIRST, 4, MISS, MISS, MISS)
+    engine, _, _ = battle(beside_alho("archer", prepared=("MAGIC_MISSILE",)), *PARTY_FIRST, 4, MISS, MISS, MISS)
     play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("ralt"), "orc-1": attack("alho")})
     kinds = [e.kind for e in engine.journal() if e.kind in ("SPELL_CAST", "MISSILE_RESOLVED", "MELEE_RESOLVED")]
     assert kinds == ["SPELL_CAST", "MISSILE_RESOLVED", "MELEE_RESOLVED"]          # the party's magic, then the foes' phases
 
 
 def test_u07_in_a_tie_missiles_come_first_then_all_magic_together_then_melee():
-    lab = support.scene("u05-shield")
+    lab = support.scene("archer")
     aside = (*lab.foes[1][:3], -30, -20, *lab.foes[1][5:])                          # an archer with a clear shot at Alho
     fixture = rival_caster(replace(lab, foes=(lab.foes[0], aside)), "MAGIC_MISSILE")
     ralt = replace(fixture.casting.casters[0], prepared=support.build(support.scene(
         "u05-shield", prepared=("MAGIC_MISSILE",))).casting.casters[0].prepared)
     fixture = replace(fixture, casting=replace(fixture.casting, casters=(ralt, *fixture.casting.casters[1:])))
-    engine, _, dice = battle("u05-shield", *TIE, MISS, 6, 6, MISS, fixture=fixture)
+    engine, _, dice = battle("archer", *TIE, MISS, 6, 6, MISS, fixture=fixture)
     engine._hp["orc-1"], engine._hp["ralt"] = 7, 7                                 # each would fall to the other's missile
     play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "goblin-1": shoot("alho"),
                   "orc-1": spell("MAGIC_MISSILE", by="orc-1", target_id="ralt", **NOW)})
@@ -967,10 +971,10 @@ def test_u07_the_same_command_never_casts_twice():
 def test_u07_the_phases_are_the_same_where_nobody_can_move():
     """A stationary battle with bows in it uses the older phase cursor: every phase is opened once for both sides."""
     from aidm.combat.missile import CoverFact, MissileScene
-    lab = support.build(beside_alho("u05-shield", prepared=("MAGIC_MISSILE",)))
+    lab = support.build(beside_alho("archer", prepared=("MAGIC_MISSILE",)))
     still = replace(lab, movement_allowances=None, missile_scene=None, profile=replace(lab.profile, stationary_fixture=True))
     arrows = MissileScene((("goblin-1", "shortbow", 20),), (CoverFact("goblin-1", "ralt", 0),))
-    engine, _, _ = battle("u05-shield", *PARTY_FIRST, 4, MISS, fixture=still,
+    engine, _, _ = battle("archer", *PARTY_FIRST, 4, MISS, fixture=still,
                           missile_context_factory=lambda definition, fixture: (None, arrows))
     play(engine, {"ralt": spell("MAGIC_MISSILE", target_id="orc-1", **NOW), "orc-1": attack("alho")})
     assert [(e.kind, e.phase) for e in engine.journal() if e.kind in ("SPELL_CAST", "MELEE_RESOLVED")] == [
@@ -1015,7 +1019,7 @@ def test_u07_casting_is_the_whole_action_without_a_weapon_a_move_or_a_missing_de
 
 
 def test_u07_a_battle_with_an_incomplete_magic_setup_is_never_offered():
-    fixture = support.build(support.scene("u05-shield"))
+    fixture = support.build(support.scene("archer"))
     with pytest.raises(NotPlayable, match="complete setup"):
         replace(fixture, casting=replace(fixture.casting, kind_of=fixture.casting.kind_of[:-1]))
     with pytest.raises(NotPlayable, match="Authored arrows"):

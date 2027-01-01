@@ -11,7 +11,7 @@ from aidm.combat.casting import CAST, RELEASE, SpellOrder
 from aidm.combat.dice import FixedRollSource
 from aidm.combat.engine import CombatCommand
 from aidm.combat.session import CombatSessionService
-from aidm.combat.spell_lab import LAB_PREFIX, SCENES, build
+from aidm.combat.spell_lab import BOW, LAB_PREFIX, SCENES, build
 from aidm.combat.state import Controller
 from aidm.combat.test.test_party_plan import NarrationPolicy
 from aidm.combat.test.test_target_reassessment import FOES_FIRST, PARTY_FIRST, TIE, OfferedOptionsTransport
@@ -21,9 +21,17 @@ __all__ = ["CAST", "RELEASE", "FOES_FIRST", "PARTY_FIRST", "TIE", "RulesModel", 
            "declare", "settle", "play", "events", "public", "hp", "states"]
 
 
+def _archer():
+    """U05 as the first testers had it: an orc 60 ft away and a goblin with a bow in range, so that arrows fly while he casts."""
+    lab = next(s for s in SCENES if s.fixture_id == LAB_PREFIX + "u05-shield")
+    orc = (*lab.foes[0][:3], 60, *lab.foes[0][4:])
+    return replace(lab, fixture_id=LAB_PREFIX + "archer", prepared=("SHIELD", "SHIELD"),
+                   foes=(orc, ("goblin-1", "Goblin 1", "goblin", 0, -40, 5, 6, BOW)))
+
+
 def scene(name, **changes):
-    """One of the lab's preparations, by the end of its id, with changes for a test."""
-    return replace(next(s for s in SCENES if s.fixture_id == LAB_PREFIX + name), **changes)
+    """One of the lab's preparations, by the end of its id, with changes for a test. 'archer' exists for the tests only."""
+    return replace(next(s for s in (*SCENES, _archer()) if s.fixture_id == LAB_PREFIX + name), **changes)
 
 
 def battle(where, *dice, model=None, fixture=None, **service_options):

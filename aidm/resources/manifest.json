@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.46.0",
+  "revision": "1.47.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -854,9 +854,9 @@
     {
       "id": "BIND-CB-11",
       "type": "binding",
-      "revision": "0.10.0",
+      "revision": "0.11.0",
       "path": "tasks/combat/read-spell.json",
-      "sha256": "48c6996f32688d78c9e43d61e3d4a201dcdee83102fe45bf337b81bc25ff31f9",
+      "sha256": "14eaefbd6d3357cf4e207ff35a1b94173f8acd36c04a2f6c2a7477b608d56621",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
@@ -867,16 +867,16 @@
       "dependencies": [
         "TASK-CB-11@0.8.0",
         "PER-02@1.1.0",
-        "FRAG-CASTING-GUIDANCE@0.10.0"
+        "FRAG-CASTING-GUIDANCE@0.11.0"
       ],
       "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
     },
     {
       "id": "FRAG-CASTING-GUIDANCE",
       "type": "fragment",
-      "revision": "0.10.0",
+      "revision": "0.11.0",
       "path": "tasks/combat/fragments/casting_guidance.json",
-      "sha256": "eb6736e4adba761485b5f0d9b667cd28441a600b750e76b3340da88f55353419",
+      "sha256": "6ccff58390bdc70115c100a7a5c19e80dcacb953f8e326adc6f54c4b5b0a8ba1",
       "owner": "AIDM",
       "status": "proposed",
       "purpose": "DES-001.4.2 referee guidance and lasting-condition texts for the six castable spells, with sources",

@@ -15,20 +15,12 @@ from dataclasses import asdict
 
 from aidm.geometry import SpatialError
 
+from .calculation import saving_throw
 from .dice import FixedRollOutOfRange, FixedRollsExhausted, InvalidRollSource
 from .initiative import CAST, MAGIC_ACTIONS, RELEASE, AttackIntent
 from .rules_reference import UnsupportedRule
 
 _NO_DICE = (FixedRollsExhausted, FixedRollOutOfRange, InvalidRollSource)
-
-
-def _save_row(receipt) -> dict | None:
-    """The complete arithmetic of one saving throw, for the private journal."""
-    return None if receipt is None else {
-        "actor_id": receipt.request.actor_id, "category": receipt.request.category.value,
-        "profile": receipt.request.save_profile_ref, "needed": receipt.threshold.target, "face": receipt.raw_roll.face,
-        "modifiers": [asdict(m) for m in receipt.request.modifiers], "total": receipt.modified_total,
-        "success": receipt.success, "rule_ref": receipt.request.source_rule_ref}
 
 
 class MagicPhase:
@@ -247,7 +239,10 @@ class MagicPhase:
                       "not_affected": [list(x) for x in cast.left_out]
                                       + [[s.target_id, "CANNOT_BE_AFFECTED"] for s in cast.strikes if not s.affected],
                       "lasting": [{"state": r.state.state, "text": [r.state.text_id, r.state.version], "seconds": seconds,
+                                   "lasts": self.casting.in_units(r, order.actor_id, dice),
                                    "rolls": [self._raw(x) for x in dice]} for r, seconds, dice in cast.lasting],
+                      "spent": name if aim.prepared is not None else None,
+                      "still_prepared": list(self.casting.ready(order.actor_id)),
                       "graph_snapshot_version": self.spatial_provider.snapshot().graph_snapshot_version,
                       "game_seconds": self.effects.now, "rules_profile_ref": self.profile.profile_id,
                       "simultaneous": simultaneous, "private_original_player_text": command.original_player_text,
@@ -263,7 +258,10 @@ class MagicPhase:
             shown = shown or visible
             self._append(self._active_phase, "SPELL_RESOLVED", victim.side_id, order.actor_id,
                          {"command_id": command.command_id, "spell": order.spell, "target_id": s.target_id,
-                          "saving_throw": _save_row(s.save), "protection_saves": [_save_row(x) for x in s.protection_saves],
+                          "spell_name": name, "damage_throws": [list(x) for x in s.damage_throws],
+                          "saving_throw": saving_throw(s.save), "protection_saves": [
+                              saving_throw(x, granted_by=self.casting.called(x.request.source_rule_ref))
+                              for x in s.protection_saves],
                           "missiles": s.missiles, "missiles_stopped": s.stopped,
                           "hit": s.affected and (s.damage > 0 or (s.save is None or not s.save.success) and s.stopped == 0),
                           "damage": s.damage, "damage_rolls": [self._raw(r) for r in s.damage_rolls],
@@ -315,7 +313,8 @@ class MagicPhase:
             effect = self.effects.conditions.find(effect_id)
             receipt, following = self.casting.later_save(effect_id, event_id)
             self._append(self._active_phase, "SPELL_SAVE_REPEATED", None, effect.actor_id,
-                         {"effect_id": effect_id, "due_at": due_at, "saving_throw": _save_row(receipt), "player_visible": False})
+                         {"effect_id": effect_id, "due_at": due_at, "saving_throw": saving_throw(receipt), "player_visible": False,
+                          "about": f"{self.effects.name_of(effect_id)} {'ends' if receipt.success else 'goes on'}"})
             if due_at is not None:
                 self.record_effect_check(effect_id, due_at, receipt.success, event_id,
                                          next_check_seconds=None if receipt.success else following)

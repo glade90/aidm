@@ -328,7 +328,7 @@ class EffectInterpreter:
                         response_schema=effect_schema(len(pending)), response_schema_name="active_effect_rules",
                         max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000)
                 except (ProviderResponseError, ModelResponseInvalid):
-                    domain_validation("REJECTED", "ACTIVE_EFFECT")
+                    domain_validation("REJECTED", "ACTIVE_EFFECT", reason="NOT_READABLE")
                     failures, refused = {s.effect_id: "The reply could not be read" for s in pending}, {}
                     self.rejections += (Rejection(attempt, dict(failures), None),)
                     continue
@@ -336,12 +336,14 @@ class EffectInterpreter:
                     domain_validation("ERROR", "ACTIVE_EFFECT")
                     raise EffectUnavailable("The effect's rule could not be interpreted just now") from None
                 good, failures = parse(raw, pending, vocabulary)
-                domain_validation("REJECTED" if failures else "PASSED", "ACTIVE_EFFECT")
+                needs_ruling = bool(failures) and all(f.startswith("NEEDS_RULING") for f in failures.values())
+                domain_validation("REJECTED" if failures else "PASSED", "ACTIVE_EFFECT",
+                                  reason="NEEDS_RULING" if needs_ruling else "NOT_ACCEPTED")
             done.update(good)
             if not failures:
                 return done
             self.rejections += (Rejection(attempt, dict(failures), raw),)
-            if all(f.startswith("NEEDS_RULING") for f in failures.values()):
+            if needs_ruling:
                 break                       # asking again does not create a missing rule
             pending = tuple(s for s in pending if s.effect_id in failures)
             refused = _proposed_rules(raw, pending)

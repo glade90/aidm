@@ -173,6 +173,10 @@ _ROUND_PLAN_REASONS = frozenset((
 ))
 
 
+# Why the host did not use what the model read from a rule text. Without these the log said REJECTED and not why.
+_READING_REASONS = frozenset(("NEEDS_RULING", "NOT_ACCEPTED", "NOT_READABLE"))
+
+
 def domain_validation(status, layer, *, reason=None, host_refusal=None):
     """Only fixed outcome, contract and allowlisted reason labels.
 
@@ -187,7 +191,8 @@ def domain_validation(status, layer, *, reason=None, host_refusal=None):
                      "ACTIVE_EFFECT", "SPELL_READING"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
-    reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS}
+    reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS,
+               "ACTIVE_EFFECT": _READING_REASONS, "SPELL_READING": _READING_REASONS}
     if (status != "PASSED" and isinstance(reason, str) and
             reason in reasons.get(layer, ())):
         fields["validation_reason"] = reason

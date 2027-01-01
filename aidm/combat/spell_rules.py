@@ -9,6 +9,8 @@ Usage:   guidance = Guidance.from_json(fragment_text)
          reading = reader.read(SpellQuestion(definition, 1, ...))      # one bounded call; equal questions are asked once
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-30 COSTA — a slip in copying a quotation is mended, not refused; the text's own words are kept.
+            2027-01-01 COSTA — no sentence of a state gets lost between the two readers: what casting carries out is decided
+                               here and not by the model's list; a reading that others cannot use is asked for again.
 
 Same approach as the active effects (aidm.combat.effect_rules): a reading states rules, not answers for one moment. A
 move, a tick of the clock or a redraw therefore never calls the model. It reads again only when one of the texts changed.
@@ -64,6 +66,7 @@ class RuleText:
     caster_words: tuple[str, ...] = ()          # how a state's text refers to the one who created it
     classes: tuple[str, ...] = ()               # classes of creature this text defines
     requests: str = ""                          # how someone in this state takes what the caster asks; not for a reading
+    for_later_spells: tuple[str, ...] = ()      # a state's sentences that are settled when another spell reaches its bearer
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,10 +113,12 @@ class Guidance:
     def from_json(cls, raw: str) -> "Guidance":
         data = json.loads(raw)
         rows = tuple((RuleText("casting-guidance." + t["id"], t["text"], data["version"], t["basis"], t.get("state"),
-                               tuple(t.get("caster_words", ())), tuple(t.get("classes", ())), t.get("requests", "")),
+                               tuple(t.get("caster_words", ())), tuple(t.get("classes", ())), t.get("requests", ""),
+                               tuple(t.get("for_later_spells", ()))),
                       tuple(t["spells"]))
                      for t in data["texts"])
-        if len({t.text_id for t, _ in rows}) != len(rows) or any(w not in t.text for t, _ in rows for w in t.caster_words):
+        if len({t.text_id for t, _ in rows}) != len(rows) or any(
+                w not in t.text for t, _ in rows for w in (*t.caster_words, *t.for_later_spells)):
             raise SpellError("Invalid casting guidance")
         return cls(rows)
 
@@ -202,7 +207,7 @@ class Result:
     state: RuleText | None = None
     light_radius_ft: float | None = None
     lasts: Lasts | None = None
-    settled_here: tuple[str, ...] = ()
+    settled_here: tuple[str, ...] = ()          # sentences of the state's text that casting itself carries out
     kill_passage: str | None = None
     kill_weapons: tuple[str, ...] = ()
     later_save: str | None = None
@@ -425,10 +430,14 @@ class _Check:
         need(kind != LIGHT or settled, f"{where}: settled_here must list what the state says about the light it gives")
         if kill is not None:
             need(set(kill["weapon_ids"]) <= {i for i, _ in self.q.weapons}, f"{where}: unknown weapon_id")
-            settled = tuple(dict.fromkeys((*settled, kill["passage"])))
+        # Of the state's text casting carries out the light it gives, a blow that kills outright and what is marked for later
+        # spells. Whoever keeps the ongoing rules is told that these are seen to. Anything else the model lists stays with him:
+        # a sentence that each of the two leaves to the other would be lost without a word.
+        carried_out = dict.fromkeys((*(settled if kind == LIGHT else ()), *((kill["passage"],) if kill else ()),
+                                     *(state.for_later_spells if state else ())))
         light = self.size(raw["light"], f"{where} light")
         need(light is None or light == int(light), f"{where}: the light desk counts whole feet")
-        return Result(raw["when"], kind, on, damage, raw["missiles"], raw["release_way"], state, light, lasts, settled,
+        return Result(raw["when"], kind, on, damage, raw["missiles"], raw["release_way"], state, light, lasts, tuple(carried_out),
                       kill and kill["passage"], tuple(sorted(set(kill["weapon_ids"]))) if kill else (), later_save)
 
     def way(self, raw) -> Way:
@@ -569,7 +578,9 @@ class SpellReader:
     def __init__(self, policy, *, instructions: str, guidance: Guidance, max_attempts: int = 2) -> None:
         self._policy, self._instructions, self.guidance, self._max = policy, instructions, guidance, max_attempts
         self._readings: dict[str, SpellReading] = {}
+        self._replies: dict[str, str] = {}                  # what the model sent for each of them
         self._refused: dict[str, str] = {}
+        self._reconsidered: set[str] = set()
         self._asking: dict[str, RLock] = {}
         self._lock = RLock()
         self.calls = 0
@@ -591,9 +602,7 @@ class SpellReader:
 
     def read(self, question: SpellQuestion) -> SpellReading:
         key = question.key
-        with self._lock:
-            asking = self._asking.setdefault(key, RLock())
-        with asking:                    # the same question waits for its answer instead of being asked twice
+        with self._one_at_a_time(key):  # the same question waits for its answer instead of being asked twice
             if key in self._refused:
                 raise SpellError(self._refused[key])
             if key not in self._readings:
@@ -606,12 +615,42 @@ class SpellReader:
                     raise
             return self._readings[key]
 
+    def _one_at_a_time(self, key: str):
+        with self._lock:
+            return self._asking.setdefault(key, RLock())
+
+    def reconsider(self, question: SpellQuestion, fault: str) -> bool:
+        """An accepted reading turned out to be of no use to those who work with it: ask once more, with the reason.
+
+        True when there is another reading to try. One that cannot be used the second time either is refused for the rest of
+        this battle, like any other faulty reading.
+        """
+        key = question.key
+        with self._one_at_a_time(key):
+            if key not in self._readings:
+                return False
+            held, reply = self._readings.pop(key), self._replies.pop(key)
+            if key in self._reconsidered:
+                self._refused[key] = fault
+                return False
+            try:
+                self._readings[key] = self._ask(question, fault, reply)
+            except SpellUnavailable:
+                self._readings[key], self._replies[key] = held, reply           # nothing was answered: everything stays as it was
+                raise
+            except SpellError as exc:
+                self._refused[key] = str(exc)
+                return False
+            self._reconsidered.add(key)
+            return True
+
     def ask_refused_again(self) -> None:
         """A spell whose reading was refused is not asked for again in the same battle; a new battle may try once more."""
         self._refused.clear()
+        self._reconsidered.clear()
 
-    def _ask(self, question: SpellQuestion) -> SpellReading:
-        fault, refused, rejections = "", None, ()
+    def _ask(self, question: SpellQuestion, fault: str = "", refused: str | None = None) -> SpellReading:
+        rejections = ()
         for attempt in range(1, self._max + 1):
             packet = {"task": "READ_SPELL", **question.packet(), "corrections_needed": fault, "refused_reading": refused}
             begin_attempt(attempt)
@@ -623,7 +662,7 @@ class SpellReader:
                         response_schema_name="spell_reading", max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000,
                         reasoning_effort=self.EFFORT)
                 except (ProviderResponseError, ModelResponseInvalid):
-                    domain_validation("REJECTED", "SPELL_READING")
+                    domain_validation("REJECTED", "SPELL_READING", reason="NOT_READABLE")
                     fault, refused = "The reply could not be read", None
                     rejections += (Rejection(attempt, {question.spell.key.code: fault}, None),)
                     continue
@@ -633,15 +672,16 @@ class SpellReader:
                 try:
                     reading = parse(raw, question)
                 except SpellError as exc:
-                    domain_validation("REJECTED", "SPELL_READING")
                     fault = str(exc)
+                    open_question = fault.startswith("NEEDS_RULING")
+                    domain_validation("REJECTED", "SPELL_READING", reason="NEEDS_RULING" if open_question else "NOT_ACCEPTED")
                     rejections += (Rejection(attempt, {question.spell.key.code: fault}, raw),)
-                    if fault.startswith("NEEDS_RULING"):
+                    if open_question:
                         break           # asking again does not create a missing rule
                     refused = raw
                     continue
                 domain_validation("PASSED", "SPELL_READING")
-                self.rejections = rejections
+                self.rejections, self._replies[question.key] = rejections, raw
                 return reading
         error = SpellError(fault)
         error.rejections = self.rejections = rejections

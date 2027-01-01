@@ -8,6 +8,9 @@ Usage:   python -m aidm.evaluation.spells --live      # paid: 16 to 32 short cal
          written to reports/spell-check.txt, which Git ignores.
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-30 COSTA — reads .env, stops when the model cannot be reached at all, saves the report; --only.
+            2027-01-01 COSTA — each condition text is asked with what the live reading of its spell hands over, as in play.
+                               Before, the reviewed sentences stood in: 30 December passed although 11 of 14 readings of
+                               Shield had left out the sentence that later kept BON's battle U03 from starting.
 
 correct_reply() and STATE_RULES are the reviewed answers. The offline tests use them in place of the model, so the engine is
 tested against the same contract this evaluation checks. They are evaluation data: the running game never reads them.
@@ -187,13 +190,28 @@ VOCABULARY = {**FACT_MEANINGS, "SELF.ENCHANTED": "the affected party is: ENCHANT
 _SETTLED = {"magic-light": ("A magical light",), "shielded": ("The shielded caster makes",), "asleep": ("One blow with",)}
 
 
-def state_text(name: str) -> EffectText:
+def settled(name: str) -> tuple[str, ...]:
+    """The reviewed answer to what casting settles itself of a condition's text. CB-10 has no words for these sentences."""
+    return tuple(_sentence(name, s) for s in _SETTLED.get(name, ()))
+
+
+def state_text(name: str, handled_elsewhere: tuple[str, ...] | None = None) -> EffectText:
     """A lasting condition as casting hands it to CB-10."""
     t = STATES[name]
     return EffectText("eval-" + name, t.state, EffectCriteria(t.text_id, t.version, t.text),
                       "POINT" if name == "magic-light" else "COMBATANT", limited_uses=name == "missile-ready",
-                      scheduled_check=name == "charmed", handled_elsewhere=tuple(_sentence(name, s) for s in _SETTLED.get(name, ())),
-                      source_described_as=t.caster_words)
+                      scheduled_check=name == "charmed", source_described_as=t.caster_words,
+                      handled_elsewhere=settled(name) if handled_elsewhere is None else handled_elsewhere)
+
+
+def handed_over(spells: dict, name: str) -> tuple[str, ...] | None:
+    """What the live reading of its spell said that casting settles itself. None when no reading in this report caused it.
+
+    Where several results cause the same condition, the one that names the fewest sentences counts: it leaves most to CB-10.
+    """
+    found = [x.settled_here for case, row in spells.items() if case in CASTABLE and row["reading"]
+             for w in row["reading"].ways for x in w.results if x.state is not None and x.state.text_id == _state(name)]
+    return min(found, key=len, default=None)
 
 
 def asked(packet: dict) -> SpellQuestion:
@@ -223,7 +241,7 @@ class ReviewedModel:
 
     def __init__(self, *faults, change=None):
         self.faults, self.change, self.requests = list(faults), change, []
-        self.rules = {STATES[n].text: rules for n, rules in STATE_RULES.items()}
+        self.rules = {STATES[n].text: (n, rules) for n, rules in STATE_RULES.items()}
 
     def __call__(self, body, key, timeout):
         packet = json.loads(json.loads(body)["input"])
@@ -237,11 +255,17 @@ class ReviewedModel:
             answer = correct_reply(asked(packet))
             text = json.dumps(answer if self.change is None else self.change(packet, answer) or answer)
         else:
-            text = json.dumps({"effects": [{"effect_id": e["effect_id"], "status": "OK", "reason": "", "reassess_on": [],
-                                            "rules": [r for r in self.rules[e["rule_text"]]
-                                                      if r["passage"] not in e["handled_elsewhere"]]}
-                                           for e in packet["effects"]]})
+            text = json.dumps({"effects": [self._rules(e) for e in packet["effects"]]})
         return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+
+    def _rules(self, asked):
+        """Like the real reader on 1 January 2027: a sentence it cannot state and was not told about needs a ruling."""
+        name, rules = self.rules[asked["rule_text"]]
+        told = asked["handled_elsewhere"]
+        unsaid = [s for s in settled(name) if s not in told]
+        return dict(effect_id=asked["effect_id"], status="NEEDS_RULING" if unsaid else "OK", reassess_on=[],
+                    reason=f"No rule can state this: {unsaid[0]}" if unsaid else "",
+                    rules=[] if unsaid else [r for r in rules if r["passage"] not in told])
 
     def count(self, task):
         return sum(r["task"] == task for r in self.requests)
@@ -314,7 +338,7 @@ def evaluate(policy, instructions, effect_instructions=None, only: str = "") -> 
                    differences=[x for k in wanted if got[k] != wanted[k] for x in difference(k, got[k], wanted[k])])
     interpreter, states = EffectInterpreter(policy, instructions=effect_instructions), {}
     for name, wanted in ((n, w) for n, w in STATE_RULES.items() if word in n.casefold()):
-        subject = state_text(name)
+        subject = state_text(name, handed_over(rows, name))
         row = states[name] = {"rules": [], "refused": (), "differences": [], "reason": ""}
         started = perf_counter()
         try:

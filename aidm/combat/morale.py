@@ -114,15 +114,20 @@ class MoraleEvent:
     details: dict[str, Any]
 
 
+BECAUSE = {"PC_DEAD_NO_MONSTERS_KILLED": "a character died and no monster did",
+           "PC_DEAD_AND_MONSTERS_KILLED": "a character and a monster died"}
+
+
 def format_morale_roll(event: MoraleEvent) -> str:
     """Format an authoritative MORALE_CHECK receipt for the simulator log only."""
     first, second = event.details["dice"]
     raw = event.details["raw_total"]
     adjusted = event.details["adjusted_total"]
     display = f"2d6 = {first['face']} + {second['face']} = {raw}"
-    if adjusted != raw:
-        delta = adjusted - raw
-        display += f" {'+' if delta > 0 else '-'} {abs(delta)} = {adjusted}"
+    for m in event.details["modifiers"]:
+        display += f" {'+' if m['amount'] > 0 else '-'} {abs(m['amount'])} ({BECAUSE[m['reason']]})"
+    if event.details["modifiers"]:
+        display += f" = {adjusted}"
     return f"{display} vs morale {event.details['morale_score']}"
 
 

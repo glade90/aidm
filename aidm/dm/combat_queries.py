@@ -16,6 +16,7 @@ from typing import Any
 
 from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTarget, ModelTransportUnavailable
 from aidm.bookkeeper.light_tools import LightProposal, LightToolError, light_commands_schema, parse_proposals
+from aidm.combat.calculation import armour_now
 from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
 from aidm.provider_audit import begin_attempt, domain_validation
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
@@ -283,6 +284,7 @@ def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index
                 "basis": ac["basis"],
                 "contributions": [{"label": c["label"], "amount": c["amount"], "kind": c["kind"]}
                                   for c in ac["contributions"]],
+                **({"in_effect": armour_now(ac["in_effect"])} if ac.get("in_effect") else {}),
             }
     for a in opponents:
         result["actor:" + a["actor_id"]] = {
@@ -325,7 +327,10 @@ def _render_statistic(fact):
     """Render selected trusted typed facts; never use model-proposed values."""
     if fact["type"] == "ability":
         return f'{fact["name"]}: {_ABILITY_NAMES[fact["ability"]]} ({fact["ability"]}) = {fact["value"]}.'
-    prefix = f'{fact["name"]}: AC = {fact["value"]}.'
+    now = f' In force now: {fact["in_effect"]}.' if "in_effect" in fact else ""
+    prefix = f'{fact["name"]}: AC = {fact["value"]}.{now}'
+    if now and fact["basis"] == "final":
+        return prefix
     if fact["basis"] == "final":
         return prefix + " This is the recorded final AC; no additional adjustments are applied."
     components = "; ".join(

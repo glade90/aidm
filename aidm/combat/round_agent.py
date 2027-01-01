@@ -27,6 +27,10 @@ _INSTRUCTIONS = instructions_for("CB-03")
 # At the provider's default it could spend its whole 1,200-token answer on reasoning (two of nine live plans, 30 Dec 2026).
 # Every other request sends no reasoning field and keeps the provider's default.
 HOSTILE_PLAN_REASONING_EFFORT = "low"
+# DES-001.4.2 (proposed, goes with its texts): what the narrator may use in a battle with spells. With the ordinary 250 tokens
+# four of 68 live stories (30 Dec 2026 to 1 Jan 2027) were lost: the model had spent them on reasoning. One of the four was the
+# round that should have told the players why a statue did not strike. Every other battle keeps 250.
+MAGIC_NARRATION_TOKENS = 600
 
 
 class ResponsesBraiderRuntime:
@@ -250,6 +254,14 @@ class CombatRoundAgent(Braider):
         return decision
 
     supports_verified_actor_identity = True
+
+    def narrator_of_magic(self) -> "CombatRoundAgent":
+        """The same narrator with room for its answer in a battle with spells."""
+        runtime = self._runtime
+        if isinstance(runtime, ResponsesBraiderRuntime):
+            runtime = ResponsesBraiderRuntime(runtime._policy, max_output_tokens=MAGIC_NARRATION_TOKENS)
+        return CombatRoundAgent(runtime=runtime, model_target=self._model_targets[self.model_choice],
+                                approved_fixture_context=self._fixture_context, narration_style_ref=self._style_ref)
 
     def narrate(self, *, verified_events: tuple[str, ...],
                 verified_actor_pronouns: tuple[dict[str, Any], ...] = ()) -> str | None:

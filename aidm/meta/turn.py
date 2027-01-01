@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from aidm.logging import log
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
@@ -122,20 +122,6 @@ class TurnRequest(BaseModel):
         return self
 
 
-class CombatRollView(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    attack_face: int | None = None
-    attack_die_id: str | None = None
-    attack_modifier: int | None = None
-    attack_total: int | None = None
-    damage_face: int | None = None
-    damage_die_id: str | None = None
-    damage_modifier: int | None = None
-    damage_total: int | None = None
-    damage_floor_applied: bool = False
-    hit: bool | None = None
-
-
 class CombatLogView(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seq: int = Field(ge=1)
@@ -145,7 +131,10 @@ class CombatLogView(BaseModel):
     text: str = Field(max_length=1000)
     cue: Literal["HIT", "MISS", "FALL", "HOLD", "ROUND", "INITIATIVE",
                  "VICTORY", "DEFEAT", "END", "MORALE", "MAGIC"] | None = None
-    roll: CombatRollView | None = None
+    # DES-001.4.2: each roll as the server writes it out, with every modifier and its source (aidm.combat.calculation).
+    calculations: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=64)
+    # What only the referee may know. Empty, except on a host that was started with the operator's diagnostics.
+    referee: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=64)
 
 
 class CombatDecisionView(BaseModel):

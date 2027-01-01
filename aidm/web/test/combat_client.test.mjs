@@ -202,14 +202,15 @@ test("journal renders only escaped text, ordered incremental entries and termina
   const malicious = "<img src=x onerror=alert(1)>";
   const logs = [
     { seq: 1, round: 1, phase: "MELEE", kind: "MELEE_RESOLVED",
-      cue: "HIT", text: malicious, roll: { attack_face: 12, attack_modifier: 3, attack_total: 15,
-        damage_face: 5, damage_modifier: 3, damage_total: 8 } },
+      cue: "HIT", text: malicious, calculations: ["d20 19 − 1 (a ward) = 18", "damage d8 5 + 3 (Strength) = 8"],
+      referee: [`needs 10 ${malicious}`, "−1 comes from: the chieftain"] },
+    { seq: 2, round: 1, phase: "MELEE", kind: "ACTION_HELD", cue: "HOLD", text: "Alho holds position" },
   ];
   const client = {
     combatState: null,
     async startCombat() {
       calls++;
-      this.combatState = view(1, { terminal: true, cursor: 1, events: logs });
+      this.combatState = view(1, { terminal: true, cursor: 2, events: logs });
       return { status: "COMPLETED", message: "Combat over",
                combat: this.combatState, simulated: false };
     },
@@ -219,11 +220,14 @@ test("journal renders only escaped text, ordered incremental entries and termina
   assert.equal(calls, 1);
   assert.equal(dom.controls["combat-board"].hidden, false);
   const journal = dom.controls["combat-events"];
-  assert.equal(journal.children.length, 1);
-  assert.match(journal.children[0].textContent, /d20 12 \+ 3 = 15/);
-  assert.match(journal.children[0].textContent, /damage die 5 \+ 3 = 8/);
-  assert.ok(journal.children[0].textContent.includes(malicious));
-  assert.match(journal.children[0].textContent, /^⚔️ R1/);
+  assert.equal(journal.children.length, 2);
+  // The server's own words, in its order: the page adds up, judges and leaves out nothing (DES-001.4.2).
+  assert.equal(journal.children[0].textContent,
+    `⚔️ R1 · MELEE: ${malicious} | d20 19 − 1 (a ward) = 18 | damage d8 5 + 3 (Strength) = 8`);
+  assert.deepEqual(journal.children[0].children.map((line) => [line.className, line.textContent]), [
+    ["referee-line", `Referee: needs 10 ${malicious}`], ["referee-line", "Referee: −1 comes from: the chieftain"]]);
+  assert.equal(journal.children[1].textContent, "✋ R1 · MELEE: Alho holds position");
+  assert.equal(journal.children[1].children.length, 0);
   assert.match(dom.controls["party-outcome"].textContent, /Alho: 8\/8 HP/);
   assert.match(dom.controls["party-outcome"].textContent, /^🏆 Outcome:/);
   assert.match(dom.controls["party-status"].textContent, /💀 Evro:/);

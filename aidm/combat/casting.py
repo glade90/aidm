@@ -7,6 +7,8 @@ Usage:   host = CastingHost.open(policy, acceptance_test=False)       # None whi
          engine = CombatEngine(..., effects=host.effect_desk(...), casting=host.casting_desk(setup))
          engine.casting.check(SpellOrder("ralt", "CAST", "SLEEP", cover=("goblin-1",)))   # CastRefused, or how it is aimed
 Change Log: 2026-12-28 COSTA — first version.
+            2027-01-01 COSTA — when the rules of a lasting result cannot be kept, the spell is read again with the reason;
+                               how often a spell was prepared is told; a battle that cannot be prepared says so.
 
 Boundaries:
   * No spell, condition or creature is named here. Codes and labels are data and decide nothing.
@@ -45,7 +47,12 @@ from .spell_rules import (ALWAYS, BEHIND_TARGET, CREATURE, DAMAGE, HOLD, OBJECT,
 RULESET = "MentzerBECMI"
 _INTERVAL_SECONDS = {"DAY": 86400, "WEEK": 604800}      # a month has no length until the calendar exists
 _GRID_FT = 2.5
+ONCE = {1: "once", 2: "twice"}
 _ACCEPT_OR_CHANGE = "Say so if that is accepted, or choose another spot or action."
+
+
+class PreparationRefused(SpellError):
+    """A spell that belongs to the battle's preparation cannot take hold, so the battle does not begin. Safe to show."""
 
 
 class CastRefused(UnsupportedRule):
@@ -96,6 +103,7 @@ class CastingSetup:
     enabled: bool = True                                    # the scene's explicit capability; it permits nobody by itself
     scene_rules: tuple[RuleText, ...] = ()                  # what the module or the place says that can bear on casting
     already_cast: tuple[SpellOrder, ...] = ()               # test preparations: spells that took hold before the battle begins
+    seconds_left: int | None = None                         # ... and, when they are running out, what is left of their time
 
     def __post_init__(self) -> None:
         kinds, known = {k.kind_id for k in self.creatures}, {s.key for s in self.spells}
@@ -180,6 +188,7 @@ class Strike:
     protection_saves: tuple[SaveReceipt, ...]
     results: tuple[Result, ...]
     affected: bool = True                                   # False: the spell reached a creature it can do nothing to
+    damage_throws: tuple[tuple[int, tuple[int, ...], int], ...] = ()    # each missile that got through: sides, faces, plus
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,15 +274,21 @@ class CastingDesk:
             self._ledgers[c.actor_id] = MockExpedition(c.expedition_id, c.actor_id, c.book, c.prepared)
             self._ledgers[c.actor_id].enter(engine.definition.encounter_id)
             self._receipts[c.actor_id] = []
+        self.reader.ask_refused_again()
         for order in self.setup.already_cast:       # a test preparation: the same path as in play, before anybody acts
             earlier = f"before-the-battle.{order.actor_id}"
             for n in range(1000):                               # it took hold: a saving throw that succeeds is thrown again
-                cast = self.resolve(order, f"{earlier}.{n}")
+                try:
+                    cast = self.resolve(order, f"{earlier}.{n}")
+                except CastRefused as exc:
+                    raise PreparationRefused(exc.fact) from None
                 if not any(s.save is not None and s.save.success for s in cast.strikes):
                     break
             self.spend(order, cast.aim.prepared, earlier)
             self.remember(cast)
-            engine.apply_effect(cast.proposals, earlier)
+            left = self.setup.seconds_left
+            engine.apply_effect(tuple(replace(p, duration_seconds=min(left, p.duration_seconds)) if left and p.duration_seconds else p
+                                      for p in cast.proposals), earlier)
 
     @contextmanager
     def reading_ahead(self):
@@ -281,19 +296,27 @@ class CastingDesk:
 
         This only saves the players waiting time later. Whatever cannot be read now is asked again when it is needed.
         """
-        self.reader.ask_refused_again()
         wanted = [(c, self.question(c, code)) for c in self._casters for code in dict.fromkeys(
             p.spell.code for p in self._unspent(c))] if self.setup.enabled else []
         wanted = [(c, q) for c, q in wanted if self.reader.known(q) is None]
         with self.reader.read_all([q for _, q in wanted]):
             yield
         for caster, question in wanted:
-            reading = self.reader.known(question)
-            if reading is not None:
-                self._rehearse_early(caster, question.spell, reading)
+            try:
+                fault = self._rehearse_early(caster, question)
+                if fault and self.reader.reconsider(question, fault):
+                    self._rehearse_early(caster, question)
+            except SpellUnavailable:
+                pass
 
-    def _rehearse_early(self, caster: str, definition: SpellDefinition, reading: SpellReading) -> None:
-        """Have the texts of what a spell can leave behind read as well, for the caster and the first creature it can reach."""
+    def _rehearse_early(self, caster: str, question: SpellQuestion) -> str | None:
+        """Have the texts of what a spell can leave behind read as well, for the caster and the first creature it can reach.
+
+        Returns why they cannot be kept, if that is so.
+        """
+        definition, reading = question.spell, self.reader.known(question)
+        if reading is None:
+            return None
         self._classify(reading)
         victim = next((a for a in self._kind if self.engine._actors[a].side_id != self.engine._actors[caster].side_id
                        and self._judged(reading, a).can_be_affected), None)
@@ -305,9 +328,9 @@ class CastingDesk:
             batch += [self._proposal(SpellOrder(caster, CAST, reading.code), aim, r, holder, f"rehearsal-{len(batch) + n}", 1)
                       for n, r in enumerate(x for x in way.results if x.state is not None)]
         try:
-            self.engine.effects.rehearse(tuple(batch))
-        except (EffectError, SpatialError):
-            pass
+            return self._why_not_kept(tuple(batch))
+        except SpatialError:
+            return None
 
     @staticmethod
     def _criteria(text: RuleText) -> EffectCriteria:
@@ -374,8 +397,8 @@ class CastingDesk:
 
     @staticmethod
     def _bears_on_spells(result: Result) -> bool:
-        """Does the state's text settle something when another spell arrives (and not only a killing blow or a light)?"""
-        return result.kind == STATE and any(p != result.kill_passage for p in result.settled_here)
+        """Does the state's text settle something when another spell reaches its bearer?"""
+        return result.state is not None and bool(result.state.for_later_spells)
 
     def _hands_fact(self, actor_id: str) -> tuple[str, ...]:
         """Gestures need a hand. Said only when both are full; whether that prevents this spell is for the reading."""
@@ -443,9 +466,9 @@ class CastingDesk:
                 raise CastRefused("SPELL_NOT_KNOWN", f"{name} is not in {who}'s spell book.")
             prepared = next((p for p in self._unspent(order.actor_id) if p.spell == definition.key), None)
             if prepared is None:
-                used = any(r.command.spell == definition.key for r in self._receipts[order.actor_id])
-                raise CastRefused("SPELL_NOT_PREPARED", f"{who} has already cast {name}." if used else
-                                  f"{who} knows {name} but has not prepared it.")
+                times = sum(p.spell == definition.key for p in self._casters[order.actor_id].prepared)    # cast or interrupted
+                raise CastRefused("SPELL_NOT_PREPARED", f"{who} knows {name} but has not prepared it." if not times else
+                                  f"{who} prepared {name} {ONCE.get(times, f'{times} times')}, and has none left.")
         denied = e.effect_denial(order.actor_id, "CAST", order.target_id if order.target_id in e._actors else None)
         if denied is not None:
             raise CastRefused("CASTING_PREVENTED", f"{who} cannot use magic now ({denied.label.replace('_', ' ').lower()}).")
@@ -467,9 +490,17 @@ class CastingDesk:
         aim = Aim(definition, reading, way, prepared, kept)
         aim = {SELF: self._at_self, CREATURE: self._at_creature, OBJECT: self._at_object, PLACE: self._at_place}[way.aim](
             order, aim, who, name)
-        self._classify(reading)
-        self._rehearse(order, aim, who, name)
-        return aim
+        open_question = CastRefused("SPELL_NEEDS_RULING", f"What {name} leaves behind needs a ruling before it can be cast.")
+        try:
+            self._classify(reading)
+        except EffectError:                                     # this battle already goes by another reading of that class
+            raise open_question from None
+        fault = self._rehearse(order, aim)
+        if fault is None:
+            return aim
+        if self.reader.reconsider(self.question(order.actor_id, order.spell), fault):
+            return self.check(order)                            # once more, with the second reading; there is no third
+        raise open_question
 
     def _way(self, order, reading, kept, name, who) -> Way:
         if kept is not None:
@@ -593,7 +624,19 @@ class CastingDesk:
         for name, members in reading.classes.items():
             self.engine.effects.classify(name, {a: members.get(k, False) for a, k in self._kind.items()})
 
-    def _rehearse(self, order, aim, who, name) -> None:
+    def _why_not_kept(self, batch) -> str | None:
+        """Why the desk cannot keep these results by their own rules, in words for whoever read the spell; None when it can."""
+        try:
+            self.engine.effects.rehearse(batch)
+        except EffectUnavailable:
+            raise SpellUnavailable("The text of a spell's result could not be read just now") from None
+        except EffectError as exc:
+            return ("The ongoing rules of a state that this spell causes could not be kept. Whoever keeps them answered: "
+                    f"{exc} Casting itself carries out only a blow that kills outright (killing_blow), a later saving throw "
+                    "(later_save) and the light it gives (settled_here).")
+        return None
+
+    def _rehearse(self, order, aim) -> str | None:
         """Find out now, while the spell is still unspent, whether everything it can leave behind can be administered."""
         untouched = aim.way.aim == CREATURE and not self._affects(aim, aim.target_id)
         for n, result in enumerate(r for r in (self._beside_the_creature(aim.way) if untouched else aim.way.results)
@@ -601,12 +644,10 @@ class CastingDesk:
             holder = aim.target_id if aim.target_id in self._kind else next(
                 (m for m in aim.members if self._judged(aim.reading, m).can_be_affected and not self._under(m, result.state)),
                 order.actor_id)
-            try:
-                self.engine.effects.rehearse((self._proposal(order, aim, result, holder, f"rehearsal-{n}", 1),))
-            except EffectUnavailable:
-                raise SpellUnavailable("The text of a spell's result could not be read just now") from None
-            except EffectError:
-                raise CastRefused("SPELL_NEEDS_RULING", f"What {name} leaves behind needs a ruling before it can be cast.") from None
+            fault = self._why_not_kept((self._proposal(order, aim, result, holder, f"rehearsal-{n}", 1),))
+            if fault is not None:
+                return fault
+        return None
 
     # ---- what it leaves behind ------------------------------------------------------------------------------------------
     def _proposal(self, order, aim, result: Result, holder: str, effect_id: str, seconds: int | None) -> EffectProposal:
@@ -632,7 +673,7 @@ class CastingDesk:
             overlay_refs=tuple(r.ruling_id for c, r in self.setup.rulings if c == aim.definition.key.code),
             overlap=Overlap.EXCLUSIVE if result.kind == STATE else Overlap.INDEPENDENT, stacking_group=state.text_id,
             light_radius_ft=result.light_radius_ft and int(result.light_radius_ft), handled_elsewhere=tuple(settled),
-            source_described_as=state.caster_words)
+            source_described_as=state.caster_words, called=aim.definition.name)
 
     def behind(self, caster_id: str, target_id: str) -> tuple[float, float, float]:
         """In the air just past the creature, on the line from the caster: the far edge of its own space, inside the scene."""
@@ -652,8 +693,22 @@ class CastingDesk:
             return None, ()
         clock = self.engine.effects.runtime.clock.profile
         rolled = roll(lasts.dice, lasts.sides, "duration") if lasts.dice else ()
-        units = lasts.amount + lasts.per_level * level + sum(r.face for r in rolled)
+        units = self._units(lasts, level, rolled)
         return units * (clock.combat_round_seconds if lasts.unit == "ROUND" else clock.dungeon_turn_seconds), rolled
+
+    @staticmethod
+    def _units(lasts: Lasts, level: int, rolled) -> int:
+        return lasts.amount + lasts.per_level * level + sum(r.face for r in rolled)
+
+    def in_units(self, result: Result, actor_id: str, rolled) -> list | None:
+        """How long it lasts in the words of the rule, for the journal: [2, 'TURN']; None when nothing ends it in time."""
+        lasts = result.lasts
+        return None if lasts is None else [self._units(lasts, self._casters[actor_id].level, rolled), lasts.unit]
+
+    def called(self, text_id: str) -> str:
+        """The name of the spell whose lasting result has this text, for a reader: 'Shield'."""
+        code = next((c for t, spells in self.reader.guidance.texts if t.text_id == text_id for c in spells), None)
+        return self._spells[code].name if code in self._spells else text_id
 
     # ---- carrying it out ------------------------------------------------------------------------------------------------
     def accept(self, order: SpellOrder) -> Aim:
@@ -759,7 +814,7 @@ class CastingDesk:
                 if made[key].success:
                     return True
             return False
-        damage, rolls, missiles, lost = 0, [], 0, 0
+        damage, rolls, throws, missiles, lost = 0, [], [], 0, 0
         for result in (r for r in results if r.kind == DAMAGE):
             for _ in range(self._missiles(aim, result)):
                 missiles += 1
@@ -769,8 +824,9 @@ class CastingDesk:
                 dice, sides, plus = result.damage
                 faces = roll(dice, sides, f"damage-{missiles}")
                 rolls.extend(faces)
+                throws.append((sides, tuple(r.face for r in faces), plus))
                 damage += max(0, sum(r.face for r in faces) + plus)
-        return Strike(target, save, damage, tuple(rolls), missiles, lost, tuple(made.values()), results)
+        return Strike(target, save, damage, tuple(rolls), missiles, lost, tuple(made.values()), results, damage_throws=tuple(throws))
 
     def save(self, actor_id, category, source_ref, passage, against, request_id) -> SaveReceipt:
         """One saving throw through the shared tool, with whatever the combatant's active effects add to it."""

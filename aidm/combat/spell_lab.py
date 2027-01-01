@@ -1,12 +1,15 @@
 """AIDM-DES-001.4.2 — spell lab: one short, exact test preparation for each castable spell (UAT and automated tests).
 
 Purpose: Give BON one independent battle for each spell suite U01–U06, a second one for U01 that begins with an orc already
-         charmed, and two for the shared rules U07, in which the test Magic-User Ralt has exactly the prepared spells named
-         here. The browser, the conversation, the rules and the dice are the game's own; only the people, their places and
-         the prepared spells are invented.
+         charmed and for U05 that begins behind a Shield, and two for the shared rules U07. In each the test Magic-User Ralt has
+         exactly the prepared spells named here. The browser, the conversation, the rules and the dice are the game's own; only
+         the people, their places and the prepared spells are invented.
 Usage:   fixtures = spell_lab_fixtures()          # selectable BattleFixture snapshots, TEST_ONLY
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-31 COSTA — the battle beside a charmed orc; the fallen are in nobody's way, as in a reviewed battle.
+            2027-01-01 COSTA — room to cast: in U02 to U06 nobody can reach or shoot at Ralt in the first round, and in U02, U03
+                       and U05 not in the second either, whoever acts first. Interruption and melee have their own battle, U07.
+                       Arrows against a Shield, and its end, have theirs.
 
 What is invented on purpose
   * Prepared spells: a synthetic Expedition hand-off (DES-001.4.1). They say nothing about Ralt's real spells.
@@ -78,6 +81,7 @@ class SpellScene:
     scene_rules: tuple[RuleText, ...] = ()
     enabled: bool = True
     already_cast: tuple[SpellOrder, ...] = ()               # spells that took hold before the battle begins
+    seconds_left: int | None = None                         # what is left of their time then, when it is not all of it
     bounds: tuple = ((-40, -60), (160, 110))
 
     @property
@@ -121,23 +125,26 @@ SCENES = (
         already_cast=(SpellOrder("ralt", CAST, "CHARM_PERSON", target_id="orc-3"),)),
     SpellScene(
         LAB_PREFIX + "u02-light", "U02 · Light",
-        "Ralt has one Light. It is dark; Alho carries a torch and another burns on the ground 110 ft away. Orc 1 stands in "
-        "Alho's torchlight, Orc 2 exactly 120.0 ft away and Orc 3 a hair beyond. Orc 4 and Orc 5 stand in the dark: a light "
-        "at the spot (20, -12) shows Orc 4, exactly 15.0 ft from it, and not Orc 5, a hair further. A spare torch lies at "
-        "Ralt's feet: with it in his free hand he cannot make the gestures of a spell.",
-        ("LIGHT",), (RALT, ALHO),
-        (_foe("orc-1", "Orc 1", "orc", 22, -4), _foe("orc-2", "Orc 2", "orc", 120, 0),
-         _foe("orc-3", "Orc 3", "orc", 117.8, 22.97), _foe("orc-4", "Orc 4", "orc", 32, -21),
-         _foe("orc-5", "Orc 5", "orc", 10.9953125, -24.00625)),
+        "Ralt has three Lights, one for each way of casting it. It is dark; Alho carries a torch and two more burn on the "
+        "ground. Orc 1 stands 75 ft away in the light of one, Orc 2 exactly 120.0 ft away and Orc 3 a hair beyond in the light "
+        "of the other. Nobody can reach Ralt in the first two rounds. Orc 4 and Orc 5 stand in the dark: a light at the spot "
+        "(75, 2) shows Orc 4, exactly 15.0 ft from it, and not Orc 5, a hair further. A spare torch lies at Ralt's feet: with "
+        "it in his free hand he cannot make the gestures of a spell.",
+        ("LIGHT", "LIGHT", "LIGHT"), (RALT, ALHO),
+        (_foe("orc-1", "Orc 1", "orc", 66, 36), _foe("orc-2", "Orc 2", "orc", 120, 0),
+         _foe("orc-3", "Orc 3", "orc", 117.8, 22.97), _foe("orc-4", "Orc 4", "orc", 87, -7),
+         _foe("orc-5", "Orc 5", "orc", 65.9953125, -10.00625)),
         lights=(LightSeed("alho-torch", "TORCH", "Torch", LightState.LIT, None, "alho", None, None, frozenset({"expedition"})),
-                _torch("far-torch", 110, 0), _torch("spare-torch", 0, -3, "Spare torch", LightState.UNLIT))),
+                _torch("near-torch", 75, 30), _torch("far-torch", 125, 10),
+                _torch("spare-torch", 0, -3, "Spare torch", LightState.UNLIT))),
     SpellScene(
         LAB_PREFIX + "u03-missile", "U03 · Magic Missile",
         "Ralt has two Magic Missiles. In daylight Orc 1 stands exactly 150.0 ft away and Orc 2 a hair beyond 150 ft. The rival "
-        "magic-user is 60 ft away behind his own Shield, so he makes a saving throw against each missile.",
+        "magic-user is 90 ft away behind his own Shield, so he makes a saving throw against each missile. Nobody can reach Ralt "
+        "in the first two rounds.",
         ("MAGIC_MISSILE", "MAGIC_MISSILE"), (RALT, ALHO),
         (_foe("orc-1", "Orc 1", "orc", 150, 0), _foe("orc-2", "Orc 2", "orc", 120.00625, 90.0046875),
-         _foe("rival", "Rival", "rival", 48, -36, DAGGER, hp=20, ac=9)), already_cast=(SpellOrder("rival", CAST, "SHIELD"),)),
+         _foe("rival", "Rival", "rival", 72, -54, DAGGER, hp=20, ac=9)), already_cast=(SpellOrder("rival", CAST, "SHIELD"),)),
     SpellScene(
         LAB_PREFIX + "u04-protection", "U04 · Protection from Evil",
         "Ralt has one Protection from Evil. An ordinary orc and a living statue, which only magical weapons can hurt, both "
@@ -147,11 +154,18 @@ SCENES = (
         (_foe("orc-1", "Orc 1", "orc", 60, 0, hp=16), _foe("statue-1", "Living statue 1", "living-statue", 48, -36, FLAIL, hp=24, ac=4))),
     SpellScene(
         LAB_PREFIX + "u05-shield", "U05 · Shield",
-        "Ralt has two Shields and armour class 9. An orc stands 60 ft away and a goblin 40 ft away has a bow: they need higher "
-        "rolls once he is shielded, armour class 4 against the axe and 2 against arrows. If the goblin shoots at him before "
-        "he casts, hit or miss, that Shield is lost and he has the other.",
-        ("SHIELD", "SHIELD"), (RALT, ALHO),
-        (_foe("orc-1", "Orc 1", "orc", 60, 0, hp=16), _foe("goblin-1", "Goblin 1", "goblin", 0, -40, BOW, hp=5))),
+        "Ralt has two Shields, one Protection from Evil and armour class 9. An orc stands 90 ft away and needs three rounds to "
+        "reach him, so he has time for both spells. Behind the Shield he has armour class 4 against its axe, and Protection from "
+        "Evil takes 1 from its roll as well.",
+        ("SHIELD", "SHIELD", "PROTECTION_FROM_EVIL"), (RALT, ALHO), (_foe("orc-1", "Orc 1", "orc", 90, 0, hp=16),)),
+    SpellScene(
+        LAB_PREFIX + "u05-shielded", "U05 · Behind a Shield that runs out",
+        "The battle begins with Ralt behind a Shield that lasts four more rounds, and he has no spell left. His own armour class "
+        "is 9. An orc 20 ft away comes at him with an axe and a goblin 40 ft away shoots at him: armour class 4 against the axe "
+        "and 2 against arrows, and 9 against both once the Shield has ended. Alho stands well behind him.",
+        ("SHIELD",), (RALT, _person("alho", "Alho", "fighter", -36, 0, SWORD, ac=4)),
+        (_foe("orc-1", "Orc 1", "orc", 20, 0, hp=30), _foe("goblin-1", "Goblin 1", "goblin", 0, -40, BOW, hp=20)),
+        already_cast=(SpellOrder("ralt", CAST, "SHIELD"),), seconds_left=40),
     SpellScene(
         LAB_PREFIX + "u06-sleep", "U06 · Sleep",
         "Ralt has one Sleep. It is dark; a torch burns on the ground 45 ft away. Three goblins, an ogre (4+1 Hit Dice) and "
@@ -228,7 +242,7 @@ def build(scene: SpellScene, reference=None) -> BattleFixture:
     kinds = dict.fromkeys(r[2] for r in rows)
     setup = CastingSetup(tuple(SPELLS.values()), tuple(casters), tuple(KINDS[k] for k in kinds),
                          tuple((r[0], r[2]) for r in rows), tuple(RULINGS.items()), scene.enabled, scene.scene_rules,
-                         scene.already_cast)
+                         scene.already_cast, scene.seconds_left)
     return replace(fixture, definition=definition, profile=profile, casting=setup, dead_occupancy=FALLEN, display_label=scene.label,
                    missile_scene=MissileScene(tuple((a, "shortbow", 20) for a in archers), ()) if archers else None)
 

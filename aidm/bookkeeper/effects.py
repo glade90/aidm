@@ -9,6 +9,7 @@ Usage:   runtime = CombatConditionRuntime(definition, clock=clock, clock_authori
          engine.apply_effect(EffectProposal("effect-1", "ANY-LABEL", "alho", criteria, duration_seconds=60), "event-1")
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — AIDM-DES-001.4.2: a caller can add verified classifications and rehearse a proposal.
+            2027-01-01 COSTA — AIDM-DES-001.4.2: an effect has a name for the table, and a change says which rule brought it.
 
 Boundaries:
   * This module never names an effect, condition or spell and contains no gameplay rule of one. A label is display data.
@@ -32,9 +33,11 @@ from aidm.combat.conditions import (
     ApplyCondition, ConditionCommand, ConditionError, ConditionInstance, ConditionStatus, ConsumeUse, EffectCriteria,
     EffectSubject, ExpiryReceipt, Overlap, RecordCheck, RemoveCondition, SuspendPassage,
 )
+from aidm.combat.calculation import in_words
 from aidm.combat.effect_rules import (
     AGAINST, ANY, FACT_MEANINGS, SUBJECT, EffectError, EffectRule, EffectText, Interpretation, applicable,
 )
+from aidm.combat.quotation import sentence
 
 ATTACKS = ("ATTACK_MELEE", "ATTACK_MISSILE")
 
@@ -74,6 +77,7 @@ class EffectProposal:
     # The exact words by which the rule text means source_actor_id ("the one who spoke"). Only the caller knows this, so
     # it says so; the model may not assume that a person a text mentions created the effect.
     source_described_as: tuple[str, ...] = ()
+    called: str | None = None       # what people call it, such as the spell's name; display data, like the label
 
     @property
     def subject_id(self) -> str:
@@ -110,6 +114,7 @@ class EffectChange:
     reason: str
     game_seconds: int
     remaining_uses: int | None = None
+    because: str | None = None      # the sentence of its own rule that brought the change, when a rule did
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +158,7 @@ class EffectDesk:
         self._instructions: dict[str, Instruction] = {}         # by effect id
         self._expiries: list[EffectChange] = []
         self._declared: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}     # handled elsewhere, source's words
+        self._called: dict[str, str] = {}                       # by effect id, also after it has ended
 
     # ---- composition ---------------------------------------------------------------------------------------------
     def attach(self, world: EffectWorld, *, bookkeeper=None) -> None:
@@ -167,6 +173,10 @@ class EffectDesk:
     @property
     def now(self) -> int:
         return self.runtime.clock.read_clock().elapsed_game_seconds
+
+    def name_of(self, effect_id: str) -> str:
+        """What people call this effect; without a name of its own, its label in ordinary letters."""
+        return self._called.get(effect_id) or in_words(self.conditions.find(effect_id).code)
 
     # ---- facts ---------------------------------------------------------------------------------------------------
     def classify(self, name: str, members: Mapping[str, bool]) -> None:
@@ -410,10 +420,10 @@ class EffectDesk:
         return ConditionCommand(event_id, event_id, subject_id, self.conditions.get_active(subject_id).condition_version,
                                 event_id, proof)
 
-    def _change(self, kind: str, effect: ConditionInstance, reason: str) -> EffectChange:
+    def _change(self, kind: str, effect: ConditionInstance, reason: str, rule: EffectRule | None = None) -> EffectChange:
         current = self.conditions.find(effect.instance_id)
         return EffectChange(kind, effect.instance_id, effect.actor_id, effect.code, reason, self.now,
-                            current.remaining_uses)
+                            current.remaining_uses, rule and sentence(rule.passage, effect.criteria.text))
 
     def _held(self, effect_id: str) -> ConditionInstance:
         effect = self.conditions.find(effect_id)
@@ -433,6 +443,8 @@ class EffectDesk:
                     self.conditions.admit_subject(p.subject)
                 self._readings[p.effect_id] = readings[p.effect_id]
                 self._declared[p.effect_id] = (p.handled_elsewhere, p.source_described_as)
+                if p.called:
+                    self._called[p.effect_id] = p.called
                 self.conditions.apply(request())
                 if p.light_radius_ft is not None:
                     self._lights[p.effect_id] = self._bookkeeper.open_effect_light(**self._light(p))
@@ -613,15 +625,15 @@ class EffectDesk:
             if rule.outcome == "END_EFFECT":
                 self.conditions.remove(RemoveCondition(self._command("REMOVE", effect.actor_id, step, ref),
                                                        effect.instance_id, ref))
-                changes.append(self._change("ENDED", effect, event))
+                changes.append(self._change("ENDED", effect, event, rule))
             elif rule.outcome == "SPEND_USE":
                 self.conditions.consume(ConsumeUse(self._command("CONSUME", effect.actor_id, step, ref),
                                                    effect.instance_id, ref))
-                changes.append(self._change("USE_SPENT", effect, event))
+                changes.append(self._change("USE_SPENT", effect, event, rule))
             elif rule.outcome_passage not in current.suspended_passages:
                 self.conditions.suspend(SuspendPassage(self._command("SUSPEND", effect.actor_id, step, ref),
                                                        effect.instance_id, ref, rule.outcome_passage))
-                changes.append(self._change("PASSAGE_SUSPENDED", effect, event))
+                changes.append(self._change("PASSAGE_SUSPENDED", effect, event, rule))
         self._drop_what_ended()
         return tuple(changes)
 
