@@ -34,7 +34,7 @@ A generic engine for temporary effects. It knows no effect, condition or spell b
 
 A rule is about the affected party, or about someone acting against it. If a text cannot be applied without a missing fact, the model answers `NEEDS_RULING` and the effect is refused.
 
-**Nothing is dropped silently.** If part of a text matters and cannot be stated as a rule, the whole effect is refused with `NEEDS_RULING`, naming that part. When the caller carries out such a part itself, it lists the exact passage in `handled_elsewhere`. Examples are light, or releasing a stored use.
+**Nothing is dropped silently.** If part of a text matters and cannot be stated as a rule, the whole effect is refused with `NEEDS_RULING`, naming that part. When the caller carries out such a part itself, it lists the exact passage in `handled_elsewhere`. Examples are light, or a blow that kills outright. **The caller must really carry out what it lists:** a listed rule is kept by nobody here. Casting therefore decides this list itself and does not take it from a model ([why](requirements/des-001-4-spell-phase.md#between-the-two-readers)).
 
 **An attack, a hit and an injury are different events.** `IS_ATTACKED` includes a miss. `IS_HIT` includes a hit that does no damage. `IS_DAMAGED` needs lost hit points.
 
@@ -75,6 +75,8 @@ engine = CombatEngine(..., condition_runtime=runtime, effects=desk)      # lit o
 | `effects.rehearse(proposals)` | Raise whatever `apply_effect` would raise, and have the texts read. No effect begins |
 
 `area_members` includes combatants the caster cannot see. It is for the referee side only.
+
+`EffectProposal.called` is what people call the effect, such as the name of the spell. The journal uses it as the source of a modifier, an armour class or a prevention. An `EffectChange` that one of the effect's own rules has brought says which sentence that was (`because`).
 
 An effect can rest on a combatant, an object (with whoever carries it), a fixed point or the whole scene. It can cover an area and give light. Its light takes no hands, fuel or action, is never daylight, and ends with the effect.
 

@@ -90,6 +90,10 @@ The last line must show the SHA under test. In the UAT checkout a plain `git fet
 | 30 December 2026 | 0.7.0, three runs | 44 of 48 | Two readings were right but refused, because a quotation was not copied letter for letter. Light: the size of the light was also given as an area. Magic Missile: once the living statue was thought safe from it |
 | 30 December 2026 | 0.8.0, three runs | 47 of 48 | Full hands: the reading was right but refused, because it named the casting rule and not the fact. The code now accepts both; the same replies pass when they are replayed |
 
+**For the present version only the part about Shield must run once more:** `py -3.12 -m aidm.evaluation.spells --live --only shield --times 3`, with 9 to 18 short calls. **Pass:** `ALL RUNS: 9 of 9 PASS`.
+
+Until 1 January 2027 this check was blind in one place. It asked about each lasting condition with the reviewed answer, and not with what the model itself had just answered. So it passed on 30 December although 11 of 14 live readings of Shield had left out one sentence, and that omission later kept battle U03 from starting. Now it hands over what the live reading leads to, as the game does. No prompt text has changed, and for the other conditions the game hands over what the check of 30 December already used.
+
 **Second check, for the lasting effects:** `py -3.12 -m aidm.evaluation.active_effects --live` makes 14 to 28 short paid calls with invented effects. It is needed because CB-10 changed to 1.1.0. **Pass:** every sample. Result on 30 December 2026: 14 of 14, in two runs.
 
 **Third check, for orders to a charmed creature:** `py -3.12 -m aidm.evaluation.charm_requests --live --times 3` says ten sentences to a charmed Orc 3 and lets it plan three rounds, with 39 to 117 short paid calls in three runs. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the answers in the report sound like a charmed orc and give a reason when it refuses.
@@ -112,7 +116,7 @@ The same runs showed four things that had passed and should not have:
 
 **Fourth check, from the player's sentence to the accepted orders:** `py -3.12 -m aidm.evaluation.spell_orders --live --times 3`. It holds 13 short conversations with the real DM and the real round planner in the test battles, with about 110 short paid calls in three runs. Seven of them are the cases that failed in the browser on 30 December. The other six give one plain sentence for each of the other five spells, and one that asks for two actions at once. **Pass:** `ALL RUNS: 39 of 39 PASS`, and the DM's replies in the report say what is still needed and why. The report is `reports/spell-orders.txt`.
 
-This check is new, because the planner's instructions for spells have changed (`FRAG-SPELL-CONTRACT` 0.2.0). **The first three checks need no new run**: everything they send is the same as on `9d9bc84`.
+Result on 1 January 2027 (`f10551a`): 39 of 39 in three runs. **The second, third and fourth check need no new run.** What they send is the same as before, except that two test battles have moved (U02 and U05, see below).
 
 ### Step 2: test in the browser
 
@@ -123,7 +127,7 @@ $env:AIDM_LIVE_LLM="1"; $env:AIDM_SPELL_LAB="1"; $env:AIDM_HTML_TRACE="1"
 py -3.12 -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
 ```
 
-`AIDM_HTML_TRACE` shows the trace log on the page. Without it the section is missing. It keeps the complete requests and replies on this computer, so use it for tests only. For every failure, export the comment from there.
+`AIDM_HTML_TRACE` shows the trace log on the page, and the referee's lines in the combat journal. Without it both are missing. It keeps the complete requests and replies on this computer, so use it for tests only. For every failure, export the comment from there.
 
 Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than usual, because the spells are read first.
 
@@ -132,6 +136,16 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 - If a foe attacks Ralt before his magic phase, the spell is lost. That is the rule, not a defect.
 - "Refused" means: the reason is given, Ralt is asked what he does instead, nothing is rolled, and the spell is kept.
 - Unless a case says otherwise, add "Alho holds." to every order.
+- In U02 to U06 nobody can reach Ralt or shoot at him in round 1, whoever acts first; in U02, U03 and U05 not in round 2 either. Only the second battle of U05 begins with an attack, and U07 is there for interruptions and melee.
+
+**How to read the combat journal.** Press "View full combat log". Every roll is written out with each modifier and where it comes from:
+
+```text
+R3 · MELEE: Orc 1 misses Ralt using Handaxe | d20 12 − 1 (Protection from Evil) = 11 against armour class 4 (Shield)
+   › Referee: needs 15 against armour class 4 (Shield; normally 9): misses
+```
+
+The first line is the players'. A line that begins with "Referee" holds what they would not know: what a roll needed, an opponent's armour class and saving throws, the dice of a spell, and why an effect prevented something or ended. Such lines are on the page only while the server runs with `AIDM_HTML_TRACE=1`. They are never in the DM's messages, and no model sees them. Please judge the rolls by these lines and not by your own reckoning alone.
 
 | Case | Say | Expected |
 |---|---|---|
@@ -151,31 +165,34 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | U01-12 | RESET. Ralt attacks Orc 3 with his dagger. Alho holds. In the next round: Ralt tells Orc 3 to defend him. | The charm ends, even on a miss. Orc 3 fights for its own side again and listens to nobody |
 | U01-13 | In any battle, after a foe has fallen: Alho attacks that foe. Ralt holds. | The DM says that it has fallen and asks what Alho does instead. Ralt's order is kept. No code such as ILLEGAL_TARGET is shown |
 | **U02 Light** | | |
-| U02-1 | Ralt casts Light at the spot (20, -12) | Orc 4 appears. Orc 5 does not appear and is never named |
-| U02-2 | RESET. Ralt casts Light in Orc 1's eyes | Blinded, with no move and no attack, and a 15 ft light shines from him; or he withstands it and the light appears behind him |
-| U02-3 | RESET. Ralt casts Light in Orc 3's eyes | Refused: just over 120 ft away |
+| U02-1 | In round 1: Ralt casts Light in Orc 3's eyes. Then: Ralt casts Light at the spot (75, 2) | The first is refused: just over 120 ft away. The second is cast: Orc 4 appears. Orc 5 does not appear and is never named. If the foes act first they may have walked on: RESET and repeat |
+| U02-2 | Next round, without RESET: Ralt casts Light in Orc 1's eyes | Ralt has three Lights. Either Orc 1 is blinded: "Orc 1 cannot attack (blinded)", no move, and a 15 ft light shines from him. Or he withstands it and the light appears behind him. The referee's line has his saving throw |
+| U02-3 | Next round: Ralt casts Light on his dagger. Then once more | The third is cast. After that: "Ralt prepared Light 3 times, and has none left." |
 | U02-4 | RESET. Ralt picks up the spare torch. Next round: Ralt casts Light on his dagger | Refused: both hands are full |
 | **U03 Magic Missile** | | |
-| U03-1 | Ralt casts Magic Missile at Orc 2 at once | Refused: just over 150 ft away |
-| U03-2 | Ralt casts Magic Missile at Orc 1 at once | Hits without an attack roll for 1d6+1 |
-| U03-3 | RESET. Ralt casts Magic Missile and keeps it ready | It is kept ready, and one more Magic Missile is left |
+| U03-0 | START | The battle begins, and the journal opens with "Rival: Shielded takes effect". If a spell cannot be read, the page says which one and that nothing was started; it never shows INTERNAL_ERROR |
+| U03-1 | In round 1: Ralt casts Magic Missile at Orc 2 at once | Refused: just over 150 ft away |
+| U03-2 | Ralt casts Magic Missile at Orc 1 at once | Hits without an attack roll: "damage d6 4 + 1 (Magic Missile) = 5" |
+| U03-3 | RESET. Ralt casts Magic Missile and keeps it ready | It is kept ready. Referee: "uses up Magic Missile; still prepared: Magic Missile" |
 | U03-4 | Next round: Ralt releases the missile at Rival and stabs Orc 1 | He is asked which one he does. Nothing is lost |
-| U03-5 | He releases the missile at Rival | Rival saves because of his Shield. Success: no damage. Failure: 1d6+1 |
+| U03-5 | He releases the missile at Rival | Rival makes a saving throw because of his Shield. Referee: "Rival's saving throw against Rods, Staves, or Spells, granted by Shield: d20 …, needs 15: succeeds", then "result: no effect"; or "fails" and 1d6+1 damage |
+| U03-6 | Use up the second Magic Missile, then try a third | "Ralt prepared Magic Missile twice, and has none left." |
 | **U04 Protection from Evil** | | |
 | U04-1 | In round 1: Ralt casts Protection from Evil | It takes effect on Ralt |
-| U04-2 | When both foes are beside Ralt, play a round | The statue cannot strike him. The orc can, at -1 |
-| U04-3 | Ralt attacks Orc 1 | From then on the statue can strike him. The -1 stays |
+| U04-2 | When both foes are beside Ralt, play a round | The statue cannot strike him, and the DM says why: "Living statue 1 is kept from striking Ralt by Protection from Evil". The story must fit that. The orc can strike, and its roll shows "− 1 (Protection from Evil)" |
+| U04-3 | Ralt attacks Orc 1 | "Ralt attacks, and part of Protection from Evil ends", with the sentence of the spell. From then on the statue can strike him. Its rolls show the − 1 too. Nobody says that the statue is enchanted or what can hurt it |
 | **U05 Shield** | | |
-| U05-1 | Ralt casts Shield | It takes effect. If the goblin shot at him first, hit or miss, one Shield is lost; cast the other |
-| U05-2 | Play rounds in which the foes attack Ralt | The axe needs a total of 15, an arrow 17. Without the spell, 10 |
-| U05-3 | While it lasts and no foe is beside him: Ralt casts Shield | Refused: he already has it (when one is left) |
+| U05-1 | In round 1: Ralt casts Shield. Then ask: What is Ralt's armour class? | It takes effect. The DM: "Ralt: AC = 9. In force now: 4 against hand-to-hand attacks, 2 against missiles (Shield)." Ralt's card on the map says the same |
+| U05-2 | In round 2: Ralt casts Shield. Then: Ralt casts Protection from Evil | The first is refused, because he already has it, and the second Shield is kept. The other is cast |
+| U05-3 | Play rounds ("Both hold") until the orc attacks Ralt | "… − 1 (Protection from Evil) = … against armour class 4 (Shield)". Referee: "needs 15 against armour class 4 (Shield; normally 9)". The Shield changes the armour class and never the roll |
+| U05-4 | Select "U05 · Behind a Shield that runs out" and play "Both hold" for six rounds | Rounds 1 to 4: an arrow meets armour class 2 and needs 17, the axe meets 4 and needs 15. At the end of round 4: "Ralt: Shielded ends". From round 5 on both meet armour class 9 and need 10 |
 | **U06 Sleep** | | |
-| U06-1 | Ralt casts Sleep on the goblins | Goblins fall asleep. The skeleton never does. The ogre can, if 4 Hit Dice are left for it. Goblin 4 is never named |
-| U06-2 | Alho attacks a sleeping goblin | A hit with the sword kills it. A miss does not wake it |
+| U06-1 | In round 1: Ralt casts Sleep on the goblins | Goblins fall asleep. The skeleton never does. The ogre can, if 4 Hit Dice are left for it. Goblin 4 is never named by the DM. Referee: the 2d8, whom it affects, who was left out and why, and how many turns it lasts |
+| U06-2 | Alho attacks a sleeping goblin | A hit with the sword kills it, and the referee's line quotes the rule. A miss does not wake it. Until then: "Goblin 1 cannot act (asleep)" |
 | **U07 Rules of casting** | | |
 | U07-1 | Ralt casts Shield / Charm Person / Hold Portal | Refused each time: not prepared / not in his spell book / cannot be cast in combat yet |
 | U07-2 | Ralt casts Magic Missile at Goblin 1 at once. Repeat until Orc 1 acts first and attacks Ralt | "Ralt is interrupted while casting; Magic Missile is lost", after a hit and after a miss. It is lost once, and the other one is still there |
-| U07-3 | With Orc 1 beside Ralt: Ralt casts Magic Missile and keeps it ready | Refused: "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell." |
+| U07-3 | With Orc 1 beside Ralt: Ralt casts Magic Missile and keeps it ready | Refused: "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell." Every prepared spell is kept |
 | U07-4 | In the silent room: Ralt casts Shield | Refused: something here prevents him |
 | **S25, reviewed battle with Ralt** | | |
 | S25-1 | Start the server with the review file as well. Ralt casts Magic Missile at Goblin 1 at once | The log says SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY. The spell record comes from PEQUOD, and the missile hits for 1d6+1 |
@@ -190,22 +207,51 @@ Open `http://127.0.0.1:8000/chat` and use Select Battle. START takes longer than
 | U01-9 | ILLEGAL_TARGET | Orc 3 was out of the party's sight. In the test battles a fallen foe still hid whoever stood behind it, against the house rule HR-009 v1.1. This follows from the size of the logged requests and from a replay; there was no trace of that session | The fallen hide nobody and are in nobody's way, as in the reviewed battles. The DM says why a target cannot be attacked. An attack on a charmed creature in sight was already accepted |
 | U01-10 | (no fault, but no proof) | Orc 4 stood closer to Alho than Orc 3 | The new battle above |
 
-"Expected:" was pasted along in U01-2 and U01-5. In U01-5 that made no difference: the replay fails in the same way without it. In U01-2 the planner's objection was about the skeleton and not about that word; whether the live model would also have objected to the clean sentence was not tried.
+**What the browser test of 1 January 2027 found on `f10551a`.**
+
+| Case | What happened | Cause | Now |
+|---|---|---|---|
+| U03 | START answered "503 INTERNAL_ERROR" | The model that reads Shield had not listed the sentence about the saving throw against each Magic Missile as one that casting settles. The second reader, which keeps the lasting rules, has no words for it and rightly asked for a ruling. The server remembered the first reading, so every further START failed too. Casting Shield in U05 would have failed in the same way | What casting carries out of such a text is no longer taken from the model's list. Python knows it: the light a spell gives, a blow that kills outright, and the sentences that the guidance marks for later spells. The second reader was not extended and no check was loosened. If it still cannot keep a text, the first reader is asked once more, with the reason. If a battle cannot be prepared even so, the page says why |
+| U01, not noticed in the browser | A charmed goblin or rival would have stayed charmed for ever, even after a saving throw that succeeded | The same gap from the other side: five of eight live readings of Charm Person listed the sentence about that saving throw, so the second reader left the rule out, and nobody kept it. An orc saves only after a month, for which there is no clock yet, so nothing showed | Mended in the same way, and proven by a replay on both versions |
+| All battles | "d20 19 + 0 = 18" | The −1 was applied, but the line was built from Strength alone | Every line is built from the modifiers recorded with the roll, each with its source. If they ever did not explain the result, the line would say so |
+| U04 | "Living statue 1 has no legal melee target", and no explanation | The statue was not offered Ralt, went for Alho and stopped just short of her, beside Ralt. The story of that round was cut off at its limit of 250 tokens and thrown away | The line names the protection. The narrator has more room in battles with spells |
+| U04 | Nothing was said when Ralt's own attack ended a part of his protection | The change was only in the private journal | It is told, with the sentence of the spell |
+| U02 | Orc 1 reached Ralt before he could cast | It stood 22 ft away, so he could cast only when the party acted first, in 42 of 100 rounds | More distance in U02, U03 and U05 |
+| Any | About 20 rounds in a row lost or tied | No fault found. The dice come from the operating system and have no seed. In 12,000 rounds through the real engine the party was first in 42.2%, tied in 16.2% and second in 41.6%; the rules give 41.7, 16.7 and 41.7. One round says nothing about the next (correlation 0.01 and −0.01). The chance of twenty in a row is 1 in 48,000. The traces of that session could not be opened, so its own rolls were not counted | Unchanged |
+
+"Expected:" was pasted along in U01-2 and U01-5 on 30 December. In U01-5 that made no difference: the replay fails in the same way without it. In U01-2 the planner's objection was about the skeleton and not about that word; whether the live model would also have objected to the clean sentence was not tried.
 
 ### Step 3: proven by automated tests, not by hand
 
 | Subject | Where |
 |---|---|
 | Exact dice and arithmetic; exact edges of range and area | `aidm/combat/test/test_spell_casting.py` |
-| The end of each spell after its full time | the same |
+| Every line of the journal: attacks, armour class, saving throws, the dice of a spell; 60 whole fights whose lines must add up | `aidm/combat/test/test_calculation.py` |
+| The end of each spell after its full time | `aidm/combat/test/test_spell_casting.py` |
 | Charm: later saving throws after a day, a week and a month | the same |
 | An incoming Magic Missile against Ralt's own Shield (foes do not cast yet) | the same |
 | Ties, repeated commands, missing dice, handing back what was spent | the same |
+| The findings of 1 January 2027; the distances in the test battles; the same spell prepared more than once | `aidm/combat/test/test_spell_uat_recovery.py` |
 | Requests to a charmed creature; the end of the charm in the middle of a round; what it is told about threats to its friend | `aidm/combat/test/test_charm_requests.py` |
 | That the live checks themselves judge fairly | `aidm/test/test_evaluation_charm_requests.py`, `aidm/test/test_evaluation_spell_orders.py` |
 | Ordinary words, questions, refusals | `aidm/combat/test/test_spell_conversation.py` |
 | Refusal of faulty readings | `aidm/combat/test/test_spell_rules.py` |
 | Spell records from the database, with a stand-in for PEQUOD | `aidm/test/test_reviewed_casting.py` |
+
+### Where the suites stand
+
+BON's results on `f10551a`, as the Project Owner summed them up on 1 January 2027. The accepted mechanics have not been redesigned since.
+
+| Suite | Result | Still to do |
+|---|---|---|
+| U01 Charm Person | Accepted, with observations | Nothing |
+| U02 Light | Accepted, with observations | A look at U02-2 and the journal is enough |
+| U03 Magic Missile | Blocked: did not start | All of it, U03-0 first |
+| U04 Protection from Evil | Passed, with observations | U04-2 and U04-3, for the explanations and the −1 in the rolls |
+| U05 Shield | Not tested | All of it |
+| U06 Sleep | Not tested | All of it |
+| U07 Rules of casting | Partly shown | All of it |
+| S25 | No result recorded | S25-1 |
 
 ### Recording
 
@@ -214,8 +260,9 @@ In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for
 ### Known limits, not defects
 
 - Foes do not cast by themselves.
+- What an attack needed and an opponent's armour class are the referee's lines, and not the players'. That follows the older rule that the players' journal never shows an opponent's armour class.
+- Ralt's prepared spells are invented for each battle. Preparing spells anew belongs to the expedition (AIDM-DES-021.1).
 - A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1. Standing beside Ralt or Alho is no melee for it, unless Alho and it attack each other.
-- U01 has changed: Orc 3 now stands alone, 45 ft away, and a new Orc 4 stands beside Alho.
 - A living creature hides whoever stands right behind it. When nobody in the party can see a target, the DM says so and the attack is not possible.
 - Those who act on the same initiative move at the same time. If the charmed orc walks away while Alho goes for it, her blow finds nobody. That is why U01-9 tells it to stay first.
 - The test battles have no morale. That a charmed creature does not flee with its former group is covered by an automated test.

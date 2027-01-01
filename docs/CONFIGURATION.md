@@ -27,7 +27,7 @@
 | `AIDM_MODIFIER_MAX_ATTEMPTS` | positive integer | `10` | Total model requests for one modifier decision, including the first |
 | `AIDM_TRACE_NEXT_TURN` | boolean | `false` | One-shot provider trace; see below |
 | `AIDM_TRACE_FULL_PAYLOAD` | boolean | `false` | Full-payload trace; development, debug, live and one-shot trace must all be on |
-| `AIDM_HTML_TRACE` | boolean | `false` | Private HTML trace of each turn ([guide](PATCH_0_3_5_6_TRACE.md)). Process environment only; development only |
+| `AIDM_HTML_TRACE` | boolean | `false` | Private HTML trace of each turn ([guide](PATCH_0_3_5_6_TRACE.md)), and the referee's lines in the combat journal ([what they show](requirements/des-001-4-spell-phase.md#what-the-journal-shows)). Process environment only; development only |
 | `AIDM_LIGHTING_LAB` | boolean | `false` | UAT lighting lab; see below. Process environment only; refused in production |
 | `AIDM_SPELL_LAB` | boolean | `false` | Spellcasting for acceptance tests; see below. Process environment only; refused in production |
 

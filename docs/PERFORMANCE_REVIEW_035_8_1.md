@@ -180,6 +180,12 @@ Session B's 25 DECLAREs by what the human-plan call decided:
 - In rounds 4 and 5, with foes walking in, 15.1 and 12.2 s passed between the reply to the hostile plan and its acceptance, without any logged call: the movement steps of section 3.2, still unrecorded (R1).
 - Three declarations cost nine planner calls (16.8 s) only to be dropped. One of them now needs no planner call, the others one each.
 
+**BON's spell UAT, 30 December 2026 to 1 January 2027** (technical log, 68 calls of CB-05). Recorded for R2 and R3:
+
+- 63 stories arrived, one call failed at the provider (504), and **four were cut off at 250 output tokens and thrown away**, after 153 to 222 tokens of reasoning. One of them was the round in which the players should have read why a statue did not strike.
+- The 63 that arrived used 90 to 238 tokens, a quarter of them more than 200. The limit is too close for ordinary stories as well.
+- AIDM-DES-001.4.2 proposes 600 tokens for battles with casting only, without a retry. For all other battles 250 stays until the owner decides on R3.
+
 ## 5. Does it deteriorate? (items 5, 6)
 
 **With the number of combatants.** The application scales faster than linearly but is small (section 3.5). CB-06 cost scales with subjects: 2.7 to 3.0 s with 4 subjects, 2.8 to 4.2 s with 7, 2.8 to 5.5 s with 9 (least squares over the 14 ROUND calls: 1.7 s + 0.27 s per subject). The movement stage does not scale with the number of movers (section 3.2).
