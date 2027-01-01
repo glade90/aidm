@@ -7,6 +7,8 @@ Functional scope as agreed 1 December 2026. Existing PEQUOD DnD SQL tables are t
 
 The six planned combat capabilities are a trusted capability registry, NOT implemented effects. Magic Missile raw one-round numeric/text conflict remains intact; selected one-turn interpretation is separately identified by owner decision 21 Nov 2026. Sleep original 40x40ft square retained; selected HR-001 v1 22.5ft radius only when explicitly enabled. Other definitions remain available without an assertion of playability. No actual character preparation is inferred.
 
+The six are cast in combat since DES-001.4.2, on a test server until the owner approves the spell texts: see [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).
+
 ## Synthetic Expedition / Bookkeeper
 `MockExpedition` receives a validated known book and an explicit tuple of distinct prepared instance IDs, with source-versioned spell refs. It returns immutable CombatSpellInput for one actor/expedition/encounter, with version, known and available separate. Only prepared, unspent, planned combat instances are supplied; six deferred definitions never become castable. SyntheticSpend is a trusted test-only receipt input, not a player/LLM/engine API. Valid spend removes one instance immediately, increments resource version, and is exactly-once by action ID. Reconcile requires exact ordered receipts and supports idempotent retry. Next encounter retains spent state; separate actors isolated. No auto-prepare, replenishment, spells, persistent ledger or real Expedition/Bookkeeper integration. Actual implementation belongs to DES-001.4.2, DES-021.2 and DES-017.4.
 

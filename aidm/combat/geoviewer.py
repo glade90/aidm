@@ -37,6 +37,7 @@ from typing import Any
 from aidm.counter_assets import counter_metadata
 from aidm.geometry import SpatialError
 
+from .calculation import armour_now
 from .missile import RANGES as LEGACY_MISSILE_RANGES, declared_actor
 from .rules_reference import UnsupportedRule, class_level_parts, resolve_wielded_weapon
 from .state import Controller, Origin
@@ -242,11 +243,14 @@ def build_scene(engine: Any) -> dict[str, Any]:
             label, rule = _weapon(engine, actor, rows.get(actor_id))
             weapons[actor_id] = rule
             stats = rows.get(actor_id, {})
-            ac = (stats.get("armor_class") or {}).get("value")
+            recorded = stats.get("armor_class") or {}
+            ac = recorded.get("value")
             details = {
                 **describe_class_level(actor.class_level_ref),
                 "hp_current": entry["hp_current"], "hp_max": entry["hp_max"],
                 "armor_class": ac if type(ac) is int else None,
+                # DES-001.4.2: what an active effect makes of it now, in words. None while nothing does.
+                "armor_class_now": armour_now(recorded["in_effect"]) if "in_effect" in recorded else None,
                 "weapon": label,
                 "weapon_mode": _MODES.get(rule.attack_mode) if rule is not None else None,
                 "conditions": [str(c) for c in entry.get("conditions", ())],

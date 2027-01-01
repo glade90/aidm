@@ -50,6 +50,9 @@ credentials are included in the repository.
   becomes PLAN if coverage is complete. Identical or repeatedly rephrased
   no-progress clarifications receive bounded repair; if exhausted the host
   retains the actual answers and pauses without initiative or another echo.
+  Since 31 December 2026 (DES-001.4.2) it then asks in its own words who still
+  owes an order, and counts only the questions about the present matter: an
+  order that the rules refused is not an answer.
   A genuinely unresolved/illegal choice still needs clarification.
 - CB-01/DM-01 prompt resources updated; CB-02, CB-06, geometry, attack
   eligibility, disengagement and the round scheduler are unchanged.

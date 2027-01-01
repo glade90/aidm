@@ -56,6 +56,7 @@ class GeoDetails(_Strict):
     hp_current: int = Field(ge=0)
     hp_max: int = Field(ge=0)
     armor_class: int | None = Field(default=None, ge=-100, le=100)
+    armor_class_now: str | None = Field(default=None, max_length=400)   # what an effect makes of it, in words
     weapon: str | None = Field(default=None, max_length=160)
     weapon_mode: Literal["MELEE", "MISSILE", "MELEE_OR_MISSILE"] | None = None
     conditions: list[str] = Field(default_factory=list, max_length=32)

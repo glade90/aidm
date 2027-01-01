@@ -31,6 +31,11 @@ does not stop or reconfigure a running game. The controller explicitly supplies
 AIDM_HTML_TRACE=1 or 0. AIDM reads this host-owned environment setting at startup;
 development mode only. No chat checkbox, browser request flag or dotenv opt-in.
 
+Since 1 January 2027 (DES-001.4.2) the same setting adds lines marked "Referee" to
+the combat journal: what each roll needed, an opponent's armour class and saving
+throws, and why an effect prevented something or ended. They go to the journal
+panel only, never into a DM message or a model request.
+
 ### DES-035.6 — session archive and selective export
 
 The original monolithic report is superseded. When host tracing is armed,

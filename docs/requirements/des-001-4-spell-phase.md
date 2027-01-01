@@ -468,3 +468,219 @@ Release of a previously cast, still-valid Magic Missile counts as the caster's c
 U03 add fixed-dice cases: (a) immediate cast/release: one action, one memory spend, one damage resolution; (b) cast/hold R1, release R2: R1 consumes preparation, R2 consumes action but not memory, no additional dagger attack; (c) attempted release+dagger declaration refused/clarified before initiative without spending the pending missile, unaffected intentions preserved; (d) expiry and duplicate release cannot roll or damage again; (e) legal Shield saving throw remains per missile. This is design acceptance criteria, not executed UAT.
 
 The [House Rules and Interpretations register](../standards/house-rules.md) records the new external-destination visibility/LOS rule (R3) and delayed Magic Missile release action rule (R6) separately from source-backed adjudication, existing RI-002 and HR-001. New approved decisions await governed SQL reference persistence/profile selection; no SQL migration or activation here. Final DES-001.4.11 acceptance still depends on DES-001.3.2 and ALEK review.
+
+## Implementation — DES-001.4.2 (28 December 2026)
+
+**Status:** built, waiting for UAT. The prompt CB-11, the referee guidance and three planner texts are **proposed**: the owner has not approved them. Until then only a test server with `AIDM_SPELL_LAB=1` can cast spells. Every other server plays exactly as before.
+
+### How a spell is cast
+
+1. The player says it in the ordinary combat conversation, for one character or for the whole party.
+2. The round planner writes the words down as a typed order: the spell, the way it is aimed, and a creature, a carrier or a spot. It is given only what this caster can cast now, and not what a spell does or for whom it is: it judges nothing. What the player did not say stays open in the order.
+3. Python checks whether he can cast it there: prepared, allowed here, line of sight, sight, range, own side. A refusal says why. Whether the spell can affect the creature is not part of this check (see below). When one detail is missing, the host asks for that detail alone, and the other characters' orders are kept.
+4. The round is accepted and initiative is rolled. In the magic phase of the caster's side Python checks everything again.
+5. Every die is rolled before anything changes. Then the spell is spent, and hit points, saving throws, lasting effects and the journal follow in one step.
+6. The GameClock ends what lasts. The Geometry service and the light ledger carry the light. At the end of the fight each spent spell is handed back once.
+
+| Question | Who answers it |
+|---|---|
+| What does this spell do, whom can it affect, what interrupts it, can it be cast here? | The model, once for each spell and set of circumstances (CB-11, `aidm.combat.spell_rules`) |
+| What does the condition it leaves behind mean? | The model, once for each text (CB-10, [Active effects](../ACTIVE_EFFECTS_DES_006_3.md)) |
+| Is the reading proven? | Python: each quotation, number, creature and approved ruling |
+| May it be cast now, at what, and with which result? | Python: `aidm.combat.casting`, and `aidm.combat.magic_phase` in the engine |
+| Which spells are prepared, and what was spent? | The synthetic Expedition hand-off of DES-001.4.1 |
+
+**No spell, condition or creature is named in the rules code.** Names occur only in data: the catalogue, the guidance texts, the test preparations and the reviewed answers of the evaluation.
+
+### Between the two readers
+
+CB-11 reads what a spell does when it is cast. CB-10 reads what the condition it leaves behind means from then on. Some sentences of that condition's text belong to the casting: the light that shines, the blow that kills a sleeper, the saving throw that a Shield gives against a later Magic Missile. CB-10 has no words for them. It is told which sentences are seen to elsewhere (`handled_elsewhere`), and it asks for a ruling about any other sentence it cannot state.
+
+Since 1 January 2027 Python decides what is on that list, and not the model:
+
+| Sentence | Carried out by |
+|---|---|
+| The light that a LIGHT result gives (`settled_here`) | The light ledger |
+| A blow that kills outright (`killing_blow`) | The attack |
+| What the guidance marks for later spells (`for_later_spells`; today one sentence, of Shield) | The casting of the later spell |
+| A later saving throw that has no deadline, as after a month (`later_save`) | The host, when it says that the month has passed |
+
+- Before, the list was whatever the model had put into `settled_here`. A sentence it left out stopped the battle (Shield, UAT of 1 January). A rule it listed by mistake was lost without a word: in five of eight live readings of Charm Person that was the end of the charm after a later saving throw.
+- The mark is in the guidance file and in no request. What the models are sent has not changed. A marked sentence must stand in the text letter for letter.
+- If CB-10 still cannot keep a text, CB-11 is asked once more, with CB-10's reason and its own first reply. After a second failure the spell needs a ruling and is kept; a new battle may ask again.
+- CB-10 was not extended for the saving throw against a missile. That sentence is a rule about another spell, and CB-11 already reads it when that spell arrives (`protections`).
+- A test battle that begins with a spell in force and cannot be prepared answers BLOCKED with the reason. Nothing is started.
+
+### What the journal shows
+
+The engine records every modifier of a roll with its source, in the event itself (`calculation`). `aidm.combat.calculation` writes the lines from that record, for every attack and every saving throw and not only for spells. The page shows the finished lines and reckons nothing.
+
+| | Players | Referee |
+|---|---|---|
+| Attack | The natural roll, every modifier, the sum; the source of a modifier when they know it; the armour class it met when one of theirs was attacked | What it needed, the armour class with its source and its normal value, hit or miss, and sources the players do not know |
+| Damage | The die, every modifier, the sum | A blow that kills outright, with the sentence of the rule |
+| Saving throw | For their own characters: category, natural roll, modifiers with their sources, sum, what it needed, success or failure | The same for everybody else. Then the result, or "no effect" |
+| Spell | What happens | Which prepared spell was used up and what is left, the Hit Dice, whom it reached, whom it did not and why, and how long it lasts |
+| Lasting effect | When it begins and ends | Why it ended, and effects on somebody nobody sees |
+
+- Example: `d20 19 − 1 (Protection from Evil) = 18 against armour class 9`, and for the referee `needs 10 against armour class 9 (normal): hits`.
+- An effect that gives an armour class is shown as an armour class and never as a penalty to the roll: `against armour class 4 (Shield; normally 9)`. The armour class on record is not written over. The DM's answer and the character's card on the map name both.
+- If the recorded modifiers ever did not explain the recorded sum, the line would say "source not recorded".
+- **The referee's lines are on the page only on a development server with `AIDM_HTML_TRACE=1`.** They never reach the DM's message, the story or a model. In ordinary play the players do not learn what an attack on an opponent needed, because that would tell his armour class ([roundtrip requirements](human-combat-roundtrip.md)).
+
+**For a further spell or a monster's ability.** A rule that asks for a saving throw through `CombatSaveResolver` has its journal entry (`SAVING_THROW`) without any more code. A rule that carries out its own result puts `calculation.saving_throw(receipt)` into its event, as the spells do, and the same function writes the line. Any other modifier is recorded with `calculation.modifier(amount, source, known=...)`.
+
+### What magic prevents is said
+
+- When an effect keeps a foe from striking somebody who is in its reach, or no more than a step (10 ft) away, the players read "Living statue 1 is kept from striking Ralt by Protection from Evil". A character whose own target is protected from him gets the same answer.
+- When the bearer's own act ends a part of his protection, they read the sentence of the spell that says so.
+- A foe that cannot act is said to be blinded or asleep.
+- These lines are also the narrator's facts.
+- **Not told:** what kind of creature it is and what can hurt it; a foe that nobody sees; the name of an effect whose beginning the players were not told of ("something unseen").
+
+### In the book, prepared, used up
+
+This keeps apart what the owner decided on 23 November 2026 to keep apart (see above): all spells of the rules, the spells a character knows, and those he has prepared.
+
+| Question | Answered by |
+|---|---|
+| Which spells does he know? | The spell book (`Spellbook.known_keys`) |
+| Which has he prepared? | One `PreparedInstance` for each preparation, each with its own id. The same spell prepared twice is two of them |
+| Which one does a casting use up? | The first one left of that spell, by its id and with a receipt. An interruption uses it up in the same way; a refusal uses up nothing |
+| What is left at the end? | `SPELLS_SETTLED` hands back the ids that were used and those that are still prepared |
+
+The DM says which of the three is missing: "Charm Person is not in Ralt's spell book", "Ralt knows Light but has not prepared it", or "Ralt prepared Magic Missile twice, and has none left". The last one is never said while a preparation is left.
+
+**Limits.** The expedition that hands over the prepared spells is still the stand-in of DES-001.4.1. In the test battles the prepared spells are invented; in the reviewed S25 battle they come from Ralt's private review. PEQUOD holds his spell book and not what he has prepared. Choosing and preparing spells, keeping them between battles and preparing anew after a rest are deferred to AIDM-DES-021 and AIDM-DES-021.1.
+
+### Aiming and effect are separate
+
+Owner's ruling, 30 December 2026: a magic-user can attempt a creature-targeted spell against any enemy he can legally target, whether or not that creature is susceptible.
+
+| | Decided by | Consequence |
+|---|---|---|
+| **Can he cast it there?** Prepared, hands, melee, the place, line of sight, sight, range | Python, before the round and again in the magic phase | Refused with the reason; the spell is kept |
+| **Does it do anything to that creature?** | The model's reading of the spell and of the kind of creature (CB-11) | Only at resolution. The spell and the action are spent, no saving throw is rolled, and the player reads "Charm Person has no effect on Skeleton 1". Why stays in the private journal |
+
+- This holds for all six spells. An area spell already left out whom it cannot affect. Light aimed at eyes it cannot blind appears behind the creature, as after a successful saving throw. A kept Magic Missile is spent.
+- A harmful spell at such a creature is still an attack by the caster, for example for his Protection from Evil.
+- When the model cannot settle whether a creature is affected, the spell is not cast and is kept: that is an open rules question, not immunity.
+- A creature already under the same spell is still refused before casting, because the spell is visibly at work on it.
+
+### A charmed creature is the caster's NPC
+
+Owner's ruling, 30 December 2026: a charmed orc attacks its own allies, and in effect it becomes an NPC under the control of the caster. For its behaviour in a fight this replaces the earlier statements in this document that a charm changes no side and gives no control.
+
+The caster gives it orders in ordinary words, as to the party's other NPCs (DES-004.3.13): "Ralt tells the charmed Orc 3 to defend him." It plans for itself how to carry them out. The player does not choose its moves or its dice.
+
+1. **The DM answers for the creature** (DM-01, `influence_contract`). It gets the rule of the effect, how such a creature takes orders, the kind of creature, the caster's languages and what it agreed to before. As a rule it accepts. It refuses only what the book lets it refuse: an order in a language it does not understand, one against its nature, or suicide; and what it cannot do. That somebody was its ally is no reason. The player reads how it reacts and why. This is its answer, not the deed: words, a look or a gesture on the spot. What it does is told by the round, and only then.
+2. **The Bookkeeper keeps what it agreed to**, with the charm itself. It is gone in the moment the charm ends, whatever ends it.
+3. **The creature plans its own round** (CB-02, `active_effects_contract`), apart from its former side. It knows its friend, its friend's companions, its former allies and the agreed instruction, and must give a reason for what it does. As far as it sees its friend, it is also told how things stand around him (`around_friend`): how near each opponent is, whether it is in melee with him, whether it came closer or attacked him last round, and a point on the way to him that is within its movement allowance. These are facts, no orders: to attack the threat, to stand by its friend or something else is its own decision.
+4. **Python checks and carries out** an ordinary order: range, sight, movement, dice. It judges no order.
+
+| Question | Answer |
+|---|---|
+| Who can ask? | Only the caster, while he can act. With another character selected the request is refused |
+| What does it cost? | Nothing. As with standing orders (DES-004.3.13), speaking takes no action, no time and no die. A message can hold the request and the party's orders for the round, also one for the caster himself ("Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 with his dagger"). Both parts count, and only what nobody has said yet is asked for |
+| Who can attack it? | Everybody. Named by the player it is a target like any other: it must be in sight and in reach, and nothing more. An attack by the caster ends the charm, hit or miss; one by a companion does not. "The nearest" never means it |
+| Whom does it fight? | Its former allies: when told to, and on its own when they are a danger to the caster. Never the caster. Nor another creature that was won over for the same side. One of his companions only after that one has attacked it. Its attack never passes to somebody it did not name |
+| Without an order? | It fights on the caster's side by its own judgement |
+| What does it see? | What it sees itself, and what the caster and his companions see, like any companion of theirs. No longer what its former side sees. What it alone sees is not shown to the players |
+| Whose initiative? | The caster's side's, from the next declaration on |
+| Is it in melee with the caster or his companions? | Not by standing beside them. It never is with the caster, who can go on casting with his bodyguard next to him. With a companion only from the moment one of them attacks the other |
+| What does the party gain? | "The nearest" and area spells spare it unless the player names it. The DM no longer counts it among the opponents. The fight is won when only it is left, unless it is fighting one of the party |
+| What do its former allies lose? | It counts as controlled, so as lost to its group for morale, and it does not flee with them. They do not know of the charm: they can fight it once it has attacked one of them |
+| When the charm ends? | Everything is as before, at once. On record it belonged to its old side all along, so nothing has to be undone |
+| Which effects allow this? | Only one whose approved text says how requests are taken (`requests` in the casting guidance). Today that is Charm Person. The rules code names no spell |
+
+The words of the request, the answer and the instruction are in the private journal as `CREATURE_INSTRUCTED`.
+
+### Orders
+
+- `CAST` and `RELEASE` are the whole action of the round: no movement, no weapon, no light handling.
+- For an area the player names the creatures to reach, or an exact spot. The host picks a visible spot that reaches as many of them as it can and never the caster's own side. The player can accept that a companion is reached.
+- A caster's words about a spell, his answer to a question about one, and an attack while he keeps magic ready always go to the round planner. The host never turns them into a weapon attack.
+- Only players order spells. Foes do not cast by themselves yet.
+
+**What is said is kept, and what is missing is asked for in plain words** (since 31 December 2026, for every order and not only for spells):
+
+- When the planner answers an order for a spell with a refusal or a question of its own, the host sends it back once (`SPELL_ORDER_REQUIRED`). What it says then stands, because the player may really want a spell and a blow in the same round.
+- When the DM has read orders for some characters and none for the others, the host keeps those orders and asks "What does Ralt do this round?" It never makes up an order and shows no code. If every word of the player is already settled, it does so without a further model call.
+- An order that the rules refuse does not count as an answer to a question. The next order may lead to questions of its own. After two questions about one matter without progress, the host asks once more in its own words, and what is clear stays.
+- When a named target cannot be attacked now, the DM says why: it has fallen, has withdrawn, is out of sight or out of reach, or is on the character's own side. Of a creature that the party has never seen he does not even say whether it exists.
+- The technical log now has the reason for each of these cases (`validation_reason`, `host_refusal`).
+
+### Test battles for UAT
+
+Start the normal chat server with the live model and the switch. `OPENAI_API_KEY` must already be in the process environment. No review file is needed.
+
+```bash
+AIDM_LIVE_LLM=1 AIDM_SPELL_LAB=1 AIDM_HTML_TRACE=1 python -m uvicorn aidm.web.app:create_chat_app --factory --host 127.0.0.1 --port 8000
+```
+
+`AIDM_HTML_TRACE=1` is for the [trace log](../PATCH_0_3_5_6_TRACE.md) on the page.
+
+"Select Battle" then lists ten short battles. In each, Ralt has exactly the prepared spells named here, and Alho stands beside him. These preparations are invented for the test and say nothing about Ralt's real spells. As in a reviewed battle, the fallen are in nobody's way and hide nobody (HR-009 v1.1).
+
+In U02 to U06 nobody can reach Ralt or shoot at him in the first round, and in U02, U03 and the first battle of U05 not in the second either, whoever acts first. The rules of combat were not changed for that, only the distances. Interruption and melee have their own battle, U07.
+
+| Battle | Prepared | Exact facts to use |
+|---|---|---|
+| U01 Charm Person | Charm Person | Orc 1 is 120.0 ft away, Orc 2 a hair further; Orc 3 stands alone 45 ft away; Orc 4 is beside Alho; a skeleton is not a person. Ralt speaks Common, Chaotic, Orc, Harpy and Hobgoblin, as on his record |
+| U01 Beside a charmed orc | none left | Orc 3 is charmed before the battle begins and stands 10 ft from Alho, the nearest creature to her and to Ralt. Orc 4 is 30 ft from her |
+| U02 Light | Light, three times | Dark. Orc 1 is 75 ft away in torchlight, Orc 2 is 120.0 ft away, Orc 3 a hair further. A light at the spot (75, 2) shows Orc 4 (15.0 ft from it) and not Orc 5. A spare torch lies at Ralt's feet |
+| U03 Magic Missile | Magic Missile, twice | Orc 1 is 150.0 ft away, Orc 2 a hair further; the rival stands 90 ft away behind his own Shield |
+| U04 Protection from Evil | Protection from Evil | An orc and a living statue 60 ft away; only magical weapons hurt the statue. Cast before they reach Ralt |
+| U05 Shield | Shield, twice, and Protection from Evil | An orc 90 ft away; Ralt's armour class is 9. Time enough to cast both spells before the axe arrives |
+| U05 Behind a Shield that runs out | none left | Ralt's Shield has four rounds left. An orc 20 ft away comes at him with an axe, and a goblin 40 ft away shoots at him |
+| U06 Sleep | Sleep | Dark. Three goblins, an ogre (4+1) and a skeleton in torchlight, and one goblin nobody sees |
+| U07 Rules of casting | Sleep, and Magic Missile twice | Shield and Hold Portal are known but not prepared; Charm Person is not in the book; Orc 1 is 30 ft away: it can interrupt a casting by attacking first, and prevents one while it is in melee with Ralt |
+| U07 Silent room | Shield | The module's text says that no sound can be made here |
+
+In the reviewed S25 battle Ralt casts the spell his private review names: his real Magic Missile. This needs the same switch and the approved spell records in PEQUOD.
+
+A fight cannot be waited out in the browser, because a turn is sixty rounds. Only the second battle of U05 shows the end of a spell. That each spell ends after its full time is proven by the automated tests.
+
+### Decisions taken while building, for the owner and BON to judge
+
+- **What interrupts a casting.** Owner's ruling, 29 December 2026: concentration is always interrupted by an attack on the caster when the initiative is lost, or when the caster is in melee; other factors can prevent it too. Any attack before the magic phase, hit or miss, therefore spoils the spell, and it is lost. When the caster's side acts first, an attack that follows comes too late.
+- **In melee.** Owner's ruling, 30 December 2026: the DM tells the player that a caster in melee cannot cast. The order is refused before the round with its reason, the player is asked what the caster does instead, and the spell is kept. When a foe reaches him before the magic phase without attacking, he does not cast and also keeps the spell. An opponent that is asleep, held or otherwise unable to act holds nobody. Letting a kept missile fly is not a casting, so melee does not prevent it.
+- **Other factors.** The guidance says that whatever a text or a fact takes away of speech, gestures or attention also prevents casting. The model judges this from the texts of the place and of the effects on the caster; there is no list in the code.
+- **Hands.** Owner's ruling, 29 December 2026: only one hand needs to be free. A caster with a dagger in one hand can cast; one with a torch in the other hand as well cannot.
+- **Light in the eyes.** Owner's interpretation, 30 December 2026: a creature that Light has blinded also gives light, 15 ft in every direction, until the spell ends.
+- **Whom Sleep affects.** Owner's house rule, 30 December 2026: Hit Dice decide, not size. It stands in the guidance text and the model applies it; no code names a creature or a size. An ogre (4+1) can fall asleep. Python only rolls the 2d8 and counts Hit Dice.
+- **Sleep, equal Hit Dice.** Nearest to the centre first, then the order of the encounter. Creatures already asleep are not counted again.
+- **A target that is gone.** The spell is not cast and not lost. Nobody is chosen instead.
+- **A light that a creature resists** appears at the far edge of that creature's own space, on the line from the caster.
+- **Light in the dark.** A spot the caster cannot see cannot be chosen (R3). A thing the caster carries always can; a companion's thing only when the caster sees that companion.
+- **Character Hit Dice.** A first-level character counts as 1. Other levels are not reviewed, so an area spell that would reach one is refused.
+- **Charm.** The next saving throw after a day or a week is on the clock. A month has no agreed length, so the host must say when it has passed.
+- **Charm and the creature's own allies.** Owner's ruling, 30 December 2026: it attacks them, and in effect becomes an NPC under the caster's control. The book's own limits stay: a language it understands, orders against its nature, suicide. The initiative, the end of the fight, morale and "the nearest" follow from the ruling and are described above.
+- **Charm and melee.** The book says that the victim fights the caster's allies when they attack it. So contact alone is no melee between a charmed creature and the caster's companions; an attack by either makes it one.
+
+### Limits
+
+- The live checks and their results are in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md). On 0.8.0: 47 of 48 in three runs; the one refusal was a fault of the check, mended since. The two charm texts that changed afterwards passed 6 of 6 on `9d9bc84` (`--only charm`). After the change of 1 January 2027 between the two readers, only Shield needs a new run: `--only shield`. The automated tests use reviewed answers in place of the model. `python -m aidm.evaluation.spells --live` compares the live readings with them; it costs 16 to 32 short calls and needs `OPENAI_API_KEY` in the environment or in `.env`. The report is also saved as `reports/spell-check.txt`.
+- Python proves that a reading quotes the texts and uses their numbers. It cannot prove that the reading is right.
+- START takes longer, because the prepared spells are read before the first round. Nothing is read again in play unless the circumstances change.
+- R3, R6 and the *Dungeon Masters Rulebook* guidance are texts in the repository. They are not in PEQUOD.
+- Orders to a charmed creature: `python -m aidm.evaluation.charm_requests --live` tries them with the live model, in 13 to 39 short calls a run. On `9d9bc84`: 39 of 39 in three runs. The texts have not changed since.
+- From the player's sentence to the accepted orders: `python -m aidm.evaluation.spell_orders --live`, 35 to 45 short calls a run. On `f10551a`: 39 of 39 in three runs (1 January 2027). The browser test of 30 December found faults on this way that the earlier checks could not see, because they had no round planner in them. What was found is in the [test specification](../SPELL_TEST_SPEC_DES_001_4_2.md#step-2-test-in-the-browser).
+- The plan of a charmed creature is sent with `low` reasoning effort, like the plan of the side it came from (DES-035.8). Without it two of nine live replies were cut off at our own limit of 1,200 tokens. This setting is proposed, together with the texts.
+- In a battle with casting the narrator may use 600 output tokens instead of 250. Four of BON's 68 live stories were cut off at 250, after 153 to 222 tokens of reasoning, and one of them was the round with the statue. This setting is proposed, together with the texts. Battles without casting keep 250 ([performance review](../PERFORMANCE_REVIEW_035_8_1.md)).
+- A charmed creature that is in melee cannot simply walk away. Leaving a melee is DES-004.4.1.
+- The caster's languages are known in the test battles only. For the reviewed battles they are not read from PEQUOD yet; the model then assumes what adventurers and such creatures commonly speak.
+- Not built: shaking a sleeper awake, foes that charm a player's character, walls that stop an area, more than one missile at different targets, and any other spell.
+
+### Evidence
+
+| Suite | Tests |
+|---|---|
+| U01–U07, rules, dice, clock and light | `aidm/combat/test/test_spell_casting.py` |
+| The journal's lines: attacks, armour class, saving throws, dice of a spell; whole fights whose lines must add up | `aidm/combat/test/test_calculation.py` |
+| Between the two readers; what magic prevents; room to cast; the same spell prepared more than once | `aidm/combat/test/test_spell_uat_recovery.py` |
+| Ordinary conversation, browser route, test server | `aidm/combat/test/test_spell_conversation.py` |
+| A charmed creature: who can give it orders, who can then fight whom, initiative, morale, the end of the fight, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
+| Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
+| The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
+| The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py`, `aidm/test/test_evaluation_spell_orders.py` |

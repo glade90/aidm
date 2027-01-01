@@ -342,3 +342,12 @@ test("details show what is left to shoot and who holds the character in melee (D
   const plain = Model.detailRows({ ...c, details: { ...c.details, ammunition: [], engagedWith: [] } });
   assert.equal(plain.length, 5, "nothing is added for a character with nothing to shoot");
 });
+
+test("the card shows the armour class of record and what an effect makes of it now, in the server's words (DES-001.4.2)", () => {
+  const c = { role: "pc", down: false, details: { race: "Human", characterClass: "Magic-User", level: 1, hpCurrent: 4, hpMax: 4,
+    armorClass: 9, weapon: "Dagger", weaponMode: "MELEE", conditions: [], ammunition: [], engagedWith: [] } };
+  const ac = (details) => Object.fromEntries(Model.detailRows({ ...c, details: { ...c.details, ...details } })).AC;
+  assert.equal(ac({}), "9");
+  assert.equal(ac({ armorClassNow: "4 against hand-to-hand attacks, 2 against missiles (Shield)" }),
+    "9 · now 4 against hand-to-hand attacks, 2 against missiles (Shield)");
+});

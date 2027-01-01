@@ -1,4 +1,5 @@
 """AIDM-DES-035.8 (T07): low reasoning effort on the hostile collective CB-02 plan, and nowhere else.
+AIDM-DES-001.4.2 (proposed): except that a creature which a spell takes out of that plan keeps the setting in its own.
 
 Controlled transport; no live call, no SQL. The strongest check here is the last kind: the same scenario run with the
 setting switched off sends the same bytes apart from the one `reasoning` field.
@@ -106,6 +107,15 @@ def test_every_other_request_keeps_the_provider_default(runtime, context, reques
 def test_the_collective_context_is_what_selects_low_effort():
     context = {"movement_mode": "REVIEWED_DATABASE", "collective_tactics": {"side": "foes"}}
     assert _send(ResponsesBraiderRuntime, context, {"operation": "INDEPENDENT"}, **PLAN)["reasoning"] == LOW
+
+
+@pytest.mark.parametrize("operation, actors, effort", [
+    ("INDEPENDENT", [{"actor_id": "orc-3", "influence": {"friend_id": "ralt"}}], LOW),
+    ("INDEPENDENT", [{"actor_id": "evro", "standing_orders": {}}], None),                                   # the party's own NPC
+    ("HUMAN", [{"actor_id": "ralt", "influence": {}}], None)])
+def test_a_creature_that_a_spell_has_won_over_keeps_the_effort_of_the_side_it_came_with(operation, actors, effort):
+    body = _send(ResponsesBraiderRuntime, {"movement_mode": "REVIEWED_DATABASE", "actors": actors}, {"operation": operation}, **PLAN)
+    assert body.get("reasoning") == effort and body["max_output_tokens"] == 1200
 
 
 def test_direct_policy_calls_and_batch_modifiers_send_no_effort():

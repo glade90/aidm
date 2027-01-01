@@ -19,8 +19,9 @@ MAX_BYTES = 128 * 1024
 TASK_IDS = frozenset(("DM-01","CB-01","CB-02","CB-03","CB-04","CB-05","CB-06",
                       "CB-07","CB-08","CB-09","CB-10","LG-01","LG-02"))
 # A new prompt starts here: hashed and testable, but NOT approved for live use. instructions() refuses it until the owner
-# approves it, when the id moves to TASK_IDS and the manifest rows change from "proposed" to "approved".
-PROPOSED_TASK_IDS = frozenset()
+# approves it, when the id moves to TASK_IDS and the manifest rows change from "proposed" to "approved". A new fragment of
+# an approved prompt can be "proposed" in the same way: fragment() refuses it, and the prompt itself is unchanged.
+PROPOSED_TASK_IDS = frozenset(("CB-11",))
 _ALL_TASK_IDS = TASK_IDS | PROPOSED_TASK_IDS
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _REV = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
@@ -102,6 +103,7 @@ class Resource:
     tasks: tuple[str, ...]
     role: str
     dependencies: tuple[str, ...]
+    approved: bool = True
 
     @property
     def ref(self):
@@ -175,6 +177,7 @@ class PromptRegistry:
     def fragment(self, task_id, name):
         binding = self.require_task(task_id)
         _require(isinstance(name, str) and name in binding.fragments, "UNKNOWN_FRAGMENT")
+        _require(binding.fragments[name].approved, "PROMPT_NOT_APPROVED")
         return binding.fragments[name].text
 
     def telemetry(self, task_id, instructions, contract):
@@ -222,8 +225,8 @@ def load_registry(root):
                  ("task","binding","persona","skill","fragment")
                  and all(isinstance(row[k], str) and row[k] for k in ("owner","purpose","role","approval"))
                  and _ids(row["allowed_tasks"]) and set(row["allowed_tasks"]) <= _ALL_TASK_IDS
-                 and row["status"] == ("proposed" if row["allowed_tasks"]
-                                       and set(row["allowed_tasks"]) <= PROPOSED_TASK_IDS else "approved")
+                 and (row["status"] == "proposed" if row["allowed_tasks"] and set(row["allowed_tasks"]) <= PROPOSED_TASK_IDS
+                      else row["status"] == "approved" or (row["status"], row["type"]) == ("proposed", "fragment"))
                  and _ids(row["dependencies"]), "RESOURCE_METADATA")
         _require(isinstance(row["path"], str) and row["id"] not in seen_ids
                  and row["path"].casefold() not in seen_paths, "DUPLICATE_RESOURCE")
@@ -232,7 +235,7 @@ def load_registry(root):
         body = _read(root, row["path"])
         _require(sha256(body).hexdigest() == row["sha256"], "RESOURCE_HASH_MISMATCH")
         r = Resource(row["id"],row["revision"],row["sha256"],row["type"],body.decode("utf-8"),
-                     tuple(row["allowed_tasks"]),row["role"],tuple(row["dependencies"]))
+                     tuple(row["allowed_tasks"]),row["role"],tuple(row["dependencies"]),row["status"]=="approved")
         resources[r.ref] = r
 
     def resolve(ref, kind=None, task=None):
@@ -268,7 +271,8 @@ def load_registry(root):
         "CONDITION_RUNTIME","VERIFIED_PUBLIC_EVENTS","PARSE_NARRATION",
         "MELEE_CONTEXT_BUILD","MELEE_PROPOSAL_VALIDATE","MELEE_RESOLVE",
         "MODIFIER_CONTEXT_BUILD","MODIFIER_VALIDATE","SAVE_CONTEXT",
-        "PARSE_SAVE","SAVING_THROW_TOOL","EFFECT_CONTEXT","EFFECT_RULES_VALIDATE"))
+        "PARSE_SAVE","SAVING_THROW_TOOL","EFFECT_CONTEXT","EFFECT_RULES_VALIDATE",
+        "SPELL_CONTEXT","SPELL_READING_VALIDATE"))
     family_variants = {r.ref:_variants(r) for r in resources.values()
                        if r.kind in ("persona","skill")}
     tasks = {}
@@ -340,11 +344,26 @@ def instructions_for(task_id):
 
 
 def proposed_instructions(task_id):
-    """The exact text of an unapproved prompt, for offline evaluation and owner review only. Never a live path."""
+    """The exact text of an unapproved prompt, for evaluation and owner review only.
+
+    A play session may use it only on a host that opted in to that acceptance test and is not a production host
+    (AIDM_SPELL_LAB for CB-11). Everywhere else instructions_for() refuses it.
+    """
     binding = registry().proposed.get(task_id)
     _require(binding is not None, "UNKNOWN_TASK")
     return ResourceInstruction(binding.rendered)
 
 
+def is_approved(task_id):
+    return task_id in registry().tasks
+
+
 def fragment_for(task_id, name):
     return registry().fragment(task_id, name)
+
+
+def proposed_fragment(task_id, name):
+    """A text that is supplied with a prompt, approved or not, under the same limits as proposed_instructions()."""
+    binding = registry().proposed.get(task_id) or registry().require_task(task_id)
+    _require(name in binding.fragments, "UNKNOWN_FRAGMENT")
+    return binding.fragments[name].text
