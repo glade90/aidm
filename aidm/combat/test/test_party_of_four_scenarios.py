@@ -57,6 +57,12 @@ def test_one_approved_review_offers_every_party_of_four_and_changes_no_other_bat
         "B1 S16 with Ralt (party of four) 8 Goblins — movement", "B1 S20 with Ralt (party of four) 4 Bandits — movement"}
 
 
+def test_only_these_five_battles_ask_for_spells_at_random(offered):
+    # The Project Owner, 2 January 2027. What is drawn and how it plays: aidm/test/test_reviewed_casting.py.
+    assert {i for i, f in offered.items() if f.spells_at_random} == RALT_FIXTURE_IDS
+    assert {offered[i].spells_at_random for i in RALT_FIXTURE_IDS} == {2}
+
+
 @pytest.mark.parametrize("source_id", RALT_STARTS)
 def test_each_battle_is_its_approved_scene_with_the_approved_party(offered, source_id):
     four, three = offered[f"reviewed-{source_id.lower()}-ralt-v1"], offered[f"b1.stock.{source_id[1:]}"]

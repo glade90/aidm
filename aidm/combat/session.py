@@ -2229,8 +2229,10 @@ class CombatSessionService:
         if engine.condition_runtime is not None:
             for a in party:
                 a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
-        for a in party:     # DES-001.7.1.2: the owner sees what is memorised; nothing here casts a spell
-            if spells := engine._actors[a["actor_id"]].prepared_spells:
+        for a in party:     # DES-001.7.1.2: what he can still cast, or on a server without spellcasting what his review names
+            if engine.casting is not None and engine.casting.is_caster(a["actor_id"]):
+                a["prepared_spells"] = list(engine.casting.ready(a["actor_id"]))
+            elif spells := engine._actors[a["actor_id"]].prepared_spells:
                 a["prepared_spells"] = [code.replace("_", " ").title() for code in spells]
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
@@ -2373,7 +2375,7 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
+                    "SPELLS_PREPARED", "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",

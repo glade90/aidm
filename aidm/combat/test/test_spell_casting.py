@@ -1040,3 +1040,15 @@ def test_u07_the_end_of_the_fight_hands_over_what_was_spent_and_what_is_left():
         "spent": ["ralt.prepared.2"], "still_prepared": ["ralt.prepared.1", "ralt.prepared.3"], "resource_version": 1,
         "source": "SYNTHETIC_BOOKKEEPER_TEST_ONLY"}
     assert engine.casting.ready("ralt") == ("Sleep", "Magic Missile") and settled.public_message is None
+
+
+def test_what_an_opponent_has_drawn_is_not_told():
+    """The five B1 battles draw Ralt's spells (aidm/test/test_reviewed_casting.py). The journal keeps any draw; players read theirs."""
+    fixture = support.build(scene("u03-missile"))
+    ralt, rival = fixture.casting.casters
+    engine, _, _ = battle(None, fixture=replace(fixture, casting=replace(fixture.casting, already_cast=(), casters=(
+        replace(ralt, drawn=1), replace(rival, drawn=1)))))
+    assert [(e.actor_id, e.details["prepared"]) for e in events(engine, "SPELLS_PREPARED")] == [
+        ("ralt", ["Magic Missile"]), ("rival", ["Shield"])]
+    assert public(engine) == ["Ralt has prepared Magic Missile"]
+    assert not events(battle("u03-missile")[0], "SPELLS_PREPARED"), "where nothing is drawn there is no news"

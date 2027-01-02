@@ -4,6 +4,7 @@ Purpose: Take each caster's turn in the magic phase of its side: is the casting 
          whole cast in one step (the spent spell, hit points, saving throws, lasting effects, journal).
 Usage:   class CombatEngine(MagicPhase): ...        # only there; it works on the engine's own state, under its lock
 Change Log: 2026-12-28 COSTA — first version.
+            2027-01-02 COSTA — spells drawn at random for a test battle are told when it begins.
 
 Order of one cast: roll everything (casting.resolve) → spend the spell → hit points → what was already in force reacts →
 the new lasting effects begin → morale → outcome. A refusal or a missing die happens before the first change. When both
@@ -27,11 +28,17 @@ class MagicPhase:
     casting = None                      # the encounter's CastingDesk; None: nobody can cast, and nothing here runs
 
     def _init_casting(self, casting) -> None:
-        from .casting import CastingDesk
+        from .casting import CastingDesk, listed
+        from .engine import Phase
         if not isinstance(casting, CastingDesk) or not self._managed_rounds:
             raise UnsupportedRule("Casting requires managed whole-round declarations")
         casting.attach(self)
         self.casting = casting
+        for actor_id in casting.drew_lots():        # a test battle: the player has to be told what he has this time
+            actor, names = self._actors[actor_id], casting.ready(actor_id)
+            self._append(Phase.PRE_INITIATIVE, "SPELLS_PREPARED", actor.side_id, actor_id,
+                         {"prepared": list(names), "player_visible": actor.side_id == self._party},
+                         f"{actor.display_name} has prepared {listed(names)}" if actor.side_id == self._party else None)
 
     # ---- declaration -----------------------------------------------------------------------------------------------------
     def _magic_intent(self, actor, action: str) -> AttackIntent:

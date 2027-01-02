@@ -51,6 +51,9 @@ class BattleFixture:
     dead_occupancy: object | None = field(default=None, kw_only=True, repr=False)
     # DES-001.4.2: the casters, spells and creature facts of this battle (aidm.combat.casting.CastingSetup), if it has any.
     casting: object | None = field(default=None, kw_only=True, repr=False)
+    # Test battles only: where casting is active, the caster begins with so many different spells, drawn at random from those
+    # that can be cast, in place of the ones his review names (DES-001.7.1.2).
+    spells_at_random: int = field(default=0, kw_only=True)
     # Optional safe selector text (a trusted fixture title, never source data); the default label is unchanged.
     display_label: str | None = field(default=None, kw_only=True)
 
@@ -100,6 +103,8 @@ class BattleFixture:
             from aidm.combat.missile import MissileScene
             if reviewed or not isinstance(self.missile_scene, MissileScene) or self.movement_allowances is None:
                 raise NotPlayable("Authored arrows belong to a synthetic movement-capable fixture")
+        if type(self.spells_at_random) is not int or self.spells_at_random < 0:
+            raise NotPlayable("Invalid number of spells to draw")
         if self.casting is not None:
             from aidm.combat.casting import CastingSetup
             if (not isinstance(self.casting, CastingSetup) or self.definition.battleground.computed_scene is None

@@ -28,6 +28,9 @@ RALT_SOURCE_ID="S25"
 # DES-001.7.1.2: the party of four in the other B1 battles. The only fact authored here is where Ralt stands: in open floor,
 # clear of every approved start position. Everything else comes from approvals the private review already holds.
 RALT_STARTS={"S12":(-5,21),"S15":(-7,24),"S16":(-6,7),"S20":(2,20)}
+# The Project Owner, 2 January 2027: in each of the five battles Ralt begins with a random set of two spells. A test
+# preparation: his review, his spell book in PEQUOD and the rule of one spell a day at his level stay as they are.
+RALT_SPELLS_AT_RANDOM=2
 RALT_FIXTURE_IDS=frozenset({RALT_FIXTURE_ID,*(f"reviewed-{s.lower()}-ralt-v1" for s in RALT_STARTS)})
 
 
@@ -65,7 +68,8 @@ def prepare_ralt_battle(reader,config,source_fixtures):
         raise NotPlayable("Exact S25 source and v1.3 movement profile required")
     from aidm.combat.fixtures import ralt_gaither
     built=_build(reader,config,source_fixtures,review,RALT_FIXTURE_ID,"movement_review_ralt",joining=(ralt_gaither(),))
-    return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement"),)
+    return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement",
+                    spells_at_random=RALT_SPELLS_AT_RANDOM),)
 
 
 def compose_ralt_review(config,source_id):
@@ -100,7 +104,8 @@ def prepare_ralt_scenarios(reader,config,source_fixtures):
             logging.getLogger("aidm.technical").warning("RALT BATTLE NOT OFFERED %s: %s",ident,exc.issues[0].reason or exc)
             continue
         foes=names[source_id].removeprefix(f"B1 {source_id} — ")
-        result.append(replace(built,display_label=f"B1 {source_id} with Ralt (party of four) {foes} — movement"))
+        result.append(replace(built,display_label=f"B1 {source_id} with Ralt (party of four) {foes} — movement",
+                              spells_at_random=RALT_SPELLS_AT_RANDOM))
     return tuple(result)
 
 

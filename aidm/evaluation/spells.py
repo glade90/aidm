@@ -40,7 +40,9 @@ CASTABLE = tuple(c for c, s in SPELLS.items() if planned_combat(s.key))
 WEAPONS = (("longsword", "Longsword"), ("mace", "Mace"), ("dagger", "Dagger"), ("shortbow", "Short bow"))
 
 # The reviewed judgement of each creature in this evaluation and in the tests. Never consulted in play.
-PERSONS = {"orc": "MONTH", "goblin": "WEEK", "ogre": "MONTH", "fighter": "WEEK", "rival": "DAY", "magic-user": "DAY"}
+PERSONS = {"orc": "MONTH", "goblin": "WEEK", "ogre": "MONTH", "fighter": "WEEK", "rival": "DAY", "magic-user": "DAY",
+           # the five B1 battles; of the characters the Intelligence is on record, for a bandit the referee chooses one
+           "gnoll": "MONTH", "hobgoblin": "WEEK", "bandit": "WEEK", "alho": "WEEK", "evro": "WEEK", "sho-rembo": "WEEK", "ralt": "DAY"}
 NOT_LIVING = ("skeleton", "living-statue")
 ENCHANTED = ("living-statue",)
 EDGED = ("longsword", "dagger", "handaxe", "shortsword", "battleaxe")

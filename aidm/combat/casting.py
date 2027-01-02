@@ -9,6 +9,7 @@ Usage:   host = CastingHost.open(policy, acceptance_test=False)       # None whi
 Change Log: 2026-12-28 COSTA — first version.
             2027-01-01 COSTA — when the rules of a lasting result cannot be kept, the spell is read again with the reason;
                                how often a spell was prepared is told; a battle that cannot be prepared says so.
+            2027-01-02 COSTA — a test battle may begin with spells drawn at random.
 
 Boundaries:
   * No spell, condition or creature is named here. Codes and labels are data and decide nothing.
@@ -23,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import combinations, count
 from math import atan2, cos, dist, floor, hypot, isfinite, sin, sqrt
+from random import SystemRandom
 import re
 
 from aidm.bookkeeper.effects import EffectDesk, EffectProposal
@@ -90,6 +92,7 @@ class CasterSetup:
     prepared: tuple[PreparedInstance, ...]
     expedition_id: str = "synthetic-expedition"
     languages: tuple[str, ...] = ()                         # those on the character's record; empty when none are recorded
+    drawn: int = 0                                          # test battles: only so many of `prepared`, drawn at each start
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +113,8 @@ class CastingSetup:
         if (type(self.enabled) is not bool or len({s.key.code for s in self.spells}) != len(self.spells)
                 or not {k for _, k in self.kind_of} <= kinds or len(dict(self.kind_of)) != len(self.kind_of)
                 or not {c.actor_id for c in self.casters} <= set(dict(self.kind_of))
-                or any(p.spell not in known for c in self.casters for p in c.prepared)):
+                or any(p.spell not in known for c in self.casters for p in c.prepared)
+                or any(type(c.drawn) is not int or not 0 <= c.drawn <= len(c.prepared) for c in self.casters)):
             raise SpellError("Invalid casting setup")
 
 
@@ -132,6 +136,7 @@ class CastingHost:
         self.texts = texts
         self.reader = SpellReader(policy, instructions=texts.instructions, guidance=texts.guidance)
         self.interpreter = SharedInterpreter(interpreter or EffectInterpreter(policy))
+        self.draw = SystemRandom().sample                   # the system's own randomness, as for the dice
 
     @classmethod
     def open(cls, policy, *, acceptance_test: bool) -> "CastingHost | None":
@@ -158,7 +163,7 @@ class CastingHost:
                           requests={(t.text_id, t.version): t.requests for t in states if t.requests})
 
     def casting_desk(self, setup: CastingSetup) -> "CastingDesk":
-        return CastingDesk(setup, self.reader, self.texts)
+        return CastingDesk(setup, self.reader, self.texts, self.draw)
 
 
 # ---- orders and results ------------------------------------------------------------------------------------------------
@@ -243,16 +248,20 @@ def best_place(engine, caster_id: str, *, reach_ft: float, radius_ft: float, cov
     return None
 
 
-def _names(engine, ids) -> str:
-    names = [engine._actors[i].display_name for i in ids]
+def listed(names) -> str:
+    """'Light', 'Light and Sleep', 'Light, Shield and Sleep'."""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _names(engine, ids) -> str:
+    return listed([engine._actors[i].display_name for i in ids])
 
 
 class CastingDesk:
     """The magic of one encounter. Trusted host code: a model, a player or a browser never calls it directly."""
 
-    def __init__(self, setup: CastingSetup, reader: SpellReader, texts: CastingTexts) -> None:
-        self.setup, self.reader, self.texts = setup, reader, texts
+    def __init__(self, setup: CastingSetup, reader: SpellReader, texts: CastingTexts, draw) -> None:
+        self.setup, self.reader, self.texts, self._draw = setup, reader, texts, draw
         self._spells = {s.key.code: s for s in setup.spells}
         self._casters = {c.actor_id: c for c in setup.casters}
         self._kind = dict(setup.kind_of)
@@ -270,7 +279,10 @@ class CastingDesk:
                 or set(self._kind) != set(actors)):
             raise SpellError("Casting needs the effect desk, computed positions and a kind for every combatant")
         self.engine = engine
-        for c in self._casters.values():
+        for c in tuple(self._casters.values()):
+            if c.drawn:
+                chosen = self._draw(c.prepared, c.drawn)
+                c = self._casters[c.actor_id] = replace(c, prepared=tuple(p for p in c.prepared if p in chosen))
             self._ledgers[c.actor_id] = MockExpedition(c.expedition_id, c.actor_id, c.book, c.prepared)
             self._ledgers[c.actor_id].enter(engine.definition.encounter_id)
             self._receipts[c.actor_id] = []
@@ -339,6 +351,10 @@ class CastingDesk:
     # ---- the caster's spells -------------------------------------------------------------------------------------------
     def is_caster(self, actor_id: str) -> bool:
         return actor_id in self._ledgers
+
+    def drew_lots(self) -> tuple[str, ...]:
+        """The casters who began this battle with spells drawn at random."""
+        return tuple(c.actor_id for c in self._casters.values() if c.drawn)
 
     def _unspent(self, actor_id: str) -> tuple[PreparedInstance, ...]:
         return self._left[actor_id] if actor_id in self._left else self._ledgers[actor_id].snapshot().available
