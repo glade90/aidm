@@ -551,7 +551,7 @@ This keeps apart what the owner decided on 23 November 2026 to keep apart (see a
 
 The DM says which of the three is missing: "Charm Person is not in Ralt's spell book", "Ralt knows Light but has not prepared it", or "Ralt prepared Magic Missile twice, and has none left". The last one is never said while a preparation is left.
 
-**Limits.** The expedition that hands over the prepared spells is still the stand-in of DES-001.4.1. In the test battles the prepared spells are invented; in the reviewed S25 battle they come from Ralt's private review. PEQUOD holds his spell book and not what he has prepared. Choosing and preparing spells, keeping them between battles and preparing anew after a rest are deferred to AIDM-DES-021 and AIDM-DES-021.1.
+**Limits.** The expedition that hands over the prepared spells is still the stand-in of DES-001.4.1. In the test battles the prepared spells are invented, and in the five reviewed battles with Ralt two of them are drawn at random ([DES-001.7.1.2](../MISSILE_UAT_RECOVERY_DES_001_3_2.md#two-spells-at-random)). In any other reviewed battle they are the ones a private review names. PEQUOD holds his spell book and not what he has prepared. Choosing and preparing spells, keeping them between battles and preparing anew after a rest are deferred to AIDM-DES-021 and AIDM-DES-021.1.
 
 ### Aiming and effect are separate
 
@@ -637,7 +637,7 @@ In U02 to U06 nobody can reach Ralt or shoot at him in the first round, and in U
 | U07 Rules of casting | Sleep, and Magic Missile twice | Shield and Hold Portal are known but not prepared; Charm Person is not in the book; Orc 1 is 30 ft away: it can interrupt a casting by attacking first, and prevents one while it is in melee with Ralt |
 | U07 Silent room | Shield | The module's text says that no sound can be made here |
 
-In the reviewed S25 battle Ralt casts the spell his private review names: his real Magic Missile. This needs the same switch and the approved spell records in PEQUOD.
+In the five reviewed B1 battles with all four characters Ralt begins with two of the six spells, drawn at random at every start ([DES-001.7.1.2](../MISSILE_UAT_RECOVERY_DES_001_3_2.md#two-spells-at-random)). This needs the private review file, the same switch and the approved spell records in PEQUOD.
 
 A fight cannot be waited out in the browser, because a turn is sixty rounds. Only the second battle of U05 shows the end of a spell. That each spell ends after its full time is proven by the automated tests.
 
@@ -682,5 +682,5 @@ A fight cannot be waited out in the browser, because a turn is sixty rounds. Onl
 | Ordinary conversation, browser route, test server | `aidm/combat/test/test_spell_conversation.py` |
 | A charmed creature: who can give it orders, who can then fight whom, initiative, morale, the end of the fight, its own plan, the end of the charm | `aidm/combat/test/test_charm_requests.py` |
 | Each fault of a reading; one reading for one question | `aidm/combat/test/test_spell_rules.py` |
-| The reviewed S25 battle | `aidm/test/test_reviewed_casting.py` |
+| The reviewed battles: a spell that the review names; two drawn at random; each of the six spells in each of the five battles | `aidm/test/test_reviewed_casting.py` |
 | The live evaluations, offline | `aidm/test/test_evaluation_spells.py`, `aidm/test/test_evaluation_charm_requests.py`, `aidm/test/test_evaluation_spell_orders.py` |

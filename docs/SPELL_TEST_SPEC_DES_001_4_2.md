@@ -194,8 +194,15 @@ The first line is the players'. A line that begins with "Referee" holds what the
 | U07-2 | Ralt casts Magic Missile at Goblin 1 at once. Repeat until Orc 1 acts first and attacks Ralt | "Ralt is interrupted while casting; Magic Missile is lost", after a hit and after a miss. It is lost once, and the other one is still there |
 | U07-3 | With Orc 1 beside Ralt: Ralt casts Magic Missile and keeps it ready | Refused: "Ralt is engaged in melee with Orc 1 and cannot concentrate on a spell." Every prepared spell is kept |
 | U07-4 | In the silent room: Ralt casts Shield | Refused: something here prevents him |
-| **S25, reviewed battle with Ralt** | | |
-| S25-1 | Start the server with the review file as well. Ralt casts Magic Missile at Goblin 1 at once | The log says SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY. The spell record comes from PEQUOD, and the missile hits for 1d6+1 |
+| **B1, the five reviewed battles with all four characters** | | They need the reviewed server: see below the table |
+| B1-1 | Start the reviewed server and read its first lines | `PARTY OF FOUR READY 5/5`, then `SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY` and for each of the five battles "ralt (2 drawn at each start from CHARM_PERSON, …)" |
+| B1-2 | START each of the five: "B1 S12 with Ralt (party of four)", S15, S16, S20, S25 | Alho, Evro, Sho-Rembo and Ralt are there. The battle begins with "Ralt has prepared Light and Shield", or two others. The status line says the same: `Ralt: 4/4 HP (prepared: Light, Shield)` |
+| B1-3 | RESET a few times | Two different spells are drawn each time |
+| B1-4 | Cast both spells when he has the chance. Then try one of them again | Each does what U01 to U06 say; its record comes from PEQUOD. The status line names only what is left. Then: "Ralt prepared Light once, and has none left." |
+| B1-5 | Ralt casts a spell that he did not draw | Refused: "Ralt knows Sleep but has not prepared it." |
+| B1-6 | Fight one battle to its end | Victory or defeat is told, also when the last one falls in a tied round. No ruling is asked for |
+
+**The reviewed server for the B1 battles.** Set the same three switches, then start it with the private review file in place of the line above: `py -3.12 -m aidm.b1_live serve --review <file>`. On the owner's computer `aidm8005 <PR> <version>` starts the same server on port 8005; set `$env:AIDM_SPELL_LAB="1"` in that window first. If Ralt's line then shows Magic Missile alone in every battle, the switch has not reached the server. Nobody can reach Ralt in the first round of S12, so that is the best battle for a first try. In S20 and S25 several can.
 
 **What the browser test of 30 December 2026 found on `9d9bc84`.** The mechanics of the charm worked. The faults were on the way from the player's sentence to the accepted order:
 
@@ -251,7 +258,7 @@ BON's results on `f10551a`, as the Project Owner summed them up on 1 January 202
 | U05 Shield | Not tested | All of it |
 | U06 Sleep | Not tested | All of it |
 | U07 Rules of casting | Partly shown | All of it |
-| S25 | No result recorded | S25-1 |
+| B1, five reviewed battles | New on 2 January 2027; S25-1 had no result recorded | B1-1 to B1-6, in place of S25-1 |
 
 ### Recording
 
@@ -266,5 +273,6 @@ In Airtable, append only: the exact SHA, the saved live report, PASS or FAIL for
 - A living creature hides whoever stands right behind it. When nobody in the party can see a target, the DM says so and the attack is not possible.
 - Those who act on the same initiative move at the same time. If the charmed orc walks away while Alho goes for it, her blow finds nobody. That is why U01-9 tells it to stay first.
 - The test battles have no morale. That a charmed creature does not flee with its former group is covered by an automated test.
-- The live check reads the spell records in the repository, not PEQUOD. Only S25-1 reads PEQUOD, and only for the spells in Ralt's review.
+- The live check reads the spell records in the repository, not PEQUOD. Only the B1 battles read PEQUOD.
+- The live check has not read a spell against gnolls, hobgoblins or bandits. These creatures come from PEQUOD, in the B1 battles only.
 - Outside the spell lab nothing changes until the owner approves CB-11 and its texts.

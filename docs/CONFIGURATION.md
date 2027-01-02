@@ -104,7 +104,7 @@ AIDM_LIGHTING_LAB defaults to false. Set it to 1/true in the **process environme
 
 `AIDM_SPELL_LAB=1` in the **process environment** lets a server cast spells with the texts the owner has not approved yet (CB-11 and its fragments). A `.env` file cannot enable it, a value that is not a boolean is a configuration error, and production mode refuses it. It needs the live model. A scripted server ignores it.
 
-- **Without a review file:** "Select Battle" also lists the eight spell-lab battles, labelled TEST_ONLY.
-- **With a review file (authoritative rules):** the spell-lab battles never appear. In the reviewed S25 battle with Ralt, he can cast the spell his private review names. The start-up log says `SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY`, or why it is not active.
+- **Without a review file:** "Select Battle" also lists the ten spell-lab battles, labelled TEST_ONLY.
+- **With a review file (authoritative rules):** the spell-lab battles never appear. In the five reviewed battles with Ralt he can cast, and begins with two spells drawn at random ([details](MISSILE_UAT_RECOVERY_DES_001_3_2.md#two-spells-at-random)). The start-up log says `SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY`, or why it is not active.
 
 Once the owner approves the texts, casting needs no switch and the switch only adds the test battles. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).
