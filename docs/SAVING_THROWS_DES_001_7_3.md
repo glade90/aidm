@@ -76,6 +76,14 @@ must not be reported from scripted tests. Existing seven functional UAT
 cases remain; U06 actual Charm/Light integration cannot be claimed until
 DES-001.4.2 exists.
 
+## The saving throw in the combat journal — 1 January 2027 (DES-001.4.2)
+
+`CombatSaveResolver` enters each throw in the combat journal once, as `SAVING_THROW`.
+`aidm.combat.calculation` keeps the record (category, natural roll, every modifier with
+its source, sum, number needed, outcome) and writes the line, for spells and for any
+later monster ability alike. Players read the throws of their own characters, the
+referee reads all. See [what the journal shows](requirements/des-001-4-spell-phase.md#what-the-journal-shows).
+
 ## BON remediation — 30 Nov 2026
 
 BON's fresh-process standalone import exposed the eager combat package ->

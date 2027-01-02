@@ -16,6 +16,8 @@ The typed player-safe combat view may include `fixture_id`, `fixture_label` and 
 
 The `Select Battle` control only expands/collapses the fixture picker; it does not issue a combat request. `Start selected battle` submits the selected fixture via existing Meta. `Reset selected battle` prompts for confirmation and, on acceptance, uses the same verified RESET flow already used by the browser. On an uncertain or failed reset, the previous log and transcript are preserved; stale-action/replay protections remain in the service. No new HTTP endpoint or Web→Combat bypass is introduced.
 
+Two switches add test battles to a test server: `AIDM_LIGHTING_LAB` and `AIDM_SPELL_LAB` ([configuration](CONFIGURATION.md)).
+
 ## Test coverage and acceptance boundaries
 
 New source-colocated tests cover: known synthetic START, idempotent START and fresh RESET, server view source labels, all representative B1 upper/lower/stock/exceptional IDs and specified test scenarios blocked, unsupported RESET not mutating an existing encounter, forbidden `fixture_id` on ACTION/VIEW_LOG, 39 visually disabled placeholders, only the Meta endpoint receiving browser requests, selector expansion, reset confirmation/cancellation and preservation of the baseline 3-v-3. Existing Python/Node suites remain the main regression oracle.

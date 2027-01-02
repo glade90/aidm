@@ -298,7 +298,9 @@ class BatchModifierLedger:
         engine=self.engine
         actor=engine._actors[actor_id]
         target=engine._actors.get(target_id)
-        defenders=tuple(a for a in engine.definition.members if a.side_id!=actor.side_id) if scope=="ROUND" else ()
+        # One of its own side only when it is the declared target: a creature under somebody's influence can name one.
+        defenders=tuple(a for a in engine.definition.members if a.side_id!=actor.side_id
+                        or a.encounter_actor_id==target_id) if scope=="ROUND" else ()
         defender_ids={a.encounter_actor_id for a in defenders}
         by_source={}
         for b in self.plan.bundles:

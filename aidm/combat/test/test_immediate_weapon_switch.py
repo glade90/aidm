@@ -102,19 +102,18 @@ def test_switch_invalidates_only_incompatible_actor_draft():
     words="Alho switches to her Shortbow"
     dm=DMTransport([dm_action(update("alho","Alho attacks Goblin 1.",ordinary=True,target=target)),
                     switch(words,"Shortbow")])
-    app,svc,f,planning,dice,mods=reviewed([
-        proposal(row("alho",target),status="CLARIFY",focus="sho-rembo",message="What will Sho do?")
-    ],dm)
+    app,svc,f,planning,dice,mods=reviewed([],dm)
     with TestClient(app) as client:
         v=start(client,f); a=svc._sessions["s1"]; e=a.engine
         r=declare(client,v,"Alho attacks Goblin 1.",ident="attack-draft")
+        assert r["message"].endswith("What does Sho-Rembo do this round?")      # nobody spoke for her: no planner is needed to see that
         assert len(a.round_draft)==1 and a.round_draft[0].weapon_ref=="flail"
         before=immutable_mechanics(e,dice)
         r=declare(client,r["combat"],words,ident="switch")
         assert r["status"]=="NEEDS_PLAYER_INPUT" and "clarification" in r["message"]
         assert a.round_draft==() and a.round_focus=="alho"
         assert e._wielded_refs["alho"]=="shortbow"
-        assert immutable_mechanics(e,dice)==before and len(planning.calls)==1
+        assert immutable_mechanics(e,dice)==before and not planning.calls
 
 
 @pytest.mark.parametrize("proposal_data,utterance",[

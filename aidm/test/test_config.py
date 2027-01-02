@@ -91,6 +91,18 @@ class ConfigurationTests(unittest.TestCase):
                 Settings(mode="development", debug=False, log_level="INFO", request_timeout_seconds=45.0,
                          secrets={}, lighting_lab=bad)
 
+    def test_the_spell_lab_is_host_owned_default_off_and_never_in_production(self):
+        # AIDM-DES-001.4.2: it lets a server use spell texts that the owner has not approved yet.
+        self.assertFalse(self.load().spell_lab)
+        self.assertTrue(self.load({"AIDM_SPELL_LAB": "1"}).spell_lab)
+        self.dotenv.write_text("AIDM_SPELL_LAB=1\n")
+        self.assertFalse(self.load().spell_lab, "a local .env file cannot switch the lab on")
+        for values in ({"AIDM_MODE": "production", "AIDM_SPELL_LAB": "1"}, {"AIDM_SPELL_LAB": "invalid"}):
+            with self.subTest(values=values), self.assertRaisesRegex(ConfigError, "AIDM_SPELL_LAB"):
+                self.load(values)
+        with self.assertRaisesRegex(ConfigError, "AIDM_SPELL_LAB"):
+            Settings(mode="development", debug=False, log_level="INFO", request_timeout_seconds=45.0, secrets={}, spell_lab=1)
+
     def test_full_trace_requires_explicit_development_debug_and_one_shot(self):
         self.assertFalse(self.load().trace_full_payload)
         enabled={"AIDM_MODE":"development","AIDM_DEBUG":"true","AIDM_LIVE_LLM":"1",

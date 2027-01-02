@@ -59,7 +59,7 @@ Selector: **B1 S25 with Ralt (party of four)**, id `reviewed-s25-ralt-v1`. It is
 | Four daggers | `CharacterExpedition` B1/12: "four daggers, including his distinctive ornate" one |
 | Dagger 1d4, one hand, thrown 10/20/30 ft | Pinned equipment reference |
 | No proficiency bonus | Both `CharacterWeaponProficiency` rows are NarrativeOnly |
-| Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. No spell can be cast yet |
+| Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. Casting it is [DES-001.4.2](requirements/des-001-4-spell-phase.md), on a test server until the owner approves the spell texts |
 | Token | Made from his canonical B1 portrait |
 | Occupied width 5 ft, depth 5 ft, height 6 ft | Owner, 28 Dec 2026; entered by the owner in `CharacterAppearance` (B1). Not yet read back by COSTA |
 

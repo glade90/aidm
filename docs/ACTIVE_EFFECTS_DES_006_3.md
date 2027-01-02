@@ -2,7 +2,7 @@
 
 A generic engine for temporary effects. It knows no effect, condition or spell by name. DES-001.4.2 supplies the spells; this build supplies what they stand on.
 
-**Status:** merged (PR #128). The owner approved the CB-10 prompt on 28 December 2026 (1.0.0). The engine is still **off in the live app**: nothing in play creates an effect until casting is built (DES-001.4.2).
+**Status:** merged (PR #128). The owner approved the CB-10 prompt on 28 December 2026 (1.0.0). Its first user is casting (DES-001.4.2): in play, effects begin only in a battle with a caster, and until the owner approves the spell texts only on a test server.
 
 ## How it works
 
@@ -34,7 +34,7 @@ A generic engine for temporary effects. It knows no effect, condition or spell b
 
 A rule is about the affected party, or about someone acting against it. If a text cannot be applied without a missing fact, the model answers `NEEDS_RULING` and the effect is refused.
 
-**Nothing is dropped silently.** If part of a text matters and cannot be stated as a rule, the whole effect is refused with `NEEDS_RULING`, naming that part. When the caller carries out such a part itself, it lists the exact passage in `handled_elsewhere`. Examples are light, or releasing a stored use.
+**Nothing is dropped silently.** If part of a text matters and cannot be stated as a rule, the whole effect is refused with `NEEDS_RULING`, naming that part. When the caller carries out such a part itself, it lists the exact passage in `handled_elsewhere`. Examples are light, or a blow that kills outright. **The caller must really carry out what it lists:** a listed rule is kept by nobody here. Casting therefore decides this list itself and does not take it from a model ([why](requirements/des-001-4-spell-phase.md#between-the-two-readers)).
 
 **An attack, a hit and an injury are different events.** `IS_ATTACKED` includes a miss. `IS_HIT` includes a hit that does no damage. `IS_DAMAGED` needs lost hit points.
 
@@ -68,8 +68,15 @@ engine = CombatEngine(..., condition_runtime=runtime, effects=desk)      # lit o
 | `effect_denial(actor, action, other)` | Why an action is prevented, or nothing. Includes `CAST` |
 | `defence_against`, `effects.adjustments`, `effects.save_adjustments` | Derived values for one event |
 | `area_members(centre, radius)`, `point_facts(observer, point)` | Area membership; distance, line of sight and visibility of a bare point |
+| `effects.classify(name, members)` | One verified classification for every combatant. It can be stated again but never changed |
+| `effects.influences(actor)` | The effects through which their source may ask things of this combatant, with what it agreed to. Only effects whose text is listed in the desk's `requests` (DES-001.4.2) |
+| `instruct_creature(...)`, `effects.instruct(effect_id, instruction, event_id)` | Keep or end what an influenced combatant agreed to. It is held with the effect and is gone with it |
+| `influence_on`, `acts_for`, `may_fight`, `fighting` | Who influences whom, for which side a combatant acts, who may attack whom, and between whom contact is melee. The recorded side never changes, so nothing has to be undone when the effect ends |
+| `effects.rehearse(proposals)` | Raise whatever `apply_effect` would raise, and have the texts read. No effect begins |
 
 `area_members` includes combatants the caster cannot see. It is for the referee side only.
+
+`EffectProposal.called` is what people call the effect, such as the name of the spell. The journal uses it as the source of a modifier, an armour class or a prevention. An `EffectChange` that one of the effect's own rules has brought says which sentence that was (`because`).
 
 An effect can rest on a combatant, an object (with whoever carries it), a fixed point or the whole scene. It can cover an area and give light. Its light takes no hands, fuel or action, is never daylight, and ends with the effect.
 
@@ -81,13 +88,13 @@ An effect can rest on a combatant, an object (with whoever carries it), a fixed 
 
 - **Python cannot prove that a reading is right.** It proves that each rule quotes the text and uses known facts and allowed numbers. Correct meaning needs an approved prompt, evaluation and review of each spell's text.
 - **Live evidence is the evaluation below only.** It uses invented rules. No spell text and no battle has been run with the live model.
-- **The model does not plan operations.** Damage, saving throw requests and choice of recipients are Python calls made by the caller. The design lists them as model-proposed operations; that plan format belongs with casting in DES-001.4.2.
+- **The model does not plan operations.** Damage, saving throw requests and choice of recipients are Python calls made by the caller. Casting (DES-001.4.2) takes them from its checked reading of the spell.
 - Durations and checks are whole game seconds. "One month" has no agreed length and cannot be scheduled.
 - An area is measured by distance alone. Obstructions do not shelter anyone.
 - An effect that gives light must have a duration.
 - No fact yet says whether an attacker's weapon is magical.
-- **The planning prompts (CB-01, CB-02) do not mention `active_effects` yet.** The information reaches them, but no instruction tells them to follow it. That is a change to approved prompts, so it needs the owner's approval, and belongs with DES-001.4.2.
-- **For DES-001.4.2:** some spell texts contain consequences these rules cannot state, such as a single blow that kills a sleeper. Such a spell will be refused until casting either handles that passage itself or a new kind of rule is added.
+- **The planning prompts (CB-01, CB-02) do not mention `active_effects`.** DES-001.4.2 adds a short proposed text beside the facts that tells them to follow it. It waits for the owner's approval.
+- Some spell texts contain consequences these rules cannot state, such as a single blow that kills a sleeper. Casting handles those passages itself and names them in `handled_elsewhere`.
 - When a combat closes, remaining effects are reported in the journal. They are not carried into the next one.
 - The Dungeon Master conversation (DM-01) shows effect names but cannot explain them.
 

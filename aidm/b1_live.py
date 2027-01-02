@@ -328,11 +328,14 @@ def main(argv=None):
         # DES-018.2.3: reviewed light for every battle that has positions (read-only reference; fails closed to unlit).
         from aidm.illumination.scenes import attach_reviewed_lighting
         fixtures,lighting_lines=attach_reviewed_lighting(reader,playable)
-        for line in lighting_lines:
+        # DES-001.4.2: the prepared spells of the battles that have a caster (read-only; fails closed to no casting).
+        from aidm.config import load_config
+        from aidm.reviewed_casting import attach_reviewed_casting
+        fixtures,casting_lines=attach_reviewed_casting(reader,fixtures,acceptance_test=load_config().spell_lab)
+        for line in (*lighting_lines,*casting_lines):
             print(line)
         if args.mode=="check":
             return 0
-        from aidm.config import load_config
         from aidm.web.app import create_chat_app
         import uvicorn
         settings=load_config(required_secrets=("OPENAI_API_KEY",))

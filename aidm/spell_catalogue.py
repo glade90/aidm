@@ -4,6 +4,8 @@ No cast, preparation, SQL mutation or independent spell catalogue lives here.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import re
 from typing import Any, Mapping
 
 from aidm.catalogue import (
@@ -182,6 +184,30 @@ class SpellCatalogue:
                 _text(entry["NotesMarkdown"], "NotesMarkdown", nullable=True),
             ))
         return Spellbook(character, tuple(sorted(book, key=lambda e: e.definition.key.logical)))
+
+
+_SEED = Path(__file__).resolve().parents[1] / "Database/tables/inserts/Spells_Mentzer_Basic_L1_Insert.sql"
+_SEED_VALUE = re.compile(r"\s*(?:N'((?:[^']|'')*)'|(NULL|\d+))\s*(,|\))")
+
+
+def seed_definitions(spell_class: str = "Magic-User") -> tuple[SpellDefinition, ...]:
+    """The committed, approved catalogue seed as definitions. TEST ONLY: a reviewed battle reads PEQUOD instead."""
+    text = _SEED.read_text(encoding="utf-8-sig")
+    created = re.search(r"^Created\s*:\s*(\d{4}-\d\d-\d\d)", text, re.MULTILINE)[1]
+    rows = []
+    for start in re.finditer(r"\(N'" + re.escape(spell_class) + r"', \d", text):
+        at, values = start.start() + 1, []
+        while True:
+            found = _SEED_VALUE.match(text, at)
+            quoted, plain, end = found.groups()
+            values.append(quoted.replace("''", "'") if quoted is not None else None if plain == "NULL" else int(plain))
+            at = found.end()
+            if end == ")":
+                break
+        cls, position, code, name, reach, feet, lasts, turns, rounds, effect, damage, save, reverse, rules, source = values
+        rows.append(SpellDefinition(SpellKey(created, "MentzerBECMI", cls, 1, code), True, name, position, reach, feet,
+                                    lasts, turns, rounds, effect, damage, save, bool(reverse), rules, source))
+    return tuple(sorted(rows, key=lambda s: s.list_position))
 
 
 # Capability metadata, NOT a second spell catalogue or effect implementation.

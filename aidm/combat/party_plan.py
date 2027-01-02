@@ -8,7 +8,7 @@ from aidm.turn_trace import traced
 from aidm.prompt_registry import instructions_for, fragment_for
 from aidm.geometry import SpatialError
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from copy import deepcopy
 from aidm.movement import MoveIntent
 import json
@@ -23,8 +23,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from time import perf_counter
 from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTransportUnavailable
+from .casting import SpellOrder
+from .initiative import MAGIC_ACTIONS, NO_WEAPON
 from .round_agent import CombatRoundAgent, ResponsesBraiderRuntime
 from .rules_reference import UnsupportedRule
+from .spell_rules import SpellUnavailable
 from .state import Controller, Origin
 
 LOG = logging.getLogger(__name__)
@@ -117,6 +120,38 @@ _LIT_PLAN_VARIANTS = ((SCHEMA, LIT_SCHEMA), (INDEPENDENT_MOVEMENT_SCHEMA, LIT_IN
                       (COLLECTIVE_SCHEMA, LIT_COLLECTIVE_SCHEMA))
 
 
+# DES-001.4.2: only a player's plan in which a listed character has magic at hand can order a spell. Every other plan's
+# schema stays byte-for-byte what it was.
+_SPELL_FIELDS = ("spell", "way", "point_ft", "cover_ids", "spare_ids")
+_SPELL_ROW = {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": False, "required": list(_SPELL_FIELDS),
+    "properties": {
+        "spell": {"type": "string", "description": "Exact id from the actor's spells row."},
+        "way": {"type": ["string", "null"], "description": "Exact way from can_cast; null for RELEASE or when it is missing."},
+        "point_ft": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}],
+                     "description": "An exact spot the player gave, in the supplied frame; otherwise null."},
+        "cover_ids": {"type": "array", "items": {"type": "string"},
+                      "description": "For a PLACE without point_ft: every creature the player wants reached."},
+        "spare_ids": {"type": "array", "items": {"type": "string"},
+                      "description": "Creatures the player says must not be reached."}}}],
+    "description": "Only for CAST and RELEASE; null for every other action."}
+
+
+def _with_spells(schema):
+    variant = deepcopy(schema)
+    row = variant["properties"]["orders"]["items"]
+    row["properties"]["action"]["enum"] = [*row["properties"]["action"]["enum"], *MAGIC_ACTIONS]
+    row["properties"]["spell"] = _SPELL_ROW
+    row["required"].append("spell")
+    return variant
+
+
+SPELL_SCHEMA, SPELL_MOVEMENT_SCHEMA = _with_spells(SCHEMA), _with_spells(MOVEMENT_SCHEMA)
+
+
+def spell_plan_variant(schema):
+    return next((s for base, s in ((SCHEMA, SPELL_SCHEMA), (MOVEMENT_SCHEMA, SPELL_MOVEMENT_SCHEMA)) if schema is base), schema)
+
+
 def lit_plan_variant(schema):
     """The autonomous plan schema extended with light_commands; any other schema is returned unchanged."""
     return next((lit for base, lit in _LIT_PLAN_VARIANTS if schema is base), schema)
@@ -151,6 +186,7 @@ class Order:
     provenance: str
     inherit_round: int | None
     delay_source: str | None
+    spell: SpellOrder | None = field(default=None, kw_only=True)        # what is cast or released, and at what
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +199,10 @@ class MovementOrder(Order):
 
 def order_dict(order, *, movement_enabled=False):
     row=asdict(order)
+    spell=row.pop("spell")
+    if spell is not None:
+        row["spell"]={"spell":spell["spell"],"way":spell["way"],"point_ft":spell["point_ft"],
+                      "cover_ids":spell["cover"],"spare_ids":spell["spare"]}
     move=row.pop("movement",None)
     approach=row.pop("approach",False)
     reason=row.pop("tactical_reason",None)
@@ -188,6 +228,7 @@ class Proposal:
     assessment: dict | None = None
     light_commands: tuple[LightProposal, ...] = ()      # an autonomous group's accepted light handling (lit encounters)
     light_dropped: tuple = ()                           # (proposal, code, message) left out on the last permitted attempt
+    new_order: bool = False                             # the question asks for another order, not for a detail of this one
 
 
 def _unique(pairs):
@@ -199,8 +240,26 @@ def _unique(pairs):
     return result
 
 
+def _spell_order(row) -> SpellOrder | None:
+    """The typed details of one CAST or RELEASE row. Whether it is allowed is the casting desk's question, not this one's."""
+    raw, magic = row.pop("spell"), row["action"] in MAGIC_ACTIONS
+    if raw is None and not magic:
+        return None
+    if (not magic or not isinstance(raw, dict) or set(raw) != set(_SPELL_FIELDS) or not isinstance(raw["spell"], str)
+            or not isinstance(raw["way"], (str, type(None)))
+            or any(not isinstance(raw[k], list) or len(raw[k]) > 128 or any(not isinstance(i, str) for i in raw[k])
+                   for k in ("cover_ids", "spare_ids"))
+            or (raw["point_ft"] is not None and (not isinstance(raw["point_ft"], list) or len(raw["point_ft"]) != 2
+                or any(type(v) not in (int, float) for v in raw["point_ft"])))):
+        raise PlanError("SPELL_DETAILS_REQUIRED", row["actor_id"])
+    point = raw["point_ft"]
+    return SpellOrder(row["actor_id"], row["action"], raw["spell"], raw["way"], row["target_id"],
+                      None if point is None else (float(point[0]), float(point[1])),
+                      tuple(dict.fromkeys(raw["cover_ids"])), tuple(dict.fromkeys(raw["spare_ids"])))
+
+
 @traced("raw","movement_enabled")
-def parse_proposal(raw, *, movement_enabled=False, independent=False, collective=False, lit=False):
+def parse_proposal(raw, *, movement_enabled=False, independent=False, collective=False, lit=False, spells=False):
     try:
         obj = json.loads(raw, object_pairs_hook=_unique)
     except (TypeError, json.JSONDecodeError):
@@ -238,19 +297,23 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
         raise PlanError("UNSUPPORTED_HAS_ORDERS")
     orders = []
     for row in rows:
-        expected=set(Order.__dataclass_fields__) | ({"movement","approach","tactical_reason","target_only"} if movement_enabled else set())
+        expected=(set(Order.__dataclass_fields__)-{"spell"}) | ({"spell"} if spells else set()) | (
+            {"movement","approach","tactical_reason","target_only"} if movement_enabled else set())
         if not isinstance(row, dict) or set(row) != expected:
             raise PlanError("ORDER_SHAPE")
         if (not isinstance(row["actor_id"], str) or not row["actor_id"]
-                or row["action"] not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD")
+                or row["action"] not in ("ATTACK_MELEE", "ATTACK_MISSILE", "HOLD", *(MAGIC_ACTIONS if spells else ()))
                 or row["provenance"] not in ("EXPLICIT", "INHERITED", "AGENT")
                 or any(row[x] is not None and not isinstance(row[x], str)
                        for x in ("weapon_ref", "target_id", "delay_source"))
                 or (row["inherit_round"] is not None and
                     (type(row["inherit_round"]) is not int or row["inherit_round"] < 1))):
             raise PlanError("ORDER_FIELDS")
+        row=dict(row)
+        spell=_spell_order(row) if spells else None
+        if spell is not None and row["provenance"]=="INHERITED":     # the same spell once more is a new casting
+            row["provenance"],row["inherit_round"]="EXPLICIT",None
         if movement_enabled:
-            row=dict(row)
             movement=row.pop("movement")
             if (type(row["approach"]) is not bool or type(row["target_only"]) is not bool
                     or (row["target_only"] and (row["target_id"] is None or row["action"]=="HOLD"))
@@ -280,9 +343,9 @@ def parse_proposal(raw, *, movement_enabled=False, independent=False, collective
                         waypoints=tuple(tuple(x) for x in bends))
                 except (TypeError,ValueError):
                     raise PlanError("ORDER_FIELDS",row["actor_id"]) from None
-            orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver))
+            orders.append(MovementOrder(**row,movement=movement,tactical_maneuver=tactical_maneuver,spell=spell))
         else:
-            orders.append(Order(**row))
+            orders.append(Order(**row,spell=spell))
     if len({o.actor_id for o in orders}) != len(orders):
         raise PlanError("DUPLICATE_ACTOR")
     return Proposal(status, tuple(orders), actor, message, assessment, lights)
@@ -362,7 +425,7 @@ def tactical_projection(context):
             row["selected_attack_doctrine"] = {k: v for k, v in doctrine.items() if k != "policy"}
             if "policy" in doctrine:
                 row["attack_doctrine_ref"] = share("attack_doctrine", doctrine)
-        priority = ("actor_id", "name", "engagement_summary", "options", "movement",
+        priority = ("actor_id", "name", "influence", "engagement_summary", "options", "movement",
                     "selected_attack_doctrine", "standing_orders", "own_monster_tactics")
         result["actors"].append({**{k: row[k] for k in priority if k in row}, **row})
     if shared:
@@ -431,9 +494,13 @@ class PartyPlanAgent(Braider):
             domain_validation("ERROR", "ROUND_PLAN")
             raise ModelTransportUnavailable()
         if result.error_code is not None:
+            # Not an outage (that is ModelTransportUnavailable above): the provider answered, but the reply was cut off at our
+            # own output limit or was no usable text. The technical log has its provider_status and token counts.
+            LOG.warning("round_plan reply_unusable operation=%s provider_reached=True",operation)
             raise PlanError("MODEL_UNAVAILABLE")
         return parse_proposal(result.text,movement_enabled=context.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"), independent=operation=="INDEPENDENT",collective=bool(context.get("collective_tactics")),
-                              lit=operation=="INDEPENDENT" and isinstance(context.get("lighting"),dict))
+                              lit=operation=="INDEPENDENT" and isinstance(context.get("lighting"),dict),
+                              spells=operation=="HUMAN" and "spell_contract" in context)
 
 
 def options_for(engine, actor_id):
@@ -600,6 +667,72 @@ def _party_awareness(engine, ident, visible, snapshot):
     return {"known_allies":allies,"observed_melee_contacts":contacts}
 
 
+def _around_friend(engine, ident, friend, opponents, snapshot, grants):
+    """DES-001.4.2: what this combatant can see of its friend's danger, and the way to him. Facts only: what to do about them
+    is its own decision. A party NPC gets facts of the same kind for its standing orders (allied_awareness).
+    """
+    from aidm.movement import footprint_gap
+    graph,version=engine.spatial_provider,snapshot.graph_snapshot_version
+    at={n.entity_id:(n.x_ft,n.y_ft,n.z_ft) for n in snapshot.nodes}
+    shapes={a.actor_id:a for a in engine.definition.battleground.computed_scene.actors}
+    def gap(who,spot=None):
+        value=footprint_gap(spot or at[who],shapes[who],at[friend],shapes[friend])
+        return None if value is None else round(max(value,0.0),1)
+    earlier,struck={},set()
+    for event in engine.journal_for_round(engine.round_index-1) if engine.round_index>1 else ():
+        if event.kind=="MOVEMENT_COMMITTED":
+            for receipt in event.details["receipts"]:
+                earlier.setdefault(receipt["actor_id"],tuple(receipt["origin"]))
+        elif event.kind in ("MELEE_RESOLVED","MISSILE_RESOLVED") and event.details.get("target_id")==friend:
+            struck.add(event.actor_id)
+    foes=[]
+    for foe in opponents:
+        near=graph.get_facts(friend,foe,expected_version=version)
+        row={"actor_id":foe,"gap_to_friend_ft":gap(foe),
+             "in_melee_with_friend":near.melee_eligible is True and near.has_line_of_sight is True}
+        if engine.round_index>1:
+            before=gap(foe,earlier[foe]) if foe in earlier else row["gap_to_friend_ft"]
+            row["came_closer_to_friend_last_round_ft"]=(None if before is None or row["gap_to_friend_ft"] is None else
+                                                        round(max(before-row["gap_to_friend_ft"],0.0),1))
+            row["attacked_friend_last_round"]=foe in struck
+        foes.append(row)
+    result={"own_gap_to_friend_ft":gap(ident),"opponents_nearest_to_friend_first":sorted(
+        foes,key=lambda f:(f["gap_to_friend_ft"] is None,f["gap_to_friend_ft"] or 0.0,f["actor_id"]))}
+    grant=next((g for g in grants if g.actor_id==ident),None)
+    if grant is not None and grant.feet>0 and not engine._engaged(ident):
+        try:
+            receipt=graph.best_approach(ident,friend,grants,expected_version=version,round_index=engine.round_index)
+            # A round point a hair short of the limit: whoever copies it with fewer digits must not exceed the allowance.
+            here,there=at[ident],receipt.destination
+            if receipt.actual_feet>1:
+                part=1-0.1/receipt.actual_feet
+                spot=(*(round(a+(b-a)*part,1) for a,b in zip(here[:2],there[:2])),there[2])
+                receipt=graph.preview_move(MoveIntent(ident,spot),grants,expected_version=version,round_index=engine.round_index)
+                result["way_to_friend_this_round"]={"destination":list(receipt.destination),"distance_ft":round(receipt.actual_feet,1),
+                                                    "gap_then_left_ft":gap(ident,receipt.destination)}
+        except SpatialError:
+            pass                    # no straight way that the referee would accept: then none is offered
+    return result
+
+
+def _influence_facts(engine, ident, held, names, visible, snapshot=None, grants=()):
+    """DES-001.4.2: whose friend this autonomous combatant is, what it agreed to, and who else is who. Ids are what it sees."""
+    seen={v["actor_id"] for v in visible} if visible is not None else set(names)
+    ours=engine._actors[held.source_id].side_id
+    others=[a for a in names if a in seen and a not in (ident,held.source_id)]
+    opponents=[a for a in others if engine.acts_for(a)!=ours]
+    return {"friend_id":held.source_id,"friend_name":engine._actors[held.source_id].display_name,
+            "friend_in_sight":held.source_id in seen,
+            "how_it_takes_requests":held.takes_requests,
+            "agreed_instruction":None if held.instruction is None else
+                {"text":held.instruction.text,"about":[{"actor_id":a,"name":engine._actors[a].display_name}
+                                                       for a in held.instruction.concerns]},
+            "friends_companions_ids":[a for a in others if engine.acts_for(a)==ours],
+            "former_ally_ids":opponents,
+            **({"around_friend":_around_friend(engine,ident,held.source_id,opponents,snapshot,grants)}
+               if snapshot is not None and held.source_id in seen else {})}
+
+
 @traced("required","history","draft","human")
 def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=True, collective=False):
     movement=engine._movement_enabled
@@ -621,6 +754,14 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 names[ident]=a.display_name
             elif any(engine.side_observes(i,ident) and engine._side_sees(i,ident) for i in required):
                 names[ident]="Observed opponent"
+        held=engine.influence_on(required[0]) if len(required)==1 else None
+        if held is not None:            # it knows its friend by name, and whomever they have spoken about
+            friend=engine._actors[held.source_id]
+            for ident in tuple(names):
+                other=engine._actors[ident]
+                if other.side_id==friend.side_id:
+                    known=other is friend or held.instruction is not None and ident in held.instruction.concerns
+                    names[ident]=other.display_name if known else f"Companion of {friend.display_name}"
     else:
         public=engine.player_query_actors() if human else engine.player_view()["actors"]
         names={a["actor_id"]:a["name"] for a in public}
@@ -720,7 +861,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                              "observation":"DIRECT" if direct else "OWN_SIDE"}
                 if not human:
                     other=engine._actors[target]
-                    observation["relationship"]="ALLY" if other.side_id==engine._actors[ident].side_id else "OPPONENT"
+                    held=engine.influence_on(ident)
+                    observation["relationship"]=("FRIEND" if held is not None and target==held.source_id else
+                        "COMPANION_OF_FRIEND" if held is not None and engine.acts_for(target)==engine._actors[held.source_id].side_id else
+                        "FORMER_ALLY" if held is not None else "OPPONENT" if engine.opposed(ident,target) else "ALLY")
+                    if engine.has_turned(target):
+                        observation["turned_on_its_own_side"]=True
                     shape=shapes.get(target)
                     if shape is not None and shape.height_ft is not None:
                         observation["apparent_height_ft"]=shape.height_ft
@@ -774,6 +920,9 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 "maneuvers":["NORMAL","FIGHTING_WITHDRAWAL","RETREAT","DEFEND_POSITION"] if grant is not None else []}
             if not human and engine._actors[ident].side_id==engine._party:
                 row["allied_awareness"] = _party_awareness(engine,ident,visible,snapshot)
+        if not human and (held:=engine.influence_on(ident)) is not None:
+            row["influence"]=(_influence_facts(engine,ident,held,names,visible,snapshot,grant_tuple) if movement else
+                              _influence_facts(engine,ident,held,names,None))
         if callable(getattr(engine.provider, "agent_weapon_context", None)):
             row["mechanical_reference"] = engine.provider.agent_weapon_context(engine._actors[ident], engine.profile)
             row["reference_identity"] = engine.provider.identity
@@ -784,6 +933,8 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
             "accepted_history": [{"round": n, "orders": [order_dict(o,movement_enabled=movement) for o in orders]}
                                  for n, orders in history] if human else [],
             "draft": [order_dict(o,movement_enabled=movement) for o in draft] if human else []}
+    if human and (gone:=engine.out_of_sight()):
+        result["seen_earlier_and_out_of_sight_now"]=gone        # so that an order naming one of them is not taken for another
     if movement:
         result["movement_mode"]=("REVIEWED_DATABASE" if engine._reviewed_movement is not None else "SYNTHETIC_FIXTURE")
         result["graph_version"]=snapshot.graph_snapshot_version
@@ -800,6 +951,12 @@ def plan_context(engine, required, *, history=(), draft=(), bundles=(), human=Tr
                 admitted.update(v["actor_id"] for v in row["movement"]["visible_actor_positions"])
                 admitted.update(a["actor_id"] for a in row.get("allied_awareness",{}).get("known_allies",()))
             result["target_names"]={k:v for k,v in names.items() if k in admitted}
+        if human or side==engine._party:
+            ours=[{"actor_id":a,"friend_id":held.source_id,"agreed_instruction":held.instruction and held.instruction.text}
+                  for a in (names if human else result["target_names"]) if (held:=engine.influence_on(a)) is not None
+                  and engine._actors[held.source_id].side_id==engine._party and not engine._is_dead(a)]
+            if ours:
+                result["under_our_influence"]=ours
     if engine.lighting_enabled:
         result["lighting"]=engine.lighting_context(required,human=human)
     if collective:
@@ -863,7 +1020,7 @@ def ground_weapon_switch(engine, scoped, text, switch, *, selected_speaker=None)
     return ident, switch.weapon_ref
 
 
-def ground_intent_updates(engine, required, text, updates, previous=()):
+def ground_intent_updates(engine, required, text, updates, previous=(), pending=(None, "")):
     """Ground DM observations without making optional model fields mandatory.
 
     A weapon grant requires literal evidence in the latest player statement.
@@ -872,7 +1029,14 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
     attack. For the latter, defer interpretation to CB-01 with ONLY the
     selected weapon authorised; never automatically compile the attack.
     A real but conflicting equipment reference still requires resolution.
+
+    `pending` is whom the open question was put to, and the words that led to it. DES-001.4.2: a caster's words about a
+    spell, or his answer to a question about one ("Orc 3"), are never settled here as a weapon or an ordinary attack,
+    whatever they were called: CB-01 reads them together with the question. The same holds for an attack while he keeps
+    magic ready, because "at Orc 3" can mean that.
     """
+    magic = engine.casting
+    asked_about_magic = pending[0] if magic is not None and magic.names_a_spell(pending[1]) else None
     weapons = dict(previous)
     ordinary = {}
     alternatives = {}
@@ -885,6 +1049,8 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
         ident = u.actor_id
         if getattr(u, "inherit_round", None) is not None:
             continuations[ident] = u.inherit_round
+            continue
+        if magic is not None and magic.is_caster(ident) and (ident == asked_about_magic or magic.names_a_spell(u.quote)):
             continue
         if u.weapon_ref is not None:
             selected = weapons.get(ident, engine._wielded_refs[ident])
@@ -916,6 +1082,8 @@ def ground_intent_updates(engine, required, text, updates, previous=()):
             # that a possibly unsupported choice means a default attack.
             unverified.add(ident)
             LOG.warning("weapon_claim actor=%s disposition=UNIDENTIFIED_WEAPON_DISCARDED",ident)
+        if magic is not None and magic.is_caster(ident) and magic.kept(ident):
+            continue
         if u.ordinary_attack:
             if u.target_id is not None and (u.target_id not in engine._actors
                     or engine._actors[u.target_id].side_id == engine._actors[ident].side_id):
@@ -975,11 +1143,70 @@ def _refused_attack(engine, ident, weapon):
     return reason
 
 
-def _refusal_question(engine, required, refused):
-    """The host's own question about attacks the rules refuse now. True by construction, so never a model's wording."""
+def ask_for_orders(engine, missing, orders, *, before="") -> Proposal:
+    """The host's question for the whole order of everybody who has none yet. It goes to the party when they are several."""
+    names, one = [engine._actors[i].display_name for i in missing], len(missing) == 1
+    who = names[0] if one else f"{', '.join(names[:-1])} and {names[-1]}"
+    return Proposal("CLARIFY", tuple(orders), missing[0] if one else None,
+                    f"{before}What {'does' if one else 'do'} {who} do this round?", new_order=True)
+
+
+def _ask_about(engine, required, refused, orders):
+    """The host's own question about orders the rules refuse now. True by construction, so never a model's wording."""
     who = next(i for i in required if i in refused)
+    if getattr(refused[who], "asks", False):        # DES-001.4.2: only one detail of a spell is missing, so ask just that
+        others = dict.fromkeys(refused[i].text for i in required if i in refused and i != who)
+        return Proposal("CLARIFY", orders, who, " ".join((*others, refused[who].text)))
     reasons = " ".join(dict.fromkeys(refused[i].text for i in required if i in refused))
-    return who, f"{reasons} What does {engine._actors[who].display_name} do instead?"
+    return Proposal("CLARIFY", orders, who, f"{reasons} What does {engine._actors[who].display_name} do instead?", new_order=True)
+
+
+def _names(engine, ident, words) -> bool:
+    return re.search(rf"(?<!\w){re.escape(engine._actors[ident].display_name)}(?!\w)", words, re.IGNORECASE) is not None
+
+
+def _target_refused(engine, order):
+    """Why the opponent of this order, or any opponent at all, cannot be attacked now: the referee's words for its player."""
+    return engine.target_refusal(order.actor_id, order.action, order.target_id, approach=getattr(order, "approach", False))
+
+
+def _spell_left_out(engine, context, proposal, text, clarification):
+    """The caster whose player orders a spell, when the planner answers with words of its own instead of writing that down."""
+    asked = clarification or {}
+    return next((row["actor_id"] for row in context["actors"] if proposal.status != "PLAN" and "spells" in row
+                 and proposal.clarify_actor in (None, row["actor_id"])
+                 and all(o.actor_id != row["actor_id"] for o in proposal.orders)
+                 and engine.casting.names_a_spell(
+                     f"{text} {asked.get('question') or ''}" if asked.get("actor_id") == row["actor_id"] else text)), None)
+
+
+def _why_refused(engine, order):
+    """Why this order is not legal now, in words for its player, or None. Never a die, never a spell spent."""
+    if order.action not in MAGIC_ACTIONS:
+        return engine.attack_refusal(order.actor_id, order.action, order.weapon_ref)
+    try:
+        return engine.cast_refusal(order.spell)
+    except SpellUnavailable:
+        raise ModelTransportUnavailable() from None
+
+
+def _offer_spells(engine, context, addressed, settled, clarified) -> None:
+    """DES-001.4.2: what each caster can do with magic now, for the plan of a player who may be asking for it.
+
+    Only for a caster the player speaks about, and not when that order is already settled as something else, because the
+    first look at a spell can cost a model call.
+    """
+    if engine.casting is None:
+        return
+    for actor in context["actors"]:
+        ident = actor["actor_id"]
+        if engine.casting.is_caster(ident) and ident not in settled and (
+                addressed is None or ident in addressed or ident == clarified):
+            try:
+                actor["spells"] = engine.casting.menu(ident)
+            except SpellUnavailable:
+                raise ModelTransportUnavailable() from None
+            context["spell_contract"] = engine.casting.texts.planner
 
 
 def _continuation_order(engine, ident, round_number, required, history, weapons):
@@ -991,9 +1218,11 @@ def _continuation_order(engine, ident, round_number, required, history, weapons)
     # Preserve exact explicit movement; recompute only semantic approach
     # using the existing geometry binding and current legal constraints.
     row = replace(previous, provenance="INHERITED", inherit_round=round_number)
+    if row.action in MAGIC_ACTIONS:         # the same spell once more is a new casting: it needs another preparation
+        row = replace(row, provenance="EXPLICIT", inherit_round=None)
     if getattr(row, "approach", False):
         row = replace(row, movement=None)
-    if row.action != "HOLD" and row.weapon_ref != engine._wielded_refs[ident]:
+    if row.action not in NO_WEAPON and row.weapon_ref != engine._wielded_refs[ident]:
         raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
     row = bind_movement_order(engine, row, human=True)
     validate_order(engine, row, allowed=required, history=history, authorized_weapons=weapons)
@@ -1101,7 +1330,7 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
                 raise PlanError("WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", ident)
         elif order.inherit_round is not None:
             raise PlanError("EXPLICIT_HAS_INHERITANCE", ident)
-        if order.action != "HOLD" and order.weapon_ref != engine._wielded_refs[ident]:
+        if order.action not in NO_WEAPON and order.weapon_ref != engine._wielded_refs[ident]:
             if order.weapon_ref not in {i.item_ref for i in engine._actors[ident].equipped_items}:
                 raise PlanError("ILLEGAL_WEAPON_OR_ACTION", ident)
             if (authorized_weapons or {}).get(ident) != order.weapon_ref:
@@ -1111,12 +1340,20 @@ def validate_order(engine, order, *, allowed, history=(), human=True, bundles=()
             raise PlanError("AGENT_PROVENANCE", ident)
         if order.delay_source is not None and order.delay_source not in source_guidance(engine, bundles, ident):
             raise PlanError("UNAUTHORISED_DELAY_SOURCE", ident)
+    if order.action in MAGIC_ACTIONS and (not human or order.weapon_ref is not None or move is not None or target_only
+                                          or order.spell is None):
+        raise PlanError("SPELL_IS_THE_WHOLE_ACTION", ident)
     try:
         intent = engine.preflight_attack(ident, order.action, order.weapon_ref,
                     delay_source=order.delay_source, provenance=order.provenance)
     except (UnsupportedRule, ValueError):
         refusal = engine.attack_refusal(ident, order.action, order.weapon_ref)
         raise PlanError(refusal.code if refusal is not None and not human else "ILLEGAL_WEAPON_OR_ACTION", ident) from None
+    if order.action in MAGIC_ACTIONS:
+        refusal = _why_refused(engine, order)
+        if refusal is not None:
+            raise PlanError(refusal.code, ident)
+        return intent
     if move is not None:
         try:
             engine.preflight_move(move,intent,engine.current_movement_grants())
@@ -1214,14 +1451,18 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
              human=True, trace_id=None, clarification=None, budget=None,
              active_combat=False, authorized_weapons=None, ordinary_attacks=None, addressed_actors=None,
              target_alternatives=None, unverified_weapon_claims=None, continuation_rounds=None,
-             active_speaker=None):
-    """At most three attempts; partial rows are not committed intentions."""
+             active_speaker=None, questions_put=None, fully_read=False):
+    """At most three attempts; partial rows are not committed intentions.
+
+    `questions_put` counts the questions that the present matter has already led to without an answer that settled anything.
+    `fully_read`: the DM found orders in every word of the text, so there is nothing left in it for the planner to find.
+    """
     started=perf_counter()
     if not human:
         text,history,draft="",(),()
     collective=bool(not human and engine._movement_enabled and required
                     and getattr(agent,"collective_enabled",False)
-                    and all(engine._actors[i].side_id!=engine._party for i in required))
+                    and all(engine._actors[i].side_id!=engine._party and engine.influence_on(i) is None for i in required))
     context = plan_context(engine, required, history=history, draft=draft, bundles=bundles, human=human, collective=collective)
     if human and active_speaker is not None:
         # Only the selected actor is in this planning packet. First-person
@@ -1229,6 +1470,16 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
         # or currently pending clarification actor.
         context["active_speaker"] = active_speaker
         context["speaker_scope"] = "I/me/my refer to active_speaker; cover only the supplied actor. Other player rows are retained by the host."
+    if human:
+        repeated={o.actor_id for n, rows in history for o in rows
+                  if (continuation_rounds or {}).get(o.actor_id)==n and o.action not in MAGIC_ACTIONS}
+        _offer_spells(engine, context, addressed_actors, {*(ordinary_attacks or {}), *(target_alternatives or {}), *repeated},
+                      (clarification or {}).get("actor_id"))
+    if engine.casting is not None and ("under_our_influence" in context or not human and any(
+            "active_effects" in row or "influence" in row
+            or any(v.get("turned_on_its_own_side") for v in row.get("movement",{}).get("visible_actor_positions",()))
+            for row in context["actors"])):
+        context["active_effects_contract"]=engine.casting.texts.effects
     context_ms=(perf_counter()-started)*1000
     if active_combat and not human and not engine._movement_enabled:
         # DES-004.3.2: the host has entered an active opposed battle. Supply
@@ -1260,6 +1511,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 for row in context["actors"]:
                     actor=engine._actors[row["actor_id"]]
                     if (actor.side_id!=engine.definition.party.side.side_id and actor.origin is Origin.CREATURE
+                            and "influence" not in row
                             and actor.tactical_source_ref is not None
                             and (actor.tactical_description or row.get("source_guidance"))
                             and (actor.tactical_alignment or "").strip().upper()==decision.selected_value["alignment"]):
@@ -1274,6 +1526,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     continuation_rounds = continuation_rounds or {}
     resolved = {}
     refused = {}        # actor -> why the attack its player ordered is not legal now (DES-001.3.2)
+    questions_put = len((clarification or {}).get("earlier_player_text", ())) if questions_put is None else questions_put
     if human:
         # Only the currently wielded or independently authorised weapon is
         # offered to the planner. Other inventory is not a tactical menu.
@@ -1306,11 +1559,16 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
             repeated = {}
             for ident, n in continuation_rounds.items():
                 before = next((o for r, rows in history if r == n for o in rows if o.actor_id == ident), None)
-                reason = engine.attack_refusal(ident, before.action, before.weapon_ref) if before is not None else None
+                reason = _why_refused(engine, before) if before is not None else None
                 if reason is not None:
                     refused[ident] = reason
                     continue
-                repeated[ident] = _continuation_order(engine, ident, n, required, history, authorized_weapons)
+                try:
+                    repeated[ident] = _continuation_order(engine, ident, n, required, history, authorized_weapons)
+                except PlanError as exc:
+                    if exc.code != "ILLEGAL_TARGET":
+                        raise
+                    refused[ident] = _target_refused(engine, before)
             context["resolved_continuations"] = [
                 order_dict(o,movement_enabled=engine._movement_enabled) for o in repeated.values()]
             resolved.update(repeated)
@@ -1330,22 +1588,35 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
     existing.update(resolved)
     for ident in refused:
         existing.pop(ident, None)
-    if refused and all(i in resolved or i in refused or (
+    # Whom the DM read no order for. When it read orders in every word, and no word names them, there is none to be found.
+    unasked = {i for i in required if addressed_actors and active_speaker is None and i not in addressed_actors}
+    silent = {i for i in unasked if fully_read and not _names(engine, i, text)}
+    if refused and all(i in resolved or i in refused or i in silent or (
             i in existing and addressed_actors is not None and i not in addressed_actors) for i in required):
         # Everybody else is settled and Python knows the reason: no model call can add anything.
-        return Proposal("CLARIFY", tuple(existing[i] for i in required if i in existing),
-                        *_refusal_question(engine, required, refused))
+        return _ask_about(engine, required, refused, tuple(existing[i] for i in required if i in existing))
+    left = [i for i in required if i not in existing]
+    if left and silent.issuperset(left) and set(addressed_actors) <= set(resolved):
+        return ask_for_orders(engine, left, (existing[i] for i in required if i in existing))
     budget = budget if budget is not None else ProposalBudget()
+    insisted = set()    # what the planner has been asked for once more in this declaration: then its answer stands
     for attempt in range(1, 4):
         budget.consume()
         begin_attempt(attempt)
+        merged = dict(existing)
         try:
             p = agent.propose_plan(operation="HUMAN" if human else "INDEPENDENT", text=text,
                                    context=context, repair_reason=reason, trace_id=trace_id)
             if not isinstance(p, Proposal):
                 raise PlanError("UNTYPED_PROPOSAL")
+            if (human and "SPELL_ORDER_REQUIRED" not in insisted
+                    and (caster := _spell_left_out(engine, context, p, text, clarification)) is not None):
+                # DES-001.4.2: whether and at whom it can be cast is not the planner's to judge, and the host asks for what is
+                # missing. What it answers now stands: the player may really want a spell and a blow at once.
+                insisted.add("SPELL_ORDER_REQUIRED")
+                raise PlanError("SPELL_ORDER_REQUIRED", caster)
             if p.status == "UNSUPPORTED" and refused:
-                p = Proposal("CLARIFY", (), *_refusal_question(engine, required, refused))
+                p = _ask_about(engine, required, refused, ())
             if p.status == "UNSUPPORTED":
                 if human and set(existing) == set(required) and resolved:
                     raise PlanError("RESOLVED_INTENT_REJECTED")
@@ -1353,12 +1624,11 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 return p
             if p.clarify_actor is not None and p.clarify_actor not in required:
                 raise PlanError("INVALID_CLARIFICATION_ACTOR")
-            merged = dict(existing)
             if human and repair_choices is not None:
                 for o in p.orders:
                     prior=repair_choices.get(o.actor_id)
                     if prior is None or (o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))!=prior:
+                            getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False),o.spell)!=prior:
                         raise PlanError("MOVEMENT_REPAIR_CHANGED_ACTION",o.actor_id)
             if collective and p.status == "PLAN":
                 from aidm.combat.collective import resolve_routes
@@ -1385,7 +1655,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 if human and raw.actor_id in ordinary_attacks:
                     if raw.action == "HOLD" or raw.target_id != ordinary_attacks[raw.actor_id]:
                         raise PlanError("RESOLVED_TARGET_CHANGED",raw.actor_id)
-                if human and raw.provenance=="EXPLICIT" and raw.action!="HOLD":
+                if human and raw.provenance=="EXPLICIT" and raw.action not in NO_WEAPON:
                     selected=authorized_weapons.get(raw.actor_id,engine._wielded_refs[raw.actor_id])
                     if raw.weapon_ref is None:
                         raw=replace(raw,weapon_ref=selected)
@@ -1396,7 +1666,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                         # the proposal its own authority.
                         raise PlanError("UNAUTHORISED_WEAPON_PROPOSAL",raw.actor_id)
                 if human and raw.action!="HOLD":
-                    why=engine.attack_refusal(raw.actor_id,raw.action,raw.weapon_ref)
+                    why=_why_refused(engine,raw)
                     if why is not None:
                         refused[raw.actor_id]=why
                         merged.pop(raw.actor_id,None)
@@ -1406,19 +1676,32 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     # The model evaluates relevance and competing priorities.
                     # The host requires a rationale for a live replacement,
                     # never judges a verb, chooses a target or forces a tactic.
+                    if engine.influence_on(raw.actor_id) is not None:
+                        if raw.action!="HOLD" and raw.target_id is None:
+                            raise PlanError("INFLUENCED_ACTOR_NAMES_ITS_TARGET",raw.actor_id)
+                        if not getattr(raw,"tactical_reason",None):
+                            raise PlanError("NPC_MANDATE_REASON_REQUIRED",raw.actor_id)
                     if actor.commanding_pc_ref is not None:
                         mandate = engine.standing_order_for(raw.actor_id)
                         reason_text = getattr(raw,"tactical_reason",None)
                         if (mandate and mandate != actor.standing_orders and
                                 (not isinstance(reason_text,str) or not 0<len(reason_text.strip())<=240)):
                             raise PlanError("NPC_MANDATE_REASON_REQUIRED",raw.actor_id)
-                o=raw if collective else bind_movement_order(engine,raw,human=human)
-                if o.actor_id in existing and o != existing[o.actor_id] and (
-                        not human or o.provenance!="EXPLICIT" or repair_choices is not None
-                        or (addressed_actors is not None and o.actor_id not in addressed_actors)):
-                    raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
-                validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
-                               authorized_weapons=authorized_weapons)
+                try:
+                    o=raw if collective else bind_movement_order(engine,raw,human=human)
+                    if o.actor_id in existing and o != existing[o.actor_id] and (
+                            not human or o.provenance!="EXPLICIT" or repair_choices is not None
+                            or (addressed_actors is not None and o.actor_id not in addressed_actors)):
+                        raise PlanError("DRAFT_ACTOR_CHANGED",o.actor_id)
+                    validate_order(engine, o, allowed=required, history=history, human=human, bundles=bundles,
+                                   authorized_weapons=authorized_weapons)
+                except PlanError as exc:
+                    if not human or exc.code != "ILLEGAL_TARGET":
+                        raise
+                    # Never another target in its place: tell the player why, and keep everybody else's order.
+                    refused[raw.actor_id]=_target_refused(engine,raw)
+                    merged.pop(raw.actor_id,None)
+                    continue
                 merged[o.actor_id] = o
             if human and target_alternatives:
                 focus = next(i for i in required if i in target_alternatives)
@@ -1426,7 +1709,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 question = f"Which target should {engine._actors[focus].display_name} attack: " + " or ".join(labels) + "?"
                 p = Proposal("CLARIFY", p.orders, focus, question)
             if refused:
-                p = Proposal("CLARIFY", p.orders, *_refusal_question(engine, required, refused))
+                p = _ask_about(engine, required, refused, p.orders)
             if human and p.status == "CLARIFY" and (p.clarify_actor in resolved or (
                     addressed_actors is not None and p.clarify_actor in existing
                     and p.clarify_actor not in addressed_actors)):
@@ -1444,12 +1727,21 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 # Do not permit rephrasing the same unresolved focus to
                 # create an unlimited loop. One different follow-up is
                 # allowed; additional questions require partial-plan progress.
-                no_progress = (merged == existing and
-                               len(clarification.get("earlier_player_text",())) >= 2)
+                no_progress = merged == existing and questions_put >= 2
                 if same_question or no_progress:
                     raise PlanError("CLARIFICATION_NO_PROGRESS",p.clarify_actor)
-            if p.status == "PLAN" and set(merged) != set(required):
-                raise PlanError("INCOMPLETE_PLAN")
+            left = [i for i in required if i not in merged]
+            if p.status == "PLAN" and left:
+                if not unasked.issuperset(left):
+                    raise PlanError("INCOMPLETE_PLAN", left[0] if human else None)
+                p = ask_for_orders(engine, left, p.orders)      # neither the DM nor the planner found an order for these
+            elif human and p.status == "CLARIFY" and "INCOMPLETE_PLAN" not in insisted:
+                # A question about one character must not cost another the order that the player has just given.
+                lost = next((i for i in left if i in (addressed_actors or ()) and i != p.clarify_actor
+                             and i not in refused and i not in target_alternatives), None)
+                if lost is not None:
+                    insisted.add("INCOMPLETE_PLAN")
+                    raise PlanError("INCOMPLETE_PLAN", lost)
             lights = dropped = ()
             if not human and p.status == "PLAN" and p.light_commands:
                 lights, dropped = validate_npc_lights(engine, p.light_commands, merged, required,
@@ -1484,12 +1776,12 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                     sum(getattr(o,"movement",None) is not None for o in merged.values()),
                     sum(o.action!="HOLD" for o in merged.values()),
                     sum(o.action=="HOLD" for o in merged.values()))
-            domain_validation("PASSED", "ROUND_PLAN")
+            domain_validation("PASSED", "ROUND_PLAN", host_refusal=next((r.code for r in refused.values()), None))
             if engine._movement_enabled:
                 LOG.warning("movement_timing operation=%s context_ms=%.3f plan_and_validation_ms=%.3f attempts=%d actors=%d",
                     "HUMAN" if human else "INDEPENDENT",context_ms,(perf_counter()-started)*1000-context_ms,attempt,len(required))
             return Proposal(p.status, tuple(merged[x] for x in required if x in merged),
-                            p.clarify_actor, p.message, light_commands=lights, light_dropped=dropped)
+                            p.clarify_actor, p.message, light_commands=lights, light_dropped=dropped, new_order=p.new_order)
         except PlanError as exc:
             domain_validation("ERROR" if exc.code == "MODEL_UNAVAILABLE" else "REJECTED", "ROUND_PLAN", reason=exc.code)
             reason = {"code": exc.code, "actor_id": exc.actor_id}
@@ -1499,7 +1791,7 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 reason["detail"]=exc.detail
                 if human and repair_choices is None:
                     repair_choices={o.actor_id:(o.action,o.weapon_ref,o.target_id,o.provenance,o.inherit_round,o.delay_source,
-                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False))
+                                    getattr(getattr(o,"movement",None),"maneuver",None),getattr(o,"approach",False),getattr(o,"target_only",False),o.spell)
                                     for o in p.orders}
                     repair_rows=[order_dict(o,movement_enabled=True) for o in p.orders]
                 if human:
@@ -1512,12 +1804,18 @@ def ask_plan(agent, engine, *, text, required, history=(), draft=(), bundles=(),
                 LOG.warning("movement_plan validation_detail=%s",exc.detail)
             # An explicit illegal weapon/target must not be silently replaced
             # by a different legal choice during model repair.
-            if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION", "ILLEGAL_TARGET",
+            if human and exc.code in ("ILLEGAL_WEAPON_OR_ACTION",
                     "HOLD_HAS_TARGET", "INHERITANCE_NOT_EXACT", "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE",
                     "DRAFT_ACTOR_CHANGED","MOVEMENT_REPAIR_CHANGED_ACTION"):
                 raise
             if budget.remaining <= 0:
                 break
+    unclear = reason["actor_id"] if reason["code"] == "CLARIFICATION_NO_PROGRESS" else None
+    left = [i for i in required if i not in merged or i == unclear]
+    if human and left and reason["code"] in ("INCOMPLETE_PLAN", "CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED"):
+        # Every order that is clear stays. The host asks for the one that is not, in words of its own.
+        return ask_for_orders(engine, left, (merged[x] for x in required if x in merged and x not in left),
+                              before="That is still not clear to me; your other answers are retained. ")
     raise PlanError(reason["code"], reason["actor_id"],reason.get("detail"))
 
 
@@ -1544,17 +1842,18 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
     def changed_mandate(i):
         actor = engine._actors[i]
         return actor.commanding_pc_ref is not None and engine.standing_order_for(i) != actor.standing_orders
-    guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i)
+    influenced = tuple(i for i in required if engine.influence_on(i) is not None)
+    guided = tuple(i for i in required if engine._movement_enabled or changed_mandate(i) or i in influenced
                    or any(source_guidance(engine, bundles, i).values()))
     result, lights, left_out = [], [], []
     if guided:
-        groups=(guided,)
+        groups=(tuple(i for i in guided if i not in influenced),)
         if engine._movement_enabled:
             # Never send allied and hostile tactical context together.
             sides=tuple(dict.fromkeys(engine._actors[i].side_id for i in guided))
-            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side) for side in sides)
-            if budget is None:
-                budget=ProposalBudget()
+            groups=tuple(tuple(i for i in guided if engine._actors[i].side_id==side and i not in influenced) for side in sides)
+        # A combatant under somebody's influence follows its own mind: it neither hears nor makes its side's plan.
+        groups=(*filter(None,groups),*((i,) for i in influenced))
         started=perf_counter()
         parallel=(engine._movement_enabled and len(groups)>1
                   and getattr(agent,"parallel_planning",False))
@@ -1582,7 +1881,9 @@ def independent_plan(engine, required, *, bundles, agent, trace_id, budget=None)
                     left_out.extend(dropped)
         else:
             for group in groups:
-                orders, proposed, dropped = propose(group,ProposalBudget() if engine._reviewed_movement is not None else budget)
+                # Tries spent on the players' words are not taken from anybody else's plan.
+                orders, proposed, dropped = propose(group,ProposalBudget() if engine._movement_enabled
+                                                    or group[0] in influenced else budget)
                 result.extend(orders)
                 lights.extend(proposed)
                 left_out.extend(dropped)

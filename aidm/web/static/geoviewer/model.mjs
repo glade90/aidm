@@ -99,7 +99,7 @@ function parseDetails(raw) {
   return Object.freeze({
     race: maybe(raw.race, "str"), characterClass: maybe(raw.character_class, "str"),
     level: maybe(raw.level, "int"), hpCurrent: raw.hp_current, hpMax: raw.hp_max,
-    armorClass: maybe(raw.armor_class, "int"), weapon: maybe(raw.weapon, "str"),
+    armorClass: maybe(raw.armor_class, "int"), armorClassNow: maybe(raw.armor_class_now, "str"), weapon: maybe(raw.weapon, "str"),
     weaponMode: modes.has(raw.weapon_mode) ? raw.weapon_mode : null,
     conditions: Object.freeze(Array.isArray(raw.conditions)
       ? raw.conditions.filter((c) => typeof c === "string" && c).slice(0, 32).map((c) => c.slice(0, 60)) : []),
@@ -301,7 +301,7 @@ export function detailRows(combatant) {
   const rows = [
     ["Class", classLine(d)],
     ["HP", `${d.hpCurrent} / ${d.hpMax}`],
-    ["AC", d.armorClass === null ? "not established" : String(d.armorClass)],
+    ["AC", (d.armorClass === null ? "not established" : String(d.armorClass)) + (d.armorClassNow ? ` · now ${d.armorClassNow}` : "")],
     ["Weapon", d.weapon ?? "not established"],
     ["Conditions", d.conditions.length ? d.conditions.map(humanise).join(", ") : "none"],
   ];

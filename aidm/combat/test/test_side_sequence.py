@@ -428,7 +428,8 @@ def test_opposing_winning_melee_engages_missile_actor_before_losing_movement():
     assert dice.cursor==3 and e.ammunition_snapshot()[("sho-rembo","shortbow")]==4
 
 
-def test_delayed_winning_missile_conflict_requires_explicit_ruling():
+@pytest.mark.parametrize("second",[("ATTACK_MELEE","flail",1),("CAST",None,None)])      # DES-001.4.2, R2: a spell too
+def test_delayed_winning_missile_conflict_requires_explicit_ruling(second):
     from aidm.combat.test.test_movement import moving_missile_engine
     from aidm.combat.initiative import AttackIntent
     e,_=moving_missile_engine()
@@ -437,7 +438,7 @@ def test_delayed_winning_missile_conflict_requires_explicit_ruling():
     # between pinned cross-side delayed ordering and ordinary side phases.
     e._declared={
         "sho-rembo":AttackIntent("sho-rembo",winner,"ATTACK_MISSILE","shortbow",2),
-        "alho":AttackIntent("alho",winner,"ATTACK_MELEE","flail",1),
+        "alho":AttackIntent("alho",winner,*second),
         "orc-01":AttackIntent("orc-01",loser,"ATTACK_MISSILE","test-ordinary-missile",1),
     }
     e._setup_side_phase_steps([winner,loser])

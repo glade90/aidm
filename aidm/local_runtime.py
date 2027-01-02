@@ -117,9 +117,10 @@ def _compose_app(settings, logger, review, driver, identity):
     authoritative = review is not None
     if getattr(settings, "mode", None) == "production" and not authoritative:
         raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
-    if settings.live_llm and not authoritative and not getattr(settings, "lighting_lab", False):
+    if settings.live_llm and not authoritative and not (getattr(settings, "lighting_lab", False)
+                                                        or getattr(settings, "spell_lab", False)):
         # DES-018.7.4: a live game without the review file could only offer the stationary TEST_ONLY battle, which
-        # looks like a working release. The lighting lab is an explicit test server and keeps its own fixtures.
+        # looks like a working release. The lighting and spell labs are explicit test servers with their own fixtures.
         raise RuntimeBlocked("AUTHORITATIVE_REVIEW_REQUIRED")
     if review is not None:
         from aidm.b1_live import prepare_reviewed_battles, reviewed_reference_config
@@ -162,8 +163,11 @@ def _compose_app(settings, logger, review, driver, identity):
         # exactly as before. This never runs or requests the migration.
         from aidm.illumination.scenes import attach_reviewed_lighting
         fixtures, lighting_lines = attach_reviewed_lighting(reader, fixtures)
+        # DES-001.4.2: the prepared spells of the reviewed battles, through the same reader. Fails closed in the same way.
+        from aidm.reviewed_casting import attach_reviewed_casting
+        fixtures, casting_lines = attach_reviewed_casting(reader, fixtures, acceptance_test=getattr(settings, "spell_lab", False))
         technical = logging.getLogger("aidm.technical")
-        for line in lighting_lines:
+        for line in (*lighting_lines, *casting_lines):
             technical.info(line)
     options = {"identity_provider": lambda: identity} if identity is not None else {}
     return create_chat_app(settings=settings, battle_fixtures=fixtures,
