@@ -3143,6 +3143,8 @@ class CombatEngine(MagicPhase):
             for m in self.definition.party.members)
 
     def _check_outcome(self) -> None:
+        if self._outcome:               # a battle is closed once; a tied exchange may already have done it
+            return
         self._release_fallen_lights()
         fled = self._morale.escaped_actor_ids if self._morale else frozenset()
         party_alive = any(self._hp[a.encounter_actor_id] > 0

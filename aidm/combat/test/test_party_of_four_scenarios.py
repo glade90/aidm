@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from aidm import b1_live
 from aidm.b1_live import prepare_reviewed_battles
-from aidm.combat.test.ralt_support import battles, engine_for, journal, play_round, ralt_inputs, service
+from aidm.combat.test.ralt_support import G, battles, engine_for, journal, play_round, ralt_battle, ralt_inputs, service
 from aidm.combat.test.test_combat_session import FakeLogger
 from aidm.combat.test.test_missile_uat_recovery import Table
 from aidm.combat.test.test_party_plan import start
@@ -156,6 +156,25 @@ def test_the_page_offers_each_battle_and_shows_ralts_portrait_daggers_and_prepar
             ralt = next(c for c in view["geoviewer"]["combatants"] if c["actor_id"] == "ralt")
             assert ralt["counter"] == "ralt" and counter_image("ralt") is not None
             assert ralt["details"]["ammunition"] == [{"weapon": "Dagger", "remaining": 4}]
+
+
+@pytest.mark.parametrize("faces", [(6, 3, 20, 8), (3, 3, 20, 8, 1)], ids=["Alho acts first", "a tied round"])
+def test_a_battle_is_won_when_the_last_foe_falls_even_in_a_tied_round(faces):
+    """Until 2 January 2027 a battle that ended in a tied round was closed twice, and the page asked for a ruling."""
+    beside = {"alho": (4, 0), G[0]: (9, 0), "ralt": (4, 25), "evro": (-6, 12), "sho-rembo": (-6, 34)}
+    holds = (row("sho-rembo", None, action="HOLD", approach=False), row("ralt", None, action="HOLD", approach=False))
+    words = "Alho attacks Goblin 1 with her flail. Sho-Rembo holds position. Ralt holds."
+    orders = dm_action(update("alho", "Alho attacks Goblin 1 with her flail", ordinary=True, target=G[0]),
+                       update("sho-rembo", "Sho-Rembo holds position"), update("ralt", "Ralt holds"))
+    with Table(ralt_battle(at=beside), [orders], [proposal(row("alho", G[0], weapon="flail", approach=False), *holds)],
+               faces=faces) as table:
+        for goblin in G[1:]:
+            table.engine._hp[goblin] = 0
+        out = table.say(words)
+        assert (out["status"], out["error"], out["combat"]["outcome"]) == ("COMPLETED", None, "PARTY_VICTORY"), out["message"]
+        assert "ruling" not in out["message"] and out["message"].count("PARTY_VICTORY") == 1
+        for kind in ("TERMINAL_ROUND_ACCOUNTED", "ENCOUNTER_TERMINAL"):
+            assert len(journal(table.engine, kind)) == 1
 
 
 # --- approvals ------------------------------------------------------------------------------------------------------
