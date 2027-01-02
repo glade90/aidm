@@ -11,15 +11,9 @@ import { mountGeoViewer } from "./geoviewer/viewer.mjs";
 // derived from real CombatEngine events; the DOM never diagnoses hit/HP/death.
 const COMBAT_CUE_SYMBOLS = Object.freeze({
   HIT: "⚔️", MISS: "💨", FALL: "💀", HOLD: "✋",
-  ROUND: "🔄", INITIATIVE: "🎲", MORALE: "🛡️",
+  ROUND: "🔄", INITIATIVE: "🎲", MORALE: "🛡️", MAGIC: "✨",
   VICTORY: "🏆", DEFEAT: "💔", END: "🏁",
 });
-
-// Format authoritative values only; never decide a hit or damage in the DOM.
-export function formatRoll(face, modifier, total, floorApplied = false) {
-  const expression = `${face} ${modifier < 0 ? "-" : "+"} ${Math.abs(modifier)}`;
-  return `${floorApplied ? `max(0, ${expression})` : expression} = ${total}`;
-}
 
 // Display elapsed campaign time, not a wall clock or a round-derived timer.
 // Hours intentionally do not wrap at 24. Unsafe/missing data stays unavailable.
@@ -219,7 +213,9 @@ export function mountChat({
         const marker = actor.hp_current === 0 ? "💀 " : "";
         const status = Array.isArray(actor.conditions) && actor.conditions.length
           ? ` [${actor.conditions.join(", ")}]` : "";
-        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}${status}`;
+        const spells = Array.isArray(actor.prepared_spells) && actor.prepared_spells.length
+          ? ` (prepared: ${actor.prepared_spells.join(", ")})` : "";
+        return `${marker}${actor.name}: ${actor.hp_current}/${actor.hp_max} HP${down}${status}${spells}`;
       }).join(" · ");
     }
     if (logButton) logButton.disabled = pending;
@@ -245,15 +241,14 @@ export function mountChat({
       const item = documentRef.createElement("li");
       const cue = Object.hasOwn(COMBAT_CUE_SYMBOLS, entry.cue)
         ? COMBAT_CUE_SYMBOLS[entry.cue] + " " : "";
-      let text = `${cue}R${entry.round} · ${entry.phase}: ${entry.text}`;
-      const roll = entry.roll;
-      if (roll && Number.isInteger(roll.attack_face)) {
-        text += ` | d20 ${formatRoll(roll.attack_face, roll.attack_modifier, roll.attack_total)}`;
+      // The server writes every roll out (DES-001.4.2). The page never adds up, judges or explains a number.
+      item.textContent = [`${cue}R${entry.round} · ${entry.phase}: ${entry.text}`, ...(entry.calculations ?? [])].join(" | ");
+      for (const line of entry.referee ?? []) {
+        const note = documentRef.createElement("div");
+        note.className = "referee-line";
+        note.textContent = `Referee: ${line}`; // No private HTML/raw journal insertion.
+        item.appendChild(note);
       }
-      if (roll && Number.isInteger(roll.damage_face)) {
-        text += ` | damage die ${formatRoll(roll.damage_face, roll.damage_modifier, roll.damage_total, roll.damage_floor_applied)}`;
-      }
-      item.textContent = text; // No private HTML/raw journal insertion.
       combatEvents.appendChild(item);
     }
     // Only follow new entries in an open journal. The summary stays visible

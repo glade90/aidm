@@ -315,19 +315,27 @@ def main(argv=None):
             print("BLOCKED REVIEWED_FIXTURES_NOT_READY")
             return 1
         # DES-018.7.4: source readiness is not playability. All five and the reference need reviewed movement.
-        from aidm.movement_live import prepare_playable_fixtures
+        from aidm.movement_live import RALT_FIXTURE_IDS, prepare_playable_fixtures
         playable=prepare_playable_fixtures(reader,config,fixtures)
         for f in playable:
             print(f.fixture_id,f.status,"MOVEMENT")
-        print(f"SPATIAL READY {len(playable)}/{len(results)+1}")
+        four={f.fixture_id for f in playable}&RALT_FIXTURE_IDS
+        print(f"SPATIAL READY {len(playable)-len(four)}/{len(results)+1}")
+        if four:        # offered once the approved Ralt review is present (DES-001.7.1.2)
+            print(f"PARTY OF FOUR READY {len(four)}/{len(RALT_FIXTURE_IDS)}")
+            for ident in sorted(RALT_FIXTURE_IDS-four):
+                print("NOT OFFERED",ident,"— its approved scene leaves no legal place for Ralt; the log line gives the reason")
         # DES-018.2.3: reviewed light for every battle that has positions (read-only reference; fails closed to unlit).
         from aidm.illumination.scenes import attach_reviewed_lighting
         fixtures,lighting_lines=attach_reviewed_lighting(reader,playable)
-        for line in lighting_lines:
+        # DES-001.4.2: the prepared spells of the battles that have a caster (read-only; fails closed to no casting).
+        from aidm.config import load_config
+        from aidm.reviewed_casting import attach_reviewed_casting
+        fixtures,casting_lines=attach_reviewed_casting(reader,fixtures,acceptance_test=load_config().spell_lab)
+        for line in (*lighting_lines,*casting_lines):
             print(line)
         if args.mode=="check":
             return 0
-        from aidm.config import load_config
         from aidm.web.app import create_chat_app
         import uvicorn
         settings=load_config(required_secrets=("OPENAI_API_KEY",))

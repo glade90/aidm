@@ -128,10 +128,12 @@ def test_orc_full_daylight_penalty_is_hit_only_and_misses_at_9():
     assert journal.details["damage_roll"] is None
     assert dice.cursor==3 and len(fake.calls)==1 and len(seen)==1
     public, _ = CombatSessionService._public_events(e, 0)
-    roll = next(x["roll"] for x in public if x["kind"] == "MELEE_RESOLVED")
-    assert (roll["attack_face"], roll["attack_modifier"], roll["attack_total"]) == (10,-1,9)
-    assert roll["damage_face"] is None and roll["damage_modifier"] is None
-    assert not roll["damage_floor_applied"]
+    shown = next(x["calculations"] for x in public if x["kind"] == "MELEE_RESOLVED")
+    # DES-001.4.2: the players read the modifier, and only the referee where an opponent's modifier comes from.
+    assert len(shown) == 1 and shown[0].startswith("d20 10 − 1 = 9 against armour class ")
+    private, _ = CombatSessionService._public_events(e, 0, referee=True)
+    assert "−1 comes from: has -1 to its Hit roll in daylight" in next(
+        x["referee"] for x in private if x["kind"] == "MELEE_RESOLVED")
     assert dice.cursor == 3
 
 
@@ -161,9 +163,8 @@ def test_orc_leader_is_plus_one_damage_not_plus_one_hit():
     assert details["modifier_interpretation"]["special_damage"]==1
     assert dice.cursor==4
     public, _ = CombatSessionService._public_events(e, 0)
-    roll = next(x["roll"] for x in public if x["kind"] == "MELEE_RESOLVED")
-    assert (roll["damage_face"], roll["damage_modifier"], roll["damage_total"]) == (3,1,4)
-    assert roll["attack_modifier"] == 0 and not roll["damage_floor_applied"]
+    shown = next(x["calculations"] for x in public if x["kind"] == "MELEE_RESOLVED")
+    assert shown[0].startswith("d20 10 against armour class ") and shown[1].endswith(" 3 + 1 = 4")
     assert dice.cursor == 4
 
 

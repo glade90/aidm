@@ -22,9 +22,15 @@ from .narration_contract import parse_narration_response
 
 
 _INSTRUCTIONS = instructions_for("CB-03")
-# DES-035.8 (T07, owner approved 25 Dec 2026): the hostile side's collective CB-02 plan only, repairs included.
+# DES-035.8 (T07, owner approved 25 Dec 2026): the hostile side's collective CB-02 plan, repairs included.
+# DES-001.4.2 (proposed, goes with its texts): also the plan of a creature that a spell has taken out of that collective plan.
+# At the provider's default it could spend its whole 1,200-token answer on reasoning (two of nine live plans, 30 Dec 2026).
 # Every other request sends no reasoning field and keeps the provider's default.
 HOSTILE_PLAN_REASONING_EFFORT = "low"
+# DES-001.4.2 (proposed, goes with its texts): what the narrator may use in a battle with spells. With the ordinary 250 tokens
+# four of 68 live stories (30 Dec 2026 to 1 Jan 2027) were lost: the model had spent them on reasoning. One of the four was the
+# round that should have told the players why a statue did not strike. Every other battle keeps 250.
+MAGIC_NARRATION_TOKENS = 600
 
 
 class ResponsesBraiderRuntime:
@@ -86,6 +92,10 @@ class ResponsesBraiderRuntime:
                     and "weapon_switch_context" in trusted.get("facts",{})):
                 from aidm.dm.combat_queries import weapon_switch_variant
                 schema=weapon_switch_variant(schema)
+            if (self._response_schema_name=="dm_combat_conversation"
+                    and "creature_order_context" in trusted.get("facts",{})):
+                from aidm.dm.combat_queries import creature_order_variant    # DES-001.4.2: a creature listens to a character
+                schema=creature_order_variant(schema)
             if self._response_schema_name=="combat_round_plan" and trusted.get("movement_mode") in ("SYNTHETIC_FIXTURE","REVIEWED_DATABASE"):
                 from .party_plan import MOVEMENT_SCHEMA, INDEPENDENT_MOVEMENT_SCHEMA, COLLECTIVE_SCHEMA
                 schema=(COLLECTIVE_SCHEMA if trusted.get("collective_tactics") else
@@ -95,13 +105,19 @@ class ResponsesBraiderRuntime:
                     and trusted["request"].get("operation")=="INDEPENDENT"):
                 from .party_plan import lit_plan_variant    # DES-018.2.3: an autonomous plan in a lit encounter only
                 schema=lit_plan_variant(schema)
+            if self._response_schema_name=="combat_round_plan" and "spell_contract" in trusted:
+                from .party_plan import spell_plan_variant    # DES-001.4.2: a player's plan with magic at hand only
+                schema=spell_plan_variant(schema)
             collective=schema is not None and self._response_schema_name=="combat_round_plan" and bool(trusted.get("collective_tactics"))
+            influenced=(schema is not None and self._response_schema_name=="combat_round_plan"
+                        and trusted["request"].get("operation")=="INDEPENDENT"
+                        and any("influence" in a for a in trusted.get("actors",())))
             return self._policy._invoke(instructions=instructions,
                 input_text=json.dumps(trusted,separators=(",",":")),
                 max_output_tokens=4096 if collective else self._max_output_tokens,
                 max_text_chars=32000 if collective else self._max_text_chars,
                 response_schema=schema,
-                **({"reasoning_effort": HOSTILE_PLAN_REASONING_EFFORT} if collective else {}),
+                **({"reasoning_effort": HOSTILE_PLAN_REASONING_EFFORT} if collective or influenced else {}),
                 **({"response_schema_name": self._response_schema_name}
                    if self._response_schema_name != "melee_modifiers" else {}))
         if self._max_output_tokens == 250 and self._max_text_chars == 2000:
@@ -238,6 +254,14 @@ class CombatRoundAgent(Braider):
         return decision
 
     supports_verified_actor_identity = True
+
+    def narrator_of_magic(self) -> "CombatRoundAgent":
+        """The same narrator with room for its answer in a battle with spells."""
+        runtime = self._runtime
+        if isinstance(runtime, ResponsesBraiderRuntime):
+            runtime = ResponsesBraiderRuntime(runtime._policy, max_output_tokens=MAGIC_NARRATION_TOKENS)
+        return CombatRoundAgent(runtime=runtime, model_target=self._model_targets[self.model_choice],
+                                approved_fixture_context=self._fixture_context, narration_style_ref=self._style_ref)
 
     def narrate(self, *, verified_events: tuple[str, ...],
                 verified_actor_pronouns: tuple[dict[str, Any], ...] = ()) -> str | None:

@@ -1,7 +1,7 @@
 {
   "schema_revision": 1,
   "resource_set_id": "AIDM-DECOMPOSED",
-  "revision": "1.41.0",
+  "revision": "1.47.0",
   "source_sha": "21b88b5bd93afb25ecb0d42adfbc27edd00aa832",
   "resources": [
     {
@@ -41,6 +41,7 @@
         "CB-08",
         "CB-09",
         "CB-10",
+        "CB-11",
         "LG-01"
       ],
       "role": "PER-02",
@@ -231,9 +232,9 @@
     {
       "id": "BIND-DM-01",
       "type": "binding",
-      "revision": "1.15.0",
+      "revision": "1.19.0",
       "path": "tasks/dm/combat-conversation.json",
-      "sha256": "110f072e919dd8ae01b1c562bc5bc05e9886a6b7f97274cf2db6202b4314ba3c",
+      "sha256": "7ce492f59feb192a3e133a6933c9cd3aa684376a303f6bcecd6318a0d81951a3",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.13 standing-order and DES-004.3.14 zero-time weapon-switch proposals",
@@ -248,9 +249,11 @@
         "SK-04@1.1.0",
         "SK-05@1.2.0",
         "FRAG-NPC-ORDER-CONTRACT@1.1.0",
-        "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0"
+        "FRAG-WEAPON-SWITCH-CONTRACT@1.1.0",
+        "FRAG-DM-SPELL-CONTRACT@0.1.0",
+        "FRAG-DM-INFLUENCE-CONTRACT@0.3.0"
       ],
-      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
+      "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending). Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
     {
       "id": "TASK-CB-01",
@@ -271,9 +274,9 @@
     {
       "id": "BIND-CB-01",
       "type": "binding",
-      "revision": "1.16.0",
+      "revision": "1.20.0",
       "path": "tasks/combat/plan-human-round.json",
-      "sha256": "fd38c5a99769db4694e6c84cd1842a7fe9b92792dd21afaff4d93b43ddf88381",
+      "sha256": "c4a6a2cb90314c246f25a1bfbcc27b50bacebf5c06d0bba3a20f756a41e27bd6",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.12 sensible natural-language combat intentions",
@@ -286,9 +289,11 @@
         "PER-02@1.1.0",
         "SK-03@1.2.0",
         "SK-05@1.2.0",
-        "FRAG-MOVEMENT-ROUND@1.7.0"
+        "FRAG-MOVEMENT-ROUND@1.7.0",
+        "FRAG-SPELL-CONTRACT@0.2.0",
+        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.3.0"
       ],
-      "approval": "Owner directive 17 Dec / DES-004.3.12"
+      "approval": "Owner directive 17 Dec / DES-004.3.12. Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
     {
       "id": "TASK-CB-02",
@@ -309,9 +314,9 @@
     {
       "id": "BIND-CB-02",
       "type": "binding",
-      "revision": "1.18.0",
+      "revision": "1.21.0",
       "path": "tasks/combat/plan-independent-round.json",
-      "sha256": "d7a405e66cabc1689447adcf9674d1da3db8f11378901cce5e43a182b2fca488",
+      "sha256": "88bdbcfc44f8e3df00febb0d20c6f2715f96a1cdf19a94d0738753bce5c751b4",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-004.3.9/.10 actor-specific tactical mandate; DES-018.2.3 autonomous light handling contract",
@@ -323,9 +328,10 @@
         "TASK-CB-02@1.10.0",
         "PER-02@1.1.0",
         "SK-01@1.1.0",
-        "FRAG-NPC-LIGHT-CONTRACT@1.0.0"
+        "FRAG-NPC-LIGHT-CONTRACT@1.0.0",
+        "FRAG-ACTIVE-EFFECTS-CONTRACT@0.3.0"
       ],
-      "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting)"
+      "approval": "Owner approval 24 Dec 2026, confirmed 28 Dec 2026 (AIDM-DES-018.2.3 NPC lighting). Adds a proposed fragment, refused until it is approved (AIDM-DES-001.4.2)"
     },
     {
       "id": "TASK-CB-03",
@@ -781,9 +787,9 @@
     {
       "id": "TASK-CB-10",
       "type": "task",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-active-effects.md",
-      "sha256": "3945bd2f209f2d2fb3005d98b9b7e79ff940a85abe1660e8b13b3e7774f41afd",
+      "sha256": "eb638e5e5198e3229f871c0d9e9da14fb50559dda60e5122a0ef9652cd378499",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
@@ -792,14 +798,14 @@
       ],
       "role": "PER-02",
       "dependencies": [],
-      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
+      "approval": "Owner direction 30 Dec 2026: rules from the texts, the situation from the facts, everything else by the model's own judgement (AIDM-DES-001.4.2); 1.0.0 approved 28 Dec 2026 (AIDM-DES-006.3)"
     },
     {
       "id": "BIND-CB-10",
       "type": "binding",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "path": "tasks/combat/interpret-active-effects.json",
-      "sha256": "7fdbe801aac2db9ec70fabaaa35edf072451594192e1688729e277031d0b543d",
+      "sha256": "009212b44cf5c8d6b6cc58c9439a5d458ec3884b877196b4474a3e30ed91fc2e",
       "owner": "AIDM",
       "status": "approved",
       "purpose": "DES-006.3 interpret the rule text of active effects as typed rules",
@@ -808,10 +814,10 @@
       ],
       "role": "PER-02",
       "dependencies": [
-        "TASK-CB-10@1.0.0",
+        "TASK-CB-10@1.1.0",
         "PER-02@1.1.0"
       ],
-      "approval": "Owner approval 28 Dec 2026 of CB-10 v0.5.0, text unchanged (AIDM-DES-006.3)"
+      "approval": "Owner direction 30 Dec 2026: rules from the texts, the situation from the facts, everything else by the model's own judgement (AIDM-DES-001.4.2); 1.0.0 approved 28 Dec 2026 (AIDM-DES-006.3)"
     },
     {
       "id": "FRAG-WEAPON-SWITCH-CONTRACT",
@@ -828,6 +834,123 @@
       "role": "PER-01",
       "dependencies": [],
       "approval": "Owner directive 27 Dec / DES-004.3.14 (functional UAT pending)"
+    },
+    {
+      "id": "TASK-CB-11",
+      "type": "task",
+      "revision": "0.8.0",
+      "path": "tasks/combat/read-spell.md",
+      "sha256": "8331471d7f108787ea60f9cf4b80bbd68cb3d076c64a772b0a5012b0bbcfbdb3",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
+      "allowed_tasks": [
+        "CB-11"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "BIND-CB-11",
+      "type": "binding",
+      "revision": "0.11.0",
+      "path": "tasks/combat/read-spell.json",
+      "sha256": "14eaefbd6d3357cf4e207ff35a1b94173f8acd36c04a2f6c2a7477b608d56621",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 read what casting a spell does from its own rule text",
+      "allowed_tasks": [
+        "CB-11"
+      ],
+      "role": "PER-02",
+      "dependencies": [
+        "TASK-CB-11@0.8.0",
+        "PER-02@1.1.0",
+        "FRAG-CASTING-GUIDANCE@0.11.0"
+      ],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-CASTING-GUIDANCE",
+      "type": "fragment",
+      "revision": "0.11.0",
+      "path": "tasks/combat/fragments/casting_guidance.json",
+      "sha256": "6ccff58390bdc70115c100a7a5c19e80dcacb953f8e326adc6f54c4b5b0a8ba1",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 referee guidance and lasting-condition texts for the six castable spells, with sources",
+      "allowed_tasks": [
+        "CB-11"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-SPELL-CONTRACT",
+      "type": "fragment",
+      "revision": "0.2.0",
+      "path": "tasks/combat/fragments/spell_contract.md",
+      "sha256": "14b86e81f8a6959a02838780ce9fcccee132aecbf80aa73e243cc014085f3207",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 orders to cast or release a spell in the ordinary round declaration",
+      "allowed_tasks": [
+        "CB-01"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-ACTIVE-EFFECTS-CONTRACT",
+      "type": "fragment",
+      "revision": "0.3.0",
+      "path": "tasks/combat/fragments/active_effects_contract.md",
+      "sha256": "4ade73342fd43d665722a01a15232f500b55e80d4562048b974e90fa0e56e87b",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 planners follow the conduct and limits of active effects",
+      "allowed_tasks": [
+        "CB-01",
+        "CB-02"
+      ],
+      "role": "PER-02",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-DM-SPELL-CONTRACT",
+      "type": "fragment",
+      "revision": "0.1.0",
+      "path": "tasks/dm/fragments/spell_contract.md",
+      "sha256": "488e7fb489f4a0d0632b410ca4a7feaf5926c37ae46c5289213143c97e8d6031",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 casting is a round order, never an ordinary attack",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
+    },
+    {
+      "id": "FRAG-DM-INFLUENCE-CONTRACT",
+      "type": "fragment",
+      "revision": "0.3.0",
+      "path": "tasks/dm/fragments/influence_contract.md",
+      "sha256": "ce01452febf8451f2141d072c78a942586dcef2b8d40662e55f9396cf5d15b26",
+      "owner": "AIDM",
+      "status": "proposed",
+      "purpose": "DES-001.4.2 what a charmed creature answers to a request, decided from the spell's own rule",
+      "allowed_tasks": [
+        "DM-01"
+      ],
+      "role": "PER-01",
+      "dependencies": [],
+      "approval": "AIDM-DES-001.4.2 build candidate 28 Dec 2026; owner approval pending"
     }
   ]
 }

@@ -45,6 +45,15 @@ class BattleFixture:
     # DES-018.2.3 lighting lab only: a trusted callable (definition) -> (round -> movement grants) for a synthetic
     # fixture that must be movement-capable without a service-wide synthetic-movement factory.
     movement_allowances: object | None = field(default=None, kw_only=True, repr=False)
+    # Test preparations only: authored arrows for a synthetic fixture (a reviewed battle uses reviewed_missile_scene).
+    missile_scene: object | None = field(default=None, kw_only=True, repr=False)
+    # Test preparations only: whether the fallen are in the way (a reviewed battle takes this from its own rules profile).
+    dead_occupancy: object | None = field(default=None, kw_only=True, repr=False)
+    # DES-001.4.2: the casters, spells and creature facts of this battle (aidm.combat.casting.CastingSetup), if it has any.
+    casting: object | None = field(default=None, kw_only=True, repr=False)
+    # Test battles only: where casting is active, the caster begins with so many different spells, drawn at random from those
+    # that can be cast, in place of the ones his review names (DES-001.7.1.2).
+    spells_at_random: int = field(default=0, kw_only=True)
     # Optional safe selector text (a trusted fixture title, never source data); the default label is unchanged.
     display_label: str | None = field(default=None, kw_only=True)
 
@@ -90,6 +99,17 @@ class BattleFixture:
                 raise NotPlayable("Only reviewed ordinary character shots in open space supported")
             for a,w,n in self.reviewed_missile_scene.ammunition:
                 missile_intent(self.rules_snapshot,by_actor[a],self.profile,w)
+        if self.missile_scene is not None:
+            from aidm.combat.missile import MissileScene
+            if reviewed or not isinstance(self.missile_scene, MissileScene) or self.movement_allowances is None:
+                raise NotPlayable("Authored arrows belong to a synthetic movement-capable fixture")
+        if type(self.spells_at_random) is not int or self.spells_at_random < 0:
+            raise NotPlayable("Invalid number of spells to draw")
+        if self.casting is not None:
+            from aidm.combat.casting import CastingSetup
+            if (not isinstance(self.casting, CastingSetup) or self.definition.battleground.computed_scene is None
+                    or {a for a, _ in self.casting.kind_of} != {a.encounter_actor_id for a in self.definition.members}):
+                raise NotPlayable("Casting requires its complete setup on computed geometry")
         if self.lighting is not None:
             # DES-018.2.3: a reviewed lighting scene needs computed spatial facts and names only roster actors.
             from aidm.illumination.runtime import LightingSetup

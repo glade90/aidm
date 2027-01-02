@@ -4,7 +4,7 @@ Purpose: The model-contract evaluation for the CB-10 prompt. Each sample is an i
          name, with the typed rules a correct reading must contain, or the ruling it must ask for. No sample is a game
          rule or an AIDM spell. The report shows every reading in full, so people can judge what a comparison cannot.
 Usage:   python -m aidm.evaluation.active_effects --live      # paid: 14 to 28 short calls; needs
-                                                              # OPENAI_API_KEY in the environment
+                                                              # OPENAI_API_KEY in the environment or in .env
 Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — CB-10 1.0.0 approved by the owner; the evaluation now runs the approved text.
             2026-12-28 COSTA — BON's review: readings are shown in full; NONE, behaviour and the exact suspended passage
@@ -15,7 +15,8 @@ Offline tests use the same texts and expectations, so the evaluation checks the 
 from __future__ import annotations
 
 import argparse
-import os
+from pathlib import Path
+import sys
 
 from aidm.combat.conditions import EffectCriteria
 from aidm.combat.effect_rules import FACT_MEANINGS, EffectError, EffectInterpreter, EffectText
@@ -213,18 +214,48 @@ def report_text(report: dict) -> str:
                               "Please judge the quoted passages, CONDUCT and NONE readings yourself."])
 
 
+def live_settings() -> tuple[str, str] | None:
+    """(key, model) from where the game itself takes them, the environment or the developer .env; None when there is no key.
+
+    Every live check starts here, so its output is made safe here too: a Windows pipe (| Tee-Object) has no emoji and few other
+    signs, and one of them in a reply must not end a paid run. The saved report always has them.
+    """
+    from aidm.config import DEFAULT_LLM_MODEL, ConfigError, load_config
+    getattr(sys.stdout, "reconfigure", lambda **_: None)(errors="replace")
+    try:
+        settings = load_config(required_secrets=("OPENAI_API_KEY",))
+        return settings.get_secret("OPENAI_API_KEY").strip(), settings.llm_model or DEFAULT_LLM_MODEL
+    except ConfigError as exc:
+        print(f"{exc}. Set it in the environment or in .env. Nothing was sent.")
+        return None
+
+
+def save_report(path: Path, text: str) -> Path | None:
+    """Write a report and return where it went. A paid check never stops because a file cannot be written.
+
+    On Windows that happens when another program holds the file open: Tee-Object with the same name, or an editor. The report
+    then goes beside it under another name, and if that fails too it is still on the screen.
+    """
+    for where in (path, path.with_stem(path.stem + "-2"), path.with_stem(path.stem + "-3")):
+        try:
+            where.parent.mkdir(parents=True, exist_ok=True)
+            where.write_text(text, encoding="utf-8")
+            return where
+        except OSError as exc:
+            print(f"Could not write {where} ({type(exc).__name__}): does another program have it open? The check goes on.", flush=True)
+    return None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--live", action="store_true", required=True, help="Confirm a paid model call")
     parser.parse_args(argv)
     from aidm.combat.live_policy import OpenAIResponsesPolicy
-    from aidm.config import DEFAULT_LLM_MODEL
     from aidm.prompt_registry import instructions_for, registry
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not key:
-        print("Set OPENAI_API_KEY in the environment first. Nothing was sent.")
+    found = live_settings()
+    if found is None:
         return 2
-    model = os.environ.get("AIDM_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    key, model = found
     policy = OpenAIResponsesPolicy(api_key=key, model=model, timeout_seconds=30)
     prompt = registry().require_task("CB-10").prompt
     print(f"CB-10 {prompt.revision} (sha256 {prompt.sha256[:16]}), model {model}")

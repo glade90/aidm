@@ -1,6 +1,6 @@
 # AIDM-DES-001.7.1 — Select Battle, first increment
 
-Status: merged; record of the first increment. The reviewed runtime now offers six battles ([DES-018.7.3](B1_ALL_MOVEMENT_DES_018_7_3.md), [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)), and an optional S25 battle with Ralt ([DES-001.3.2](MISSILE_UAT_RECOVERY_DES_001_3_2.md)).
+Status: merged; record of the first increment. The reviewed runtime now offers six battles ([DES-018.7.3](B1_ALL_MOVEMENT_DES_018_7_3.md), [DES-018.7.4](MANDATORY_MOVEMENT_DES_018_7_4.md)), and five party-of-four battles with Ralt when his review is present ([DES-001.3.2](MISSILE_UAT_RECOVERY_DES_001_3_2.md)).
 
 ## Aim and boundaries
 
@@ -15,6 +15,8 @@ The existing POST `/api/turn` accepts an optional typed `fixture_id` ONLY on com
 The typed player-safe combat view may include `fixture_id`, `fixture_label` and `fixture_status`. It reports `TEST_ONLY` for the synthetic 3-v-3. It never projects B1 secrets, hidden monster HP/AC or unsupported abilities. The client displays the server's verified fixture label using `textContent`. It does not construct a monster roster or calculate attacks.
 
 The `Select Battle` control only expands/collapses the fixture picker; it does not issue a combat request. `Start selected battle` submits the selected fixture via existing Meta. `Reset selected battle` prompts for confirmation and, on acceptance, uses the same verified RESET flow already used by the browser. On an uncertain or failed reset, the previous log and transcript are preserved; stale-action/replay protections remain in the service. No new HTTP endpoint or Web→Combat bypass is introduced.
+
+Two switches add test battles to a test server: `AIDM_LIGHTING_LAB` and `AIDM_SPELL_LAB` ([configuration](CONFIGURATION.md)).
 
 ## Test coverage and acceptance boundaries
 

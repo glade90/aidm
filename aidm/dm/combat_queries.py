@@ -16,6 +16,7 @@ from typing import Any
 
 from braider import Braider, BraiderErrorCode, ContextItem, ModelChoice, ModelTarget, ModelTransportUnavailable
 from aidm.bookkeeper.light_tools import LightProposal, LightToolError, light_commands_schema, parse_proposals
+from aidm.combat.calculation import armour_now
 from aidm.combat.live_policy import OpenAIResponsesPolicy, _post_json
 from aidm.provider_audit import begin_attempt, domain_validation
 from aidm.combat.round_agent import ResponsesBraiderRuntime, CombatRoundAgent
@@ -169,6 +170,19 @@ def weapon_switch_variant(schema):
     return variant
 
 
+def creature_order_variant(schema):
+    """DES-001.4.2: only while a creature listens to a character. The standing-order object, with a refusal as an answer."""
+    variant = deepcopy(schema)
+    routes, properties = variant["properties"]["route"]["enum"], variant["properties"]
+    if "NPC_ORDER" not in routes:
+        routes.append("NPC_ORDER")
+    if "npc_order" not in properties:
+        properties["npc_order"] = deepcopy(NPC_COMMAND_ROUND_SCHEMA["properties"]["npc_order"])
+        variant["required"].append("npc_order")
+    properties["npc_order"]["anyOf"][1]["properties"]["operation"]["enum"] = ["SET", "CLEAR", "REFUSED"]
+    return variant
+
+
 @dataclass(frozen=True, slots=True)
 class WeaponSwitch:
     actor_id: str | None
@@ -251,8 +265,9 @@ def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index
             # Present only for characters that have them (DES-001.3.2), so every other packet is unchanged.
             **({"ammunition_left": [{"weapon": r["weapon"], "remaining": r["remaining"]} for r in a["ammunition"]]}
                if a.get("ammunition") else {}),
-            **({"prepared_spells": a["prepared_spells"], "spells_can_be_cast_now": False}
-               if a.get("prepared_spells") else {}),
+            **({"prepared_spells": a["prepared_spells"], "spells_can_be_cast_now": a.get("spells_can_be_cast_now", False)}
+               if a.get("prepared_spells") or "spells_can_be_cast_now" in a else {}),
+            **({"kept_ready": a["kept_ready"]} if a.get("kept_ready") else {}),
         }
         # Separate typed fact keys let the host render exact numbers instead
         # of trusting model-authored arithmetic or free-text values.
@@ -269,6 +284,7 @@ def facts_for(actors, *, party_side, pending_actor, allowed_targets, round_index
                 "basis": ac["basis"],
                 "contributions": [{"label": c["label"], "amount": c["amount"], "kind": c["kind"]}
                                   for c in ac["contributions"]],
+                **({"in_effect": armour_now(ac["in_effect"])} if ac.get("in_effect") else {}),
             }
     for a in opponents:
         result["actor:" + a["actor_id"]] = {
@@ -311,13 +327,30 @@ def _render_statistic(fact):
     """Render selected trusted typed facts; never use model-proposed values."""
     if fact["type"] == "ability":
         return f'{fact["name"]}: {_ABILITY_NAMES[fact["ability"]]} ({fact["ability"]}) = {fact["value"]}.'
-    prefix = f'{fact["name"]}: AC = {fact["value"]}.'
+    now = f' In force now: {fact["in_effect"]}.' if "in_effect" in fact else ""
+    prefix = f'{fact["name"]}: AC = {fact["value"]}.{now}'
+    if now and fact["basis"] == "final":
+        return prefix
     if fact["basis"] == "final":
         return prefix + " This is the recorded final AC; no additional adjustments are applied."
     components = "; ".join(
         f'{c["label"]}: {c["amount"]}' if c["kind"] == "base"
         else f'{c["label"]}: {c["amount"]:+d}' for c in fact["contributions"])
     return prefix + (" Contributions: " + components + "." if components else "")
+
+
+def _creature_order(order, scope) -> NpcOrderUpdate:
+    """One typed request to a creature under a character's influence, and what it answered. Shape and ids only."""
+    refs = order.get("referenced_actor_ids")
+    if (set(order) != set(NpcOrderUpdate.__dataclass_fields__) or order["operation"] not in ("SET", "CLEAR", "REFUSED")
+            or not isinstance(order["quote"], str) or not order["quote"].strip() or len(order["quote"]) > 4000
+            or not isinstance(refs, list) or len(refs) > 16 or any(not isinstance(a, str) for a in refs)
+            or not set(refs) <= set(scope["known_actor_ids"]) or len(set(refs)) != len(refs)
+            or (order["operation"] == "SET") != isinstance(order["orders"], str)
+            or order["operation"] == "SET" and not 0 < len(order["orders"].strip()) <= 800
+            or order["operation"] != "SET" and (order["orders"] is not None or refs)):
+        raise DecisionError("INVALID_CREATURE_ORDER")
+    return NpcOrderUpdate(**{**order, "referenced_actor_ids": tuple(refs)})
 
 
 @traced("raw")
@@ -390,6 +423,17 @@ def validate_decision(raw: str, facts: dict):
         return ConversationDecision(route, weapon_switch=WeaponSwitch(**switch))
     if switch is not None:
         raise DecisionError("INVALID_WEAPON_SWITCH")
+    creature_scope, to_creature = facts.get("creature_order_context"), None
+    if (creature_scope is not None and isinstance(order, dict)
+            and order.get("npc_actor_id") in [c["actor_id"] for c in creature_scope["creatures"]]):
+        to_creature = _creature_order(order, creature_scope)
+        if route not in ("NPC_ORDER", "ACTION") or not answer or reply_actor is not None or selected:
+            raise DecisionError("INVALID_CREATURE_ORDER")
+        if route == "NPC_ORDER":
+            if obj.get("intent_updates"):
+                raise DecisionError("REQUEST_AND_ROUND_ORDERS_ARE_ACTION")
+            return ConversationDecision(route, answer, npc_order=to_creature)
+        order = None
     if route == "NPC_ORDER":
         if (command_scope is None or not isinstance(order, dict)
                 or set(order) != set(NpcOrderUpdate.__dataclass_fields__)
@@ -479,8 +523,9 @@ def validate_decision(raw: str, facts: dict):
             parsed.append(IntentUpdate(**{**row, "target_alternatives":tuple(alternatives)}))
         if len({u.actor_id for u in parsed}) != len(parsed):
             raise DecisionError("DUPLICATE_INTENT_ACTOR")
-        return ConversationDecision(route, intent_updates=tuple(parsed) if "intent_updates" in obj else None,
-                                    light_commands=lights)
+        return ConversationDecision(route, answer if to_creature else "",
+                                    intent_updates=tuple(parsed) if "intent_updates" in obj else None,
+                                    npc_order=to_creature, light_commands=lights)
     # Unknown advisory citations neither block a conversational answer nor
     # authorise new facts. Keep only exact public references in host state/logs.
     refs = tuple(dict.fromkeys(ref for ref in refs if ref in facts))

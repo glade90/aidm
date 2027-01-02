@@ -10,7 +10,7 @@ import json
 
 from aidm.combat.fixtures import canonical_three_vs_three
 from aidm.combat.modifiers import ModelModifierAgent, RuleBundle
-from aidm.combat.party_plan import PartyPlanAgent, ask_plan
+from aidm.combat.party_plan import PartyPlanAgent, ask_plan, order_dict
 from aidm.combat.round_agent import CombatRoundAgent
 from aidm.combat.state import EquipmentRef
 from aidm.dm.combat_queries import CombatConversationAgent, facts_for
@@ -204,7 +204,7 @@ def execute(case,policy,*,correlation,modifier_attempts):
                    history=history,bundles=bundles,human=human,trace_id=correlation)
         _unchanged(e,s,before)
         _check(r.status=="PLAN" and r.orders==expected,"PLAN_ORACLE")
-        return {"status":r.status,"orders":[asdict(o) for o in expected],"dice_draws":0},None
+        return {"status":r.status,"orders":[order_dict(o) for o in expected],"dice_draws":0},None
     if cid in ("EV-MOD-01","EV-MORALE-01"):
         melee=cid=="EV-MOD-01"
         c=_modifier_context() if melee else _morale_context()

@@ -34,6 +34,7 @@ _TASKS = {
     "RETRY_MODIFIER_INTERPRETATION": ("CB-08", "aidm/combat/modifiers.py", "LegacyModelModifierAgent.interpret", "CombatAgent", "AIDM-DES-001.7.4-LLM-v3"),
     "SAVING_THROW": ("CB-09", "aidm/combat/save_agent.py", "SavingThrowAgent.propose_saving_throw", "CombatAgent", "saving_throw_decision"),
     "INTERPRET_ACTIVE_EFFECTS": ("CB-10", "aidm/combat/effect_rules.py", "EffectInterpreter.interpret", "CombatAgent", "active_effect_rules"),
+    "READ_SPELL": ("CB-11", "aidm/combat/spell_rules.py", "SpellReader.read", "CombatAgent", "spell_reading"),
     "INTENT": ("CB-03", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_scoped", "CombatAgent", "intent"),
     "CONDITION_PROPOSAL": ("CB-04", "aidm/combat/round_agent.py", "CombatRoundAgent.propose_condition", "CombatAgent", "condition_proposal"),
     "NARRATE": ("CB-05", "aidm/combat/round_agent.py", "CombatRoundAgent.narrate", "CombatAgent", "narration"),
@@ -162,23 +163,41 @@ _ROUND_PLAN_REASONS = frozenset((
     # DES-018.2.3: an autonomous combatant's light handling (fixed labels only; no ids, quotes or reasons are recorded).
     "INVALID_LIGHT_COMMANDS", "INVALID_LIGHT_COMMAND", "DUPLICATE_LIGHT_COMMAND", "LIGHT_ACTOR_NOT_AUTHORISED",
     "LIGHT_COMMAND_LIMIT", "LIGHT_SOURCE_CONFLICT", "LIGHT_COMMAND_REFUSED", "LIGHT_ACTION_REPLACES_ATTACK",
+    # DES-001.4.2: a player's order to cast or release a spell, and what a creature under somebody's influence owes.
+    "SPELL_DETAILS_REQUIRED", "SPELL_IS_THE_WHOLE_ACTION", "SPELL_ORDER_REQUIRED",
+    "INFLUENCED_ACTOR_NAMES_ITS_TARGET", "NPC_MANDATE_REASON_REQUIRED",
+    # The rest of what the round planner can be sent back for: without these the log said REJECTED and not why.
+    "CLARIFICATION_NO_PROGRESS", "RESOLVED_INTENT_REJECTED", "RESOLVED_TARGET_CHANGED", "UNAUTHORISED_WEAPON_PROPOSAL",
+    "WEAPON_SWITCH_REQUIRES_EXPLICIT_CHOICE", "INVALID_TARGET_POLICY", "INVALID_TACTICAL_MANEUVER",
+    "UNJUSTIFIED_TACTICAL_MANEUVER", "UNBOUND_OFFENSIVE_MOVEMENT",
 ))
 
 
-def domain_validation(status, layer, *, reason=None):
-    """Only fixed outcome, contract and allowlisted reason labels."""
+# Why the host did not use what the model read from a rule text. Without these the log said REJECTED and not why.
+_READING_REASONS = frozenset(("NEEDS_RULING", "NOT_ACCEPTED", "NOT_READABLE"))
+
+
+def domain_validation(status, layer, *, reason=None, host_refusal=None):
+    """Only fixed outcome, contract and allowlisted reason labels.
+
+    host_refusal: the referee's own code for an order that was understood and is not possible now (the DM asks again).
+    """
     turn = _TURN.get()
     if turn is None or turn.last is None or turn.workflow is None:
         return
     if status not in ("PASSED", "REJECTED", "NEEDS_RULING", "ERROR"):
         return
-    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION", "TRANSPORT"):
+    if layer not in ("DM_ROUTE", "ROUND_PLAN", "MODIFIER", "SAVING_THROW", "INTENT", "CONDITION", "NARRATION", "TRANSPORT",
+                     "ACTIVE_EFFECT", "SPELL_READING"):
         return
     fields = {**turn.last, "validation": status, "validation_layer": layer}
-    reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS}
+    reasons = {"DM_ROUTE": _DM_ROUTE_REASONS, "ROUND_PLAN": _ROUND_PLAN_REASONS,
+               "ACTIVE_EFFECT": _READING_REASONS, "SPELL_READING": _READING_REASONS}
     if (status != "PASSED" and isinstance(reason, str) and
             reason in reasons.get(layer, ())):
         fields["validation_reason"] = reason
+    if isinstance(host_refusal, str) and re.fullmatch(r"[A-Z][A-Z_]{2,39}", host_refusal):
+        fields["host_refusal"] = host_refusal
     turn.workflow.validation(fields, failed=status != "PASSED")
     report=html_trace()
     if report is not None:

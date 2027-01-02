@@ -32,6 +32,7 @@ from aidm.battle_registry import BattleFixture
 from aidm.catalogue import RowReader
 from aidm.hit_chart_repository import load_monster_hit_chart
 from aidm.combat import CombatAgent
+from aidm.combat.casting import CastingHost
 from aidm.combat.session import CombatSessionService, IntentPolicy
 from aidm.combat.condition_runtime import CombatConditionRuntime
 from aidm.combat.state import EncounterDefinition
@@ -188,12 +189,20 @@ def create_chat_app(
                 from aidm.illumination.lab import lighting_lab_fixtures
                 present = {f.fixture_id for f in battle_fixtures}
                 battle_fixtures = (*battle_fixtures, *(f for f in lighting_lab_fixtures() if f.fixture_id not in present))
-        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures,
+        # DES-001.4.2: casting needs the configured model, and its texts approved by the owner or this host's test opt-in.
+        spell_lab = (settings if settings is not None else load_config()).spell_lab
+        casting_host = CastingHost.for_intent_policy(intent_policy, acceptance_test=spell_lab) if managed else None
+        if casting_host is not None and spell_lab and not require_authoritative_rules:
+            from aidm.combat.spell_lab import spell_lab_fixtures
+            present = {f.fixture_id for f in battle_fixtures}
+            battle_fixtures = (*battle_fixtures, *(f for f in spell_lab_fixtures() if f.fixture_id not in present))
+        host = settings if settings is not None else load_config()
+        service = CombatSessionService(intent_policy=intent_policy, battle_fixtures=battle_fixtures, casting_host=casting_host,
                                        hit_chart=hit_chart, fixture_modifier_policy=fixture_modifier_policy,
                                        condition_runtime_factory=condition_runtime_factory,
                                        whole_party=managed, missile_context_factory=missile_context_factory,
                                        require_authoritative_rules=require_authoritative_rules,
-                                       lighting_lab=bool((settings if settings is not None else load_config()).lighting_lab))
+                                       lighting_lab=host.lighting_lab, referee_journal=host.html_trace)
         fixture_options = service.public_fixture_options()
         lab_service = service
         combat_session_handler = service.handle
@@ -307,7 +316,7 @@ def create_chat_app(
         # No data provider calls while rendering, starting, or resetting.
         page = (_STATIC / "index.html").read_text(encoding="utf-8")
         if app.state.html_trace_archive is not None:
-            page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"')
+            page=page.replace('id="trace-sidebar" hidden','id="trace-sidebar"').replace('id="referee-note" hidden','id="referee-note"')
         if lab_enabled:
             from aidm.web.lighting_lab import PANEL_HTML
             page = page.replace("<!-- trusted lighting lab -->", PANEL_HTML)
@@ -317,15 +326,15 @@ def create_chat_app(
             for ident, label, status in fixture_options:
                 option = (f'<option value="{escape(ident, quote=True)}">'
                           f'{escape(label)} — {escape(status)}</option>')
-                from aidm.movement_live import MOVEMENT_FIXTURE_ID, RALT_FIXTURE_ID
+                from aidm.movement_live import MOVEMENT_FIXTURE_ID, RALT_FIXTURE_IDS
                 # Replace only the exact registered B1 placeholder, never
                 # duplicate IDs or enable any other source entry. A stationary
                 # TEST_ONLY source keeps its label there, so it cannot pass
                 # for a playable battle (DES-018.7.4).
                 pattern = rf'<option value="{re.escape(ident)}" disabled>[^<]*</option>'
                 page, count = re.subn(pattern, lambda _: option, page)
-                if count == 0 and (status != "READY" or ident in (MOVEMENT_FIXTURE_ID, RALT_FIXTURE_ID)):
-                    options.append(option)      # no placeholder: the reference, the party of four, synthetic tests
+                if count == 0 and (status != "READY" or ident in (MOVEMENT_FIXTURE_ID, *RALT_FIXTURE_IDS)):
+                    options.append(option)      # no placeholder: the reference, the parties of four, synthetic tests
                 elif count != 1:
                     raise ValueError("Missing or duplicate B1 selector placeholder")
             if options:

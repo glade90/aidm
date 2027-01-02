@@ -59,7 +59,7 @@ Selector: **B1 S25 with Ralt (party of four)**, id `reviewed-s25-ralt-v1`. It is
 | Four daggers | `CharacterExpedition` B1/12: "four daggers, including his distinctive ornate" one |
 | Dagger 1d4, one hand, thrown 10/20/30 ft | Pinned equipment reference |
 | No proficiency bonus | Both `CharacterWeaponProficiency` rows are NarrativeOnly |
-| Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. No spell can be cast yet |
+| Magic Missile prepared | The review names it; it must be in his `CharacterSpell` spellbook. Casting it is [DES-001.4.2](requirements/des-001-4-spell-phase.md), on a test server until the owner approves the spell texts |
 | Token | Made from his canonical B1 portrait |
 | Occupied width 5 ft, depth 5 ft, height 6 ft | Owner, 28 Dec 2026; entered by the owner in `CharacterAppearance` (B1). Not yet read back by COSTA |
 
@@ -94,6 +94,60 @@ Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 **Limit for BON's vertical tests.** Creature obstruction uses the approved "taller observer over a halfling or dwarf" rule on a flat plan. It is not a measured height of the arrow's path, and it gives clear or blocked, never partial cover. This Story does not change that.
 
+### The permanent set of party-of-four battles (DES-001.7.1.2)
+
+The approved `movement_review_ralt` entry now offers five battles. No new key, draft or receipt is needed, in this release or a later one.
+
+| Selector | id | Ralt starts at (feet) | Opponents he sees at the start | Use |
+|---|---|---|---|---|
+| B1 S25 with Ralt | `reviewed-s25-ralt-v1` | From the review | Goblins 1 and 2 | One target in dagger range; Goblin 3 blocked by Evro |
+| B1 S12 with Ralt | `reviewed-s12-ralt-v1` | (-5,21) | Gnolls 1 and 2 | 4 stronger opponents, beyond dagger range |
+| B1 S15 with Ralt | `reviewed-s15-ralt-v1` | (-7,24) | Hobgoblins 1 and 2 | 5 opponents at 34 to 50 ft, none hidden by a body |
+| B1 S16 with Ralt | `reviewed-s16-ralt-v1` | (-6,7) | Goblin 1 | 8 opponents, most hidden by his friends or the dark |
+| B1 S20 with Ralt | `reviewed-s20-ralt-v1` | (2,20) | Bandits 1 and 2 | Human opponents; both visible ones in dagger range |
+
+These B1 rooms are dark: he sees what the party's lantern lights and no body hides. The table uses the documented start positions and the reviewed light. Distances and visibility change if BON's private file holds other positions.
+
+The last four are composed at startup by `aidm/movement_live.py` (`compose_ralt_review`):
+
+- **From `movement_review_ralt`:** all four characters, their test loadout, ammunition, the shot approval, and the prepared spell that is shown where Ralt cannot cast.
+- **From that battle's own entry in `movement_reviews`:** scene, facts, bounds, monsters and every other start position.
+- **From Git (`RALT_STARTS`):** only where Ralt stands. These four positions are test coordinates. The scene receipts were given before he was added, so BON reviews the positions in the UAT of DES-001.7.1.2.
+
+**Test loadout and real inventory.** Every reviewed item is marked `REVIEWED_TEST_LOADOUT`. The counts in the review are the stock a test battle starts with. Nothing is read from or written to `CharacterExpedition`, so play in these battles never changes what a character owns. To change a test count, change the approved entry once; all five battles follow.
+
+**Reset.** The browser's reset starts the same battle again with the reviewed positions, hit points and ammunition, and draws Ralt's spells anew.
+
+**Next release.** Keep the same private file. `python -m aidm.b1_live check --review <file>` prints `SPATIAL READY 6/6` and `PARTY OF FOUR READY 5/5`.
+
+| Situation | Result |
+|---|---|
+| No `movement_review_ralt` | The six three-character battles only |
+| `movement_review_ralt` incomplete, unapproved or invalid | Startup is blocked and names the entry, as before |
+| An approved scene is later changed so that Ralt has no legal place in it | That one battle is not offered. `check` prints `NOT OFFERED <id>` and the technical log gives the reason. The others are unaffected |
+
+**Rollback.** v0.3.7 reads the same file unchanged and offers the S25 battle with Ralt only.
+
+#### Two spells at random
+
+The Project Owner, 2 January 2027: Ralt begins each of the five battles with a random set of two spells.
+
+- Python draws two different spells from the six that can be cast: Charm Person, Light, Magic Missile, Protection from Evil, Shield and Sleep. It draws again at every START and every RESET, for each player's battle by itself.
+- The first line of the battle names them ("Ralt has prepared Light and Shield"). The journal keeps that line, so a fault can be traced to the spells he had.
+- The party status line shows what he can still cast: `Ralt: 4/4 HP (prepared: Light, Shield)`, and after one of them `(prepared: Shield)`.
+- A spell he did not draw is refused before the round: "Ralt knows Sleep but has not prepared it."
+- To test one particular spell, use the [spell lab](SPELL_TEST_SPEC_DES_001_4_2.md), or RESET until he has it. One draw in three holds it.
+
+**This is a test preparation.** In PEQUOD his spell book holds Read Magic and Magic Missile, and at his level he prepares one spell a day. Neither the record nor the rule is changed. For these battles he only gets a test spell book with all six. His private review still names Magic Missile, and needs no edit.
+
+**When he can cast.** Only on a test server started with `AIDM_SPELL_LAB=1`, until the owner approves the spell texts ([configuration](CONFIGURATION.md)). `check` and `serve` then print one line for each battle: `ralt (2 drawn at each start from CHARM_PERSON, …)`. Anywhere else the status line names the spell of his review, and no spell can be cast.
+
+**Room to cast.** Ralt stands behind his friends, but these are real battles. With 30 ft of movement for every foe, nobody can reach him in the first round of S12, one foe can in S15 and in S16, three in S25, and all four in S20. A foe that attacks him before his magic phase spoils the casting.
+
+The number is `RALT_SPELLS_AT_RANDOM` in `aidm/movement_live.py`. It travels as `BattleFixture.spells_at_random`; `aidm/reviewed_casting.py` makes the test spell book, and the casting desk draws when the battle begins.
+
+**A battle that ends in a tied round.** Until 2 January 2027 such a battle was closed twice. The second time failed, and the page asked for a ruling although the fight was over. It is closed once now, in every battle.
+
 ## 5. What BON can inspect
 
 - **Trace:** `CombatEngine._shot_record` for every shot, resolved or refused: distance, range band, each modifier, target mobility, line of sight, cover, graph version, positions, dice, and ammunition before and after.
@@ -102,4 +156,4 @@ Checked on the computed geometry at Ralt's size of 5 × 5 × 6 ft:
 
 ## 6. Evidence
 
-`aidm/combat/test/test_missile_uat_recovery.py`, with SQL and model doubles. The real database, review file and live model have not been used.
+`aidm/combat/test/test_missile_uat_recovery.py` and, for the permanent set, `aidm/combat/test/test_party_of_four_scenarios.py` and `aidm/test/test_reviewed_casting.py` (the draw, and each of the six spells in each of the five battles), with SQL and model doubles. The real database, review file and live model have not been used.

@@ -22,6 +22,7 @@ from aidm.provider_audit import audit_turn, audit_round
 from aidm.turn_trace import traced, trace_positions
 
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any, Protocol
@@ -33,13 +34,17 @@ from aidm.character_identity import public_identity
 from aidm.geometry import SpatialError
 from aidm.combat.party_plan import (PartyPlanAgent, PlanError, ProposalBudget, Order, MovementOrder, Proposal, ask_plan,
                                     required_ids, independent_plan, validate_order, options_for, order_dict,
-                                    ground_intent_updates, ground_weapon_switch, _ordinary_order)
+                                    ground_intent_updates, ground_weapon_switch, ask_for_orders, _ordinary_order)
 from aidm.dm.combat_queries import CombatConversationAgent, ConversationDecision, NpcOrderUpdate, WeaponSwitch, facts_for
 from aidm.prompt_registry import fragment_for
 from aidm.bookkeeper.exploration import Expedition, ExplorationStandIn
 from aidm.bookkeeper.light_tools import LightToolbox, ToolRole
 from aidm.bookkeeper.service import Bookkeeper, CombatLighting
 from aidm.bookkeeper.effects import EffectDesk
+from aidm.combat.calculation import lines as calculation_lines
+from aidm.combat.casting import CastingHost, PreparationRefused
+from aidm.combat.initiative import MAGIC_ACTIONS
+from aidm.combat.spell_rules import SpellUnavailable
 from aidm.combat.condition_runtime import CombatClockRuntime, CombatConditionRuntime
 from aidm.timekeeping.clock import GameClock, ClockEventAuthority, MENTZER_BASIC_1983
 from aidm.combat.hit_chart import MonsterHitChart, synthetic_hit_chart
@@ -97,10 +102,13 @@ def _matching_targets(text: str, targets: tuple[str, ...],
                for k in map(_target_key, aliases)):
             result.append(target)
     return tuple(result)
+# DES-001.4.2: what a spell and an active effect do, as far as the engine wrote a line for the players.
+_MAGIC_EVENTS = ("SPELL_CAST", "SPELL_RELEASED", "SPELL_RESOLVED", "SPELL_NO_VISIBLE_EFFECT", "SPELL_SPOILED", "SPELL_NOT_CAST",
+                 "EFFECT_APPLIED", "EFFECT_ENDED", "EFFECT_EXPIRED", "EFFECT_PASSAGE_SUSPENDED", "ACTION_PREVENTED_BY_EFFECT")
 # Display-only cues are derived from verified engine events. In particular,
 # FALL means incapacitated/out of the fight, not confirmed dead.
 _COMBAT_CUE_EMOJI = {
-    "HIT": "⚔️", "MISS": "💨", "FALL": "💀", "HOLD": "✋",
+    "HIT": "⚔️", "MISS": "💨", "FALL": "💀", "HOLD": "✋", "MAGIC": "✨",
     "ROUND": "🔄", "INITIATIVE": "🎲",
     "VICTORY": "🏆", "DEFEAT": "💔", "END": "🏁",
 }
@@ -243,6 +251,7 @@ class _ActiveEncounter:
     round_token_index: int | None = None
     round_focus: str | None = None
     round_question: str | None = None
+    round_questions_put: int = 0    # questions about the present matter that led to nothing yet: a new order starts afresh
     round_draft: tuple[Order, ...] = ()
     round_history: list[tuple[int, tuple[Order, ...]]] = field(default_factory=list)
     round_inputs: list[str] = field(default_factory=list)
@@ -255,6 +264,7 @@ class _ActiveEncounter:
     bookkeeper: Bookkeeper | None = None       # the session's light-state owner (None when lighting is not modelled)
     exploration: ExplorationStandIn | None = None   # trusted host that passes exploration time (UAT lab, tests)
     light_notice: tuple[str, str] | None = None   # (request id, what its light commands did): shown once with the result
+    creature_notice: tuple[str, str] | None = None   # (request id, how a creature took a request): the same way
     modifier_initialization_blocked: bool = False
     modifier_reassessment_blocked: bool = False
     modifier_initialization_technical: bool = False
@@ -293,6 +303,8 @@ class CombatSessionService:
         movement_allowance_factory: Callable | None = None,
         fixture_target_immobile: Callable | None = None,
         lighting_lab: bool = False,
+        casting_host: CastingHost | None = None,
+        referee_journal: bool = False,
     ) -> None:
         if not callable(roll_source_factory):
             raise ValueError("Dice source factory must be callable")
@@ -327,9 +339,10 @@ class CombatSessionService:
             f.fixture_id: CombatAgentModifierResolver(fixture_modifier_policy, context_factory=f.melee_plan)
             for f in planned
         }
-        if type(require_authoritative_rules) is not bool or type(lighting_lab) is not bool:
+        if any(type(x) is not bool for x in (require_authoritative_rules, lighting_lab, referee_journal)):
             raise ValueError("Invalid reference authority gate")
         self._require_authoritative_rules = require_authoritative_rules
+        self._referee_journal = referee_journal    # the operator's diagnostics (AIDM_HTML_TRACE, never in production)
         self._lighting_lab = lighting_lab          # the host's AIDM_LIGHTING_LAB opt-in (never allowed in production)
         if require_authoritative_rules and (not battle_fixtures or any(f.rules_snapshot is None for f in battle_fixtures)):
             raise ValueError("Authoritative rules snapshots required for all admitted fixtures")
@@ -347,6 +360,11 @@ class CombatSessionService:
             raise ValueError("Effect desk factory must be server-controlled")
         # DES-006.3: off unless the host supplies it. It then serves every encounter, lit or unlit.
         self._effect_desk_factory = effect_desk_factory
+        # DES-001.4.2: spells can be cast only in a battle that brings its casters, on a host that has the approved texts.
+        if casting_host is not None and (not isinstance(casting_host, CastingHost) or effect_desk_factory is not None
+                                         or not whole_party):
+            raise ValueError("Casting must be server-controlled, for whole-party rounds, with its own effect desk")
+        self._casting_host = casting_host
         if missile_context_factory is not None and not callable(missile_context_factory):
             raise ValueError("Missile context factory must be trusted")
         self._missile_context_factory = missile_context_factory
@@ -624,25 +642,23 @@ class CombatSessionService:
     def _ask_who_is_left(engine, scope, proposal, settled):
         """Never question a character whose action is spent, whatever the round planner asked (DES-018.2.3, 25 Dec).
 
-        Returns (proposal, settled). A question put to such a character settles it instead; the next character without
-        an order is asked in the host's words, or the round goes ahead when there is none. A question put to the right
-        character that still talks about a finished one is replaced by the host's own.
+        Returns (proposal, settled). A question put to such a character, or to the whole party, settles it instead; those
+        still without an order are asked in the host's words, or the round goes ahead when there is none. A question put to
+        the right character that still talks about a finished one is replaced by the host's own.
         """
         name = lambda i: engine._actors[i].display_name
         spent = {i for i in scope if i not in CombatSessionService._outstanding(engine, scope)} | set(settled)
         if proposal.status != "CLARIFY" or not spent:
             return proposal, settled
-        if proposal.clarify_actor in spent:
+        if proposal.clarify_actor is None or proposal.clarify_actor in spent:
             orders = tuple(o for o in proposal.orders if o.actor_id != proposal.clarify_actor)
             have = {o.actor_id for o in orders}
             settled = {**settled, **{i: CombatSessionService._finished_order(engine, i)
                                      for i in scope if i in spent and i not in have}}
-            left = next((i for i in scope if i not in have and i not in settled), None)
-            if left is None:
-                return Proposal("PLAN", orders), settled
-            return Proposal("CLARIFY", orders, left, f"What does {name(left)} do this round?"), settled
+            left = [i for i in scope if i not in have and i not in settled]
+            return ask_for_orders(engine, left, orders) if left else Proposal("PLAN", orders), settled
         if any(re.search(rf"(?<!\w){re.escape(name(i))}(?!\w)", proposal.message or "", re.IGNORECASE) for i in spent):
-            proposal = replace(proposal, message=f"What does {name(proposal.clarify_actor)} do this round?")
+            proposal = ask_for_orders(engine, [proposal.clarify_actor], proposal.orders)
         return proposal, settled
 
     @classmethod
@@ -673,6 +689,70 @@ class CombatSessionService:
                 }
                 facts["scope"]["speaker_contract"]["npc_dialogue"] = fragment_for("DM-01", "npc_order_contract")
         return ident
+
+    @staticmethod
+    def _creature_facts(engine, facts):
+        """DES-001.4.2: the creatures that a character may ask things of now. Absent when there is none.
+
+        What the players can see, the rule of the effect, and the kind of creature: no hit points, no private description.
+        """
+        if engine.casting is None or not engine.awaiting_round_declaration():
+            return
+        shown = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
+        rows = []
+        for ident in shown:
+            held = engine.influence_on(ident)
+            if (held is None or engine._actors[held.source_id].controller is not Controller.HUMAN
+                    or not engine.can_declare(held.source_id) or not engine.can_declare(ident)):
+                continue
+            rows.append({"actor_id": ident, "name": shown[ident], "kind": engine.casting.kind_name(ident),
+                         **({"alignment": a} if (a := engine._actors[ident].tactical_alignment) else {}), "effect": held.label,
+                         "rule_text": held.rule_text, "how_it_takes_requests": held.takes_requests,
+                         "created_by": held.source_id, "created_by_name": shown[held.source_id],
+                         "languages_of_created_by": list(engine.casting.languages(held.source_id)),
+                         "agreed_instruction": held.instruction and held.instruction.text,
+                         "in_melee_with": [shown[t] for t in engine._engaging_opponents(ident) if t in shown]})
+        if rows:
+            facts["creature_order_context"] = {"creatures": rows, "known_actor_ids": list(shown)}
+            facts["influence_contract"] = engine.casting.texts.influence
+            with_us = {row["name"] for row in rows if engine._is_with_the_party(row["actor_id"])}
+            if with_us:
+                left = [n for n in facts["opponents"]["remaining"] if n not in with_us]
+                facts["opponents"] = {**facts["opponents"], "remaining": left, "remaining_count": len(left),
+                                      "fighting_for_the_party_now": sorted(with_us)}
+
+    def _creature_order(self, active, text, speaker, decision) -> bool:
+        """Hand one grounded request, with the creature's answer, to the engine. True when it was accepted."""
+        engine, order = active.engine, decision.npc_order
+        shown = {a["actor_id"]: a["name"] for a in engine.player_query_actors()}
+        held = engine.influence_on(order.npc_actor_id) if order.npc_actor_id in shown else None
+        if (held is None or speaker is not None and speaker["actor_id"] != held.source_id or order.quote not in text
+                or not set(order.referenced_actor_ids) <= set(shown)):
+            return False
+        try:
+            engine.instruct_creature(commander_actor_id=held.source_id, creature_actor_id=order.npc_actor_id,
+                                     operation=order.operation, words=order.quote, text=order.orders,
+                                     concerns=order.referenced_actor_ids, answer=decision.answer)
+        except (CombatError, UnsupportedRule):
+            return False
+        return True
+
+    @staticmethod
+    def _without_the_request(engine, text, decision) -> str:
+        """The message without the request to the creature: what the party's own planner still has to read.
+
+        Nothing the DM read as an order of a party member may get lost with the request. When the one who asks also acts
+        ("Ralt tells Orc 3 to attack Orc 4 and attacks Orc 4 himself"), a short note keeps who is meant; when the request was
+        quoted too widely, the whole message stays.
+        """
+        quote, own = decision.npc_order.quote, decision.intent_updates or ()
+        friend = engine.influence_on(decision.npc_order.npc_actor_id).source_id
+        note = " "
+        if any(u.actor_id == friend for u in own):
+            asked = engine._actors[decision.npc_order.npc_actor_id].display_name
+            note = f"{engine._actors[friend].display_name} speaks to {asked}" + (quote.strip()[-1] if quote.strip()[-1] in ".!?" else "")
+        rest = text.replace(quote, note, 1).strip()
+        return rest if all(o.quote in rest or o.quote not in quote for o in (*own, *decision.light_commands)) else text
 
     @staticmethod
     def _prior_inputs(active, speaker_id):
@@ -797,6 +877,7 @@ class CombatSessionService:
         if not self._eligible(fixture_id):
             raise ValueError("Unavailable combat test fixture")
         selected = self._battle_fixtures.get(fixture_id)
+        setup = selected.casting if selected is not None and self._casting_host is not None else None
         if selected is not None:
             definition, dice, profile = selected.definition, selected.dice, selected.profile
             initial_game_seconds = selected.initial_game_seconds
@@ -832,11 +913,13 @@ class CombatSessionService:
             authority = ClockEventAuthority()
             clock = GameClock.create_clock(encounter_id, MENTZER_BASIC_1983, authority,
                                            initial_game_seconds=initial_game_seconds)
-        if authority is not None and self._effect_desk_factory is not None:
+        desk = (self._effect_desk_factory if setup is None else
+                lambda _, active: self._casting_host.effect_desk(active, setup))
+        if authority is not None and desk is not None:
             runtime = CombatConditionRuntime(definition, clock=clock, clock_authority=authority)
         elif authority is not None:
             clock_runtime = CombatClockRuntime(definition, clock=clock, clock_authority=authority)
-        effects = self._effect_desk_factory(definition, runtime) if self._effect_desk_factory is not None else None
+        effects = desk(definition, runtime) if desk is not None else None
         lighting, bookkeeper, host = None, None, None
         if selected is not None and selected.lighting is not None:
             try:
@@ -853,8 +936,9 @@ class CombatSessionService:
                 lighting = CombatLighting(bookkeeper, selected.lighting.scene)
             except ValueError as exc:  # BookkeeperError: the same refusal the engine gave for a bad setup
                 raise CombatError(f"Invalid lighting setup: {exc}") from None
+        authored = selected.missile_scene if selected is not None else None
         intentions, scene = (self._missile_context_factory(definition, fixture_id)
-                             if profile.missile_enabled and self._missile_context_factory else (None, None))
+                             if profile.missile_enabled and self._missile_context_factory and authored is None else (None, authored))
         if selected is not None and selected.movement_snapshot is not None:
             scene=selected.reviewed_missile_scene
         engine = CombatEngine(
@@ -865,13 +949,15 @@ class CombatSessionService:
                                  if selected is not None and selected.movement_allowances is not None
                                  else self._movement_allowance_factory(definition)
                                  if fixture_id in self._synthetic_movement_ids else None),
-            fixture_target_immobile=(self._fixture_target_immobile
-                                     if fixture_id in self._synthetic_movement_ids else None),
+            fixture_target_immobile=(self._fixture_target_immobile if fixture_id in self._synthetic_movement_ids else
+                                     (lambda *_: False) if authored is not None else None),
             reviewed_movement=selected.movement_snapshot if selected is not None else None,
+            dead_occupancy=selected.dead_occupancy if selected is not None else None,
             lighting=lighting,
             roller=DiceRoller(self._source_factory()), dice=dice,
             profile=profile, session_id=session_id, condition_runtime=runtime,
             clock_runtime=clock_runtime, effects=effects,
+            casting=self._casting_host.casting_desk(setup) if setup is not None else None,
             modifier_required=resolver is not None,
             provider=(selected.rules_snapshot if selected is not None and selected.rules_snapshot is not None
                       else PrototypeReferenceProvider(
@@ -902,15 +988,19 @@ class CombatSessionService:
             if current is None:
                 try:
                     current = self._fresh_encounter(request.session_id, fixture_id)
+                except PreparationRefused as exc:
+                    return self._not_prepared(request, exc)
+                except SpellUnavailable:
+                    return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 self._sessions[request.session_id] = current
             with current.lock, trace_positions(current.engine):
                 if current.provider_execution_blocked:
                     return self._result(request, current, body, read_only=True)
-                if current.modifier_batch is not None:
+                if current.modifier_batch is not None or current.engine.casting is not None:
                     try:
-                        current.modifier_batch.initialize()
+                        self._prepare_rules(current)
                     except ModifierError as exc:
                         current.modifier_initialization_technical = isinstance(exc, ModifierProviderUnavailable)
                         current.modifier_initialization_ruling = isinstance(exc, ModifierRulingRequired)
@@ -928,6 +1018,20 @@ class CombatSessionService:
                              if self._prototype_encounter is not None
                              else "Combat begins."),
                 )
+
+    @staticmethod
+    def _not_prepared(request, exc) -> InternalResult:
+        """A test battle whose own spells could not take hold. Nothing was begun or replaced."""
+        return make_result(request, ResultStatus.BLOCKED, error_code=ErrorCode.UNSUPPORTED_RULE, safe_summary=(
+            f"This battle could not be prepared. {exc} Nothing was started. Choose it again to have the spell read once more."))
+
+    @staticmethod
+    def _prepare_rules(active) -> None:
+        """What the model reads before the first round: standing modifiers and, at the same time, the prepared spells."""
+        casting, batch = active.engine.casting, active.modifier_batch
+        with casting.reading_ahead() if casting is not None else nullcontext():
+            if batch is not None:
+                batch.initialize()
 
     def _initialization_blocked(self, request, active, body):
         return self._result(request, active, body, status=ResultStatus.BLOCKED,
@@ -967,12 +1071,16 @@ class CombatSessionService:
                     return safe_failure(request, ErrorCode.UNSUPPORTED_RULE, status=ResultStatus.BLOCKED)
                 try:
                     fresh = self._fresh_encounter(request.session_id, fixture_id or current.fixture_id)
+                except PreparationRefused as exc:
+                    return self._not_prepared(request, exc)
+                except SpellUnavailable:
+                    return safe_failure(request, ErrorCode.DEPENDENCY_UNAVAILABLE)
                 except Exception:
                     return safe_failure(request, ErrorCode.INTERNAL_ERROR)
                 with fresh.lock:
-                    if fresh.modifier_batch is not None:
+                    if fresh.modifier_batch is not None or fresh.engine.casting is not None:
                         try:
-                            fresh.modifier_batch.initialize()
+                            self._prepare_rules(fresh)
                         except ModifierError as exc:
                             return self._result(request,current,body,
                                 message=("Combat reset blocked: technical model-provider failure. Original encounter retained."
@@ -998,9 +1106,11 @@ class CombatSessionService:
         shown = request.candidates[:20]
         names = ", ".join(f"{engine._actors[t].display_name} ({round(d, 1):g} ft)" for t, d in shown)
         original = engine._actors[request.original_target_id].display_name
-        why = engine._unavailable_text(request.reason)
         attack = "missile" if request.phase == "MISSILE" else "melee"
-        prompt = (f"{actor.display_name}: {original} {why}. Choose a replacement for this {attack} attack "
+        why = ((engine.guarded_text(request.actor_id, request.original_target_id, f"ATTACK_{attack.upper()}")
+                if request.reason == "TARGET_PROTECTED_BY_EFFECT" else None)
+               or f"{original} {engine._unavailable_text(request.reason)}")
+        prompt = (f"{actor.display_name}: {why}. Choose a replacement for this {attack} attack "
                   f"({names}) by name or number, say NEAREST, or FORFEIT the attack.")
         return {"actor_id": request.actor_id, "prompt": prompt[:1000], "decision_token": request.token,
                 "allowed_targets": [t for t, _ in request.candidates],
@@ -1163,7 +1273,8 @@ class CombatSessionService:
                          if speaker else tuple(active.round_history))
         history = tuple(active.conversation) if active.conversation_token == active.round_token else ()
         decision = None
-        active.light_notice = None
+        active.light_notice = active.creature_notice = None
+        planned_text = text         # what is left to plan once words that are nobody's order have been dealt with
         weapons = dict(active.round_weapon_choices)
         ordinary = {}
         alternatives = {}
@@ -1215,6 +1326,9 @@ class CombatSessionService:
                                    for t in prompt["allowed_targets"] if t in public_names],
                 "earlier_player_text": context_inputs,
             }
+            if engine.casting is not None and any(engine.casting.is_caster(i) for i in scoped):
+                facts["spell_contract"] = engine.casting.texts.conversation
+            self._creature_facts(engine, facts)
             facts["weapon_switch_context"] = {
                 "contract": fragment_for("DM-01", "weapon_switch_contract"),
                 "actors": facts["intent_scope"]["actors"],
@@ -1226,7 +1340,8 @@ class CombatSessionService:
                 if (not isinstance(decision, ConversationDecision) or decision.route not in (
                     "ACTION", "INFORMATION", "UNKNOWN", "UNSUPPORTED", "CLARIFY", "NPC_ORDER", "WEAPON_SWITCH")
                     or (decision.reply_actor_id is not None and decision.route not in reply_routes)
-                    or (decision.route != "NPC_ORDER" and decision.npc_order is not None)
+                    or (decision.npc_order is not None and decision.route != "NPC_ORDER"
+                        and not (decision.route == "ACTION" and "creature_order_context" in facts))
                     or (decision.route != "WEAPON_SWITCH" and decision.weapon_switch is not None)):
                     raise ValueError("Invalid DM route")
             except ModelTransportUnavailable:
@@ -1237,7 +1352,22 @@ class CombatSessionService:
                     status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
             if decision.route == "WEAPON_SWITCH":
                 return self._weapon_switch(request, active, body, text, action_id, speaker, scoped, decision, history)
-            if decision.route == "NPC_ORDER":
+            asked = getattr(decision.npc_order, "npc_actor_id", None)
+            if asked is not None and asked in [c["actor_id"] for c in facts.get("creature_order_context", {}).get("creatures", ())]:
+                if not self._creature_order(active, text, speaker, decision):
+                    return self._result(request, active, body,
+                        message="I couldn't verify that request to the creature. Nothing has changed.",
+                        status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True, repeat_prompt=False)
+                planned_text = self._without_the_request(active.engine, text, decision)
+                if decision.route == "NPC_ORDER" or not re.search(r"\w", planned_text):
+                    # Speaking takes no action and no time: the party's own declaration is still open.
+                    active.seen_actions.add(action_id)
+                    active.conversation_token = active.round_token
+                    active.conversation = [*history, self._conversation_entry(text, decision.answer, speaker)][-4:]
+                    return self._result(request, active, body, message=decision.answer,
+                                        status=ResultStatus.NEEDS_PLAYER_INPUT, read_only=True)
+                active.creature_notice = (request.correlation_id, decision.answer)
+            elif decision.route == "NPC_ORDER":
                 return self._npc_order(request, active, body, text, action_id, speaker, decision, history)
             if decision.route in ("INFORMATION","UNKNOWN") or (speaker and decision.route in ("UNSUPPORTED","CLARIFY")):
                 reply = self._party_identity(engine, getattr(decision, "reply_actor_id", None), human=False)
@@ -1255,7 +1385,8 @@ class CombatSessionService:
             # scoped to the pending round, not to historical conversation.
             try:
                 weapons, ordinary, alternatives, unverified_weapons, continuation_rounds = ground_intent_updates(engine, scoped, text,
-                    decision.intent_updates or (), previous=weapons)
+                    decision.intent_updates or (), previous=weapons,
+                    pending=(active.round_focus, " ".join((active.round_question or "", *active.round_inputs))))
                 if decision.intent_updates is not None:
                     addressed = frozenset(u.actor_id for u in decision.intent_updates)
             except PlanError as exc:
@@ -1286,25 +1417,28 @@ class CombatSessionService:
         ordinary = {**freed, **ordinary}
         if focus in freed:
             focus = None
+        unread = planned_text
+        for part in (*(decision.intent_updates or ()), *decision.light_commands) if decision is not None else ():
+            unread = unread.replace(part.quote, " ", 1)
         budget = ProposalBudget()
         try:
-            proposal = (ask_plan(self._party_agent, engine, text=text, required=plan_scope,
+            proposal = (ask_plan(self._party_agent, engine, text=planned_text, required=plan_scope,
                 history=scope_history, draft=scope_draft,
                 clarification={"actor_id": focus, "question": question,
                                "earlier_player_text": context_inputs},
                 trace_id=request.correlation_id, budget=budget,
                 authorized_weapons=weapons, ordinary_attacks=ordinary, addressed_actors=addressed,
                 target_alternatives=alternatives, unverified_weapon_claims=unverified_weapons,
-                continuation_rounds=continuation_rounds, active_speaker=speaker)
+                continuation_rounds=continuation_rounds, active_speaker=speaker, questions_put=active.round_questions_put,
+                fully_read=decision is not None and not re.search(r"\w", unread))
                 if plan_scope else Proposal("PLAN", ()))
         except ModelTransportUnavailable:
             return self._provider_before_commit(request, active, body)
         except PlanError as exc:
-            if exc.code in ("CLARIFICATION_NO_PROGRESS", "CLARIFICATION_ALREADY_RESOLVED",
-                            "RESOLVED_INTENT_REJECTED"):
+            if exc.code == "RESOLVED_INTENT_REJECTED":
                 # Keep actual answers; never echo another identical question
                 # or consume initiative on a failed semantic repair.
-                self._remember_round_input(active, text, speaker_id)
+                self._remember_round_input(active, planned_text, speaker_id)
                 active.round_weapon_choices = weapons
                 return self._result(request, active, body,
                     message="I couldn't resolve the remaining declaration reliably. Your answers are retained; "
@@ -1344,14 +1478,16 @@ class CombatSessionService:
                 question = active.round_question if active.round_focus == focus and active.round_question else (
                     f"{engine._actors[focus].display_name}: declare your intention for this round.")
                 proposal = replace(proposal, status="CLARIFY", orders=orders,
-                                   clarify_actor=focus, message=question)
+                                   clarify_actor=focus, message=question, new_order=True)
             else:
                 proposal = replace(proposal, orders=orders)
         if proposal.status == "CLARIFY":
+            asked_before = active.round_focus == proposal.clarify_actor and active.round_draft == proposal.orders
+            active.round_questions_put = 0 if proposal.new_order else 1 + (active.round_questions_put if asked_before else 0)
             active.round_draft = proposal.orders
             active.round_focus = proposal.clarify_actor
             active.round_question = proposal.message
-            self._remember_round_input(active, text, speaker_id)
+            self._remember_round_input(active, planned_text, speaker_id)
             active.round_weapon_choices = weapons
             have = {o.actor_id for o in proposal.orders}
             kept = {i: t for i, t in active.round_refused_attacks.items() if i not in (addressed or ()) or i in lit}
@@ -1457,7 +1593,7 @@ class CombatSessionService:
         planned = independent_plan(engine, required_a, bundles=active.round_bundles,
             agent=self._party_agent, trace_id=correlation_id, budget=budget)
         all_orders = {o.actor_id: o for o in (*humans, *planned.orders)}
-        intents, targets, moves, tactics, target_only = [], {}, [], {}, set()
+        intents, targets, moves, tactics, target_only, spells = [], {}, [], {}, set(), []
         for actor in engine.definition.members:
             ident = actor.encounter_actor_id
             if ident not in all_orders:
@@ -1482,7 +1618,9 @@ class CombatSessionService:
                 move=getattr(order,"movement",None)
                 if move is not None:
                     moves.append(move)
-                if intent.action != "HOLD":
+                if intent.action in MAGIC_ACTIONS:
+                    spells.append(order.spell)
+                elif intent.action != "HOLD":
                     legal = engine.legal_intent_targets(intent,prospective=move is not None or (
                         engine._movement_enabled and intent.action=="ATTACK_MELEE" and preference is None))
                     if preference not in legal and (not legal or (move is None and self._nearest_target(engine, ident, legal) is None)):
@@ -1490,14 +1628,20 @@ class CombatSessionService:
             intents.append(intent)
             targets[ident] = preference
         if active.modifier_batch is not None:
-            active.modifier_batch.prepare_round(tuple(intents),targets)
+            # CB-06 judges blows. To it a combatant who casts is one who strikes nobody this round.
+            casting = {o.actor_id for o in spells}
+            active.modifier_batch.prepare_round(
+                tuple(replace(i, action="HOLD") if i.actor_id in casting else i for i in intents),
+                {i: None if i in casting else t for i, t in targets.items()})
         engine.accept_managed_round(tuple(intents), targets, original_text=text, correlation_id=correlation_id,moves=tuple(moves),tactical_reasons=tactics,target_only=frozenset(target_only),
-                                    light_commands=planned.light_commands, light_dropped=planned.light_dropped)
+                                    light_commands=planned.light_commands, light_dropped=planned.light_dropped,
+                                    spells=tuple(spells))
         active.round_history = [*active.round_history, (engine.round_index, tuple(humans))][-5:]
         active.round_token = None
         active.round_token_index = None
         active.round_focus = None
         active.round_question = None
+        active.round_questions_put = 0
         active.round_draft = ()
         active.round_inputs.clear()
         active.round_input_speakers.clear()
@@ -1565,7 +1709,9 @@ class CombatSessionService:
             actor = engine._actors[decision.actor_id]
             kind = engine.declared_action(decision.actor_id)
             target = None
-            if kind != "HOLD":
+            if kind in MAGIC_ACTIONS:
+                target = engine._accepted_targets.get(decision.actor_id)     # the engine has just checked the whole order
+            elif kind != "HOLD":
                 preference = engine._accepted_targets.get(decision.actor_id)
                 legal = engine.legal_intent_targets(engine._declared[decision.actor_id])
                 eligible = tuple(t for t in decision.allowed_targets if t in legal)
@@ -1853,11 +1999,15 @@ class CombatSessionService:
         return
 
     @staticmethod
-    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True) -> tuple[list[dict[str, Any]], int]:
+    def _public_events(engine: CombatEngine, after: int, *, deterministic_display: bool = True,
+                       referee: bool = False) -> tuple[list[dict[str, Any]], int]:
         """Project internal journal only through a strict event/field allowlist.
 
         No monster AC/HP, hidden identity, intent prompts, source secrets,
         private event details or raw unrestricted serialisation.
+
+        `referee` adds to each entry what only the referee may know, and the entries that the players do not get at all. It is
+        for the journal panel of a host that runs with the operator's diagnostics. A message, a model and a player never get it.
         """
         events = engine.journal()
         player_ids = {
@@ -1870,6 +2020,7 @@ class CombatSessionService:
             a["actor_id"]: a["name"] for a in engine.player_view()["actors"]
             if a["side_id"] != engine.definition.party.side.side_id
         }
+        names = {a.encounter_actor_id: a.display_name for a in engine.definition.members}
         allowed = []
         # Tied initiative commits one aggregate HP result for *all* attacks.
         # That result is repeated on each MELEE_RESOLVED event, including
@@ -1881,7 +2032,7 @@ class CombatSessionService:
             if e.kind in ("MELEE_RESOLVED", "MISSILE_RESOLVED") and d.get("simultaneous") is True:
                 target_id = d.get("target_id")
                 if (d.get("hit") is True and type(d.get("damage")) is int
-                        and d["damage"] > 0 and d.get("hp_before", 0) > 0
+                        and (d["damage"] > 0 or "killing_blow" in d) and d.get("hp_before", 0) > 0
                         and d.get("hp_after") == 0
                         and (target_id in player_ids or target_id in visible_foes)):
                     simultaneous_falls.add(target_id)
@@ -1895,7 +2046,6 @@ class CombatSessionService:
             if e.seq <= after:
                 continue
             text = e.public_message
-            roll = None
             cue = None
             if e.kind == "SIDE_INITIATIVE":
                 cue = "INITIATIVE"
@@ -1936,6 +2086,14 @@ class CombatSessionService:
                 cue = "ROUND"
             elif e.kind == "ACTION_HELD":
                 cue = "HOLD"
+            elif e.kind in _MAGIC_EVENTS and text is not None:
+                cue = "MAGIC" if e.kind.startswith("SPELL_") else None
+                if e.kind == "SPELL_RESOLVED" and e.details["damage"] > 0:
+                    cue = "HIT"
+                    victim = e.details["target_id"]
+                    if e.details["fell"] and (victim in player_ids or victim in visible_foes):
+                        text += f". {player_ids.get(victim) or visible_foes[victim]} falls"
+                        cue = "FALL"
             elif e.kind in ("MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT") and text is not None:
                 # Preserve the pre-existing cues (only check/steadfast have
                 # MORALE); only use engine-authored public outcome text.
@@ -1957,7 +2115,7 @@ class CombatSessionService:
             if e.kind == "PHASE_CHECKPOINT":
                 label = e.details.get("status")
                 if label in ("SCENARIO_RULE_DISABLED", "STATIONARY_SCENARIO", "NOT_DUE",
-                             "BLOCKED_UNIMPLEMENTED", "READY_MELEE", "READY_MISSILE"):
+                             "BLOCKED_UNIMPLEMENTED", "READY_MELEE", "READY_MISSILE", "READY_MAGIC"):
                     text = ("Morale checks resolve when triggered"
                             if label == "NOT_DUE" and e.phase == "MONSTER_NPC_MORALE"
                             else f"{e.phase}: {label}")
@@ -1981,7 +2139,6 @@ class CombatSessionService:
                 display = d.get("attack_display_context")
                 if deterministic_display and isinstance(display, Mapping):
                     text = display["text"]
-                raw_attack, raw_damage = d.get("hit_roll"), d.get("damage_roll")
                 # Own party casualties are player-observable, including when
                 # enemy initiative incapacitates the retainer before his turn.
                 # Never display a creature's exact HP in this projection.
@@ -1992,7 +2149,7 @@ class CombatSessionService:
                 # damage from the whole exchange, even for missed attacks.
                 # Those falls are reported on SIMULTANEOUS_EXCHANGE_COMMITTED.
                 if (d.get("simultaneous") is not True
-                        and d.get("hit") is True and d.get("damage", 0) > 0
+                        and d.get("hit") is True and (d.get("damage", 0) > 0 or "killing_blow" in d)
                         and d.get("hp_after") == 0
                         and d.get("hp_before", 0) > 0):
                     if target_id in player_ids:
@@ -2002,35 +2159,18 @@ class CombatSessionService:
                         # Out of the fight is NOT a death vs unconscious ruling.
                         text += f". {visible_foes[target_id]} falls"
                         cue = "FALL"
-                # Publish the signed total of all applied contributions, not
-                # only deterministic Strength. The journal remains authoritative;
-                # this does not run rules, consume dice or expose source text.
-                interpreted = d.get("modifier_interpretation") or {}
-                hit_modifier = d["hit_modifier"]["amount"] + interpreted.get("special_hit", 0)
-                damage_modifier = (d["damage_modifier"]["amount"]
-                                   + interpreted.get("special_damage", 0)
-                                   if raw_damage else None)
-                roll = {
-                    "attack_face": raw_attack["face"] if raw_attack else None,
-                    "attack_die_id": raw_attack["die_id"] if raw_attack else None,
-                    "attack_modifier": hit_modifier if raw_attack else None,
-                    "attack_total": d.get("modified_hit"),
-                    "damage_face": raw_damage["face"] if raw_damage else None,
-                    "damage_die_id": raw_damage["die_id"] if raw_damage else None,
-                    "damage_modifier": damage_modifier,
-                    "damage_total": d.get("damage"),
-                    "damage_floor_applied": (raw_damage is not None
-                                             and raw_damage["face"] + damage_modifier < 0
-                                             and d.get("damage") == 0),
-                    "hit": d.get("hit"),
-                }
-            if text:
+            # DES-001.4.2: every roll written out from the numbers recorded with it. Nothing is calculated or decided here.
+            told, private = calculation_lines(e, names, player_ids.keys())
+            if text or (referee and private):
                 item = {
                     "seq": e.seq, "round": e.round_index, "phase": e.phase,
-                    "kind": e.kind, "text": text,
+                    "kind": e.kind, "text": text or "(not told to the players) " + " → ".join(
+                        names[x] for x in dict.fromkeys((e.actor_id, d.get("target_id"))) if x in names),
                 }
-                if roll is not None:
-                    item["roll"] = roll
+                if text and told:
+                    item["calculations"] = told
+                if referee and (private := private if text else [*told, *private]):
+                    item["referee"] = private
                 if cue is not None:
                     item["cue"] = cue
                 allowed.append(item)
@@ -2063,6 +2203,10 @@ class CombatSessionService:
             if active.light_notice[0] == request.correlation_id and message is not None:
                 message = f"{active.light_notice[1]} {message}".strip()
             active.light_notice = None
+        if active.creature_notice is not None:
+            if active.creature_notice[0] == request.correlation_id and message is not None:
+                message = f"{active.creature_notice[1]} {message}".strip()
+            active.creature_notice = None
         snap = engine.snapshot()
         pending = engine._pending
         exhausted_attempts = snap["modifier_pause_attempts"]
@@ -2085,6 +2229,11 @@ class CombatSessionService:
         if engine.condition_runtime is not None:
             for a in party:
                 a["conditions"] = list(engine.condition_runtime.player_safe_codes(a["actor_id"]))
+        for a in party:     # DES-001.7.1.2: what he can still cast, or on a server without spellcasting what his review names
+            if engine.casting is not None and engine.casting.is_caster(a["actor_id"]):
+                a["prepared_spells"] = list(engine.casting.ready(a["actor_id"]))
+            elif spells := engine._actors[a["actor_id"]].prepared_spells:
+                a["prepared_spells"] = [code.replace("_", " ").title() for code in spells]
         humans = {a.encounter_actor_id for a in engine.definition.party.members
                   if a.controller is Controller.HUMAN}
         next_prompt = self._round_prompt(active) if self._whole_party and not (active.modifier_initialization_blocked or active.modifier_reassessment_blocked or active.provider_execution_blocked) else None
@@ -2127,13 +2276,14 @@ class CombatSessionService:
             "outcome": engine.outcome,
             "awaiting_player": next_prompt is not None,
             "next_decision": next_prompt,
-            "new_log_entries": public_log,
+            "new_log_entries": (self._public_events(engine, cursor, referee=True)[0] if self._referee_journal else public_log),
             "log_next_cursor": last_seq,
             "party_status": party,  # Owner-visible HP during the encounter.
             "available_speakers": self._speaker_options(engine) if not engine.outcome else [],
             "geoviewer": self._geoviewer_scene(engine),
             "surviving_party_summary": party if engine.outcome else None,
-            "deferred_labels": ["Magic not resolved" if engine._missile_scene else "Missile and magic not resolved",
+            "deferred_labels": [*(["Magic not resolved" if engine._missile_scene else "Missile and magic not resolved"]
+                                  if engine.casting is None else [] if engine._missile_scene else ["Missile not resolved"]),
                                 "Movement limited to stationary scenario",
                                 *([] if engine.profile.morale_enabled else
                                   ["Morale deliberately disabled in scenario"])],
@@ -2225,12 +2375,12 @@ class CombatSessionService:
             notable = [
                 event for event in public_log
                 if event["kind"] in (
-                    "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
+                    "SPELLS_PREPARED", "ROUND_STARTED", "SIDE_INITIATIVE", "MELEE_RESOLVED", "MISSILE_RESOLVED", "UNSEEN_DAMAGE_SUFFERED", "MOVEMENT_RESOLVED",
                     "ACTION_HELD", "NO_LEGAL_MELEE_TARGET", "NO_LEGAL_MISSILE_TARGET", "DEFENCE_EXPIRED", "INCAPACITATED_SKIP", "ROUND_COMPLETED", "ENCOUNTER_TERMINAL",
                     "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                     "SIMULTANEOUS_EXCHANGE_COMMITTED", "CONDITION_TRANSITION_COMMITTED",
                     "CONDITION_EXPIRED_PUBLIC",
-                    "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT",
+                    "MORALE_CHECK", "MORALE_AUTO_STEADFAST", "ESCAPED", "MORALE_NO_FIGHT", *_MAGIC_EVENTS,
                 )
             ]
             if notable:
@@ -2274,7 +2424,7 @@ class CombatSessionService:
                                            "TARGET_REASSESSED", "REPLACEMENT_TARGET_RESOLVED", "ATTACK_FORFEITED",
                                            "SIMULTANEOUS_EXCHANGE_COMMITTED",
                                            "ENCOUNTER_TERMINAL", "CONDITION_TRANSITION_COMMITTED",
-                                            "CONDITION_EXPIRED_PUBLIC",
+                                            "CONDITION_EXPIRED_PUBLIC", *_MAGIC_EVENTS,
                                        ))
                 else:
                     narratable = ()
@@ -2287,11 +2437,14 @@ class CombatSessionService:
                     audit_round(active.encounter_id, boundary["round"] if getattr(self._policy, "narrate_on_round_complete", False) else engine.round_index)
                     narration_started=perf_counter()
                     try:
-                        if getattr(self._policy,"supports_verified_actor_identity",False):
-                            flavour = self._policy.narrate(verified_events=narratable,
+                        narrator = self._policy
+                        if engine.casting is not None and callable(getattr(narrator, "narrator_of_magic", None)):
+                            narrator = narrator.narrator_of_magic()
+                        if getattr(narrator,"supports_verified_actor_identity",False):
+                            flavour = narrator.narrate(verified_events=narratable,
                                 verified_actor_pronouns=self._narration_identities(engine,narratable))
                         else:
-                            flavour = self._policy.narrate(verified_events=narratable)
+                            flavour = narrator.narrate(verified_events=narratable)
                     finally:
                         if engine._movement_enabled:
                             _TIMING_LOG.warning("movement_timing narration_ms=%.3f",(perf_counter()-narration_started)*1000)

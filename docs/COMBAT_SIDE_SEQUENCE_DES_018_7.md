@@ -23,7 +23,9 @@ HR-007 v1.1, HR-008 v1.0, HR-009 v1.1.
 
 The scheduler stores phase checkpoints and attack lanes, not already-applied
 outcomes. It advances a checkpoint only when the prior lane has been consumed.
-No reporting-only workaround. Magic remains explicitly unimplemented as before.
+No reporting-only workaround. The magic checkpoint opens for spells in a battle
+with a caster ([DES-001.4.2](requirements/des-001-4-spell-phase.md)); in every
+other battle nothing happens there.
 Existing verified morale triggers remain authoritative; they can change
 eligibility before a subsequent movement checkpoint.
 

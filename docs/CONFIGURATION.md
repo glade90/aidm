@@ -27,8 +27,9 @@
 | `AIDM_MODIFIER_MAX_ATTEMPTS` | positive integer | `10` | Total model requests for one modifier decision, including the first |
 | `AIDM_TRACE_NEXT_TURN` | boolean | `false` | One-shot provider trace; see below |
 | `AIDM_TRACE_FULL_PAYLOAD` | boolean | `false` | Full-payload trace; development, debug, live and one-shot trace must all be on |
-| `AIDM_HTML_TRACE` | boolean | `false` | Private HTML trace of each turn ([guide](PATCH_0_3_5_6_TRACE.md)). Process environment only; development only |
+| `AIDM_HTML_TRACE` | boolean | `false` | Private HTML trace of each turn ([guide](PATCH_0_3_5_6_TRACE.md)), and the referee's lines in the combat journal ([what they show](requirements/des-001-4-spell-phase.md#what-the-journal-shows)). Process environment only; development only |
 | `AIDM_LIGHTING_LAB` | boolean | `false` | UAT lighting lab; see below. Process environment only; refused in production |
+| `AIDM_SPELL_LAB` | boolean | `false` | Spellcasting for acceptance tests; see below. Process environment only; refused in production |
 
 The release controller also reads `AIDM_REVIEW_FILE`, `AIDM_ODBC_DRIVER` and `AIDM_PRIVATE_URL` from the process environment; see [Local release](LOCAL_RELEASE_DES_030_4.md).
 
@@ -98,3 +99,12 @@ raw traces. Delete when finished. See LOGGING.md for exact fields and limits.
 ### DES-018.2.3 lighting lab (UAT only)
 
 AIDM_LIGHTING_LAB defaults to false. Set it to 1/true in the **process environment** of a UAT or development server to add the five reviewed lighting-lab fixtures to "Select Battle" (managed whole-party chat app) and to mount the referee panel and its two routes (`/api/lighting-lab/state`, `/api/lighting-lab/command`), which drive **any** battle that models light, the reviewed B1 battles included once the SQL lighting reference is active. It is host-owned like AIDM_HTML_TRACE: a `.env` file cannot enable it, a non-boolean value is a configuration error, and AIDM_MODE=production refuses it. The five lab fixtures are test-only and never appear in authoritative-rules mode. The flag changes no rule and reads no database; the fixtures are labelled TEST_ONLY. Remove it after UAT. The reviewed battles' own lighting needs no flag: it is attached at startup from the read-only SQL reference when that is active (see docs/ILLUMINATION_018_2_3.md, sections 1 and 8).
+
+### DES-001.4.2 spellcasting for acceptance tests (UAT only)
+
+`AIDM_SPELL_LAB=1` in the **process environment** lets a server cast spells with the texts the owner has not approved yet (CB-11 and its fragments). A `.env` file cannot enable it, a value that is not a boolean is a configuration error, and production mode refuses it. It needs the live model. A scripted server ignores it.
+
+- **Without a review file:** "Select Battle" also lists the ten spell-lab battles, labelled TEST_ONLY.
+- **With a review file (authoritative rules):** the spell-lab battles never appear. In the five reviewed battles with Ralt he can cast, and begins with two spells drawn at random ([details](MISSILE_UAT_RECOVERY_DES_001_3_2.md#two-spells-at-random)). The start-up log says `SPELLCASTING ACTIVE FOR ACCEPTANCE TESTING ONLY`, or why it is not active.
+
+Once the owner approves the texts, casting needs no switch and the switch only adds the test battles. See [the spell phase](requirements/des-001-4-spell-phase.md#implementation--des-00142-28-december-2026).

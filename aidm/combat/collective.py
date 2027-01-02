@@ -24,8 +24,9 @@ def collective_context(engine, required, context, grants):
         if ident not in shapes or ident in scene.nonblocking_actor_ids:
             continue
         node,shape=nodes[ident],shapes[ident]
-        own=engine._actors[ident].side_id==side
+        own=engine._actors[ident].side_id==side and not engine.has_turned(ident)
         row={"actor_id":ident,"relationship":"ALLY" if own else "OPPONENT",
+             **({"turned_on_its_own_side":True} if engine.has_turned(ident) else {}),
              "position_ft":[node.x_ft,node.y_ft,node.z_ft],
              "footprint_ft":[shape.d1_ft,shape.d2_ft],
              "orientation_degrees":shape.orientation_degrees,

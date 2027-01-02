@@ -167,6 +167,25 @@ Session B's 25 DECLAREs by what the human-plan call decided:
 - **Caching:** about 40% of input tokens are served from the provider cache (93,034 of 232,517 in session A, 211,714 of 503,324 in session B): the static instruction prefix. CB-05 never caches (its prompt is 800 to 1,000 tokens, under the provider's usual 1,024-token minimum). The request bodies carry no `prompt_cache_key`.
 - **Batching:** CB-06 already assesses all combatants in one call; CB-02 already plans each side in one call. What remains serial is DM-01 then CB-01.
 
+**Later evidence, 30 December 2026** (AIDM-DES-001.4.2, BON's live evaluation on `cbae58c`, technical log). Recorded for R2 and R3; nothing outside that Story was changed.
+
+- Nine CB-02 plans for one creature, at the provider's default effort and the 1,200-token limit: two ended `incomplete` with 1,200 and 1,081 reasoning tokens, two more came within 45 tokens of the limit. One plan took three tries and 21.6 s. Its two failures were HTTP 200 replies, not outages, although the planner's code calls them `MODEL_UNAVAILABLE`. In the same log 24 hostile plans at `low` effort used 60 to 337 reasoning tokens.
+- The approved plan of the party's own NPC has the same limit and effort, so the same risk. That is a case for R2.
+- A retry after `incomplete` repeats the same facts at the same limit, and its repair reason, `MODEL_UNAVAILABLE`, does not tell the model that it ran out of space (R3).
+- `alternative_reposition_options` offers points at exactly the full allowance with 15 digits. A model that copies one with fewer digits can exceed the allowance by a hair, which costs a repair call.
+
+**Browser test of the same evening on `9d9bc84`** (technical log, 23:24 to 23:48 New York):
+
+- The four plans of the charmed creature at `low` effort took 0.9 to 1.6 s with 53 to 149 reasoning tokens, each at the first try.
+- In rounds 4 and 5, with foes walking in, 15.1 and 12.2 s passed between the reply to the hostile plan and its acceptance, without any logged call: the movement steps of section 3.2, still unrecorded (R1).
+- Three declarations cost nine planner calls (16.8 s) only to be dropped. One of them now needs no planner call, the others one each.
+
+**BON's spell UAT, 30 December 2026 to 1 January 2027** (technical log, 68 calls of CB-05). Recorded for R2 and R3:
+
+- 63 stories arrived, one call failed at the provider (504), and **four were cut off at 250 output tokens and thrown away**, after 153 to 222 tokens of reasoning. One of them was the round in which the players should have read why a statue did not strike.
+- The 63 that arrived used 90 to 238 tokens, a quarter of them more than 200. The limit is too close for ordinary stories as well.
+- AIDM-DES-001.4.2 proposes 600 tokens for battles with casting only, without a retry. For all other battles 250 stays until the owner decides on R3.
+
 ## 5. Does it deteriorate? (items 5, 6)
 
 **With the number of combatants.** The application scales faster than linearly but is small (section 3.5). CB-06 cost scales with subjects: 2.7 to 3.0 s with 4 subjects, 2.8 to 4.2 s with 7, 2.8 to 5.5 s with 9 (least squares over the 14 ROUND calls: 1.7 s + 0.27 s per subject). The movement stage does not scale with the number of movers (section 3.2).

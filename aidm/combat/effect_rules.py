@@ -10,6 +10,8 @@ Change Log: 2026-12-28 COSTA — first version.
             2026-12-28 COSTA — BON's v0.3.0 run: one table says where each fact may be used, for the validator and the
                                model alike; every fault of a reply is named by rule; refused replies are kept for review.
             2026-12-28 COSTA — BON's v0.4.0 run: the caller states which words of the text mean the effect's source.
+            2026-12-28 COSTA — AIDM-DES-001.4.2: SharedInterpreter, so one text is read once for a whole service.
+            2026-12-30 COSTA — a slip in copying a quotation is mended, not refused; the text's own words are kept.
 
 Why rules with facts, not answers: an answer ("minus one now") goes stale and has to be asked for again; a rule ("minus
 one when ATTACK.MISSILE is false") does not. A clock tick, a move or a redraw therefore never calls the model. The text is
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from threading import RLock
 from typing import Mapping
 
 from aidm.prompt_registry import instructions_for
@@ -27,6 +30,7 @@ from aidm.saving_throws import SaveCategory
 
 from .conditions import EffectCriteria
 from .live_policy import ModelResponseInvalid, ProviderResponseError
+from .quotation import locate
 from .rules_reference import UnsupportedRule
 
 SUBJECT, AGAINST = "SUBJECT", "AGAINST_SUBJECT"
@@ -162,8 +166,10 @@ def _unique(pairs):
     return found
 
 
-def _quoted(passage, text) -> bool:
-    return isinstance(passage, str) and 12 <= len(passage) <= 1000 and passage in text
+def _quoted(passage, text) -> str | None:
+    """The rule text's own words that this passage quotes, or None."""
+    found = locate(passage, (text,)) if isinstance(passage, str) and len(passage) <= 1000 else None
+    return found if found and len(found) >= 12 else None
 
 
 # Which fields each kind of rule uses; every other one must be null.
@@ -187,7 +193,8 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
     used = {k for k in ("action", "roll", "amount", "event", "outcome") if raw[k] is not None}
     if used != _FIELDS[kind] or raw["role"] not in (SUBJECT, AGAINST):
         raise EffectError(f"A {kind} rule uses the wrong fields")
-    if not _quoted(raw["passage"], text):
+    passage = _quoted(raw["passage"], text)
+    if passage is None:
         raise EffectError("A rule must quote its passage exactly from the rule text")
     for name, allowed in (("action", ACTIONS), ("roll", ROLLS), ("event", EVENTS), ("outcome", OUTCOMES)):
         if raw[name] is not None and raw[name] not in allowed:
@@ -207,7 +214,8 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
         raise EffectError("Only an attack or a casting can be prevented against the affected party")
     if (raw["outcome"] == "SUSPEND_PASSAGE") != (raw["outcome_passage"] is not None):
         raise EffectError("Only a suspended passage names a passage")
-    if raw["outcome_passage"] is not None and not _quoted(raw["outcome_passage"], text):
+    stops = None if raw["outcome_passage"] is None else _quoted(raw["outcome_passage"], text)
+    if raw["outcome_passage"] is not None and stops is None:
         raise EffectError("The suspended passage must be quoted exactly from the rule text")
     if raw["outcome"] == "SPEND_USE" and not subject.limited_uses:
         raise EffectError("This effect has no limited uses to spend")
@@ -233,7 +241,7 @@ def _rule(raw, subject: EffectText, vocabulary) -> EffectRule:
                 hint = "It can be used only in: " + ", ".join(allowed)
             raise EffectError(f"the fact {fact} cannot be used in this kind of rule. {hint}")
     return EffectRule(kind, raw["role"], raw["action"], raw["roll"], amount, raw["event"], raw["outcome"],
-                      raw["outcome_passage"], raw["passage"], tuple(requires))
+                      stops, passage, tuple(requires))
 
 
 def parse(raw: str, subjects: tuple[EffectText, ...], vocabulary) -> tuple[dict, dict[str, str]]:
@@ -320,7 +328,7 @@ class EffectInterpreter:
                         response_schema=effect_schema(len(pending)), response_schema_name="active_effect_rules",
                         max_output_tokens=self.MAX_OUTPUT_TOKENS, max_text_chars=32000)
                 except (ProviderResponseError, ModelResponseInvalid):
-                    domain_validation("REJECTED", "ACTIVE_EFFECT")
+                    domain_validation("REJECTED", "ACTIVE_EFFECT", reason="NOT_READABLE")
                     failures, refused = {s.effect_id: "The reply could not be read" for s in pending}, {}
                     self.rejections += (Rejection(attempt, dict(failures), None),)
                     continue
@@ -328,18 +336,42 @@ class EffectInterpreter:
                     domain_validation("ERROR", "ACTIVE_EFFECT")
                     raise EffectUnavailable("The effect's rule could not be interpreted just now") from None
                 good, failures = parse(raw, pending, vocabulary)
-                domain_validation("REJECTED" if failures else "PASSED", "ACTIVE_EFFECT")
+                needs_ruling = bool(failures) and all(f.startswith("NEEDS_RULING") for f in failures.values())
+                domain_validation("REJECTED" if failures else "PASSED", "ACTIVE_EFFECT",
+                                  reason="NEEDS_RULING" if needs_ruling else "NOT_ACCEPTED")
             done.update(good)
             if not failures:
                 return done
             self.rejections += (Rejection(attempt, dict(failures), raw),)
-            if all(f.startswith("NEEDS_RULING") for f in failures.values()):
+            if needs_ruling:
                 break                       # asking again does not create a missing rule
             pending = tuple(s for s in pending if s.effect_id in failures)
             refused = _proposed_rules(raw, pending)
         error = EffectError("; ".join(sorted(set(failures.values()))))
         error.rejections = self.rejections
         raise error
+
+
+class SharedInterpreter:
+    """One interpreter for every battle of a service. A text already read for the same facts is not sent again.
+
+    A reading that depends on circumstances (reassess_on) belongs to its battle and is never shared.
+    """
+
+    def __init__(self, interpreter: EffectInterpreter) -> None:
+        self._interpreter, self._held, self._lock = interpreter, {}, RLock()
+
+    def interpret(self, subjects: tuple[EffectText, ...], vocabulary: Mapping[str, str], circumstances: Mapping) -> dict:
+        def key(s):
+            return json.dumps([{**s.packet(), "effect_id": None}, s.criteria.digest, sorted(vocabulary)], sort_keys=True)
+        with self._lock:
+            found = {s.effect_id: self._held[key(s)] for s in subjects if key(s) in self._held}
+            missing = tuple(s for s in subjects if s.effect_id not in found)
+            if missing:
+                answers = self._interpreter.interpret(missing, vocabulary, circumstances)
+                self._held.update({key(s): answers[s.effect_id] for s in missing if not answers[s.effect_id][1]})
+                found.update(answers)
+            return found
 
 
 def holds(rule: EffectRule, facts: Mapping[str, bool | None]) -> bool:

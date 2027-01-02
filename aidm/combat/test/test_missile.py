@@ -195,7 +195,7 @@ def test_existing_http_gateway_fixture_and_reset():
         after=act(client,initial,"Orc 1",action_id="shoot")
         assert after["status"]=="NEEDS_PLAYER_INPUT"
         entries=[x for x in after["combat"]["new_log_entries"] if x["kind"]=="MISSILE_RESOLVED"]
-        assert len(entries)==1 and entries[0]["roll"]["attack_total"]==14
+        assert len(entries)==1 and entries[0]["calculations"][0]=="d20 13 + 1 (short range) = 14"
         assert "defender_ac" not in json.dumps(after) and "MOCK_ENCOUNTER_ONLY" not in json.dumps(after)
         # The party's own remaining stock is shown (DES-001.3.2); the private shot receipt is not.
         sho=next(c for c in after["combat"]["geoviewer"]["combatants"] if c["actor_id"]=="sho-rembo")

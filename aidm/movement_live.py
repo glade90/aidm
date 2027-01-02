@@ -5,7 +5,9 @@ stationary source fixture supplies reviewed monster roster/mechanics only; it
 is a TEST_ONLY input here and is never returned as a playable battle.
 No SQL access after the immutable BattleFixture is returned.
 """
+from copy import deepcopy
 from dataclasses import replace
+import logging
 
 from aidm.b1_live import _exact, _receipt
 from aidm.catalogue import (CatalogueError, NotPlayable, MonsterCatalogue, read_character_base_ac, read_character_combat_facts,
@@ -22,6 +24,25 @@ from aidm.spatial_config import SpatialDataRequired, SpatialIssue, require_spati
 MOVEMENT_FIXTURE_ID="reviewed-movement-v1"
 RALT_FIXTURE_ID="reviewed-s25-ralt-v1"
 RALT_SOURCE_ID="S25"
+
+# DES-001.7.1.2: the party of four in the other B1 battles. The only fact authored here is where Ralt stands: in open floor,
+# clear of every approved start position. Everything else comes from approvals the private review already holds.
+RALT_STARTS={"S12":(-5,21),"S15":(-7,24),"S16":(-6,7),"S20":(2,20)}
+# The Project Owner, 2 January 2027: in each of the five battles Ralt begins with a random set of two spells. A test
+# preparation: his review, his spell book in PEQUOD and the rule of one spell a day at his level stay as they are.
+RALT_SPELLS_AT_RANDOM=2
+RALT_FIXTURE_IDS=frozenset({RALT_FIXTURE_ID,*(f"reviewed-{s.lower()}-ralt-v1" for s in RALT_STARTS)})
+
+
+def _read_once(reader):
+    """One startup's approved rows, read once and shared by the battles that repeat them. Never kept afterwards."""
+    rows={}
+    def read(sql,params):
+        key=(sql,tuple(params))
+        if key not in rows:
+            rows[key]=[dict(r) for r in reader(sql,params)]
+        return [dict(r) for r in rows[key]]
+    return read
 
 
 def _verified_prepared_spells(reader,actor,entry):
@@ -47,7 +68,46 @@ def prepare_ralt_battle(reader,config,source_fixtures):
         raise NotPlayable("Exact S25 source and v1.3 movement profile required")
     from aidm.combat.fixtures import ralt_gaither
     built=_build(reader,config,source_fixtures,review,RALT_FIXTURE_ID,"movement_review_ralt",joining=(ralt_gaither(),))
-    return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement"),)
+    return (replace(built,display_label="B1 S25 with Ralt (party of four) 6 Goblins — movement",
+                    spells_at_random=RALT_SPELLS_AT_RANDOM),)
+
+
+def compose_ralt_review(config,source_id):
+    """One approved scene joined by the one approved party of four; no new receipt and no private data in Git.
+
+    From `movement_review_ralt`: all four characters, their test loadout, Ralt's prepared spells, the ammunition and
+    the shot approval. From the battle's own movement review: scene, facts, bounds, every other start position and the
+    scene approval. Both are already validated. Changing either approved entry changes this battle at the next start.
+    """
+    scene,party=config["movement_reviews"][source_id],config["movement_review_ralt"]
+    return deepcopy({**scene,**{k:party[k] for k in ("actors","party_review_ref","missile","profile_revision")},
+        "positions":{**scene["positions"],"ralt":{"xyz":[*RALT_STARTS[source_id],0],"orientation_degrees":0}}})
+
+
+def prepare_ralt_scenarios(reader,config,source_fixtures):
+    """DES-001.7.1.2: S12, S15, S16 and S20 with the approved party of four. Needs no entry of its own in the review.
+
+    Offered only while the approved Ralt review is present. A battle whose approved scene leaves no legal place for him
+    is left out and named in the technical log and by `b1_live check`; it never blocks the separately approved battles.
+    """
+    if "movement_review_ralt" not in config:
+        return ()
+    from aidm.combat.fixtures import ralt_gaither
+    names={f.source_id:f.scenario_name for f in source_fixtures}
+    result=[]
+    for source_id in RALT_STARTS:
+        ident=f"reviewed-{source_id.lower()}-ralt-v1"
+        try:
+            built=_build(reader,config,source_fixtures,compose_ralt_review(config,source_id),ident,
+                         "ralt_scenarios."+source_id,joining=(ralt_gaither(),))
+        except SpatialDataRequired as exc:
+            logging.getLogger("aidm.technical").warning("RALT BATTLE NOT OFFERED %s: %s",ident,exc.issues[0].reason or exc)
+            continue
+        foes=names[source_id].removeprefix(f"B1 {source_id} — ")
+        result.append(replace(built,display_label=f"B1 {source_id} with Ralt (party of four) {foes} — movement",
+                              spells_at_random=RALT_SPELLS_AT_RANDOM))
+    return tuple(result)
+
 
 def _build(reader,config,source_fixtures,review,fixture_id,where,*,joining=()):
     """One battle, or a diagnostic that names it. A database outage is not a spatial fault and passes through."""
@@ -238,7 +298,7 @@ def _prepare_movement(reader,config,source_fixtures,review,fixture_id,*,joining=
 def prepare_playable_fixtures(reader, config, source_fixtures):
     """Compose the protected selector set atomically: five B1 battles plus the reference, all with movement.
 
-    The party-of-four battle joins them only when its own review is present (DES-001.3.2).
+    The party-of-four battles join them only when the approved Ralt review is present (DES-001.3.2, DES-001.7.1.2).
 
     There is no stationary alternative (DES-018.7.4). Missing or invalid
     spatial data raises SpatialDataRequired and no battle is returned.
@@ -270,4 +330,6 @@ def prepare_playable_fixtures(reader, config, source_fixtures):
             melee_plan=built.melee_plan,rules_snapshot=built.rules_snapshot,
             movement_snapshot=built.movement_snapshot,reviewed_missile_scene=built.reviewed_missile_scene,
             scenario_name=source.scenario_name+" — movement"))
-    return (*result,reference,*prepare_ralt_battle(reader,config,source_fixtures))
+    once=_read_once(reader)
+    return (*result,reference,*prepare_ralt_battle(once,config,source_fixtures),
+            *prepare_ralt_scenarios(once,config,source_fixtures))
